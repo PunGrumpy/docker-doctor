@@ -24,6 +24,26 @@ export default defineConfig({
   options: { typeAware: true },
   overrides: [
     {
+      files: [
+        "packages/core/src/**/*.ts",
+        "apps/web/{app,components,lib}/**/*.{ts,tsx}",
+      ],
+      rules: { "no-console": "error" },
+    },
+    {
+      files: ["**/*.test.ts"],
+      rules: {
+        "no-restricted-properties": [
+          "error",
+          ...["test", "it", "describe"].map((object) => ({
+            message: "Use skipIf for platform-dependent cases.",
+            object,
+            property: "skip",
+          })),
+        ],
+      },
+    },
+    {
       files: ["apps/web/app/docs/layout.tsx"],
       // The skip link is shown on focus, which the rule cannot see.
       rules: { "github/a11y-no-visually-hidden-interactive-element": "off" },

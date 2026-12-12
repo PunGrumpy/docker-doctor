@@ -2,6 +2,9 @@
   "$schema": "https://turborepo.dev/schema.json",
   "extends": ["//"],
   "tasks": {
+    "build": {
+      "inputs": ["$TURBO_EXTENDS$", "$TURBO_ROOT$/skills/docker-doctor/**"]
+    },
     "test": {
       // The tests run dist/cli.mjs and import dist/index.mjs, so they need
       // this package's own build on top of the root's "^build".
