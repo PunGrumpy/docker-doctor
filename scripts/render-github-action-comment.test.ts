@@ -173,11 +173,16 @@ describe("gate and commit status", () => {
     expect(outputs["status-state"]).toBe("error");
   });
 
-  test("an unknown blocking value is shown as it was written", () => {
-    const { body } = render({ DOCTOR_BLOCKING: "<error>" }, makeReport());
+  test.each(["<error>", "error|warning"])(
+    "the unknown blocking value %p is shown as it was written",
+    (blocking) => {
+      const { body } = render({ DOCTOR_BLOCKING: blocking }, makeReport());
 
-    expect(body).toContain("**Invalid `blocking` input:** `<error>`.");
-  });
+      expect(body).toContain(
+        `**Invalid \`blocking\` input:** \`${blocking}\`.`
+      );
+    }
+  );
 
   test.each(["Error", " error "])(
     "blocking %p is read as error",
