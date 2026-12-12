@@ -1,5 +1,4 @@
 import { parseCopyArgs } from "../parsers/add-args";
-import { instructionHeaderArgs } from "../parsers/dockerfile-parser";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import type {
@@ -139,7 +138,7 @@ const installsPipDependencies = (args: string): boolean =>
   );
 
 const contextSources = (inst: DockerfileInstruction): string[] => {
-  const { flags, operands } = parseCopyArgs(instructionHeaderArgs(inst));
+  const { flags, operands } = parseCopyArgs(inst.heredocHeader ?? inst.args);
 
   if (flags.some((flag) => flag.startsWith("--from="))) {
     return [];

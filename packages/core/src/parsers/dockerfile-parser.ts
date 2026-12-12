@@ -55,6 +55,7 @@ interface ParserState {
   startLine: number;
   rawAccumulator: string[];
   heredocQueue: string[];
+  heredocHeader: string | null;
   escapeCharacter: string;
 }
 
@@ -62,6 +63,7 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   currentArgs: "",
   currentInstruction: "",
   escapeCharacter,
+  heredocHeader: null,
   heredocQueue: [],
   instructions: [],
   rawAccumulator: [],
@@ -70,16 +72,23 @@ const createParserState = (escapeCharacter: string): ParserState => ({
 
 const closeInstruction = (state: ParserState): void => {
   if (state.currentInstruction) {
-    state.instructions.push({
+    const instruction: DockerfileInstruction = {
       args: state.currentArgs,
       instruction: state.currentInstruction,
       line: state.startLine,
       raw: state.rawAccumulator.join("\n"),
-    });
+    };
+
+    if (state.heredocHeader !== null) {
+      instruction.heredocHeader = state.heredocHeader;
+    }
+
+    state.instructions.push(instruction);
   }
 
   state.currentInstruction = "";
   state.currentArgs = "";
+  state.heredocHeader = null;
   state.rawAccumulator = [];
 };
 
@@ -111,31 +120,6 @@ const findHeredocDelimiters = (lineContent: string): string[] => {
   return [...lineContent.matchAll(HEREDOC_OPENER_RE)].flatMap((match) =>
     masked[match.index] === "<" ? [match.groups?.delim ?? ""] : []
   );
-};
-
-export const instructionHeaderArgs = (inst: DockerfileInstruction): string => {
-  if (!inst.args.includes("<<")) {
-    return inst.args;
-  }
-
-  const lines = inst.raw.split("\n");
-
-  const opener = lines.findIndex(
-    (line) => findHeredocDelimiters(line).length > 0
-  );
-
-  if (opener === -1) {
-    return inst.args;
-  }
-
-  // Every line before the opener ended in the active escape character.
-  const header = lines
-    .slice(0, opener)
-    .map((line) => line.trim().slice(0, -1).trimEnd());
-
-  header.push(lines[opener].trim());
-
-  return header.join(" ").slice(inst.instruction.length).trim();
 };
 
 const processHeredocLine = (state: ParserState, trimmed: string): void => {
@@ -175,19 +159,24 @@ const processInstructionLine = (
     }
   }
 
-  if (HEREDOC_INSTRUCTIONS.has(state.currentInstruction)) {
-    state.heredocQueue.push(...findHeredocDelimiters(lineContent));
-  }
-
-  if (state.heredocQueue.length > 0) {
-    // A heredoc opener implies continuation even without a trailing
-    // backslash — keep accumulating until every opened delimiter closes.
+  if (hasContinuation) {
     return;
   }
 
-  if (!hasContinuation) {
-    closeInstruction(state);
+  if (
+    HEREDOC_INSTRUCTIONS.has(state.currentInstruction) &&
+    state.currentArgs.includes("<<")
+  ) {
+    state.heredocQueue = findHeredocDelimiters(state.currentArgs);
+
+    if (state.heredocQueue.length > 0) {
+      state.heredocHeader = state.currentArgs;
+
+      return;
+    }
   }
+
+  closeInstruction(state);
 };
 
 export const parseDockerfile = (

@@ -52,6 +52,14 @@ describe("COPY and ADD context sources", () => {
       expected: [1, 1],
       instruction: "COPY --chown=node \\\n<<EOF . /app/\ntext\nEOF",
     },
+    {
+      expected: [1, 1],
+      instruction: "COPY <<EOF \\\n . /app/\ntext\nEOF",
+    },
+    {
+      expected: [0, 0],
+      instruction: "COPY <<EOF \\\n /app/\n. more\nEOF",
+    },
   ])(
     "$instruction reports [order-layers, use-dockerignore] as $expected",
     ({ instruction, expected }) => {
