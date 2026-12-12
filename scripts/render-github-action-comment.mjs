@@ -116,13 +116,16 @@ export const sanitizeText = (value) => escapeMarkdown(stripInvisible(value));
 // references and links everywhere except inside code. HTML entities and
 // backslash escapes do not stop it. GitHub's markdown API confirmed this.
 // So a message word that could become one is shown as inline code. Inside
-// code only a backtick and a table pipe still need escaping.
+// code only a backtick still needs replacing. A table cell also splits on a
+// pipe, and the backslash that stops it is shown anywhere else.
 const WORD_SPLIT_RE = /(?<space>\s+)/u;
 const LINKABLE_WORD_RE = /[@#]|:\/\/|www\.|\bgh-\d/iu;
 
+/** @type {(text: string) => string} */
+const codeSpan = (text) => `\`${text.replaceAll("`", "'")}\``;
+
 /** @type {(word: string) => string} */
-const inlineCode = (word) =>
-  `\`${word.replaceAll("`", "'").replaceAll("|", "\\|")}\``;
+const inlineCode = (word) => codeSpan(word.replaceAll("|", "\\|"));
 
 /** @type {(value: unknown) => string} */
 export const sanitizeProse = (value) =>
@@ -316,7 +319,7 @@ const invalidBlockingMessage = (ctx) =>
 const blockingNotice = (ctx) =>
   hasInvalidBlocking(ctx)
     ? [
-        `**Invalid \`blocking\` input:** ${inlineCode(blockingEcho(ctx))}. Use \`none\`, \`warning\` or \`error\`. The check fails until the input is fixed.`,
+        `**Invalid \`blocking\` input:** ${codeSpan(blockingEcho(ctx))}. Use \`none\`, \`warning\` or \`error\`. The check fails until the input is fixed.`,
         "",
       ]
     : [];
