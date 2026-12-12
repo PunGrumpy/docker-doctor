@@ -63,6 +63,15 @@ describe("no-docker-socket-mount on the Docker engine pipe", () => {
       },
     },
     {
+      count: 1,
+      name: "type: npipe with the pipe as an interpolation default",
+      volume: {
+        source: `\${PIPE:-${ENGINE_PIPE}}`,
+        target: ENGINE_PIPE,
+        type: "npipe",
+      },
+    },
+    {
       count: 0,
       name: "type: npipe on another pipe",
       volume: {

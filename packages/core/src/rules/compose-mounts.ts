@@ -205,7 +205,9 @@ export const mountsDockerSocket = (mount: VolumeMount): boolean => {
   if (mount.type === "npipe") {
     return (
       hasText(mount.source) &&
-      isDockerSocketPath(mount.source.replaceAll("\\", "/"))
+      isDockerSocketPath(
+        resolveInterpolationDefaults(mount.source).replaceAll("\\", "/")
+      )
     );
   }
 
