@@ -59,6 +59,7 @@ describe("redactSecrets on config set spacing and flags", () => {
     `npm config set --location=project _authToken ${FAKE_TOKEN}`,
     `npm config set --global _authToken ${FAKE_TOKEN}`,
     `yarn config set -H npmAuthToken ${FAKE_TOKEN}`,
+    `acme-config set _authToken ${FAKE_TOKEN}`,
   ])("masks the value of %s", (line) => {
     const masked = redactSecrets(line);
 

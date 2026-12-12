@@ -16,14 +16,15 @@ const SPACED_FLAG_RE =
   /(?<flag>--[a-z][\w-]*)(?<gap>\s+)(?<value>[^\s;&|-][^\s;&|]*)/giu;
 
 // `npm config set //registry.npmjs.org/:_authToken <value>`, and the same
-// form in yarn and pnpm. The lead is `config` as a whole word, any run of
+// form in yarn and pnpm. The lead is `config` at the start of a word, which
+// a tool named `foo-config` also has, any run of
 // whitespace, then `set`. The words after it are read one at a time, up to
 // a newline, `;`, `&`, `|` or the word limit. A literal value right after a
 // secret key is masked wherever the pair sits, so `--location project
 // _authToken <value>` masks the value without knowing which flags take a
 // value. A key is neither a flag nor a `key=value` assignment, a value is
 // not a flag, and a quoted value is one word.
-const CONFIG_SET_LEAD_RE = /(?<![\w-])config\s+set\s/gu;
+const CONFIG_SET_LEAD_RE = /(?<!\w)config\s+set\s/gu;
 const CONFIG_SET_WORD_RE = /[ \t]*(?<word>"[^"]*"|'[^']*'|[^\s;&|]+)/uy;
 const CONFIG_SET_WORD_LIMIT = 8;
 
