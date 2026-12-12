@@ -355,18 +355,6 @@
   .dark .shiki span {
     color: var(--shiki-dark);
   }
-
-  .preview-card {
-    background-color: var(--background);
-    width: 100%;
-    box-shadow: var(--shadow-custom);
-    border-radius: 0.75rem;
-    flex-direction: column;
-    justify-content: center;
-    align-items: center;
-    display: flex;
-    overflow: hidden;
-  }
 }
 
 @layer base {

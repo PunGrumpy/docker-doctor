@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 
-import { Hero } from "@/components/sections/leaderboard/hero";
 import { Leaderboard } from "@/components/sections/leaderboard/leaderboard";
+import { PageTitle } from "@/components/shell/page-title";
 import { getLeaderboard } from "@/lib/leaderboard";
 
 export const metadata: Metadata = {
@@ -15,7 +15,19 @@ const LeaderboardPage = async () => {
 
   return (
     <>
-      <Hero repoCount={entries.length} />
+      <PageTitle title="Leaderboard">
+        Docker quality scores for {entries.length} popular open-source projects,
+        refreshed monthly from the{" "}
+        <a
+          className="text-foreground decoration-foreground/25 hover:decoration-foreground underline underline-offset-[3px] transition-[text-decoration-color] duration-150"
+          href="https://github.com/PunGrumpy/docker-doctor-benchmarks"
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          benchmarks repo
+        </a>
+        .
+      </PageTitle>
       <Leaderboard
         doctorVersion={doctorVersion}
         entries={entries}

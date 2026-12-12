@@ -1,5 +1,3 @@
-import { Pill } from "@/components/pill";
-import { Section } from "@/components/section";
 import type { ChangelogData, ChangeDetail } from "@/lib/changelog";
 import { cn } from "@/lib/utils";
 
@@ -13,7 +11,7 @@ interface ChangeItemProps {
 
 const ChangeItem = ({ change }: ChangeItemProps) => (
   <li>
-    <div className="text-foreground/85 text-sm leading-relaxed">
+    <div className="text-sm leading-relaxed">
       <a
         href={`https://github.com/PunGrumpy/docker-doctor/commit/${change.sha}`}
         target="_blank"
@@ -21,8 +19,7 @@ const ChangeItem = ({ change }: ChangeItemProps) => (
         className={cn(
           "text-muted-foreground hover:text-foreground font-mono text-xs",
           "transition-colors duration-200 ease-[var(--ease-out)]",
-          "inline-block will-change-transform active:scale-[0.96]",
-          "py-2.5"
+          "relative after:absolute after:-inset-x-1 after:-inset-y-2.5 after:content-['']"
         )}
       >
         {change.sha}
@@ -37,17 +34,17 @@ const ChangeItem = ({ change }: ChangeItemProps) => (
         {change.details.map((detail, i) =>
           detail.kind === "paragraph" ? (
             <li key={`${change.sha}-${i}`}>
-              <p className="text-muted-foreground/70 py-1 text-sm">
+              <p className="text-muted-foreground py-1 text-sm">
                 {detail.text}
               </p>
             </li>
           ) : (
             <li
               key={`${change.sha}-${i}`}
-              className="text-muted-foreground/70 relative pl-4 text-sm"
+              className="text-muted-foreground relative pl-4 text-sm"
             >
               <span
-                className="text-muted-foreground/30 absolute top-0 left-0 select-none"
+                className="text-muted-foreground/50 absolute top-0 left-0 select-none"
                 aria-hidden="true"
               >
                 –
@@ -70,67 +67,55 @@ export const Changelog = ({ data }: ChangelogProps) => {
 
   if (versions.length === 0) {
     return (
-      <Section className="pt-8 pb-16">
-        <p className="text-muted-foreground text-sm">No releases yet.</p>
-      </Section>
+      <p className="text-muted-foreground mt-8 text-sm">No releases yet.</p>
     );
   }
 
   return (
-    <Section className="pt-8 pb-16">
-      <div className="w-full max-w-2xl">
-        {versions.map((version, index) => (
-          <div key={version.version}>
-            {index > 0 && (
-              <div
-                className="my-16 h-px w-full border-t border-dashed sm:my-20"
-                aria-hidden="true"
-              />
+    <div className="mt-8 flex max-w-[600px] flex-col gap-4">
+      {versions.map((version, index) => (
+        <section
+          className="bg-card shadow-custom rounded-xl p-5"
+          key={version.version}
+        >
+          <div className="mb-4 flex items-center gap-2.5">
+            <h2 className="text-[18.5px] leading-snug tracking-[-0.015em]">
+              v<span className="tabular-nums">{version.version}</span>
+            </h2>
+            {index === 0 && (
+              <span className="bg-brand-soft text-brand inline-flex h-5.5 items-center rounded-full px-2.5 text-[13px]">
+                Latest
+              </span>
             )}
-
-            <div className="bg-card/20 shadow-custom flex flex-col items-center justify-center rounded-2xl p-1">
-              <div className="preview-card relative flex size-full flex-col items-start justify-start overflow-hidden rounded-xl p-4">
-                <div className="mb-4 flex items-center gap-3">
-                  <h2 className="text-lg font-semibold tracking-tight text-balance">
-                    v<span className="tabular-nums">{version.version}</span>
-                  </h2>
-                  {index === 0 && (
-                    <Pill contrast="low" size="md" variant="blue">
-                      Latest
-                    </Pill>
-                  )}
-                </div>
-
-                {version.minor.length > 0 && (
-                  <div className="mb-4 last:mb-0">
-                    <h3 className="text-muted-foreground mb-2 text-sm font-medium">
-                      Minor Changes
-                    </h3>
-                    <ul className="space-y-2">
-                      {version.minor.map((change) => (
-                        <ChangeItem key={change.sha} change={change} />
-                      ))}
-                    </ul>
-                  </div>
-                )}
-
-                {version.patch.length > 0 && (
-                  <div>
-                    <h3 className="text-muted-foreground mb-2 text-sm font-medium">
-                      Patch Changes
-                    </h3>
-                    <ul className="space-y-2">
-                      {version.patch.map((change) => (
-                        <ChangeItem key={change.sha} change={change} />
-                      ))}
-                    </ul>
-                  </div>
-                )}
-              </div>
-            </div>
           </div>
-        ))}
-      </div>
-    </Section>
+
+          {version.minor.length > 0 && (
+            <div className="mb-4 last:mb-0">
+              <h3 className="text-muted-foreground/70 mb-1 text-sm">
+                Minor Changes
+              </h3>
+              <ul className="gap-3">
+                {version.minor.map((change) => (
+                  <ChangeItem key={change.sha} change={change} />
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {version.patch.length > 0 && (
+            <div>
+              <h3 className="text-muted-foreground/70 mb-1 text-sm">
+                Patch Changes
+              </h3>
+              <ul className="gap-3">
+                {version.patch.map((change) => (
+                  <ChangeItem key={change.sha} change={change} />
+                ))}
+              </ul>
+            </div>
+          )}
+        </section>
+      ))}
+    </div>
   );
 };

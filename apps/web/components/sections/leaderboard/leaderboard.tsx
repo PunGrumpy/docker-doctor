@@ -4,7 +4,6 @@ import Image from "next/image";
 import Link from "next/link";
 import { useState } from "react";
 
-import { Section } from "@/components/section";
 import type { LeaderboardEntry } from "@/lib/leaderboard";
 import { getScoreData } from "@/lib/score";
 import { cn } from "@/lib/utils";
@@ -63,12 +62,12 @@ const Row = ({
   const scoreData = getScoreData(entry.score);
 
   return (
-    <li>
+    <li className="border-b">
       <a
         className={cn(
           ROW_GRID,
-          "-mx-3 gap-y-2 border-b border-dashed px-3 py-2.5 sm:gap-y-0",
-          "border-border/50 hover:bg-muted/40 transition-colors duration-200 ease-[var(--ease-out)]"
+          "gap-y-2 px-4 py-2.5 sm:gap-y-0",
+          "hover:bg-muted/40 transition-colors duration-150"
         )}
         href={`${entry.githubUrl}/tree/${entry.commitSha}`}
         onBlur={onDeactivate}
@@ -102,7 +101,7 @@ const Row = ({
             width={20}
           />
           <span className="min-w-0">
-            <span className="text-foreground/85 block truncate text-sm font-medium">
+            <span className="text-foreground block truncate text-sm">
               {entry.name}
             </span>
             <span className="text-muted-foreground block truncate text-xs">
@@ -152,7 +151,7 @@ interface AxisProps {
 }
 
 const Axis = ({ active, visible }: AxisProps) => (
-  <div aria-hidden="true" className={cn(ROW_GRID, "w-full pt-1")}>
+  <div aria-hidden="true" className={cn(ROW_GRID, "w-full px-4 pt-2 pb-1.5")}>
     <span className="hidden sm:block" />
     <div className="text-muted-foreground relative col-span-2 col-start-1 h-5 font-mono text-xs tabular-nums select-none sm:col-span-1 sm:col-start-2">
       <span className="absolute left-0">0</span>
@@ -160,7 +159,7 @@ const Axis = ({ active, visible }: AxisProps) => (
       <span className="absolute right-0">100</span>
       {/* floating value that tracks the hovered/focused row's bar */}
       <span
-        className="bg-background absolute -translate-x-1/2 px-1 font-medium whitespace-nowrap transition-[left,opacity,color] duration-150 ease-[var(--ease-out)]"
+        className="bg-card absolute -translate-x-1/2 px-1 whitespace-nowrap transition-[left,opacity,color] duration-150 ease-[var(--ease-out)]"
         style={{
           color: active ? getScoreData(active.score).color : undefined,
           left: `${active?.score ?? 0}%`,
@@ -200,8 +199,8 @@ export const Leaderboard = ({
   };
 
   return (
-    <Section className="pt-8 pb-16">
-      <div className="w-full max-w-2xl">
+    <section className="mt-8 max-w-[600px]">
+      <div className="bg-card shadow-custom overflow-hidden rounded-xl">
         {/* w-full + list resets: globals.css styles every ul/ol for
             prose content (flex, gap, pl-5, markers) */}
         <ol className="w-full list-none gap-0 pl-0">
@@ -219,21 +218,21 @@ export const Leaderboard = ({
           ))}
         </ol>
         <Axis active={active} visible={visible} />
-
-        <p className="text-muted-foreground mx-auto mt-8 max-w-md text-center text-xs leading-relaxed">
-          Lint scores from the Docker Doctor CLI v{doctorVersion} on{" "}
-          {generatedAt.slice(0, 10)}. They are not a vulnerability audit. Each
-          score averages the findings over the Dockerfiles and Compose files the
-          CLI analyzed, so read it next to the error and warning counts.{" "}
-          <Link
-            className="underline underline-offset-2"
-            data-track="leaderboard_scoring_docs_clicked"
-            href="/docs/reference/scoring"
-          >
-            How scoring works <span aria-hidden="true">→</span>
-          </Link>
-        </p>
       </div>
-    </Section>
+
+      <p className="text-muted-foreground mt-4 text-xs leading-relaxed">
+        Lint scores from the Docker Doctor CLI v{doctorVersion} on{" "}
+        {generatedAt.slice(0, 10)}. They are not a vulnerability audit. Each
+        score averages the findings over the Dockerfiles and Compose files the
+        CLI analyzed, so read it next to the error and warning counts.{" "}
+        <Link
+          className="text-foreground decoration-foreground/25 hover:decoration-foreground underline underline-offset-[3px] transition-[text-decoration-color] duration-150"
+          data-track="leaderboard_scoring_docs_clicked"
+          href="/docs/reference/scoring"
+        >
+          How scoring works <span aria-hidden="true">→</span>
+        </Link>
+      </p>
+    </section>
   );
 };
