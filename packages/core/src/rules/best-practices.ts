@@ -292,19 +292,67 @@ const startsWithExec = (args: string): boolean => {
   );
 };
 
+interface InstructionWithShell {
+  inst: DockerfileInstruction;
+  /** Args of the SHELL instruction in effect, or null for Docker's default. */
+  shell: string | null;
+}
+
+// FROM <previous stage> inherits that stage's image config — SHELL
+// included (verified against BuildKit); FROM a fresh base image, or the
+// reserved empty stage `scratch`, resets it to the Docker default. A
+// SHELL instruction replaces it for the rest of the current stage.
+// NOTE: FROM ${VAR} (variable base) misses the map lookup and silently
+// resets — fails safe (extra warning, never a missed one).
+const withShellInEffect = (
+  instructions: readonly DockerfileInstruction[]
+): InstructionWithShell[] => {
+  const stageShells = new Map<string, string | null>();
+  let shell: string | null = null;
+  let currentStage: string | null = null;
+
+  return instructions.map((inst) => {
+    if (inst.instruction === "FROM") {
+      const { base, stage } = parseFromArgs(inst.args);
+
+      const parentStage = isScratch(base)
+        ? null
+        : (base?.toLowerCase() ?? null);
+
+      shell =
+        parentStage === null ? null : (stageShells.get(parentStage) ?? null);
+      currentStage = stage?.toLowerCase() ?? null;
+    } else if (inst.instruction === "SHELL") {
+      shell = inst.args;
+    }
+
+    if (
+      hasText(currentStage) &&
+      (inst.instruction === "FROM" || inst.instruction === "SHELL")
+    ) {
+      stageShells.set(currentStage, shell);
+    }
+
+    return { inst, shell };
+  });
+};
+
 export const useExecForm: DockerfileRule = {
   category: BEST_PRACTICES,
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const inst of instructions) {
+    for (const { inst, shell } of withShellInEffect(instructions)) {
       const takesExecForm =
         inst.instruction === "CMD" || inst.instruction === "ENTRYPOINT";
 
       // Bracket-wrapped args that are not a JSON string array still run under
-      // /bin/sh -c, so they count as shell form.
+      // /bin/sh -c, so they count as shell form. Docker's JSONArgsRecommended
+      // check stays quiet once SHELL is set, because shell form is then a
+      // conscious choice.
       if (
         takesExecForm &&
+        shell === null &&
         parseExecForm(inst.args) === null &&
         !startsWithExec(inst.args)
       ) {
@@ -400,55 +448,14 @@ export const usePipefail: DockerfileRule = {
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
 
-    // FROM <previous stage> inherits that stage's image config — SHELL
-    // included (verified against BuildKit); FROM a fresh base image, or the
-    // reserved empty stage `scratch`, resets it to the Docker default. A
-    // SHELL instruction replaces it for the rest of the current stage.
-    // NOTE: FROM ${VAR} (variable base) misses the map lookup and silently
-    // resets — fails safe (extra warning, never a missed one).
-    const stageShells = new Map<
-      string,
-      { hasPipefail: boolean; isNonPosix: boolean }
-    >();
-
-    let shellHasPipefail = false;
-    let shellIsNonPosix = false;
-    let currentStage: string | null = null;
-
-    for (const inst of instructions) {
-      if (inst.instruction === "FROM") {
-        const { base, stage } = parseFromArgs(inst.args);
-
-        const parentStage = isScratch(base)
-          ? null
-          : (base?.toLowerCase() ?? null);
-
-        const parentShell =
-          parentStage === null ? undefined : stageShells.get(parentStage);
-
-        shellHasPipefail = parentShell?.hasPipefail === true;
-        shellIsNonPosix = parentShell?.isNonPosix === true;
-        currentStage = stage?.toLowerCase() ?? null;
-
-        if (hasText(currentStage)) {
-          stageShells.set(currentStage, {
-            hasPipefail: shellHasPipefail,
-            isNonPosix: shellIsNonPosix,
-          });
-        }
-      } else if (inst.instruction === "SHELL") {
-        shellHasPipefail = shellDirectiveEnablesPipefail(inst.args);
-        shellIsNonPosix = shellDirectiveIsNonPosix(inst.args);
-
-        if (hasText(currentStage)) {
-          stageShells.set(currentStage, {
-            hasPipefail: shellHasPipefail,
-            isNonPosix: shellIsNonPosix,
-          });
-        }
-      } else if (
+    for (const { inst, shell } of withShellInEffect(instructions)) {
+      if (
         inst.instruction === "RUN" &&
-        pipesWithoutPipefail(inst.args, shellHasPipefail, shellIsNonPosix)
+        pipesWithoutPipefail(
+          inst.args,
+          shell !== null && shellDirectiveEnablesPipefail(shell),
+          shell !== null && shellDirectiveIsNonPosix(shell)
+        )
       ) {
         diagnostics.push(
           createDiagnostic(

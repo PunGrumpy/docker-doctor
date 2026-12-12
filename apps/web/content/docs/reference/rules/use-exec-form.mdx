@@ -43,6 +43,8 @@ Exec form is a JSON array, so it must use **double quotes**, and there is no she
 
 The rule does not report a shell-form `CMD` or `ENTRYPOINT` whose first command word is `exec` followed by a command, such as `ENTRYPOINT exec top -b`, which is the shell-form example in the Dockerfile reference. Leading `NAME=value` words are skipped first. The command line must not be a pipeline or a background job, because the shell runs each part of those in a subshell and stays PID 1, so `CMD exec node x | tee log` and `CMD exec node x &` are still reported. A command like `cd /app && exec node server.js` is still reported too, because the shell stays PID 1 until `exec` runs.
 
+The rule also skips shell form once a `SHELL` instruction is in effect in the stage, set there or in an earlier stage it is built `FROM`, because Docker's [JSONArgsRecommended](https://docs.docker.com/reference/build-checks/json-args-recommended/) build check treats setting `SHELL` as a conscious choice of shell form.
+
 ## Rule details
 
 - **Rule key** — `docker-doctor/use-exec-form`
