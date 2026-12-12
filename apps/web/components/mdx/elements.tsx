@@ -144,10 +144,16 @@ export const Anchor = ({
   );
 };
 
+// The site's one weight is regular. Prose keeps a step of emphasis for
+// `**strong**` from the docs content, one step up rather than bold.
+export const Strong = ({ className, ...props }: ComponentProps<"strong">) => (
+  <strong className={cn("font-medium", className)} {...props} />
+);
+
 export const Code = ({ className, ...props }: ComponentProps<"code">) => (
   <code
     className={cn(
-      "bg-muted text-foreground rounded-[5px] px-[0.35em] py-[0.1em] font-mono text-[0.84em]",
+      "bg-muted text-foreground rounded-md box-decoration-clone px-[0.35em] py-[0.1em] font-mono text-[0.84em]",
       // Reset the inline-code chip when this `code` is the child of a `pre`
       // (a fenced/highlighted block) so shiki's own token colors show
       // through untouched.
@@ -187,7 +193,7 @@ export const Pre = ({
       </pre>
       <CopyButton
         aria-label="Copy code"
-        className="hover:bg-muted absolute top-1.5 right-1.5 size-8 rounded-lg bg-transparent opacity-0 shadow-none group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+        className="hover:bg-foreground/5 absolute top-1.5 right-1.5 bg-transparent opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
         data-snippet={getSnippetLabel(code)}
         data-track="docs_code_copied"
         value={code}
@@ -239,7 +245,7 @@ export const Card = ({ icon, title, href, children }: CardProps) => {
   const content = (
     <>
       {hasIcon ? (
-        <div className="bg-background text-foreground mb-3 flex size-10 items-center justify-center rounded-[10px] [&>svg]:size-[18px]">
+        <div className="bg-background text-foreground mb-3 flex size-10 items-center justify-center rounded-lg [&>svg]:size-[18px]">
           {icon}
         </div>
       ) : null}
@@ -258,7 +264,7 @@ export const Card = ({ icon, title, href, children }: CardProps) => {
   if (hasText(href)) {
     return (
       <Link
-        className="bg-card shadow-custom hover:bg-card/80 block rounded-[14px] p-4 transition-[background-color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.99]"
+        className="bg-card shadow-custom hover:bg-card/80 block rounded-xl p-4 transition-[background-color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.99]"
         href={href}
       >
         {content}
@@ -266,9 +272,7 @@ export const Card = ({ icon, title, href, children }: CardProps) => {
     );
   }
 
-  return (
-    <div className="bg-card shadow-custom rounded-[14px] p-4">{content}</div>
-  );
+  return <div className="bg-card shadow-custom rounded-xl p-4">{content}</div>;
 };
 
 export const Cards = ({ children }: { readonly children: ReactNode }) => (
@@ -284,7 +288,5 @@ const SEVERITY_HUE = new Map<string, PillVariant>([
 ]);
 
 export const SeverityPill = ({ severity }: { readonly severity: string }) => (
-  <Pill contrast="low" size="sm" variant={SEVERITY_HUE.get(severity) ?? "gray"}>
-    {severity}
-  </Pill>
+  <Pill variant={SEVERITY_HUE.get(severity) ?? "gray"}>{severity}</Pill>
 );

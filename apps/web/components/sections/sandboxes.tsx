@@ -162,7 +162,7 @@ export const Sandboxes = () => (
         <code className="text-foreground font-mono">{KIT_COMMAND}</code>
       </pre>
       <CopyButton
-        className="bg-foreground/5 size-8 shrink-0 rounded-full shadow-none"
+        className="shrink-0"
         aria-label="Copy sandbox kit command"
         data-track="sandbox_kit_command_copied"
         value={KIT_COMMAND}
