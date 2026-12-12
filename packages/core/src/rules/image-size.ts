@@ -296,7 +296,7 @@ const MINIMAL_BASE_SEGMENT_RE = /(?:^|[/_. -])(?:minimal|micro)(?:$|[/_. -])/u;
 const fullOsBase = (
   { from, parent }: BuildStage,
   argDefaults: ReadonlyMap<string, string>
-): string | null => {
+): { resolved: string; written: string } | null => {
   const imagePart = parseFromArgs(from.args).base;
 
   if (!hasText(imagePart)) {
@@ -343,7 +343,7 @@ const fullOsBase = (
     MINIMAL_BASE_MARKERS.some((marker) => haystack.includes(marker)) ||
     MINIMAL_BASE_SEGMENT_RE.test(haystack);
 
-  return isSlim ? null : imagePart;
+  return isSlim ? null : { resolved, written: imagePart };
 };
 
 export const preferSlimBase: DockerfileRule = {
@@ -354,15 +354,20 @@ export const preferSlimBase: DockerfileRule = {
 
     for (const stage of shippedStages(collectStages(instructions))) {
       const { from } = stage;
-      const imagePart = fullOsBase(stage, argDefaults);
+      const base = fullOsBase(stage, argDefaults);
 
-      if (imagePart !== null) {
+      if (base !== null) {
+        const subject =
+          base.resolved === base.written
+            ? `Base image '${base.written}'`
+            : `Base image '${base.written}' resolves to '${base.resolved}' by default, which`;
+
         diagnostics.push(
           createDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
-            `Base image '${imagePart}' may be a full-OS distribution. Consider using a slim or alpine alternative.`,
+            `${subject} may be a full-OS distribution. Consider using a slim or alpine alternative.`,
             this.help,
             from.line
           )

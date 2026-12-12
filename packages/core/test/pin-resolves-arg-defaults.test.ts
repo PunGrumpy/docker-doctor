@@ -128,5 +128,16 @@ describe("prefer-slim-base with a global build argument default", () => {
 
     expect(literal.length).toBeGreaterThan(0);
     expect(resolved).toHaveLength(literal.length);
+    expect(resolved[0].message).toContain(`'node:\${VERSION}'`);
+    expect(resolved[0].message).toContain("resolves to 'node:22' by default");
+  });
+
+  test("skips a base whose argument has no default", () => {
+    expect(
+      preferSlimBase.check(
+        parseDockerfile(`ARG VERSION\nFROM node:\${VERSION}\n`),
+        "Dockerfile"
+      )
+    ).toHaveLength(0);
   });
 });
