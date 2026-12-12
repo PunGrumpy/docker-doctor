@@ -7,7 +7,6 @@ import { ClaudeDiff } from "@/components/claude/claude-diff";
 import { ClaudeHeader } from "@/components/claude/claude-header";
 import { ClaudeThinking } from "@/components/claude/claude-thinking";
 import { ClaudeTodoList } from "@/components/claude/claude-todo-list";
-import { cn } from "@/lib/utils";
 
 const COMMAND = "docker-doctor .";
 const TOTAL_TICKS = 210;
@@ -55,7 +54,7 @@ const PromptLine = ({
       }}
     >
       <div className="text-foreground flex items-center gap-2">
-        <span className="font-bold text-emerald-500 select-none">$</span>
+        <span className="text-muted-foreground select-none">$</span>
         <span>{commandText}</span>
         <Cursor visible={cursorVisible} />
       </div>
@@ -87,23 +86,19 @@ const getCommandSlice = (
   return command.slice(0, Math.floor(factor * command.length));
 };
 
-const getProgressBar = (score: number): React.ReactNode => {
+// The CLI prints 50 blocks, one per two points. The font size follows the
+// row width so all 50 fit at every panel size.
+const getProgressBar = (score: number, color: string): React.ReactNode => {
   const filledBlocks = Math.round(score / 2);
   const emptyBlocks = 50 - filledBlocks;
 
-  const filledColor =
-    score === 100
-      ? "text-emerald-500 dark:text-emerald-400"
-      : "text-amber-500 dark:text-amber-400";
-
-  const emptyColor = "text-muted-foreground/20 dark:text-muted-foreground/10";
-
   return (
-    <span className="font-mono tracking-tighter select-none">
-      <span className={cn(filledColor, "font-bold")}>
-        {"█".repeat(filledBlocks)}
-      </span>
-      <span className={emptyColor}>{"░".repeat(emptyBlocks)}</span>
+    <span
+      aria-hidden="true"
+      className="font-mono text-[min(11px,3.2cqi)] tracking-[-0.1em] whitespace-nowrap select-none"
+    >
+      <span className={color}>{"█".repeat(filledBlocks)}</span>
+      <span className="text-foreground/15">{"░".repeat(emptyBlocks)}</span>
     </span>
   );
 };
@@ -118,7 +113,9 @@ const Command1Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
       <div className="text-muted-foreground transition-opacity duration-200">
         {ticks < 36 ? (
           <div className="flex items-center gap-2">
-            <span className="font-bold text-cyan-500">{currentSpinner}</span>
+            <span aria-hidden="true" className="text-cyan-500">
+              {currentSpinner}
+            </span>
             <span>
               {ticks < 23 && "Discovering workspace..."}
               {ticks >= 23 && ticks < 29 && "Analyzing 1 Dockerfile(s)..."}
@@ -126,8 +123,8 @@ const Command1Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
             </span>
           </div>
         ) : (
-          <div className="flex items-center gap-2 text-emerald-500">
-            <Check className="size-3.5 text-emerald-500" />
+          <div className="text-success flex items-center gap-2">
+            <Check aria-hidden="true" className="size-3.5" />
             <span>Scanning files completed!</span>
           </div>
         )}
@@ -135,13 +132,13 @@ const Command1Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
 
       {ticks >= 36 && (
         <div className="stagger-enter flex flex-col gap-1 transition-opacity duration-200">
-          <div className="text-foreground font-semibold">Found 3 issue(s):</div>
-          <div className="flex items-center gap-2 pl-4 text-yellow-600 dark:text-yellow-400">
-            <AlertTriangle className="size-3.5" />
+          <div className="text-foreground">Found 3 issue(s):</div>
+          <div className="text-warning flex items-center gap-2 pl-4">
+            <AlertTriangle aria-hidden="true" className="size-3.5" />
             <span>Security › 1 warning</span>
           </div>
-          <div className="flex items-center gap-2 pl-4 text-yellow-600 dark:text-yellow-400">
-            <AlertTriangle className="size-3.5" />
+          <div className="text-warning flex items-center gap-2 pl-4">
+            <AlertTriangle aria-hidden="true" className="size-3.5" />
             <span>Best Practices › 1 warning</span>
           </div>
         </div>
@@ -150,51 +147,48 @@ const Command1Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
       {ticks >= 56 && (
         <div className="space-y-4">
           <div
-            className="text-foreground stagger-enter font-bold underline"
+            className="text-foreground stagger-enter underline decoration-1 underline-offset-[3px]"
             style={{ animationDelay: "0ms" }}
           >
             Dockerfile
           </div>
 
           <div
-            className="stagger-enter space-y-2 rounded-xl border border-yellow-500/25 bg-yellow-500/5 p-4"
+            className="stagger-enter bg-background space-y-2 rounded-lg p-4"
             style={{ animationDelay: "50ms" }}
           >
-            <div className="flex items-center justify-between font-bold text-yellow-600 dark:text-yellow-400">
-              <span>⚠ WARN [docker-doctor/pin-image-version]:1</span>
+            <div className="text-warning">
+              ⚠ WARN [docker-doctor/pin-image-version]:1
             </div>
-            <div className="text-muted-foreground space-y-1 border-l-2 border-yellow-500/40 pl-4 text-xs leading-relaxed">
+            <div className="text-muted-foreground border-warning space-y-1 border-l-2 pl-4 text-xs leading-relaxed">
               <div className="flex font-mono">
-                <span className="text-muted-foreground/45 w-10 select-none">
-                  {" "}
-                  1 │{" "}
-                </span>
+                <span className="w-10 select-none"> 1 │ </span>
                 <span className="text-foreground">FROM node:latest</span>
               </div>
-              <div className="flex font-mono opacity-50">
-                <span className="text-muted-foreground/45 w-10 select-none">
-                  {" "}
-                  2 │{" "}
-                </span>
+              <div className="flex font-mono">
+                <span className="w-10 select-none"> 2 │ </span>
                 <span>COPY . .</span>
               </div>
             </div>
-            <div className="text-foreground pl-4 text-xs font-medium">
+            <div className="text-foreground pl-4 text-xs">
               Base image &apos;node&apos; uses the mutable &apos;latest&apos;
               tag. This makes builds non-deterministic.
             </div>
             <div className="text-muted-foreground pl-4 text-xs">
-              <span className="text-foreground font-semibold">Help:</span>{" "}
-              Specify a concrete tag instead of &apos;latest&apos; or no tag
-              (e.g., &apos;node:22.2.0-alpine&apos;).
+              <span className="text-foreground">Help:</span> Specify a concrete
+              tag instead of &apos;latest&apos; or no tag (e.g.,
+              &apos;node:22.2.0-alpine&apos;).
             </div>
           </div>
 
           <div
-            className="bg-muted/10 stagger-enter flex flex-col items-center gap-4 rounded-xl border p-4 sm:flex-row"
+            className="stagger-enter bg-background flex flex-col items-center gap-4 rounded-lg p-4 sm:flex-row"
             style={{ animationDelay: "100ms" }}
           >
-            <div className="flex shrink-0 flex-col text-center font-mono leading-none font-bold text-red-500/80 sm:text-left dark:text-red-500/60">
+            <div
+              aria-hidden="true"
+              className="text-destructive flex shrink-0 flex-col text-center font-mono leading-none sm:text-left"
+            >
               <span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span>
               <span>&nbsp;.---.&nbsp;&nbsp;</span>
               <span>(&nbsp;x&nbsp;x&nbsp;)&gt;</span>
@@ -202,15 +196,13 @@ const Command1Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
             </div>
             <div className="w-full min-w-0 flex-1 space-y-1 text-center sm:text-left">
               <div className="flex flex-col justify-between gap-1 sm:flex-row sm:items-center">
-                <span className="font-mono font-bold text-red-500 tabular-nums dark:text-red-400">
+                <span className="text-destructive font-mono tabular-nums">
                   45 / 100
                 </span>
-                <span className="text-muted-foreground text-xs font-medium">
-                  Critical
-                </span>
+                <span className="text-muted-foreground text-xs">Critical</span>
               </div>
-              <div className="w-full overflow-hidden text-left text-[11px] select-none">
-                {getProgressBar(45)}
+              <div className="@container w-full text-left">
+                {getProgressBar(45, "text-destructive")}
               </div>
               <div className="text-muted-foreground font-mono text-[10px]">
                 Docker Doctor (https://docker-doctor.vercel.app)
@@ -247,11 +239,12 @@ const Command2Outputs = ({ ticks }: { readonly ticks: number }) => {
           "Interactive radiogroups for permission prompts",
           "Accessible, keyboard-operable details blocks",
         ]}
-        className="bg-card text-foreground dark:text-[#c0caf5]"
+        className="bg-card text-foreground"
       />
 
       {ticks >= 112 && (
         <ClaudeTodoList
+          className="text-foreground list-none gap-0 pl-0"
           todos={[
             {
               label: "Analyze Dockerfile layout",
@@ -270,7 +263,7 @@ const Command2Outputs = ({ ticks }: { readonly ticks: number }) => {
           running
           verbs={["Levitating", "Herding", "Percolating", "Conjuring"]}
           showTokens
-          className="text-foreground dark:text-[#c0caf5]"
+          className="text-foreground"
         />
       )}
 
@@ -290,14 +283,17 @@ const Command2Outputs = ({ ticks }: { readonly ticks: number }) => {
               { n: 4, text: "USER node", type: "add" },
               { n: 5, text: 'CMD ["npm", "start"]', type: "ctx" },
             ]}
-            className="text-foreground w-full dark:text-[#c0caf5]"
+            className="text-foreground w-full"
           />
 
           <div
-            className="stagger-enter flex items-center gap-1.5 text-xs whitespace-nowrap text-[#424242] dark:text-[#C6C6C6]"
+            className="stagger-enter text-muted-foreground flex items-center gap-1.5 text-xs whitespace-nowrap"
             style={{ animationDelay: "100ms" }}
           >
-            <span className="inline-block w-[1ch] text-center font-bold text-[#cd694a]">
+            <span
+              aria-hidden="true"
+              className="inline-block w-[1ch] text-center text-[#cd694a]"
+            >
               ✻
             </span>
             <span className="font-mono text-[13px]">Done in 1.4s</span>
@@ -317,18 +313,23 @@ const Command3Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
     <div className="space-y-4">
       {ticks < 166 ? (
         <div className="text-muted-foreground flex items-center gap-2">
-          <span className="font-bold text-cyan-500">{currentSpinner}</span>
+          <span aria-hidden="true" className="text-cyan-500">
+            {currentSpinner}
+          </span>
           <span>Analyzing workspace...</span>
         </div>
       ) : (
         <div className="space-y-4">
           <div
-            className="stagger-enter flex items-start gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4"
+            className="stagger-enter bg-background flex items-start gap-3 rounded-lg p-4"
             style={{ animationDelay: "0ms" }}
           >
-            <Check className="mt-0.5 size-5 shrink-0 text-emerald-500" />
+            <Check
+              aria-hidden="true"
+              className="text-success mt-0.5 size-4 shrink-0"
+            />
             <div className="space-y-1">
-              <div className="font-bold text-emerald-600 dark:text-emerald-400">
+              <div className="text-success">
                 ✔ No issues found! Your Docker setup looks healthy.
               </div>
               <div className="text-muted-foreground text-wrap-pretty text-xs">
@@ -342,29 +343,25 @@ const Command3Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
             className="text-muted-foreground stagger-enter flex flex-col items-start gap-1 font-mono text-sm leading-relaxed"
             style={{ animationDelay: "50ms" }}
           >
-            <div className="text-foreground font-semibold">
-              ✅ All issues fixed
+            <div className="text-foreground flex items-center gap-2">
+              <Check aria-hidden="true" className="text-success size-3.5" />
+              <span>All issues fixed</span>
             </div>
             <div className="flex items-center gap-1.5">
               <span>Docker Doctor score:</span>
-              <span className="relative inline-block font-bold whitespace-nowrap">
-                <span
-                  aria-hidden="true"
-                  className="bg-muted/40 dark:bg-muted/30 absolute -inset-x-[3px] inset-y-0 origin-left"
-                />
-                <span className="text-foreground dark:text-foreground relative">
-                  100/100
-                </span>
-              </span>
+              <span className="text-foreground whitespace-nowrap">100/100</span>
             </div>
           </div>
 
           <div
-            className="bg-muted/10 stagger-enter flex flex-col items-center gap-4 rounded-xl border p-4 sm:flex-row"
+            className="stagger-enter bg-background flex flex-col items-center gap-4 rounded-lg p-4 sm:flex-row"
             style={{ animationDelay: "100ms" }}
           >
-            <div className="flex shrink-0 flex-col text-center font-mono leading-none font-bold text-emerald-500/80 sm:text-left dark:text-emerald-500/60">
-              <span className="text-cyan-500/80">
+            <div
+              aria-hidden="true"
+              className="text-success flex shrink-0 flex-col text-center font-mono leading-none sm:text-left"
+            >
+              <span className="text-brand">
                 &nbsp;&nbsp;&quot;:&quot;&nbsp;&nbsp;&nbsp;
               </span>
               <span>&nbsp;.---.&nbsp;&nbsp;</span>
@@ -373,15 +370,13 @@ const Command3Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
             </div>
             <div className="w-full min-w-0 flex-1 space-y-1 text-center sm:text-left">
               <div className="flex flex-col justify-between gap-1 sm:flex-row sm:items-center">
-                <span className="font-mono font-bold text-emerald-500 tabular-nums dark:text-emerald-400">
+                <span className="text-success font-mono tabular-nums">
                   100 / 100
                 </span>
-                <span className="text-muted-foreground text-xs font-medium">
-                  Healthy
-                </span>
+                <span className="text-muted-foreground text-xs">Healthy</span>
               </div>
-              <div className="w-full overflow-hidden text-left text-[11px] select-none">
-                {getProgressBar(100)}
+              <div className="@container w-full text-left">
+                {getProgressBar(100, "text-success")}
               </div>
               <div className="text-muted-foreground font-mono text-[10px]">
                 Docker Doctor (https://docker-doctor.vercel.app)
@@ -390,7 +385,7 @@ const Command3Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
           </div>
 
           <div
-            className="text-muted-foreground/60 stagger-enter flex items-center justify-center gap-1.5 pt-2 text-center text-xs italic select-none"
+            className="text-muted-foreground stagger-enter flex items-center justify-center gap-1.5 pt-2 text-center text-xs italic select-none"
             style={{ animationDelay: "150ms" }}
           >
             <span>Completed loop. Restarting in a few seconds...</span>
@@ -452,7 +447,7 @@ export const TerminalDemo = () => {
   const currentSpinner = SPINNERFRAMES[ticks % SPINNERFRAMES.length];
 
   return (
-    <div className="bg-card relative flex h-full max-h-[620px] w-full max-w-[600px] flex-col overflow-hidden rounded-xl shadow-[0_0_0_1px_rgb(0_0_0/8%),0_24px_48px_-20px_rgb(0_0_0/35%)]">
+    <div className="bg-card relative flex h-full max-h-[620px] w-full max-w-[600px] flex-col overflow-hidden rounded-xl shadow-[var(--shadow-custom),0_24px_48px_-20px_rgb(0_0_0/35%)]">
       <div className="text-muted-foreground flex h-9 shrink-0 items-center gap-1.5 border-b px-3 text-xs select-none">
         <span className="bg-muted-foreground/25 size-2.5 rounded-full" />
         <span className="bg-muted-foreground/25 size-2.5 rounded-full" />
@@ -462,10 +457,10 @@ export const TerminalDemo = () => {
 
       <div
         ref={terminalBodyRef}
-        className="bg-card min-h-0 flex-1 space-y-4 overflow-hidden p-4 font-mono text-xs leading-relaxed antialiased select-text"
+        className="bg-card min-h-0 flex-1 space-y-4 overflow-hidden [mask-image:linear-gradient(to_bottom,transparent,#000_20px)] px-4 pt-5 pb-4 font-mono text-xs leading-relaxed antialiased select-text"
       >
         <div className="text-foreground flex items-center gap-2">
-          <span className="font-bold text-emerald-500 select-none">$</span>
+          <span className="text-muted-foreground select-none">$</span>
           <span>{commandText1}</span>
           <Cursor visible={ticks < 16} />
         </div>
@@ -489,35 +484,29 @@ export const TerminalDemo = () => {
         <Command3Outputs ticks={ticks} currentSpinner={currentSpinner} />
       </div>
 
-      <div className="bg-muted/20 dark:bg-muted/5 flex shrink-0 items-center justify-between border-t px-4 py-2 text-xs select-none">
-        <div className="text-muted-foreground/60 flex items-center gap-2 font-mono">
+      <div className="flex shrink-0 items-center justify-between border-t px-4 py-2 text-xs select-none">
+        <div className="text-muted-foreground flex items-center gap-2 font-mono">
           <span>Tick:</span>
-          <span className="text-foreground w-8 font-semibold tabular-nums">
-            {ticks}
-          </span>
+          <span className="w-8 tabular-nums">{ticks}</span>
         </div>
 
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={() => {
               setIsPaused(!isPaused);
             }}
-            className={cn(
-              "flex h-8 items-center justify-center gap-1.5 rounded-lg border px-3 font-medium",
-              "bg-card hover:bg-muted/40",
-              "transition-[transform,background-color,border-color] duration-150 ease-out active:scale-[0.96]"
-            )}
+            className="bg-foreground/5 text-muted-foreground hover:text-foreground flex h-8 items-center justify-center gap-1.5 rounded-full px-3 transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100"
             aria-label={isPaused ? "Play simulation" : "Pause simulation"}
           >
             {isPaused ? (
               <>
-                <Play className="fill-foreground size-3.5" />
+                <Play aria-hidden="true" className="size-3.5 fill-current" />
                 <span>Resume</span>
               </>
             ) : (
               <>
-                <Pause className="fill-foreground size-3.5" />
+                <Pause aria-hidden="true" className="size-3.5 fill-current" />
                 <span>Pause</span>
               </>
             )}
@@ -529,13 +518,10 @@ export const TerminalDemo = () => {
               setTicks(0);
               setIsPaused(false);
             }}
-            className={cn(
-              "bg-card hover:bg-muted/40 flex size-8 items-center justify-center rounded-lg border",
-              "transition-[transform,background-color,border-color] duration-150 ease-out active:scale-[0.96]"
-            )}
+            className="bg-foreground/5 text-muted-foreground hover:text-foreground flex size-8 items-center justify-center rounded-full transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100"
             aria-label="Restart simulation"
           >
-            <RotateCcw className="size-3.5" />
+            <RotateCcw aria-hidden="true" className="size-3.5" />
           </button>
         </div>
       </div>

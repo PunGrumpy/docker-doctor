@@ -144,10 +144,8 @@ const OUTCOMES = [
 
 const routeChip = (active: boolean) =>
   cn(
-    "rounded-full px-2.5 py-0.5 text-center text-[11px] leading-tight",
-    active
-      ? "bg-foreground text-background"
-      : "bg-background text-muted-foreground shadow-border"
+    "rounded-full px-2.5 py-0.5 text-center text-xs leading-tight",
+    active ? "bg-foreground text-background" : "bg-muted text-muted-foreground"
   );
 
 const ProjectCard = ({ style }: { readonly style: Box }) => (
@@ -161,7 +159,7 @@ const ProjectCard = ({ style }: { readonly style: Box }) => (
       <span className="bg-muted-foreground/25 size-2 rounded-full" />
     </div>
     <div className="flex flex-col gap-3 px-3 pt-1">
-      <span className="text-muted-foreground text-2xl font-semibold tracking-tight">
+      <span className="text-muted-foreground text-2xl tracking-tight">
         my-app
       </span>
       <div className="flex flex-col gap-1.5">
@@ -220,7 +218,7 @@ const OutcomeCard = ({
     <div className="flex min-w-0 flex-col">
       <span
         className={cn(
-          "truncate text-[12px] font-medium",
+          "truncate text-xs",
           active ? "text-foreground" : "text-muted-foreground"
         )}
       >
@@ -380,7 +378,7 @@ export const ArchitectureDiagram = () => (
       37 rules across five categories. Any error-severity finding fails the run;{" "}
       <code className="font-mono">--score</code> prints only the number.{" "}
       <Link
-        className="underline underline-offset-2"
+        className="underline decoration-1 underline-offset-[3px]"
         data-track="architecture_scoring_docs_clicked"
         href="/docs/reference/scoring"
       >

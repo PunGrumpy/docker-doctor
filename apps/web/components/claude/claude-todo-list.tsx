@@ -62,7 +62,7 @@ export const ClaudeTodoList = ({
       }
 
       return (
-        <li key={t.label} className="whitespace-pre">
+        <li key={t.label} className="whitespace-pre-wrap">
           {/*
               First row: "  ⎿ " then icon. Later rows: four spaces so the
               icon column lines up under ✔ (no capture-style nbsp jump).
@@ -74,10 +74,7 @@ export const ClaudeTodoList = ({
             {ICON[t.status]}{" "}
           </span>
           <span
-            className={cn(
-              t.status === "done" && "line-through",
-              t.status === "active" && "font-semibold"
-            )}
+            className={t.status === "done" ? "line-through" : undefined}
             style={{
               color: t.status === "done" ? DIM : undefined,
             }}

@@ -120,7 +120,7 @@ export const ClaudeHeader = ({
     <div className="grid min-w-0 gap-4 sm:grid-cols-[minmax(0,1fr)_1px_minmax(0,1.1fr)]">
       {/* left: identity */}
       <div className="flex min-w-0 flex-col items-center gap-2 py-1 text-center">
-        <div className="font-semibold">Welcome back {user}!</div>
+        <div>Welcome back {user}!</div>
         <ClaudeLogo className="my-1.5" />
         <div
           className="wrap-break-words min-w-0 space-y-0.5"
@@ -140,18 +140,14 @@ export const ClaudeHeader = ({
 
       {/* right: tips + what's new */}
       <div className="min-w-0 space-y-1">
-        <div className="font-semibold" style={{ color: ROSE }}>
-          Tips for getting started
-        </div>
+        <div style={{ color: ROSE }}>Tips for getting started</div>
         {tips.map((t) => (
           <div key={t} className="truncate">
             {t}
           </div>
         ))}
         <div className="my-1.5 h-px" style={{ background: ROSE }} />
-        <div className="font-semibold" style={{ color: ROSE }}>
-          What&apos;s new
-        </div>
+        <div style={{ color: ROSE }}>What&apos;s new</div>
         {whatsNew.map((t) => (
           <div key={t} className="truncate">
             {t}

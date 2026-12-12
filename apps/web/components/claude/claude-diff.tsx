@@ -31,7 +31,7 @@ export const ClaudeDiff = ({
       >
         ⏺
       </span>
-      <span className="text-foreground font-medium">Update</span>
+      <span className="text-foreground">Update</span>
       <span className="min-w-0 font-mono break-all">
         <span className="text-muted-foreground">(</span>
         <span className="text-blue-600 dark:text-[#7dcfff]">{file}</span>
