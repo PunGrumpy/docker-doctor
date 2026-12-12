@@ -36,6 +36,18 @@ describe("classifyHostPath", () => {
     ["/var/lib/app", "host"],
     ["/var/lib/app", "host"],
     ["/var/lib/docker-data", "host"],
+    ["/home", "system"],
+    ["/Users", "system"],
+    ["/home/alice", "home"],
+    ["/home/alice/", "home"],
+    ["/Users/alice", "home"],
+    ["/home/alice/.ssh", "home-dotfile"],
+    ["/home/alice/.config/gcloud", "home-dotfile"],
+    ["/Users/alice/.aws", "home-dotfile"],
+    ["/home/alice/projects/site", "host"],
+    ["/home/alice/site", "host"],
+    ["/Users/alice/dev/app/data", "host"],
+    ["/home/alice/projects/.cache", "host"],
   ];
 
   test.each(cases)("%s is %s", (hostPath, scope) => {
