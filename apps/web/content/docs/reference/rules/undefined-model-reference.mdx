@@ -6,7 +6,7 @@ description: >-
   A Compose service references a model that isn't declared under the top-level models element. Why the names must match and how the binding works.
 ---
 
-With Docker Model Runner, a service consumes a model in two steps: the top-level `models:` element declares it under a name and maps it to an OCI artifact, and the service's own `models:` section references that name, either as a plain list or as a map with `endpoint_var`/`model_var` bindings. The names must match exactly. A typo, or a model renamed in one place but not the other, leaves a reference with nothing to resolve to. This rule flags every service-level model reference that no top-level declaration satisfies.
+With Docker Model Runner, a service consumes a model in two steps: the top-level `models:` element declares it under a name and maps it to an OCI artifact, and the service's own `models:` section references that name, either as a plain list or as a map with `endpoint_var`/`model_var` bindings. The names must match exactly. A typo, or a model renamed in one place but not the other, leaves a reference with nothing to resolve to. The rule checks literal names. Compose can substitute variables in list entries, so the rule skips those entries when the project declares models. Mapping keys are always literal.
 
 ## What the rule catches
 
