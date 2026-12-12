@@ -6,7 +6,7 @@ description: >-
   Why ADD with an unverified URL in a Dockerfile is risky, and how ADD --checksum makes BuildKit verify the download.
 ---
 
-`ADD https://…` downloads a file straight into an image layer. It looks convenient, but nothing verifies the download, and — unlike `ADD` with a local archive — a remote archive is **not** auto-extracted, so the compressed file itself lands in the layer. This rule flags every `ADD` whose source is a remote URL or a Git repository address such as `git@github.com:org/repo.git`, unless the instruction sets `--checksum`. It reads the source the way BuildKit does, so a quoted URL (`ADD "https://…" /dst`) and the JSON array form (`ADD ["https://…", "/dst"]`) count too.
+`ADD https://…` downloads a file straight into an image layer. It looks convenient, but nothing verifies the download, and — unlike `ADD` with a local archive — a remote archive is **not** auto-extracted, so the compressed file itself lands in the layer. This rule flags every `ADD` whose source begins with `http://`, `https://` or `git@`, the prefixes Docker reads as remote, unless the instruction sets `--checksum`. It reads the source the way BuildKit does, so a quoted URL (`ADD "https://…" /dst`) and the JSON array form (`ADD ["https://…", "/dst"]`) count too.
 
 ## What the rule catches
 
@@ -25,7 +25,7 @@ Scanning this file reports:
 
 ## Why it matters
 
-Without `--checksum`, nothing verifies the download, so you're trusting the remote server and the network path at every build. With `--checksum=sha256:<digest>`, BuildKit checks what it downloaded against the digest you pinned. Docker's [build best practices](https://docs.docker.com/build/building/best-practices/#add-or-copy) prefer `ADD` to fetching and unpacking the file by hand with `wget` and `tar`, because `ADD` ensures a more precise build cache and has built-in checksum validation.
+Without `--checksum`, nothing verifies the download, so you're trusting the remote server and the network path at every build. With `--checksum=sha256:<digest>`, BuildKit checks what it downloaded against the digest you pinned. For a Git source the checksum is the commit SHA, in full or as a prefix. Docker's [build best practices](https://docs.docker.com/build/building/best-practices/#add-or-copy) prefer `ADD` to fetching and unpacking the file by hand with `wget` and `tar`, because `ADD` ensures a more precise build cache and has built-in checksum validation.
 
 ## How to fix it
 

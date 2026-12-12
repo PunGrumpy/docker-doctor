@@ -1,4 +1,4 @@
-import { isRemoteAddSource, parseAddArgs } from "../parsers/add-args";
+import { parseAddArgs } from "../parsers/add-args";
 import {
   collectGlobalArgDefaults,
   createStageLookup,
@@ -234,6 +234,10 @@ export const pinImageVersion: DockerfileRule = {
   message: "Pin base images to a specific tag or digest",
 };
 
+// Docker reads a source as remote only when it begins with one of these,
+// in lower case. Anything else is a path in the build context.
+const REMOTE_ADD_PREFIXES = ["http://", "https://", "git@"] as const;
+
 export const noAddRemote: DockerfileRule = {
   category: "Security",
   check(instructions, file) {
@@ -249,7 +253,7 @@ export const noAddRemote: DockerfileRule = {
           continue;
         }
 
-        if (isRemoteAddSource(src)) {
+        if (REMOTE_ADD_PREFIXES.some((prefix) => src.startsWith(prefix))) {
           diagnostics.push(
             createDiagnostic(
               file,

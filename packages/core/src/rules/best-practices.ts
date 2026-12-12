@@ -1,4 +1,4 @@
-import { isRemoteAddSource, parseCopyArgs } from "../parsers/add-args";
+import { parseCopyArgs } from "../parsers/add-args";
 import { parseExecForm } from "../parsers/exec-form";
 import {
   collectGlobalArgDefaults,
@@ -77,6 +77,8 @@ const AUTO_EXTRACT_SUFFIXES = [
   ".tzst",
 ] as const;
 
+const REMOTE_ADD_SOURCE = /^(?:(?:https?|ssh|git):\/\/|[\w-]+@[\w.-]+:)/iu;
+
 const isPlainCopy = (inst: DockerfileInstruction): boolean => {
   const { flags, operands } = parseCopyArgs(inst.heredocHeader ?? inst.args);
   const sources = operands.slice(0, -1);
@@ -90,7 +92,7 @@ const isPlainCopy = (inst: DockerfileInstruction): boolean => {
   return (
     sources.length > 0 &&
     sources.every((src) => {
-      if (!hasText(src) || isRemoteAddSource(src)) {
+      if (!hasText(src) || REMOTE_ADD_SOURCE.test(src)) {
         return false;
       }
 

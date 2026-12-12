@@ -31,12 +31,6 @@ export const parseCopyArgs = (args: string): CopyArgs => {
   };
 };
 
-const REMOTE_ADD_SOURCE = /^(?:(?:https?|ssh|git):\/\/|[\w-]+@[\w.-]+:)/iu;
-
-/** A source ADD fetches over the network: a URL, or a Git repository address. */
-export const isRemoteAddSource = (source: string): boolean =>
-  REMOTE_ADD_SOURCE.test(source);
-
 export const parseAddArgs = (args: string): AddArgs => {
   const { flags, operands } = parseCopyArgs(args);
 
