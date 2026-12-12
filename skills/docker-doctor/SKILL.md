@@ -52,4 +52,4 @@ When the user types `/docker-doctor`, says "run docker doctor", or asks for a fu
 
 ## Configuring or explaining rules
 
-When the user wants to understand a rule, disagrees with one, or wants to disable / tune which rules run (not fix code), read [references/explain.md](references/explain.md) and follow it. Start with `npx @docker-doctor/cli@latest rules explain <rule>`, then hand-edit `docker-doctor.config.ts`.
+To explain a rule or change which rules run, follow [references/explain.md](references/explain.md).

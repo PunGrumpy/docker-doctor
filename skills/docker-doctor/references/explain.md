@@ -1,8 +1,6 @@
 # Explaining and configuring rules
 
-Explain Docker Doctor rules and edit `docker-doctor.config.*` safely. Use this when a user wants to understand a rule or change which rules run — not for fixing diagnostics (that is the main `docker-doctor` skill / `/docker-doctor`).
-
-Triggers: "why did this rule fire", "I disagree with this rule", "turn this rule off", "stop flagging X", "too noisy", "disable the image-size rules".
+The examples use `npx @docker-doctor/cli@latest`. If `docker-doctor` is on PATH, use it instead.
 
 ## Workflow
 
@@ -13,8 +11,8 @@ Triggers: "why did this rule fire", "I disagree with this rule", "turn this rule
 npx @docker-doctor/cli@latest rules explain docker-doctor/no-root-user
 ```
 
-3. Pick the narrowest change that matches the user's intent (see decision guide).
-4. **Hand-edit `docker-doctor.config.ts`** (or `.js`/`.mjs`/`.cjs`/`.json`/`.yaml`/`.yml`, or the `dockerDoctor` key in `package.json`). There is no `rules disable`/`set`/`category` CLI subcommand — configuration is edited by hand.
+3. Stop after explaining unless the user asked for a configuration change.
+4. Choose the narrowest change from the decision guide. Edit the project's existing config file or `dockerDoctor` key in `package.json`. If neither exists, create `docker-doctor.config.ts`.
 5. Validate the change did what they wanted:
 
 ```bash
@@ -23,13 +21,13 @@ npx @docker-doctor/cli@latest . --verbose
 
 > The config file needs the **full** key (`docker-doctor/no-root-user`). A bare id (`no-root-user`) matches nothing there and prints an `Unknown rule` warning. `rules explain` accepts either form. `rules list` and `rules explain` are the only `rules` subcommands — everything else is done in the config file.
 
-Use the project's existing config format. Run `docker-doctor rules list` to find full rule keys and categories.
+Run `npx @docker-doctor/cli@latest rules list` to find full rule keys and categories.
 
 ## Decision guide
 
 Match the change to the intent — prefer the narrowest one:
 
-- **User disagrees with one rule / it's a false positive** → set it off in `rules`: `"docker-doctor/<key>": "off"`. The rule stops running everywhere. This is the default for "I don't want this rule".
+- **User asks to disable one rule** → set it off in `rules`: `"docker-doctor/<key>": "off"`. The rule stops running everywhere.
 - **Rule is fine but wrong severity** → set `"docker-doctor/<key>": "warning"` (or `"error"` / `"info"`) in `rules`. This works today via the per-rule override.
 - **A whole area is unwanted** (e.g. all image-size rules) → set the category off: `categories: { "Image Size": "off" }`.
 - **A whole area needs a different severity** → set the category to that severity: `categories: { Security: "error" }` makes every Security rule an error unless a `rules` entry overrides it.
