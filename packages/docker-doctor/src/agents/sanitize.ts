@@ -29,3 +29,15 @@ export const sanitizeMessage = (message: string): string =>
 // macOS a filename may contain newlines and ANSI escapes.
 export const sanitizePath = (filePath: string): string =>
   flatten(filePath, MAX_PATH_LENGTH);
+
+// Scanned text printed to a terminal could otherwise carry escape sequences
+// that rewrite earlier output. It is not capped like the agent text: a code
+// frame must show the whole line it quotes.
+export const sanitizeTerminalLine = (value: string): string =>
+  value.replaceAll(INVISIBLE_CHARS_RE, " ");
+
+const LINE_BREAK = /\r?\n/u;
+
+// Parser errors span several lines on purpose, so the line breaks stay.
+export const sanitizeTerminalText = (value: string): string =>
+  value.split(LINE_BREAK).map(sanitizeTerminalLine).join("\n");

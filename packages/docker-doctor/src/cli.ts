@@ -56,7 +56,11 @@ import {
   AGENT_BINARIES,
   detectLaunchableAgents,
 } from "./agents/launchable-agents";
-import { sanitizePath } from "./agents/sanitize";
+import {
+  sanitizePath,
+  sanitizeTerminalLine,
+  sanitizeTerminalText,
+} from "./agents/sanitize";
 import { readBaseline } from "./baseline";
 import type { SavedBaseline } from "./baseline";
 import { formatTerminal } from "./formatters/terminal";
@@ -665,7 +669,9 @@ const runRulesEngine = async (
         // A file we could not read or parse has not been checked. The
         // caller refuses to report such a run as clean.
         const msg = error instanceof Error ? error.message : String(error);
-        printWarning(`Failed to analyze Dockerfile ${df}: ${msg}`);
+        printWarning(
+          `Failed to analyze Dockerfile ${sanitizeTerminalLine(df)}: ${sanitizeTerminalText(msg)}`
+        );
 
         return {
           analyzed: false,
@@ -695,7 +701,9 @@ const runRulesEngine = async (
         };
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);
-        printWarning(`Failed to analyze Compose file ${cf}: ${msg}`);
+        printWarning(
+          `Failed to analyze Compose file ${sanitizeTerminalLine(cf)}: ${sanitizeTerminalText(msg)}`
+        );
 
         return { file: cf, message: msg };
       }
@@ -784,7 +792,9 @@ const reportScanFailures = (
   );
 
   for (const failure of failures) {
-    console.error(`  - ${failure.file}: ${flattenMessage(failure.message)}`);
+    console.error(
+      `  - ${sanitizeTerminalLine(failure.file)}: ${flattenMessage(sanitizeTerminalLine(failure.message))}`
+    );
   }
 };
 
@@ -1231,7 +1241,7 @@ program
           ignoreFiles: config.ignore?.files,
           onSkippedDirectory: (skippedDir) => {
             printWarning(
-              `Warning: skipped unreadable directory ${skippedDir} (permission denied)`
+              `Warning: skipped unreadable directory ${sanitizeTerminalLine(skippedDir)} (permission denied)`
             );
           },
         });
