@@ -3,13 +3,18 @@ import {
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
-import { mutableRefIssue, parseImageRef } from "../parsers/image-ref";
+import {
+  mutableRefIssue,
+  parseImageRef,
+  resolvesToNoReference,
+} from "../parsers/image-ref";
 import type {
   ComposeMapping,
   ComposeRule,
   ComposeValue,
   Diagnostic,
 } from "../types/index";
+import { applyFoldsAndDefaults } from "./compose-mounts";
 import { composeServices } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
@@ -161,17 +166,27 @@ export const pinModelVersion: ComposeRule = {
     for (const { subject, model, path } of collectModelBindings(
       composeContent
     )) {
-      const ref = parseImageRef(model);
-      const issue = ref.isVariable ? undefined : mutableRefIssue(ref);
+      const resolved = applyFoldsAndDefaults(model);
+      const ref = parseImageRef(resolved);
+
+      const issue =
+        resolvesToNoReference(model, resolved) || ref.isVariable
+          ? undefined
+          : mutableRefIssue(ref);
 
       if (issue === undefined) {
         continue;
       }
 
-      const detail =
+      const problem =
         issue === "untagged"
-          ? `${subject} '${model}' does not specify a tag.`
-          : `${subject} '${model}' uses the mutable 'latest' tag.`;
+          ? "does not specify a tag"
+          : "uses the mutable 'latest' tag";
+
+      const detail =
+        resolved === model
+          ? `${subject} '${model}' ${problem}.`
+          : `${subject} '${model}' resolves to '${resolved}' by default, which ${problem}.`;
 
       diagnostics.push(
         createDiagnostic(

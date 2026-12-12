@@ -1,9 +1,11 @@
 import {
+  collectGlobalArgDefaults,
   isDockerSandboxTemplate,
   isHardenedImage,
   isScratch,
   parseFromArgs,
   parseImageRef,
+  resolveFromVariables,
 } from "../parsers/image-ref";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
@@ -290,14 +292,24 @@ const MINIMAL_BASE_SEGMENT_RE = /(?:^|[/_. -])(?:minimal|micro)(?:$|[/_. -])/u;
 
 // The base image of a shipped stage when it may be a full-OS distribution,
 // or null when it is exempt or already minimal.
-const fullOsBase = ({ from, parent }: BuildStage): string | null => {
+// Judged on the base once build argument defaults are applied.
+const fullOsBase = (
+  { from, parent }: BuildStage,
+  argDefaults: ReadonlyMap<string, string>
+): { resolved: string; written: string } | null => {
   const imagePart = parseFromArgs(from.args).base;
 
-  if (!hasText(imagePart) || isScratch(imagePart)) {
+  if (!hasText(imagePart)) {
     return null;
   }
 
-  const ref = parseImageRef(imagePart);
+  const resolved = resolveFromVariables(imagePart, argDefaults);
+
+  if (!hasText(resolved) || isScratch(resolved)) {
+    return null;
+  }
+
+  const ref = parseImageRef(resolved);
 
   if (ref.isVariable || parent !== -1) {
     return null;
@@ -305,13 +317,13 @@ const fullOsBase = ({ from, parent }: BuildStage): string | null => {
 
   // Docker Hardened Images are minimal by construction (dev variants
   // included), whatever their name and tag say.
-  if (isHardenedImage(imagePart)) {
+  if (isHardenedImage(resolved)) {
     return null;
   }
 
   // Docker's agent sandbox templates are purpose-built images, not a base
   // to slim down.
-  if (isDockerSandboxTemplate(imagePart)) {
+  if (isDockerSandboxTemplate(resolved)) {
     return null;
   }
 
@@ -331,25 +343,31 @@ const fullOsBase = ({ from, parent }: BuildStage): string | null => {
     MINIMAL_BASE_MARKERS.some((marker) => haystack.includes(marker)) ||
     MINIMAL_BASE_SEGMENT_RE.test(haystack);
 
-  return isSlim ? null : imagePart;
+  return isSlim ? null : { resolved, written: imagePart };
 };
 
 export const preferSlimBase: DockerfileRule = {
   category: IMAGE_SIZE,
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
+    const argDefaults = collectGlobalArgDefaults(instructions);
 
     for (const stage of shippedStages(collectStages(instructions))) {
       const { from } = stage;
-      const imagePart = fullOsBase(stage);
+      const base = fullOsBase(stage, argDefaults);
 
-      if (imagePart !== null) {
+      if (base !== null) {
+        const subject =
+          base.resolved === base.written
+            ? `Base image '${base.written}'`
+            : `Base image '${base.written}' resolves to '${base.resolved}' by default, which`;
+
         diagnostics.push(
           createDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
-            `Base image '${imagePart}' may be a full-OS distribution. Consider using a slim or alpine alternative.`,
+            `${subject} may be a full-OS distribution. Consider using a slim or alpine alternative.`,
             this.help,
             from.line
           )
