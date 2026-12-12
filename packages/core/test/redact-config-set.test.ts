@@ -47,6 +47,56 @@ describe("redactSecrets on config set", () => {
   });
 });
 
+// Every spelling of `config set` a shell accepts, with or without flags
+// between `set` and the key, and with or without a value after a flag.
+const FAKE_TOKEN = "fakevaluefakevaluefake";
+
+describe("redactSecrets on config set spacing and flags", () => {
+  test.each([
+    `npm config set //registry.npmjs.org/:_authToken ${FAKE_TOKEN}`,
+    `npm config  set //registry.npmjs.org/:_authToken ${FAKE_TOKEN}`,
+    `npm config\tset _authToken ${FAKE_TOKEN}`,
+    `npm config set --location=project _authToken ${FAKE_TOKEN}`,
+    `npm config set --global _authToken ${FAKE_TOKEN}`,
+    `yarn config set -H npmAuthToken ${FAKE_TOKEN}`,
+    `acme-config set _authToken ${FAKE_TOKEN}`,
+  ])("masks the value of %s", (line) => {
+    const masked = redactSecrets(line);
+
+    expect(masked).not.toContain(FAKE_TOKEN);
+    expect(masked).toEndWith(" ***");
+  });
+
+  test("masks the value after a flag with a spaced value and keeps the flag value", () => {
+    expect(
+      redactSecrets(
+        `npm config set --location project //registry.npmjs.org/:_authToken ${FAKE_TOKEN}`
+      )
+    ).toBe(
+      "npm config set --location project //registry.npmjs.org/:_authToken ***"
+    );
+  });
+
+  test("masks a quoted value with spaces whole", () => {
+    expect(
+      redactSecrets(`pnpm config set _authToken "${FAKE_TOKEN} with spaces"`)
+    ).toBe("pnpm config set _authToken ***");
+  });
+
+  test.each([
+    "npm config set registry https://registry.example.com/",
+    "git config set user.name Ada",
+    "npm config set --location project registry https://registry.example.com/",
+    "npm config set _authToken $NPM_TOKEN",
+    `npm config set _authToken \${NPM_TOKEN}`,
+    "npm config set _authToken --json",
+    `myconfig set _authToken ${FAKE_TOKEN}`,
+    `reconfig set _authToken ${FAKE_TOKEN}`,
+  ])("leaves %s as written", (line) => {
+    expect(redactSecrets(line)).toBe(line);
+  });
+});
+
 describe("redactSecrets on an npm access token", () => {
   test("masks the token under no key", () => {
     expect(redactSecrets(`echo ${FAKE_NPM_TOKEN}`)).not.toContain(
