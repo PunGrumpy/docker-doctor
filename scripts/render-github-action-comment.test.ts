@@ -1,7 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 
 import { sanitizeMessage as sanitizeCliMessage } from "../packages/docker-doctor/src/agents/sanitize";
 import {
+  main,
   readContext,
   readReportText,
   renderComment,
@@ -140,6 +144,102 @@ describe("gate and commit status", () => {
     expect(
       render({ DOCTOR_BLOCKING: "warning" }, report).outputs["gate-status"]
     ).toBe("1");
+  });
+
+  test.each(["errors", "true"])(
+    "an unknown blocking value %p fails a clean report and names the value",
+    (blocking) => {
+      const { body, outputs } = render(
+        { DOCTOR_BLOCKING: blocking },
+        makeReport()
+      );
+
+      expect(outputs["gate-status"]).toBe("1");
+      expect(outputs["status-state"]).not.toBe("success");
+      expect(outputs["status-description"]).toBe(
+        `Invalid 'blocking' input: "${blocking}" (use none, warning or error)`
+      );
+      expect(body).toContain("Invalid `blocking` input");
+      expect(body).toContain(`\`${blocking}\``);
+    }
+  );
+
+  test("an unknown blocking value is not advisory on a push either", () => {
+    const { outputs } = render(
+      { DOCTOR_BLOCKING: "errors", GITHUB_EVENT_NAME: "push" },
+      makeReport()
+    );
+
+    expect(outputs["gate-status"]).toBe("1");
+    expect(outputs["status-state"]).not.toBe("success");
+  });
+
+  test.each(["Error", " error "])(
+    "blocking %p is read as error",
+    (blocking) => {
+      const failing = render(
+        { DOCTOR_BLOCKING: blocking },
+        makeReport({ diagnostics: [diagnostic("error")] })
+      );
+
+      const clean = render({ DOCTOR_BLOCKING: blocking }, makeReport());
+
+      expect(failing.outputs["gate-status"]).toBe("1");
+      expect(failing.outputs["status-description"]).not.toContain("Invalid");
+      expect(failing.body).not.toContain("Invalid `blocking` input");
+      expect(clean.outputs["gate-status"]).toBe("0");
+      expect(clean.outputs["status-state"]).toBe("success");
+    }
+  );
+
+  test("an unknown blocking value prints one error annotation", () => {
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-render-"));
+    const write = spyOn(process.stdout, "write").mockImplementation(() => true);
+    let printed: string[] = [];
+
+    try {
+      main(readContext({ DOCTOR_BLOCKING: "50% errors", RUNNER_TEMP: temp }));
+      printed = write.mock.calls.map(([text]) => String(text));
+    } finally {
+      write.mockRestore();
+      fs.rmSync(temp, { force: true, recursive: true });
+    }
+
+    const annotations = printed.filter((text) => text.startsWith("::error::"));
+
+    expect(annotations).toEqual([
+      `::error::Invalid 'blocking' input: "50%25 errors" (use none, warning or error)\n`,
+    ]);
+  });
+
+  test("an empty blocking input is read as none", () => {
+    const { body, outputs } = render(
+      { DOCTOR_BLOCKING: "" },
+      makeReport({ diagnostics: [diagnostic("error")] })
+    );
+
+    expect(outputs["gate-status"]).toBe("0");
+    expect(outputs["status-description"]).not.toContain("Invalid");
+    expect(body).not.toContain("Invalid `blocking` input");
+  });
+
+  test("an unknown blocking value is escaped and capped where it is shown", () => {
+    const blocking = `@team [x](https://e.x) \`a\`\n${"z".repeat(200)}`;
+
+    const { body, outputs } = render(
+      { DOCTOR_BLOCKING: blocking },
+      makeReport()
+    );
+
+    const notice = body.split("\n")[1] ?? "";
+
+    expect(notice).toContain("Invalid `blocking` input");
+    // The value sits in a code span its own backticks cannot close.
+    expect(notice).toContain("`@team ");
+    expect(notice).not.toContain("`a`");
+    expect(notice).not.toContain("z".repeat(100));
+    expect(outputs["status-description"]).not.toContain("\n");
+    expect(outputs["status-description"].length).toBeLessThanOrEqual(140);
   });
 });
 

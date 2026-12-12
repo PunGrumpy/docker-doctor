@@ -56,11 +56,19 @@ const MAX_COMMENT_LENGTH = 60_000;
 // until the comment fits. The job summary always gets the full table.
 const OVERFLOW_ROW_STEPS = [Number.POSITIVE_INFINITY, 100, 40, 0];
 
+const BLOCKING_LEVELS = new Set(["none", "warning", "error"]);
+
+// How much of an invalid `blocking` value the comment, the commit status
+// and the annotation repeat back.
+const MAX_BLOCKING_ECHO_LENGTH = 40;
+
 export const readContext = (env = process.env) => {
   const scanDirectory = env.DOCTOR_DIRECTORY ?? "";
+  const blockingInput = (env.DOCTOR_BLOCKING ?? "").trim();
 
   return {
-    blocking: env.DOCTOR_BLOCKING ?? "none",
+    blocking: blockingInput === "" ? "none" : blockingInput.toLowerCase(),
+    blockingInput,
     exitStatus: env.DOCTOR_EXIT_STATUS ?? "",
     githubOutput: env.GITHUB_OUTPUT ?? "",
     headSha: env.DOCTOR_HEAD_SHA ?? "",
@@ -285,6 +293,33 @@ export const readReportText = (text) => {
     return null;
   }
 };
+
+/** @type {(ctx: ActionContext) => boolean} */
+const hasInvalidBlocking = (ctx) => !BLOCKING_LEVELS.has(ctx.blocking);
+
+/** @type {(ctx: ActionContext) => string} */
+const blockingEcho = (ctx) => {
+  const text = stripInvisible(ctx.blockingInput);
+
+  return text.length > MAX_BLOCKING_ECHO_LENGTH
+    ? `${text.slice(0, MAX_BLOCKING_ECHO_LENGTH)}…`
+    : text;
+};
+
+/** @type {(ctx: ActionContext) => string} */
+const invalidBlockingMessage = (ctx) =>
+  `Invalid 'blocking' input: "${blockingEcho(ctx)}" (use none, warning or error)`;
+
+// Shown first in every comment, so a gate that fails for this reason says
+// why on the pull request and not only in the workflow log.
+/** @type {(ctx: ActionContext) => string[]} */
+const blockingNotice = (ctx) =>
+  hasInvalidBlocking(ctx)
+    ? [
+        `**Invalid \`blocking\` input:** \`${sanitizeText(blockingEcho(ctx))}\`. Use \`none\`, \`warning\` or \`error\`. The check fails until the input is fixed.`,
+        "",
+      ]
+    : [];
 
 /** @type {(count: number, word: string) => string} */
 const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -560,10 +595,11 @@ const footer = (ctx) => {
 // Pushes are advisory. Findings never mark a default-branch commit red. On
 // a pull request the status mirrors the gate step so the two never disagree.
 // A scan whose files all failed has no result to be advisory about, so it
-// is an error on every event.
+// is an error on every event. So is a run whose `blocking` input is invalid:
+// a mistyped gate must not pass as advisory.
 /** @type {(ctx: ActionContext, gate: { gate: string; incomplete: boolean; score: unknown }) => string} */
 const statusState = (ctx, { gate, incomplete, score }) => {
-  if (score === null && incomplete) {
+  if (hasInvalidBlocking(ctx) || (score === null && incomplete)) {
     return "error";
   }
 
@@ -599,14 +635,17 @@ const stepOutputs = (
   const errorCount = Number(errors) || 0;
   const warningCount = Number(warnings) || 0;
   const infoCount = Number(infos) || 0;
+  const invalidBlocking = hasInvalidBlocking(ctx);
 
   return {
     "error-count": String(errorCount),
-    "gate-status": gate,
+    "gate-status": invalidBlocking ? "1" : gate,
     "info-count": String(infoCount),
     label: score === null ? "" : safeLabel(label),
     score: score === null ? "" : String(safeScore(score)),
-    "status-description": description,
+    "status-description": invalidBlocking
+      ? invalidBlockingMessage(ctx)
+      : description,
     "status-state": statusState(ctx, { gate, incomplete, score }),
     "total-issues": String(errorCount + warningCount + infoCount),
     "warning-count": String(warningCount),
@@ -617,6 +656,7 @@ const stepOutputs = (
 export const renderFailure = (ctx) => ({
   body: [
     MARKER,
+    ...blockingNotice(ctx),
     "**Docker Doctor** could not produce a scan report — check the workflow logs for the CLI output.",
     "",
     `<sub>If this looks like a bug, please <a href="https://github.com/PunGrumpy/docker-doctor/issues/new">open an issue</a>.</sub>`,
@@ -718,7 +758,7 @@ export const renderReport = (
   const scannedFiles =
     report.project.dockerfiles.length + report.project.composeFiles.length;
 
-  const lines = [MARKER, INTRO, ""];
+  const lines = [MARKER, ...blockingNotice(ctx), INTRO, ""];
 
   if (scannedFiles === 0) {
     lines.push(
@@ -789,6 +829,7 @@ export const renderComment = (ctx, report) => {
   return {
     body: [
       MARKER,
+      ...blockingNotice(ctx),
       INTRO,
       "",
       `${scoreText} · ${plural(Number(outputs["error-count"]), "error")} · ${plural(Number(outputs["warning-count"]), "warning")}`,
@@ -830,6 +871,13 @@ export const main = (ctx = readContext()) => {
 
   if (ctx.stepSummary) {
     appendFileSync(ctx.stepSummary, `${body}\n`);
+  }
+
+  if (hasInvalidBlocking(ctx)) {
+    // A workflow command's message escapes `%`. stripInvisible already
+    // removed the newlines that would end it.
+    const annotation = invalidBlockingMessage(ctx).replaceAll("%", "%25");
+    process.stdout.write(`::error::${annotation}\n`);
   }
 };
 

@@ -53,7 +53,7 @@ Every run also publishes a commit status on the scanned commit: `Docker Doctor �
 | --- | --- | --- |
 | `directory` | `.` | Directory to scan, relative to the repository root. |
 | `version` | `latest` | `@docker-doctor/cli` version to run — pin it to keep scans reproducible. |
-| `blocking` | `none` | Which severities fail the check on pull requests: `none` (advisory), `warning`, or `error`. |
+| `blocking` | `none` | Which severities fail the check on pull requests: `none` (advisory), `warning`, or `error`. Any other value fails the check, and the comment and the commit status name it. |
 | `comment` | `true` | Post/update the sticky summary comment on pull requests. |
 | `commit-status` | `true` | Publish a commit status with the score and issue counts, linking to the run. Requires `statuses: write`. |
 | `config` | — | Path to a [config file](/docs/reference/configuration), relative to the repository root, passed to the CLI as `--config`. |
@@ -78,10 +78,11 @@ When your team trusts the signal, raise `blocking`:
     blocking: error # fail on error-severity findings ("warning" fails on warnings too)
 ```
 
-Three rules always hold:
+Four rules always hold:
 
 - Only `pull_request` events can fail. Pushes to your default branch are health snapshots — they never go red.
 - On pull requests, a scan that crashes without producing a report fails the check regardless of `blocking`, so a broken setup can't silently pass. On pushes it stays advisory, like every other result.
+- A `blocking` value other than `none`, `warning` or `error` fails the check and names the value, so a typo such as `errors` can't turn the gate off. Case and surrounding spaces don't matter.
 - A scan that could not analyze one of the discovered files (the CLI exits `2`) fails the pull request check regardless of `blocking`. The summary marks those files **Unanalyzed**, so a broken Dockerfile can't pass as clean. The parser's message and any config warnings are in the workflow log, in the **Docker Doctor CLI output** group.
 
 ## Versioning
