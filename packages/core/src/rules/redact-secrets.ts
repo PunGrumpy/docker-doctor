@@ -15,6 +15,15 @@ const ASSIGNMENT_RE =
 const SPACED_FLAG_RE =
   /(?<flag>--[a-z][\w-]*)(?<gap>\s+)(?<value>[^\s;&|-][^\s;&|]*)/giu;
 
+// `npm config set //registry.npmjs.org/:_authToken <value>`, and the same
+// form in yarn and pnpm, with up to four flags between `set` and the key. A
+// key holds no `=`: `config set key=value` is an assignment, and the word
+// after it is not its value. A value may be quoted. Each word ends at
+// whitespace, so each run backs off at most its own length, and the flag
+// count is bounded, so a long run of flags is not rescanned.
+const CONFIG_SET_RE =
+  /(?<lead>\bconfig set\s+(?:-\S+\s+){0,4})(?<key>[^\s=;&|]+)(?<gap>\s+)(?<value>"[^"]*"|'[^']*'|[^\s;&|]+)/gu;
+
 // A `scheme://host/path?query` URL up to whitespace, a quote, `#`, `;`, `|`,
 // `<`, `>` or `&&`. Parentheses belong to the URL (`pkg(v1).tar.gz?token=`),
 // so the `)` that closes a `$(curl url?x)` is masked with the query. A signed
@@ -183,6 +192,15 @@ export const redactSecrets = (text: string): string => {
       (match, flag: string, gap: string, value: string) =>
         looksSecret(flag) && isLiteralSecretValue(value)
           ? `${flag}${gap}${REDACTED}`
+          : match
+    )
+    .replaceAll(
+      CONFIG_SET_RE,
+      (match, lead: string, key: string, gap: string, value: string) =>
+        !value.startsWith("-") &&
+        looksSecret(key) &&
+        isLiteralSecretValue(value)
+          ? `${lead}${key}${gap}${REDACTED}`
           : match
     )
     .replaceAll(ENV_SPACE_FORM_RE, maskEnvSpaceForm)

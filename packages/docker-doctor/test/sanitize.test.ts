@@ -1,6 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { sanitizeMessage, sanitizePath } from "../src/agents/sanitize";
+import {
+  sanitizeMessage,
+  sanitizePath,
+  sanitizeTerminalLine,
+  sanitizeTerminalText,
+} from "../src/agents/sanitize";
 
 // One sample per class of character a reader cannot see. Each one sits
 // between two visible letters and must come out as a single space.
@@ -42,5 +47,53 @@ describe("sanitizeMessage and sanitizePath", () => {
   test("letters from any script survive", () => {
     const path = "บริการ/서비스/Dockerfile.αβγ";
     expect(sanitizePath(path)).toBe(path);
+  });
+});
+
+// Longer than both caps the agent helpers apply.
+const UNCAPPED_LENGTH = 5000;
+
+describe("sanitizeTerminalLine and sanitizeTerminalText", () => {
+  test.each(INVISIBLE_SAMPLES)("replace $name with a space", ({ char }) => {
+    expect(sanitizeTerminalLine(`a${char}b`)).toBe("a b");
+    expect(sanitizeTerminalText(`a${char}b`)).toBe("a b");
+  });
+
+  test("an escape sequence loses its ESC and stays readable", () => {
+    expect(sanitizeTerminalLine("ADD ./\u001B[2Jfiles /app")).toBe(
+      "ADD ./ [2Jfiles /app"
+    );
+  });
+
+  test("the one-line form flattens newlines", () => {
+    expect(sanitizeTerminalLine("one\ntwo\r\nthree")).toBe("one two three");
+  });
+
+  test("the multi-line form keeps newlines and cleans each line", () => {
+    expect(sanitizeTerminalText("one\u001B\ntwo\r\nthree\rfour")).toBe(
+      "one \ntwo\nthree four"
+    );
+  });
+
+  test("nothing is truncated", () => {
+    const long = "x".repeat(UNCAPPED_LENGTH);
+
+    expect(sanitizeTerminalLine(long)).toBe(long);
+    expect(sanitizeTerminalText(long)).toBe(long);
+  });
+
+  test("leading indentation and plain text are kept", () => {
+    const line = "    RUN apt-get install -y curl  ";
+
+    expect(sanitizeTerminalLine(line)).toBe(line);
+  });
+
+  test("a tab is kept", () => {
+    const line = "\tapt-get install -y curl\u001B[2J";
+
+    expect(sanitizeTerminalLine(line)).toBe("\tapt-get install -y curl [2J");
+    expect(sanitizeTerminalText(`one\n${line}`)).toBe(
+      "one\n\tapt-get install -y curl [2J"
+    );
   });
 });

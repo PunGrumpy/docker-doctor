@@ -147,7 +147,7 @@ export const noSecretsInEnv: DockerfileRule = {
     return diagnostics;
   },
   defaultSeverity: "error",
-  help: "Use Docker Secrets, build arguments passed at runtime, or environment variables at runtime instead of baking them into the image.",
+  help: "For a secret the build needs, use a build secret mounted with `RUN --mount=type=secret`. For a secret the application needs, supply an environment variable or a secret when the container starts. Neither writes the value into the image.",
   key: "docker-doctor/no-secrets-in-env",
   message: "Avoid storing secrets in ENV or ARG instructions",
 };
@@ -230,7 +230,7 @@ export const noAddRemote: DockerfileRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `ADD instruction uses a remote URL '${src}'. Remote files added via ADD cannot be cleaned up in later layers, increasing image size.`,
+              `ADD instruction downloads '${src}' without --checksum, so nothing verifies its content.`,
               this.help,
               inst.line
             )
@@ -242,9 +242,9 @@ export const noAddRemote: DockerfileRule = {
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "Add `--checksum=sha256:<digest>` so BuildKit verifies the download, or use `RUN curl` or `RUN wget` and delete the downloaded archive in the same layer to minimize size.",
+  help: "Add `--checksum=sha256:<digest>` so BuildKit verifies the download. For a Git source, the checksum is the commit SHA.",
   key: "docker-doctor/no-add-remote",
-  message: "Avoid using ADD with remote URLs",
+  message: "Verify remote ADD downloads with --checksum",
 };
 
 const TRUSTED_FRONTEND_REGISTRIES = new Set(["docker.io", "index.docker.io"]);
