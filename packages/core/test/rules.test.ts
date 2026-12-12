@@ -722,6 +722,37 @@ describe("Security Rules", () => {
     { args: '["rootfs.tar.gz", "/"]', copy: 0, remote: 0 },
     { args: '"my files.tar.gz" /opt/', copy: 0, remote: 0 },
     { args: "ftp://example.com/x.tar.gz /opt/", copy: 0, remote: 0 },
+    {
+      args: "git@github.com:moby/buildkit.git#v0.14.1:docs /src/",
+      copy: 0,
+      remote: 1,
+    },
+    {
+      args: '["git@github.com:moby/buildkit.git", "/src/"]',
+      copy: 0,
+      remote: 1,
+    },
+    {
+      args: "--keep-git-dir=true git@github.com:moby/buildkit.git /src/",
+      copy: 0,
+      remote: 1,
+    },
+    {
+      args: "ssh://git@github.com/moby/buildkit.git /src/",
+      copy: 0,
+      remote: 1,
+    },
+    {
+      args: "--checksum=be1f38e git@github.com:moby/buildkit.git#v0.26.2 /src/",
+      copy: 0,
+      remote: 0,
+    },
+    {
+      args: "--checksum=be1f38e https://github.com/moby/buildkit.git#v0.26.2 /",
+      copy: 0,
+      remote: 0,
+    },
+    { args: "notes@2026.txt /opt/", copy: 1, remote: 0 },
     { args: "--unpack=false archive.tar.zst /opt/", copy: 1, remote: 0 },
     {
       args: '--chown=node:node --unpack=false ["app.tar.gz", "/opt/"]',

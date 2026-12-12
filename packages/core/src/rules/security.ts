@@ -1,4 +1,4 @@
-import { parseAddArgs } from "../parsers/add-args";
+import { isRemoteAddSource, parseAddArgs } from "../parsers/add-args";
 import {
   collectGlobalArgDefaults,
   createStageLookup,
@@ -249,7 +249,7 @@ export const noAddRemote: DockerfileRule = {
           continue;
         }
 
-        if (src.startsWith("http://") || src.startsWith("https://")) {
+        if (isRemoteAddSource(src)) {
           diagnostics.push(
             createDiagnostic(
               file,
