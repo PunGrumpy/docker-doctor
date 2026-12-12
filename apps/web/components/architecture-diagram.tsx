@@ -364,14 +364,17 @@ const DiagramCanvas = ({
 );
 
 export const ArchitectureDiagram = () => (
-  <figure className="shadow-border relative isolate overflow-hidden rounded-xl px-4 py-8 sm:px-6">
+  <figure className="@container relative isolate w-full max-w-[640px]">
     <div
       aria-hidden="true"
       className="pointer-events-none absolute inset-0 [background-image:radial-gradient(oklch(from_var(--color-muted-foreground)_l_c_h/0.3)_1px,transparent_1px)] [mask-image:radial-gradient(ellipse_at_center,#000_45%,transparent_82%)] [background-size:20px_20px]"
     />
 
-    <DiagramCanvas className="sm:hidden" layout={PORTRAIT} />
-    <DiagramCanvas className="hidden sm:block" layout={LANDSCAPE} />
+    <DiagramCanvas
+      className="mx-auto max-w-[320px] @lg:hidden"
+      layout={PORTRAIT}
+    />
+    <DiagramCanvas className="hidden @lg:block" layout={LANDSCAPE} />
 
     <figcaption className="text-muted-foreground relative mt-6 text-center text-xs text-balance">
       37 rules across five categories. Any error-severity finding fails the run;{" "}

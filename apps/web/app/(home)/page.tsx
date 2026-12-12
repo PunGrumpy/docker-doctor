@@ -1,7 +1,8 @@
+import { ArchitectureDiagram } from "@/components/architecture-diagram";
+import { Gallery } from "@/components/home/gallery";
+import { InfoPanel } from "@/components/home/info-panel";
+import { Panel } from "@/components/home/panel";
 import { ActionDemo } from "@/components/sections/action-demo";
-import { Architecture } from "@/components/sections/architecture";
-import { Hero } from "@/components/sections/hero";
-import { Installer } from "@/components/sections/installer";
 import { Sandboxes } from "@/components/sections/sandboxes";
 import { TerminalDemo } from "@/components/sections/terminal-demo";
 import { url } from "@/lib/url";
@@ -29,12 +30,33 @@ const structuredData = JSON.stringify({
 const Home = () => (
   <>
     <script type="application/ld+json">{structuredData}</script>
-    <Hero />
-    <Installer />
-    <TerminalDemo />
-    <ActionDemo />
-    <Sandboxes />
-    <Architecture />
+    <InfoPanel />
+    <Gallery>
+      <Panel
+        caption="In the terminal"
+        className="w-[min(720px,88%)] bg-(image:--panel-azure)"
+      >
+        <TerminalDemo />
+      </Panel>
+      <Panel
+        caption="On every pull request"
+        className="bg-foreground text-background w-[min(460px,80%)]"
+      >
+        <ActionDemo />
+      </Panel>
+      <Panel
+        caption="In every Docker Sandbox"
+        className="w-[min(760px,88%)] bg-(image:--panel-wash)"
+      >
+        <Sandboxes />
+      </Panel>
+      <Panel
+        caption="Behind every scan"
+        className="bg-background w-[min(720px,88%)]"
+      >
+        <ArchitectureDiagram />
+      </Panel>
+    </Gallery>
   </>
 );
 

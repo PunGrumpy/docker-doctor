@@ -197,6 +197,21 @@
   --scrollbar-thumb-hover: oklch(0.45 0 0);
 }
 
+/* Home gallery panel backgrounds. The wash reads the theme's own brand-soft
+   and paper, so only the azure gradient needs a dark value. */
+:root {
+  --panel-azure: linear-gradient(165deg, #8fb0ff 0%, #c9d9ff 45%, #f3e3d3 100%);
+  --panel-wash: linear-gradient(
+    200deg,
+    var(--brand-soft),
+    var(--background) 70%
+  );
+}
+
+.dark {
+  --panel-azure: linear-gradient(165deg, #1b3a8f 0%, #17233f 55%, #2a221b 100%);
+}
+
 /* This layer is by Verno Studio */
 @layer base {
   ::after,
@@ -316,11 +331,12 @@
   animation: routeBeam 900ms var(--ease-out) both;
   animation-delay: var(--beam-delay, 0s);
 
-  /* The diagram sits far below the fold, so a load-time entrance would finish
-     unseen. Where view timelines exist, the draw follows the scroll instead;
-     elsewhere the time-based run above stays as the fallback. */
+  /* The diagram is the last panel of the sideways home gallery, so a
+     load-time entrance would finish unseen. Where view timelines exist, the
+     draw follows the gallery's horizontal scroll instead; elsewhere the
+     time-based run above stays as the fallback. */
   @supports (animation-timeline: view()) {
-    animation-timeline: view();
+    animation-timeline: view(inline);
     animation-range: entry var(--beam-start, 15%) cover var(--beam-end, 40%);
   }
 

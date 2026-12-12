@@ -15,14 +15,10 @@ const startResetTimer = (onReset: () => void): (() => void) => {
   };
 };
 
-interface CopyButtonProps extends Omit<ComponentProps<"button">, "onClick"> {
-  readonly value: string;
-}
-
-export const CopyButton = ({ value, className, ...props }: CopyButtonProps) => {
+export const useCopy = (value: string) => {
   const [copied, setCopied] = useState(false);
 
-  const handleCopy = useCallback(async () => {
+  const copy = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(true);
@@ -44,11 +40,21 @@ export const CopyButton = ({ value, className, ...props }: CopyButtonProps) => {
     [copied]
   );
 
+  return { copied, copy };
+};
+
+interface CopyButtonProps extends Omit<ComponentProps<"button">, "onClick"> {
+  readonly value: string;
+}
+
+export const CopyButton = ({ value, className, ...props }: CopyButtonProps) => {
+  const { copied, copy } = useCopy(value);
+
   return (
     <button
       type="button"
       onClick={() => {
-        void handleCopy();
+        void copy();
       }}
       className={cn(
         "shadow-border bg-background hover:bg-muted text-muted-foreground hover:text-foreground focus-visible:ring-primary focus-visible:ring-offset-background relative flex size-9 cursor-pointer items-center justify-center rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",

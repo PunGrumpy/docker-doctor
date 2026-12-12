@@ -7,8 +7,6 @@ import { ClaudeDiff } from "@/components/claude/claude-diff";
 import { ClaudeHeader } from "@/components/claude/claude-header";
 import { ClaudeThinking } from "@/components/claude/claude-thinking";
 import { ClaudeTodoList } from "@/components/claude/claude-todo-list";
-import { Plus } from "@/components/icons/plus";
-import { Section } from "@/components/section";
 import { cn } from "@/lib/utils";
 
 const COMMAND = "docker-doctor .";
@@ -202,7 +200,7 @@ const Command1Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
               <span>(&nbsp;x&nbsp;x&nbsp;)&gt;</span>
               <span>&nbsp;\___/&nbsp;&nbsp;</span>
             </div>
-            <div className="w-full flex-1 space-y-1 text-center sm:text-left">
+            <div className="w-full min-w-0 flex-1 space-y-1 text-center sm:text-left">
               <div className="flex flex-col justify-between gap-1 sm:flex-row sm:items-center">
                 <span className="font-mono font-bold text-red-500 tabular-nums dark:text-red-400">
                   45 / 100
@@ -373,7 +371,7 @@ const Command3Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
               <span>(&nbsp;◠&nbsp;◠&nbsp;)&gt;</span>
               <span>&nbsp;\___/&nbsp;&nbsp;</span>
             </div>
-            <div className="w-full flex-1 space-y-1 text-center sm:text-left">
+            <div className="w-full min-w-0 flex-1 space-y-1 text-center sm:text-left">
               <div className="flex flex-col justify-between gap-1 sm:flex-row sm:items-center">
                 <span className="font-mono font-bold text-emerald-500 tabular-nums dark:text-emerald-400">
                   100 / 100
@@ -454,113 +452,93 @@ export const TerminalDemo = () => {
   const currentSpinner = SPINNERFRAMES[ticks % SPINNERFRAMES.length];
 
   return (
-    <Section className="flex w-full flex-col items-center pt-8 pb-16 lg:pb-32">
-      <div className="bg-card shadow-border relative w-full max-w-2xl overflow-hidden rounded-3xl">
-        <div className="relative flex h-[45px] w-full shrink-0 items-center justify-center border-b border-b-[#EBEBEB] select-none dark:border-b-[#1f1f1f]">
-          <div className="w-max text-center text-[17px] leading-[145%] font-medium text-[#6E6E6E] dark:text-[#7A7A7A]">
-            Terminal - 592x648
-          </div>
-          <div className="absolute top-[15px] left-[18px] flex w-fit items-start gap-2">
-            <div className="size-[17px] shrink-0 rounded-full bg-[oklch(71.3%_0.171_26)] dark:bg-[#323232]" />
-            <div className="size-[17px] shrink-0 rounded-full bg-[oklch(82.5%_0.159_80.9)] dark:bg-[#323232]" />
-            <div className="size-[17px] shrink-0 rounded-full bg-[oklch(88.4%_0_0)] dark:bg-[#323232]" />
-          </div>
+    <div className="bg-card relative flex h-full max-h-[620px] w-full max-w-[600px] flex-col overflow-hidden rounded-xl shadow-[0_0_0_1px_rgb(0_0_0/8%),0_24px_48px_-20px_rgb(0_0_0/35%)]">
+      <div className="text-muted-foreground flex h-9 shrink-0 items-center gap-1.5 border-b px-3 text-xs select-none">
+        <span className="bg-muted-foreground/25 size-2.5 rounded-full" />
+        <span className="bg-muted-foreground/25 size-2.5 rounded-full" />
+        <span className="bg-muted-foreground/25 size-2.5 rounded-full" />
+        <span className="ml-2 truncate">docker-doctor ~/code/api</span>
+      </div>
+
+      <div
+        ref={terminalBodyRef}
+        className="bg-card min-h-0 flex-1 space-y-4 overflow-hidden p-4 font-mono text-xs leading-relaxed antialiased select-text"
+      >
+        <div className="text-foreground flex items-center gap-2">
+          <span className="font-bold text-emerald-500 select-none">$</span>
+          <span>{commandText1}</span>
+          <Cursor visible={ticks < 16} />
         </div>
 
-        <div className="flex h-[38px] w-full shrink-0 select-none">
-          <div className="flex h-[38px] flex-1 items-center justify-center border-b border-b-[#EBEBEB] dark:border-b-[#1f1f1f]">
-            <span className="shrink-0 text-center text-[16px] leading-[145%] font-medium text-[#464646] dark:text-[#F1F1F1]">
-              docker-doctor
-            </span>
-          </div>
-          <div className="flex h-[38px] w-10 shrink-0 items-center justify-center border-b border-l border-b-[#EBEBEB] border-l-[#EBEBEB] bg-[#F9F9F9] dark:border-b-[#1f1f1f] dark:border-l-[#1f1f1f] dark:bg-[#08090a]">
-            <Plus
-              className="size-5 shrink-0 text-[#AFAFAF]"
-              aria-hidden="true"
-            />
-          </div>
+        <Command1Outputs ticks={ticks} currentSpinner={currentSpinner} />
+
+        <PromptLine
+          visible={ticks >= 76}
+          cursorVisible={ticks < 106}
+          commandText={commandText2}
+        />
+
+        <Command2Outputs ticks={ticks} />
+
+        <PromptLine
+          visible={ticks >= 126}
+          cursorVisible={ticks < 151}
+          commandText={commandText3}
+        />
+
+        <Command3Outputs ticks={ticks} currentSpinner={currentSpinner} />
+      </div>
+
+      <div className="bg-muted/20 dark:bg-muted/5 flex shrink-0 items-center justify-between border-t px-4 py-2 text-xs select-none">
+        <div className="text-muted-foreground/60 flex items-center gap-2 font-mono">
+          <span>Tick:</span>
+          <span className="text-foreground w-8 font-semibold tabular-nums">
+            {ticks}
+          </span>
         </div>
 
-        <div
-          ref={terminalBodyRef}
-          className="bg-card h-[500px] space-y-4 overflow-hidden p-6 font-mono text-sm leading-relaxed antialiased select-text sm:text-[13px]"
-        >
-          <div className="text-foreground flex items-center gap-2">
-            <span className="font-bold text-emerald-500 select-none">$</span>
-            <span>{commandText1}</span>
-            <Cursor visible={ticks < 16} />
-          </div>
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => {
+              setIsPaused(!isPaused);
+            }}
+            className={cn(
+              "flex h-8 items-center justify-center gap-1.5 rounded-lg border px-3 font-medium",
+              "bg-card hover:bg-muted/40",
+              "transition-[transform,background-color,border-color] duration-150 ease-out active:scale-[0.96]"
+            )}
+            aria-label={isPaused ? "Play simulation" : "Pause simulation"}
+          >
+            {isPaused ? (
+              <>
+                <Play className="fill-foreground size-3.5" />
+                <span>Resume</span>
+              </>
+            ) : (
+              <>
+                <Pause className="fill-foreground size-3.5" />
+                <span>Pause</span>
+              </>
+            )}
+          </button>
 
-          <Command1Outputs ticks={ticks} currentSpinner={currentSpinner} />
-
-          <PromptLine
-            visible={ticks >= 76}
-            cursorVisible={ticks < 106}
-            commandText={commandText2}
-          />
-
-          <Command2Outputs ticks={ticks} />
-
-          <PromptLine
-            visible={ticks >= 126}
-            cursorVisible={ticks < 151}
-            commandText={commandText3}
-          />
-
-          <Command3Outputs ticks={ticks} currentSpinner={currentSpinner} />
-        </div>
-
-        <div className="bg-muted/20 dark:bg-muted/5 flex items-center justify-between border-t px-5 py-3.5 text-xs select-none">
-          <div className="text-muted-foreground/60 flex items-center gap-2 font-mono">
-            <span>Tick:</span>
-            <span className="text-foreground w-8 font-semibold tabular-nums">
-              {ticks}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                setIsPaused(!isPaused);
-              }}
-              className={cn(
-                "flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 font-medium",
-                "bg-card hover:bg-muted/40",
-                "transition-[transform,background-color,border-color] duration-150 ease-out active:scale-[0.96]"
-              )}
-              aria-label={isPaused ? "Play simulation" : "Pause simulation"}
-            >
-              {isPaused ? (
-                <>
-                  <Play className="fill-foreground size-3.5" />
-                  <span>Resume</span>
-                </>
-              ) : (
-                <>
-                  <Pause className="fill-foreground size-3.5" />
-                  <span>Pause</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setTicks(0);
-                setIsPaused(false);
-              }}
-              className={cn(
-                "bg-card hover:bg-muted/40 flex size-9 items-center justify-center rounded-lg border",
-                "transition-[transform,background-color,border-color] duration-150 ease-out active:scale-[0.96]"
-              )}
-              aria-label="Restart simulation"
-            >
-              <RotateCcw className="size-3.5" />
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setTicks(0);
+              setIsPaused(false);
+            }}
+            className={cn(
+              "bg-card hover:bg-muted/40 flex size-8 items-center justify-center rounded-lg border",
+              "transition-[transform,background-color,border-color] duration-150 ease-out active:scale-[0.96]"
+            )}
+            aria-label="Restart simulation"
+          >
+            <RotateCcw className="size-3.5" />
+          </button>
         </div>
       </div>
-    </Section>
+    </div>
   );
 };
