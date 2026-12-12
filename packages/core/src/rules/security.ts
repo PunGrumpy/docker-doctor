@@ -230,7 +230,7 @@ export const noAddRemote: DockerfileRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `ADD instruction uses a remote URL '${src}'. Remote files added via ADD cannot be cleaned up in later layers, increasing image size.`,
+              `ADD instruction downloads '${src}' without --checksum, so nothing verifies its content.`,
               this.help,
               inst.line
             )
@@ -244,7 +244,7 @@ export const noAddRemote: DockerfileRule = {
   defaultSeverity: "warning",
   help: "Add `--checksum=sha256:<digest>` so BuildKit verifies the download. For a Git source, the checksum is the commit SHA.",
   key: "docker-doctor/no-add-remote",
-  message: "Avoid using ADD with remote URLs",
+  message: "Verify remote ADD downloads with --checksum",
 };
 
 const TRUSTED_FRONTEND_REGISTRIES = new Set(["docker.io", "index.docker.io"]);

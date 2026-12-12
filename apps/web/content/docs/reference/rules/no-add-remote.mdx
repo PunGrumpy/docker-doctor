@@ -20,7 +20,7 @@ Scanning this file reports:
 
 ```text
 ⚠ WARN [docker-doctor/no-add-remote]
-  ADD instruction uses a remote URL 'https://example.com/tool.tar.gz'. Remote files added via ADD cannot be cleaned up in later layers, increasing image size.
+  ADD instruction downloads 'https://example.com/tool.tar.gz' without --checksum, so nothing verifies its content.
 ```
 
 ## Why it matters

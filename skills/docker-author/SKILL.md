@@ -21,7 +21,7 @@ Apply these when authoring. If you deviate, say why.
 | **Slim/alpine/distroless runtime base** (e.g. `node:22-alpine`, `python:3.12-slim`) | `prefer-slim-base` |
 | **Run as non-root** — create a user and `USER node` / `USER 1000` before `CMD` | `no-root-user`, `useradd-no-log-init` |
 | **No secrets in `ENV`/`ARG`** — pass at runtime or use `RUN --mount=type=secret` | `no-secrets-in-env` |
-| **`COPY` not `ADD`** (except local tar auto-extract); never `ADD` a remote URL | `prefer-copy-over-add`, `no-add-remote` |
+| **`COPY` not `ADD`** (except local tar auto-extract); `ADD` a remote URL only with `--checksum` | `prefer-copy-over-add`, `no-add-remote` |
 | **Cache-friendly layer order** — copy manifests + install deps _before_ copying source | `order-layers` |
 | **One `RUN` per logical step**, `&&`-chained; `apt-get update && apt-get install` in the same layer | `minimize-layers`, `combine-apt-update-install`, `avoid-run-cd` |
 | **Clean package caches in the same layer** (`rm -rf /var/lib/apt/lists/*`, `--no-cache`, `npm ci --omit=dev`) | `clean-package-cache` |
