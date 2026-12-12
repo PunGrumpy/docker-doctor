@@ -3,6 +3,8 @@ export interface DockerfileInstruction {
   args: string;
   line: number;
   raw: string;
+  /** The joined arguments before any inline heredoc content. */
+  heredocHeader?: string;
 }
 
 export interface DockerfileDirectives {

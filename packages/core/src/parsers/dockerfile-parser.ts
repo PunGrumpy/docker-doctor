@@ -55,6 +55,7 @@ interface ParserState {
   startLine: number;
   rawAccumulator: string[];
   heredocQueue: string[];
+  heredocHeader: string | null;
   escapeCharacter: string;
 }
 
@@ -62,6 +63,7 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   currentArgs: "",
   currentInstruction: "",
   escapeCharacter,
+  heredocHeader: null,
   heredocQueue: [],
   instructions: [],
   rawAccumulator: [],
@@ -70,16 +72,23 @@ const createParserState = (escapeCharacter: string): ParserState => ({
 
 const closeInstruction = (state: ParserState): void => {
   if (state.currentInstruction) {
-    state.instructions.push({
+    const instruction: DockerfileInstruction = {
       args: state.currentArgs,
       instruction: state.currentInstruction,
       line: state.startLine,
       raw: state.rawAccumulator.join("\n"),
-    });
+    };
+
+    if (state.heredocHeader !== null) {
+      instruction.heredocHeader = state.heredocHeader;
+    }
+
+    state.instructions.push(instruction);
   }
 
   state.currentInstruction = "";
   state.currentArgs = "";
+  state.heredocHeader = null;
   state.rawAccumulator = [];
 };
 
@@ -125,6 +134,23 @@ const processHeredocLine = (state: ParserState, trimmed: string): void => {
   }
 };
 
+const finishHeader = (state: ParserState): void => {
+  if (
+    HEREDOC_INSTRUCTIONS.has(state.currentInstruction) &&
+    state.currentArgs.includes("<<")
+  ) {
+    state.heredocQueue = findHeredocDelimiters(state.currentArgs);
+
+    if (state.heredocQueue.length > 0) {
+      state.heredocHeader = state.currentArgs;
+
+      return;
+    }
+  }
+
+  closeInstruction(state);
+};
+
 const processInstructionLine = (
   state: ParserState,
   trimmed: string,
@@ -150,18 +176,8 @@ const processInstructionLine = (
     }
   }
 
-  if (HEREDOC_INSTRUCTIONS.has(state.currentInstruction)) {
-    state.heredocQueue.push(...findHeredocDelimiters(lineContent));
-  }
-
-  if (state.heredocQueue.length > 0) {
-    // A heredoc opener implies continuation even without a trailing
-    // backslash — keep accumulating until every opened delimiter closes.
-    return;
-  }
-
   if (!hasContinuation) {
-    closeInstruction(state);
+    finishHeader(state);
   }
 };
 
@@ -196,6 +212,10 @@ export const parseDockerfile = (
     }
   }
 
+  if (state.currentInstruction && state.heredocQueue.length === 0) {
+    finishHeader(state);
+  }
+
   // A heredoc that never closed swallowed every following instruction, so
   // the rules would scan a truncated file and report it clean. BuildKit
   // rejects this Dockerfile too, so fail it rather than scan a fiction.
@@ -205,8 +225,6 @@ export const parseDockerfile = (
       message: `Unterminated heredoc: delimiter "${state.heredocQueue[0]}" (opened on line ${state.startLine}) never closed. BuildKit rejects this Dockerfile too.`,
     });
   }
-
-  closeInstruction(state);
 
   return state.instructions;
 };

@@ -1,8 +1,10 @@
 import { parseExecForm } from "./exec-form";
-import { splitShellWords } from "./shell-words";
+import { scanWords } from "./shell-words";
 
-const LEADING_FLAGS_RE = /^(?:--\S+\s+)*/u;
-const CHECKSUM_FLAG_RE = /(?:^|\s)--checksum=/u;
+export interface CopyArgs {
+  flags: string[];
+  operands: string[];
+}
 
 export interface AddArgs {
   /** BuildKit verifies a download when ADD has `--checksum=`. */
@@ -12,20 +14,28 @@ export interface AddArgs {
 }
 
 /**
- * Splits the arguments of ADD into its checksum flag and its first source. BuildKit
+ * Splits COPY or ADD arguments into leading flags and operands. BuildKit
  * passes each source through `shlex.ProcessWord` before it uses it
  * (`dispatch` in frontend/dockerfile/dockerfile2llb/convert.go calls
  * `SourcesAndDest.Expand` in frontend/dockerfile/instructions/commands.go),
  * so `ADD "https://x/y" /d` downloads the URL. The JSON array form
  * `ADD ["https://x/y", "/d"]` lists the same sources as strings.
  */
-export const parseAddArgs = (args: string): AddArgs => {
-  const flagText = LEADING_FLAGS_RE.exec(args)?.[0] ?? "";
-  const rest = args.slice(flagText.length).trim();
-  const elements = parseExecForm(rest);
+export const parseCopyArgs = (args: string): CopyArgs => {
+  const { words: flags, end } = scanWords(args, "flags");
+  const rest = args.slice(end).trim();
 
   return {
-    hasChecksum: CHECKSUM_FLAG_RE.test(flagText),
-    source: elements === null ? splitShellWords(rest).at(0) : elements.at(0),
+    flags,
+    operands: parseExecForm(rest) ?? scanWords(rest, "dockerfile").words,
+  };
+};
+
+export const parseAddArgs = (args: string): AddArgs => {
+  const { flags, operands } = parseCopyArgs(args);
+
+  return {
+    hasChecksum: flags.some((flag) => flag.startsWith("--checksum=")),
+    source: operands.at(0),
   };
 };

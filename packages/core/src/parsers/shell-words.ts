@@ -98,13 +98,23 @@ const readQuoted = (text: string, start: number, quote: string): QuotedSpan => {
   return { end: index + 1, value };
 };
 
+interface WordScan {
+  words: string[];
+  end: number;
+}
+
 /**
- * Splits one simple command into its words the way a POSIX shell does before
- * expansion. Quotes are removed, a backslash escapes the next character, a
- * backslash-newline vanishes, and a `#` that starts a word ends the command.
- * `$VAR` stays in the word as written.
+ * Splits one simple command into its words. Quotes are removed, a backslash
+ * escapes the next character, and a backslash-newline vanishes. Shell syntax
+ * treats a `#` that starts a word as a comment; Dockerfile syntax keeps it
+ * because BuildKit does not use a shell to split COPY and ADD arguments.
+ * Flag scanning stops before the first operand so JSON arrays reach
+ * parseExecForm with quotes intact. `$VAR` stays in the word as written.
  */
-export const splitShellWords = (command: string): string[] => {
+export const scanWords = (
+  command: string,
+  syntax: "shell" | "dockerfile" | "flags"
+): WordScan => {
   const words: string[] = [];
   let word = "";
   let inWord = false;
@@ -121,6 +131,17 @@ export const splitShellWords = (command: string): string[] => {
 
   while (index < command.length) {
     const char = command[index];
+    const atWordStart = !inWord && !WHITESPACE_CHAR_RE.test(char);
+
+    const stopsFlags =
+      syntax === "flags" && atWordStart && !command.startsWith("--", index);
+
+    const stopsShellComment = syntax === "shell" && char === "#" && !inWord;
+
+    if (stopsFlags || stopsShellComment) {
+      break;
+    }
+
     const continuation = continuationLength(command, index);
 
     if (char === "'" || char === '"') {
@@ -135,10 +156,12 @@ export const splitShellWords = (command: string): string[] => {
       inWord = true;
       index += 2;
     } else if (WHITESPACE_CHAR_RE.test(char)) {
+      if (syntax === "flags" && word === "--") {
+        return { end: index + 1, words };
+      }
+
       endWord();
       index += 1;
-    } else if (char === "#" && !inWord) {
-      break;
     } else {
       word += char;
       inWord = true;
@@ -148,5 +171,8 @@ export const splitShellWords = (command: string): string[] => {
 
   endWord();
 
-  return words;
+  return { end: index, words };
 };
+
+export const splitShellWords = (command: string): string[] =>
+  scanWords(command, "shell").words;
