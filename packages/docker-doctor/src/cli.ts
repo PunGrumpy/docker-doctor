@@ -605,7 +605,10 @@ const printWarning = (message: string): void => {
     process.stdout.write(`\r${CLEAR_TO_LINE_END}`);
   }
 
-  console.error(message);
+  // Every warning can quote the scanned repository: a file name, a config
+  // key, a parser error. None of it may reach the terminal as a control
+  // sequence.
+  console.error(sanitizeTerminalText(message));
 };
 
 // Stderr, like the config warnings, so --json and --score stay parseable.
@@ -670,7 +673,7 @@ const runRulesEngine = async (
         // caller refuses to report such a run as clean.
         const msg = error instanceof Error ? error.message : String(error);
         printWarning(
-          `Failed to analyze Dockerfile ${sanitizeTerminalLine(df)}: ${sanitizeTerminalText(msg)}`
+          `Failed to analyze Dockerfile ${sanitizeTerminalLine(df)}: ${msg}`
         );
 
         return {
@@ -702,7 +705,7 @@ const runRulesEngine = async (
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);
         printWarning(
-          `Failed to analyze Compose file ${sanitizeTerminalLine(cf)}: ${sanitizeTerminalText(msg)}`
+          `Failed to analyze Compose file ${sanitizeTerminalLine(cf)}: ${msg}`
         );
 
         return { file: cf, message: msg };
@@ -1322,7 +1325,9 @@ program
       }
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error);
-      console.error(`Error: ${msg}`);
+      // A config parse error quotes the config file, which the scanned
+      // repository supplies.
+      console.error(`Error: ${sanitizeTerminalText(msg)}`);
       // Set the code rather than exiting: a pending stdout write (a piped
       // --json report) must still be allowed to flush.
       process.exitCode = 1;

@@ -87,4 +87,13 @@ describe("sanitizeTerminalLine and sanitizeTerminalText", () => {
 
     expect(sanitizeTerminalLine(line)).toBe(line);
   });
+
+  test("a tab is kept", () => {
+    const line = "\tapt-get install -y curl\u001B[2J";
+
+    expect(sanitizeTerminalLine(line)).toBe("\tapt-get install -y curl [2J");
+    expect(sanitizeTerminalText(`one\n${line}`)).toBe(
+      "one\n\tapt-get install -y curl [2J"
+    );
+  });
 });

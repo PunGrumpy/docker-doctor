@@ -32,9 +32,13 @@ export const sanitizePath = (filePath: string): string =>
 
 // Scanned text printed to a terminal could otherwise carry escape sequences
 // that rewrite earlier output. It is not capped like the agent text: a code
-// frame must show the whole line it quotes.
+// frame must show the whole line it quotes. A tab stays, so a tab-indented
+// line keeps its indentation.
 export const sanitizeTerminalLine = (value: string): string =>
-  value.replaceAll(INVISIBLE_CHARS_RE, " ");
+  value
+    .split("\t")
+    .map((part) => part.replaceAll(INVISIBLE_CHARS_RE, " "))
+    .join("\t");
 
 const LINE_BREAK = /\r?\n/u;
 

@@ -194,15 +194,13 @@ describe("scanned text printed to the terminal", () => {
     );
   });
 
-  test("an ignore comment naming an unknown rule prints its warning clean", async () => {
+  test("an unknown rule name in the scanned config prints its warning clean", async () => {
     await withProject(
       {
-        Dockerfile: [
-          "FROM node:22.11.0-slim",
-          "# docker-doctor-ignore no\u001B[2Jsuch-rule",
-          "USER node",
-          "",
-        ].join("\n"),
+        Dockerfile: "FROM node:22.11.0-slim\nUSER node\n",
+        "docker-doctor.config.json": JSON.stringify({
+          rules: { "no\u001B[2Jsuch-rule": "off" },
+        }),
       },
       async (root) => {
         const { stderr, stdout } = await runPlain([root]);
@@ -210,12 +208,56 @@ describe("scanned text printed to the terminal", () => {
         expectNoControlCharacters(stderr);
         expectNoControlCharacters(stdout);
 
-        // Core drops hidden characters from the unknown name before it
-        // builds the warning, so nothing is left in their place.
-        expect(stderr).toContain('unknown rule "no[2Jsuch-rule"');
+        expect(stderr).toContain("no [2Jsuch-rule");
       }
     );
   });
+
+  test("a config file that fails to parse prints its error clean", async () => {
+    await withProject(
+      {
+        Dockerfile: "FROM node:22.11.0-slim\nUSER node\n",
+        "docker-doctor.config.json": '{"rules": \u001B[2J}',
+      },
+      async (root) => {
+        const { exitCode, stderr, stdout } = await runPlain([root]);
+
+        expectNoControlCharacters(stderr);
+        expectNoControlCharacters(stdout);
+
+        expect(exitCode).not.toBe(0);
+        expect(stderr).toContain("Error: ");
+        expect(stderr).toContain("docker-doctor.config.json");
+      }
+    );
+  });
+
+  test.skipIf(!fileSystemAcceptsControlCharacters())(
+    "a Compose pairing warning naming a tainted directory prints clean",
+    async () => {
+      await withProject({}, async (root) => {
+        const directory = path.join(root, "app\u001B[2J");
+        const compose = "services:\n  web:\n    image: nginx:1.27.3\n";
+
+        fs.mkdirSync(directory);
+
+        for (const name of [
+          "compose.yaml",
+          "compose.yml",
+          "compose.override.yaml",
+        ]) {
+          fs.writeFileSync(path.join(directory, name), compose);
+        }
+
+        const { stderr, stdout } = await runPlain([root]);
+
+        expectNoControlCharacters(stderr);
+        expectNoControlCharacters(stdout);
+
+        expect(stderr).toContain("Found several Compose base files");
+      });
+    }
+  );
 
   test("ordinary text keeps its content", async () => {
     await withProject(
@@ -237,7 +279,7 @@ describe("scanned text printed to the terminal", () => {
         expect(stdout).toContain("Dockerfile(s): Dockerfile\n");
         expect(stdout).toContain("\nDockerfile\n");
         expect(stdout).toContain(
-          "apt-get install -y --no-install-recommends curl"
+          "\tapt-get install -y --no-install-recommends curl"
         );
         expect(stdout).toContain(
           "ADD instruction used for regular files: './files /app'"
