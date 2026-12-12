@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils";
 export const Hero = () => (
   <Section className="gap-8 pt-32 pb-16 lg:pt-24 lg:pb-24">
     <div className="group relative inline-block">
-      <h1 className="text-foreground font-serif text-3xl font-normal tracking-tight text-balance sm:text-5xl">
+      <h1 className="text-foreground text-3xl font-normal tracking-tight text-balance sm:text-5xl">
         Changelog
       </h1>
     </div>

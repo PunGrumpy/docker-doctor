@@ -24,7 +24,7 @@ const NotFound = () => (
             <span className="text-muted-foreground/60 font-mono text-sm tabular-nums select-none">
               404
             </span>
-            <h1 className="text-foreground font-serif text-3xl font-normal tracking-tight sm:text-5xl">
+            <h1 className="text-foreground text-3xl font-normal tracking-tight sm:text-5xl">
               Page not found
             </h1>
             <p className="text-muted-foreground text-center text-balance">

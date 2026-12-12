@@ -48,7 +48,7 @@ export const Heading2 = ({
   <h2
     className={cn(
       // scroll-mt matches the sticky header + mobile TOC stack below xl.
-      "mt-12 mb-4 scroll-mt-28 font-serif text-2xl font-normal tracking-tight xl:scroll-mt-24",
+      "mt-12 mb-4 scroll-mt-28 text-2xl font-normal tracking-tight xl:scroll-mt-24",
       className
     )}
     {...props}
@@ -64,7 +64,7 @@ export const Heading3 = ({
 }: ComponentProps<"h3">) => (
   <h3
     className={cn(
-      "mt-8 mb-3 scroll-mt-28 font-serif text-xl font-normal tracking-tight xl:scroll-mt-24",
+      "mt-8 mb-3 scroll-mt-28 text-xl font-normal tracking-tight xl:scroll-mt-24",
       className
     )}
     {...props}

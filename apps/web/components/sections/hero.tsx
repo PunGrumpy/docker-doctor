@@ -4,7 +4,7 @@ import { Section } from "@/components/section";
 export const Hero = () => (
   <Section className="gap-4 pt-32 pb-16 lg:pb-24">
     <div className="group relative inline-block">
-      <h1 className="text-foreground font-serif text-3xl font-normal tracking-tight sm:text-5xl">
+      <h1 className="text-foreground text-3xl font-normal tracking-tight sm:text-5xl">
         Docker Doctor
       </h1>
       <span
