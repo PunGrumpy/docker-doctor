@@ -162,6 +162,16 @@ describe("prefer-slim-base with a global build argument default", () => {
     expect(checkPin(`FROM node:\${TARGETVARIANT-latest}\n`)).toHaveLength(0);
   });
 
+  test("uses a variant default the file declares", () => {
+    expect(
+      checkPin(`ARG TARGETVARIANT=v7\nFROM node:\${TARGETVARIANT:-latest}\n`)
+    ).toHaveLength(0);
+
+    expect(
+      checkPin(`ARG TARGETVARIANT=latest\nFROM node:\${TARGETVARIANT}\n`)
+    ).toHaveLength(1);
+  });
+
   test("skips a default that leaves an empty path segment", () => {
     expect(checkPin(`FROM \${REGISTRY:-}/node\n`)).toHaveLength(0);
   });

@@ -200,9 +200,9 @@ const AUTOMATIC_PLATFORM_ARGS = new Set([
 ]);
 
 // BuildKit sets these too, but to an empty value on a platform with no
-// variant, such as linux/amd64. They are read as set and empty: `:-word`
-// uses the word, `-word` keeps the empty value, and a bare reference stays
-// as written.
+// variant, such as linux/amd64. Without a default declared in the file they
+// are read as set and empty: `:-word` uses the word, `-word` keeps the empty
+// value, and a bare reference stays as written.
 const PLATFORM_VARIANT_ARGS = new Set(["BUILDVARIANT", "TARGETVARIANT"]);
 
 /**
@@ -229,11 +229,10 @@ export const resolveFromVariables = (
         return match;
       }
 
-      const variantValue = operator === undefined ? undefined : "";
+      const isEmptyVariant =
+        PLATFORM_VARIANT_ARGS.has(name) && operator !== undefined;
 
-      const value = PLATFORM_VARIANT_ARGS.has(name)
-        ? variantValue
-        : defaults.get(name);
+      const value = defaults.get(name) ?? (isEmptyVariant ? "" : undefined);
 
       const isUnset =
         value === undefined || (operator === ":-" && value === "");
