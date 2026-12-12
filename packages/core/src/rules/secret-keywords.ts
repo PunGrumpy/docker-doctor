@@ -117,15 +117,24 @@ const SWITCH_VALUE = /^(?:true|false|yes|no|on|off|0|1)$/iu;
 // the quotes are shell syntax, not a literal.
 const SURROUNDING_QUOTES_RE = /^(?<quote>["'])(?<inner>.*)\k<quote>$/su;
 
+// A value that is one `${NAME:-default}` or `${NAME-default}` interpolation.
+// Compose and Docker use the default whenever the variable is unset, so a
+// literal default is a secret kept in the file. The name is a variable name
+// and nothing else, so the `-` in `${VAR?must-be-set}` or `${VAR+other-word}`
+// is not read as the default separator.
+const INTERPOLATION_DEFAULT_RE = /^\$\{[A-Za-z_]\w*:?-(?<fallback>[^}]*)\}$/u;
+
+const isLiteralText = (text: string): boolean =>
+  text.length > 0 &&
+  !text.startsWith("$") &&
+  !SWITCH_VALUE.test(text) &&
+  !CREDENTIAL_FREE_URL.test(text);
+
 export const isLiteralSecretValue = (value: string): boolean => {
   const unquoted = SURROUNDING_QUOTES_RE.exec(value)?.groups?.inner ?? value;
+  const fallback = INTERPOLATION_DEFAULT_RE.exec(unquoted)?.groups?.fallback;
 
-  return (
-    unquoted.length > 0 &&
-    !unquoted.startsWith("$") &&
-    !SWITCH_VALUE.test(unquoted) &&
-    !CREDENTIAL_FREE_URL.test(unquoted)
-  );
+  return isLiteralText(fallback ?? unquoted);
 };
 
 // The userinfo of any `scheme://user:password@host` URL. A bare token can
@@ -172,14 +181,15 @@ export const holdsUrlPassword = (key: string, value: string): boolean =>
   );
 
 // Provider token prefixes: OpenAI-style `sk-`, Hugging Face `hf_`, GitHub
-// `ghp_` and `github_pat_`, and AWS long-term (`AKIA`) and temporary (`ASIA`)
-// access key ids. The boundary keeps a longer word that merely ends in a
-// prefix, such as `task-`, out.
+// `ghp_` and `github_pat_`, npm access tokens (`npm_`), and AWS long-term
+// (`AKIA`) and temporary (`ASIA`) access key ids. The boundary keeps a longer
+// word that merely ends in a prefix, such as `task-`, out.
 const PROVIDER_TOKEN_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9])sk-[\w-]{20,}/gu,
   /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{20,}/gu,
   /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}/gu,
   /(?<![A-Za-z0-9])github_pat_\w{20,}/gu,
+  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/gu,
   /(?<![A-Za-z0-9])A(?:KI|SI)A[0-9A-Z]{16}(?![0-9A-Z])/gu,
 ];
 
