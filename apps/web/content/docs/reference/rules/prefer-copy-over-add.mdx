@@ -41,7 +41,7 @@ COPY src/ ./src/
 
 Keep `ADD` for a Git source such as `ADD git@github.com:moby/buildkit.git#v0.14.1:docs /src/`. For an HTTP or HTTPS download, use `ADD --checksum` to verify the file. See [no-add-remote](/docs/reference/rules/no-add-remote).
 
-Docker recognizes local tar archives by their contents. This rule checks filenames instead. It recognizes zstd tar names such as `app.tar.zst` and `app.tzst`, but treats `app.zip` and `app.zst` as ordinary files.
+Docker recognizes local tar archives by their contents. This rule checks filenames instead. It recognizes zstd tar names such as `app.tar.zst` and `app.tzst`, but treats `app.zip` and `app.zst` as ordinary files. With `--unpack=false`, `ADD` copies local archives without extracting them, so use `COPY` instead.
 
 ## Rule details
 

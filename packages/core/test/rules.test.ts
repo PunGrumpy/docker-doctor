@@ -722,6 +722,25 @@ describe("Security Rules", () => {
     { args: '["rootfs.tar.gz", "/"]', copy: 0, remote: 0 },
     { args: '"my files.tar.gz" /opt/', copy: 0, remote: 0 },
     { args: "ftp://example.com/x.tar.gz /opt/", copy: 0, remote: 0 },
+    { args: "--unpack=false archive.tar.zst /opt/", copy: 1, remote: 0 },
+    {
+      args: '--chown=node:node --unpack=false ["app.tar.gz", "/opt/"]',
+      copy: 1,
+      remote: 0,
+    },
+    { args: "--unpack=true archive.tar.zst /opt/", copy: 0, remote: 0 },
+    {
+      args: "--unpack=FALSE file.txt archive.tar.zst /opt/",
+      copy: 1,
+      remote: 0,
+    },
+    {
+      args: "file.txt git@github.com:moby/buildkit.git /src/",
+      copy: 0,
+      remote: 0,
+    },
+    { args: "file.txt archive.tar.zst /opt/", copy: 0, remote: 0 },
+    { args: "a.txt b.txt /opt/", copy: 1, remote: 0 },
     { args: "[]", copy: 0, remote: 0 },
   ];
 

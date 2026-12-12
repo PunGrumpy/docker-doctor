@@ -537,7 +537,7 @@ export const rulePageContent: RulePages = {
     intro:
       "Use `COPY` for ordinary files and directories. `ADD` can also unpack local tar archives, download files, or clone Git repositories. This rule reads quoted sources and JSON arrays as well as unquoted paths.",
     notes:
-      "Keep `ADD` for a Git source such as `ADD git@github.com:moby/buildkit.git#v0.14.1:docs /src/`. For an HTTP or HTTPS download, use `ADD --checksum` to verify the file. See [no-add-remote](/docs/reference/rules/no-add-remote).\n\nDocker recognizes local tar archives by their contents. This rule checks filenames instead. It recognizes zstd tar names such as `app.tar.zst` and `app.tzst`, but treats `app.zip` and `app.zst` as ordinary files.",
+      "Keep `ADD` for a Git source such as `ADD git@github.com:moby/buildkit.git#v0.14.1:docs /src/`. For an HTTP or HTTPS download, use `ADD --checksum` to verify the file. See [no-add-remote](/docs/reference/rules/no-add-remote).\n\nDocker recognizes local tar archives by their contents. This rule checks filenames instead. It recognizes zstd tar names such as `app.tar.zst` and `app.tzst`, but treats `app.zip` and `app.zst` as ordinary files. With `--unpack=false`, `ADD` copies local archives without extracting them, so use `COPY` instead.",
     why: "`ADD app.tar.gz /opt/` extracts the files by default. If you want the archive itself in the image, `COPY app.tar.gz /opt/` keeps it intact.",
   },
 

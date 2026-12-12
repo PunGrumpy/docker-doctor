@@ -1,4 +1,4 @@
-import { parseAddArgs } from "../parsers/add-args";
+import { parseCopyArgs } from "../parsers/add-args";
 import { parseExecForm } from "../parsers/exec-form";
 import { isScratch, parseFromArgs } from "../parsers/image-ref";
 import { stripRunFlags } from "../parsers/run-flags";
@@ -74,37 +74,50 @@ const AUTO_EXTRACT_SUFFIXES = [
 
 const REMOTE_ADD_SOURCE = /^(?:(?:https?|ssh|git):\/\/|[\w-]+@[\w.-]+:)/iu;
 
+const isPlainCopy = (inst: DockerfileInstruction): boolean => {
+  const { flags, operands } = parseCopyArgs(inst.heredocHeader ?? inst.args);
+  const sources = operands.slice(0, -1);
+
+  const unpack = !flags.some(
+    (flag) =>
+      flag.startsWith("--unpack=") &&
+      flag.slice("--unpack=".length).toLowerCase() === "false"
+  );
+
+  return (
+    sources.length > 0 &&
+    sources.every((src) => {
+      if (!hasText(src) || REMOTE_ADD_SOURCE.test(src)) {
+        return false;
+      }
+
+      const lower = src.toLowerCase();
+
+      return (
+        !unpack ||
+        !AUTO_EXTRACT_SUFFIXES.some((suffix) => lower.endsWith(suffix))
+      );
+    })
+  );
+};
+
 export const preferCopyOverAdd: DockerfileRule = {
   category: BEST_PRACTICES,
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
 
     for (const inst of instructions) {
-      if (inst.instruction === "ADD") {
-        const { source: src } = parseAddArgs(inst.args);
-
-        if (!hasText(src)) {
-          continue;
-        }
-
-        const isRemote = REMOTE_ADD_SOURCE.test(src);
-
-        const isArchive = AUTO_EXTRACT_SUFFIXES.some((suffix) =>
-          src.toLowerCase().endsWith(suffix)
+      if (inst.instruction === "ADD" && isPlainCopy(inst)) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `ADD instruction used for regular files: '${inst.args}'. COPY is simpler and less prone to magic side effects.`,
+            this.help,
+            inst.line
+          )
         );
-
-        if (!isRemote && !isArchive) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              `ADD instruction used for regular files: '${inst.args}'. COPY is simpler and less prone to magic side effects.`,
-              this.help,
-              inst.line
-            )
-          );
-        }
       }
     }
 
