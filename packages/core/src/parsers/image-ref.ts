@@ -240,13 +240,26 @@ export const resolveFromVariables = (
 
 /**
  * True when applying defaults left nothing to judge: no text at all, or an
- * empty tag as in `redis:${TAG:-}`, which only works once the variable is set.
+ * empty name, tag or digest, as in `${IMG:-}:7`, `redis:${TAG:-}` and
+ * `redis@${D:-}`, which only work once the variable is set. A reference
+ * written that way with no variable is judged as written.
  */
 export const resolvesToNoReference = (
   written: string,
   resolved: string
-): boolean =>
-  !hasText(resolved) || (resolved !== written && resolved.endsWith(":"));
+): boolean => {
+  if (!hasText(resolved)) {
+    return true;
+  }
+
+  if (resolved === written) {
+    return false;
+  }
+
+  const { digest, name, tag } = parseImageRef(resolved);
+
+  return name === "" || tag === "" || digest === "";
+};
 
 // The reserved empty base, not a real image: nothing to pin a tag on, no
 // distribution to slim down, and no image config to inherit. One definition

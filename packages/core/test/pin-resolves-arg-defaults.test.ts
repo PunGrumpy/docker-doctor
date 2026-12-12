@@ -95,6 +95,19 @@ describe("pin-image-version with a global build argument default", () => {
     expect(checkPin(`ARG TAG=\nFROM node:\${TAG-latest}\n`)).toHaveLength(0);
   });
 
+  test("skips an empty default that leaves no digest to judge", () => {
+    expect(checkPin(`FROM redis@\${D:-}\n`)).toHaveLength(0);
+  });
+
+  test("still reports a literal reference that ends in a colon", () => {
+    const diagnostics = checkPin("FROM redis:\n");
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain(
+      "Base image 'redis:' does not specify a tag."
+    );
+  });
+
   test("leaves a platform argument that BuildKit always sets unresolved", () => {
     expect(checkPin(`FROM acme/base-\${TARGETARCH:-amd64}\n`)).toHaveLength(0);
   });
@@ -139,6 +152,12 @@ describe("prefer-slim-base with a global build argument default", () => {
     expect(resolved).toHaveLength(literal.length);
     expect(resolved[0].message).toContain(`'node:\${VERSION}'`);
     expect(resolved[0].message).toContain("resolves to 'node:22' by default");
+  });
+
+  test("skips a base whose default leaves the image name empty", () => {
+    expect(
+      preferSlimBase.check(parseDockerfile(`FROM \${IMG:-}:7\n`), "Dockerfile")
+    ).toHaveLength(0);
   });
 
   test("skips a base whose argument has no default", () => {
