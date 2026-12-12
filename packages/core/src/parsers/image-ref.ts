@@ -1,5 +1,6 @@
 import { hasText } from "../text";
 import type { DockerfileInstruction } from "../types/index";
+import { splitShellWords } from "./shell-words";
 
 export interface ImageRef {
   registry?: string;
@@ -153,6 +154,68 @@ export const parseFromArgs = (args: string): FromArgs => {
     stage: asIndex === -1 ? null : (parts[asIndex + 1] ?? null),
   };
 };
+
+/**
+ * The defaults of the build arguments declared before the first FROM, the
+ * only ones a FROM line can use. An ARG without a default is left out.
+ */
+export const collectGlobalArgDefaults = (
+  instructions: DockerfileInstruction[]
+): Map<string, string> => {
+  const defaults = new Map<string, string>();
+
+  for (const inst of instructions) {
+    if (inst.instruction === "FROM") {
+      break;
+    }
+
+    if (inst.instruction === "ARG") {
+      for (const word of splitShellWords(inst.args)) {
+        const equalsIndex = word.indexOf("=");
+
+        if (equalsIndex > 0) {
+          defaults.set(word.slice(0, equalsIndex), word.slice(equalsIndex + 1));
+        }
+      }
+    }
+  }
+
+  return defaults;
+};
+
+const FROM_VARIABLE_RE =
+  /\$(?:\{(?<braced>[A-Za-z_]\w*)(?:(?<operator>:?-)(?<word>[^}]*))?\}|(?<bare>[A-Za-z_]\w*))/gu;
+
+/**
+ * Replaces `$NAME`, `${NAME}`, `${NAME:-word}` and `${NAME-word}` in a FROM
+ * base with what a plain `docker build` uses: the ARG default, else `word`.
+ * A variable with neither stays as written.
+ */
+export const resolveFromVariables = (
+  base: string,
+  defaults: ReadonlyMap<string, string>
+): string =>
+  base.replace(
+    FROM_VARIABLE_RE,
+    (
+      match: string,
+      braced: string | undefined,
+      operator: string | undefined,
+      word: string | undefined,
+      bare: string | undefined
+    ) => {
+      const value = defaults.get(braced ?? bare ?? "");
+
+      const isUnset =
+        value === undefined || (operator === ":-" && value === "");
+
+      if (!isUnset) {
+        return value;
+      }
+
+      return operator === undefined ? match : (word ?? "");
+    }
+  );
 
 // The reserved empty base, not a real image: nothing to pin a tag on, no
 // distribution to slim down, and no image config to inherit. One definition

@@ -1,5 +1,6 @@
 import { parseAddArgs } from "../parsers/add-args";
 import {
+  collectGlobalArgDefaults,
   createStageLookup,
   isDistrolessNonroot,
   isDockerSandboxTemplate,
@@ -8,6 +9,7 @@ import {
   mutableRefIssue,
   parseFromArgs,
   parseImageRef,
+  resolveFromVariables,
 } from "../parsers/image-ref";
 import { hasText } from "../text";
 import type { Diagnostic, DockerfileRule } from "../types/index";
@@ -152,19 +154,38 @@ export const noSecretsInEnv: DockerfileRule = {
   message: "Avoid storing secrets in ENV or ARG instructions",
 };
 
-// What is wrong with how a FROM pins its base image. Undefined when it is
-// pinned, scratch, a variable, or an earlier stage of the same file.
+// What is wrong with how a FROM pins its base image, judged on the base
+// once build argument defaults are applied. Undefined when it is pinned,
+// scratch, still a variable, or an earlier stage of the same file.
 const basePinIssue = (
   imagePart: string,
+  resolved: string,
   isEarlierStage: ReturnType<typeof createStageLookup>,
   line: number
 ): ReturnType<typeof mutableRefIssue> => {
-  const ref = parseImageRef(imagePart);
+  if (!hasText(resolved) || isScratch(resolved)) {
+    return undefined;
+  }
+
+  const ref = parseImageRef(resolved);
   const isStage = isEarlierStage(imagePart, line);
 
-  return isScratch(imagePart) || ref.isVariable || isStage
-    ? undefined
-    : mutableRefIssue(ref);
+  return ref.isVariable || isStage ? undefined : mutableRefIssue(ref);
+};
+
+const describeBasePinIssue = (
+  imagePart: string,
+  resolved: string,
+  issue: NonNullable<ReturnType<typeof mutableRefIssue>>
+): string => {
+  const problem =
+    issue === "untagged"
+      ? "does not specify a tag"
+      : "uses the mutable 'latest' tag";
+
+  return resolved === imagePart
+    ? `Base image '${imagePart}' ${problem}.`
+    : `Base image '${imagePart}' resolves to '${resolved}' by default, which ${problem}.`;
 };
 
 export const pinImageVersion: DockerfileRule = {
@@ -172,27 +193,29 @@ export const pinImageVersion: DockerfileRule = {
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
     const isEarlierStage = createStageLookup(instructions);
+    const argDefaults = collectGlobalArgDefaults(instructions);
 
     for (const inst of instructions) {
-      if (inst.instruction === "FROM") {
-        const imagePart = parseFromArgs(inst.args).base;
+      const imagePart =
+        inst.instruction === "FROM" ? parseFromArgs(inst.args).base : null;
 
-        const issue = hasText(imagePart)
-          ? basePinIssue(imagePart, isEarlierStage, inst.line)
-          : undefined;
+      if (hasText(imagePart)) {
+        const resolved = resolveFromVariables(imagePart, argDefaults);
+
+        const issue = basePinIssue(
+          imagePart,
+          resolved,
+          isEarlierStage,
+          inst.line
+        );
 
         if (issue !== undefined) {
-          const detail =
-            issue === "untagged"
-              ? `Base image '${imagePart}' does not specify a tag.`
-              : `Base image '${imagePart}' uses the mutable 'latest' tag.`;
-
           diagnostics.push(
             createDiagnostic(
               file,
               this.key,
               this.defaultSeverity,
-              `${detail} This makes builds non-deterministic.`,
+              `${describeBasePinIssue(imagePart, resolved, issue)} This makes builds non-deterministic.`,
               this.help,
               inst.line
             )

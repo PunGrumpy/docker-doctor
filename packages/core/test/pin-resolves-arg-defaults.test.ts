@@ -1,0 +1,82 @@
+import { describe, expect, test } from "bun:test";
+
+import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { preferSlimBase } from "../src/rules/image-size";
+import { pinImageVersion } from "../src/rules/security";
+
+const checkPin = (dockerfile: string) =>
+  pinImageVersion.check(parseDockerfile(dockerfile), "Dockerfile");
+
+describe("pin-image-version with a global build argument default", () => {
+  test("reports a tag whose default is latest, naming both forms", () => {
+    const diagnostics = checkPin(
+      `ARG CODE_VERSION=latest\nFROM node:\${CODE_VERSION}\n`
+    );
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].line).toBe(2);
+    expect(diagnostics[0].message).toContain(`'node:\${CODE_VERSION}'`);
+    expect(diagnostics[0].message).toContain("'node:latest'");
+  });
+
+  test("accepts a tag whose default is pinned", () => {
+    expect(checkPin("ARG TAG=22.11.0-slim\nFROM node:$TAG\n")).toHaveLength(0);
+  });
+
+  test("reports an image whose default has no tag", () => {
+    const diagnostics = checkPin(`ARG BASE=node\nFROM \${BASE}\n`);
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain("'node'");
+    expect(diagnostics[0].message).toContain("does not specify a tag");
+  });
+
+  test("skips an argument with no default", () => {
+    expect(checkPin(`ARG TAG\nFROM node:\${TAG}\n`)).toHaveLength(0);
+  });
+
+  test("reports a variable:-word fallback of latest", () => {
+    const diagnostics = checkPin(`FROM node:\${TAG:-latest}\n`);
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain("'node:latest'");
+  });
+
+  test("prefers the ARG default over the inline fallback", () => {
+    const diagnostics = checkPin(`ARG TAG=latest\nFROM node:\${TAG:-22}\n`);
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain("'node:latest'");
+  });
+
+  test("ignores an ARG declared after the first FROM", () => {
+    expect(
+      checkPin(`FROM alpine:3.20\nARG TAG=latest\nFROM node:\${TAG}\n`)
+    ).toHaveLength(0);
+  });
+
+  test("reads a quoted default", () => {
+    expect(checkPin(`ARG TAG="latest"\nFROM node:\${TAG}\n`)).toHaveLength(1);
+  });
+
+  test("reads several defaults on one ARG line", () => {
+    expect(checkPin(`ARG A=1 B=latest\nFROM node:\${B}\n`)).toHaveLength(1);
+  });
+});
+
+describe("prefer-slim-base with a global build argument default", () => {
+  test("judges the resolved base like the literal one", () => {
+    const literal = preferSlimBase.check(
+      parseDockerfile("FROM node:22\n"),
+      "Dockerfile"
+    );
+
+    const resolved = preferSlimBase.check(
+      parseDockerfile(`ARG VERSION=22\nFROM node:\${VERSION}\n`),
+      "Dockerfile"
+    );
+
+    expect(literal.length).toBeGreaterThan(0);
+    expect(resolved).toHaveLength(literal.length);
+  });
+});
