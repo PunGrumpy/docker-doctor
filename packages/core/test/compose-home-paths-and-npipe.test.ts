@@ -82,6 +82,42 @@ describe("no-docker-socket-mount on the Docker engine pipe", () => {
     },
     {
       count: 1,
+      name: "type: npipe with the pipe name in another case",
+      volume: {
+        source: "\\\\.\\PIPE\\Docker_Engine",
+        target: ENGINE_PIPE,
+        type: "npipe",
+      },
+    },
+    {
+      count: 1,
+      name: "type: npipe with a variable source and the engine pipe as target",
+      volume: {
+        source: `\${DOCKER_PIPE}`,
+        target: ENGINE_PIPE,
+        type: "npipe",
+      },
+    },
+    {
+      count: 0,
+      name: "type: npipe with a variable source and another pipe as target",
+      volume: {
+        source: `\${OTHER_PIPE}`,
+        target: "\\\\.\\pipe\\other",
+        type: "npipe",
+      },
+    },
+    {
+      count: 0,
+      name: "type: npipe on a pipe whose name only starts like the engine's",
+      volume: {
+        source: `${ENGINE_PIPE}_proxy`,
+        target: `${ENGINE_PIPE}_proxy`,
+        type: "npipe",
+      },
+    },
+    {
+      count: 1,
       name: "the short syntax",
       volume: `${ENGINE_PIPE}:${ENGINE_PIPE}`,
     },
