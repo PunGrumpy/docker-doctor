@@ -125,7 +125,7 @@ describe("terminal report", () => {
       /docker-doctor\/no-secrets-in-env {2}Dockerfile:6 {2}local-only placeholder, never deployed/u
     );
     expect(verbose.stdout).toMatch(
-      /docker-doctor\/require-labels {2}Dockerfile:1 {2}labels come from the build pipeline/u
+      /docker-doctor\/require-labels {2}Dockerfile:3 {2}labels come from the build pipeline/u
     );
   });
 

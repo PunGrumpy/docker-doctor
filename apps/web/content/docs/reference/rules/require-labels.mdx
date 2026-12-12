@@ -10,18 +10,18 @@ Six months from now, someone will be staring at an image in a registry asking: w
 
 ## What the rule catches
 
-```dockerfile title="Dockerfile — anonymous image"
+```dockerfile title="Dockerfile with labels only in the build stage"
+FROM node:22 AS build
+LABEL team=red
 FROM node:22-slim
-WORKDIR /app
-COPY . .
-CMD ["node", "server.js"]
+COPY --from=build /usr/local/bin/node /usr/local/bin/node
 ```
 
 Scanning this file reports:
 
 ```text
 ℹ INFO [docker-doctor/require-labels]
-  No LABEL metadata was found in this Dockerfile. Adding labels helps identify build information, maintainers, and descriptions.
+  No LABEL metadata was found for the final image. Adding labels helps identify build information, maintainers, and descriptions.
 ```
 
 ## Why it matters
@@ -41,6 +41,8 @@ WORKDIR /app
 COPY . .
 CMD ["node", "server.js"]
 ```
+
+The final image inherits labels from earlier stages it builds `FROM`. `COPY --from` transfers files, not labels.
 
 Keep static labels (source, license, description) in the Dockerfile and inject per-build values at build time: `docker build --label org.opencontainers.image.revision=$GIT_SHA`. If you build with `docker/metadata-action` in GitHub Actions, the standard OCI labels are generated for you. The full key list lives in the [OCI image spec annotations](https://github.com/opencontainers/image-spec/blob/main/annotations.md).
 

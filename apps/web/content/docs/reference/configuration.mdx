@@ -103,9 +103,10 @@ The line a finding points to decides which instruction the comment must sit abov
 | --- | --- |
 | [`no-root-user`](/docs/reference/rules/no-root-user) | The last `USER` or `FROM`, whichever leaves the final stage as root |
 | [`use-multi-stage`](/docs/reference/rules/use-multi-stage) | The `FROM` |
-| [`require-healthcheck`](/docs/reference/rules/require-healthcheck), [`require-labels`](/docs/reference/rules/require-labels), [`use-dockerignore`](/docs/reference/rules/use-dockerignore) | Line 1 of the file, whatever it holds |
+| [`require-labels`](/docs/reference/rules/require-labels) | The final stage's `FROM` |
+| [`require-healthcheck`](/docs/reference/rules/require-healthcheck), [`use-dockerignore`](/docs/reference/rules/use-dockerignore) | Line 1 of the file, whatever it holds |
 
-A comment above `CMD` can never suppress a finding reported at `FROM`. A comment can never sit above line 1, so the three rules in the last row take the `-file` form.
+A comment above `CMD` can never suppress a finding reported at `FROM`. A comment can never sit above line 1, so the two rules in the last row take the `-file` form.
 
 ### In a Compose file
 
