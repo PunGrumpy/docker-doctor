@@ -3,7 +3,7 @@
 # Do not edit by hand — run `bun run docs:rules` to regenerate.
 title: no-exposed-unauthenticated-service
 description: >-
-  Publishing Ollama, Qdrant, or the Docker MCP gateway on all host interfaces without authentication lets anyone on the network use it. How to bind to loopback instead.
+  Publishing Ollama, Qdrant, Docker Model Runner, or the Docker MCP gateway on all host interfaces without authentication lets anyone on the network use it. How to bind to loopback instead.
 ---
 
 A `ports` entry such as `11434:11434` publishes the container on every network interface of the host. For most services that is a deliberate choice. For some AI services it opens a door with no lock, because the service has no authentication to fall back on. This rule reports a service that runs one of these images, publishes a port on all interfaces, and sets nothing in Compose that turns authentication on.
@@ -11,6 +11,7 @@ A `ports` entry such as `11434:11434` publishes the container on every network i
 - **Ollama** has no server authentication, and its official image sets `OLLAMA_HOST=0.0.0.0:11434`, so a published port is reachable from the whole network.
 - **Qdrant** listens on `0.0.0.0` by default, and its `api_key` is commented out. The rule treats `QDRANT__SERVICE__API_KEY` in `environment` as authentication, and it stays silent when the service has an `env_file` or mounts a file under `/qdrant/config`, because the key can come from there.
 - **The Docker MCP gateway** creates a bearer token by default. The rule reports it only when `command` contains `--allow-unauthenticated`.
+- **Docker Model Runner** is not authenticated, as [Docker's page](https://docs.docker.com/ai/model-runner/) says: any client that can reach it can pull, load and run models and send inference requests. Its `docker/model-runner` image sets `MODEL_RUNNER_PORT=12434`, and the server listens on that port on every interface of the container.
 
 The rule reads `ports` in the short and the long syntax. It reports an entry with no host address and an entry bound to `0.0.0.0` or `[::]`. A `${BIND:-0.0.0.0}` address resolves to its default. A `${BIND}` address with no default is unknown, so the rule does not report it. `network_mode: host` counts as published. `expose` does not, because it never opens a port on the host. The rule matches the image name and skips a service with `build:`, since its `image:` value is only a tag.
 
