@@ -13,6 +13,15 @@ import type {
 import { composeServices } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
+const MODEL_VARIABLE = /\$\{?[A-Za-z_]/u;
+
+const isMissingModelName = (
+  name: string,
+  defined: ReadonlySet<string>
+): boolean =>
+  !defined.has(name) &&
+  (defined.size === 0 || !MODEL_VARIABLE.test(name.replaceAll("$$", " ")));
+
 /**
  * Narrows a compose document to its top-level `models:` entries
  * (Docker Model Runner, Compose ≥ 2.38).
@@ -63,7 +72,7 @@ export const undefinedModelReference: ComposeRule = {
 
       if (isComposeSequence(models)) {
         for (const [index, entry] of models.entries()) {
-          if (isComposeString(entry) && !defined.has(entry)) {
+          if (isComposeString(entry) && isMissingModelName(entry, defined)) {
             flag(name, entry, index);
           }
         }
