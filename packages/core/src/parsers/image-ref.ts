@@ -183,8 +183,23 @@ export const collectGlobalArgDefaults = (
   return defaults;
 };
 
+// The word stops at the next `$`, so a line of unclosed `${` is not scanned
+// to its end from every start.
 const FROM_VARIABLE_RE =
-  /\$(?:\{(?<braced>[A-Za-z_]\w*)(?:(?<operator>:?-)(?<word>[^}]*))?\}|(?<bare>[A-Za-z_]\w*))/gu;
+  /\$(?:\{(?<braced>[A-Za-z_]\w*)(?:(?<operator>:?-)(?<word>[^}$]*))?\}|(?<bare>[A-Za-z_]\w*))/gu;
+
+// BuildKit sets these in the global scope for every build, so a FROM line
+// that uses one never falls back to its word.
+const AUTOMATIC_PLATFORM_ARGS = new Set([
+  "BUILDARCH",
+  "BUILDOS",
+  "BUILDPLATFORM",
+  "BUILDVARIANT",
+  "TARGETARCH",
+  "TARGETOS",
+  "TARGETPLATFORM",
+  "TARGETVARIANT",
+]);
 
 /**
  * Replaces `$NAME`, `${NAME}`, `${NAME:-word}` and `${NAME-word}` in a FROM
@@ -204,7 +219,13 @@ export const resolveFromVariables = (
       word: string | undefined,
       bare: string | undefined
     ) => {
-      const value = defaults.get(braced ?? bare ?? "");
+      const name = braced ?? bare ?? "";
+
+      if (AUTOMATIC_PLATFORM_ARGS.has(name)) {
+        return match;
+      }
+
+      const value = defaults.get(name);
 
       const isUnset =
         value === undefined || (operator === ":-" && value === "");

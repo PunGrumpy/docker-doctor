@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { resolveFromVariables } from "../src/parsers/image-ref";
 import { preferSlimBase } from "../src/rules/image-size";
 import { pinImageVersion } from "../src/rules/security";
 
@@ -74,6 +75,34 @@ describe("pin-image-version with a global build argument default", () => {
 
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0].line).toBe(2);
+  });
+
+  test("reports a variable-word fallback written without a colon", () => {
+    const diagnostics = checkPin(`FROM node:\${TAG-latest}\n`);
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain("'node:latest'");
+  });
+
+  test("uses the :- fallback when the default is empty", () => {
+    const diagnostics = checkPin(`ARG TAG=\nFROM node:\${TAG:-latest}\n`);
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain("'node:latest'");
+  });
+
+  test("leaves a platform argument that BuildKit always sets unresolved", () => {
+    expect(checkPin(`FROM acme/base-\${TARGETARCH:-amd64}\n`)).toHaveLength(0);
+  });
+
+  test("resolves a long run of unclosed references in linear time", () => {
+    const UNCLOSED_REFERENCES = 40_000;
+    const BUDGET_MS = 1000;
+    const base = "${a-".repeat(UNCLOSED_REFERENCES);
+    const startedAt = performance.now();
+
+    expect(resolveFromVariables(base, new Map())).toBe(base);
+    expect(performance.now() - startedAt).toBeLessThan(BUDGET_MS);
   });
 
   test("reads several defaults on one ARG line", () => {
