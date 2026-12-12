@@ -667,7 +667,7 @@ export const renderFailure = (ctx) => ({
     gate: "1",
     infos: 0,
     label: "",
-    score: 0,
+    score: null,
     warnings: 0,
   }),
 });

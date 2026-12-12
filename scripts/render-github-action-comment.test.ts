@@ -584,4 +584,24 @@ describe("renderFailure", () => {
     expect(outputs["gate-status"]).toBe("1");
     expect(outputs["status-state"]).toBe("failure");
   });
+
+  test("a missing report leaves the score and label empty", () => {
+    const { outputs } = renderFailure(
+      readContext({ GITHUB_EVENT_NAME: "pull_request" })
+    );
+
+    expect(outputs.score).toBe("");
+    expect(outputs.label).toBe("");
+    expect(outputs["gate-status"]).toBe("1");
+    expect(outputs["status-state"]).toBe("failure");
+  });
+
+  test("on a push a missing report leaves the score empty and stays advisory", () => {
+    const { outputs } = renderFailure(
+      readContext({ GITHUB_EVENT_NAME: "push" })
+    );
+
+    expect(outputs.score).toBe("");
+    expect(outputs["status-state"]).toBe("success");
+  });
 });
