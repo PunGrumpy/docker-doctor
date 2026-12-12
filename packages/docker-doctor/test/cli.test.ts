@@ -1996,16 +1996,22 @@ describe("install", () => {
       );
 
       expect(exitCode).toBe(0);
-      expect(
-        fs.existsSync(
-          path.join(project, ".claude", "skills", "docker-doctor", "SKILL.md")
-        )
-      ).toBe(true);
-      expect(
-        fs.existsSync(
-          path.join(project, ".agents", "skills", "docker-doctor", "SKILL.md")
-        )
-      ).toBe(true);
+
+      const source = path.resolve(
+        import.meta.dirname,
+        "../../../skills/docker-doctor"
+      );
+
+      for (const agent of [".claude", ".agents"]) {
+        const installed = path.join(project, agent, "skills", "docker-doctor");
+
+        for (const file of ["SKILL.md", "references/explain.md"]) {
+          expect(fs.readFileSync(path.join(installed, file))).toEqual(
+            fs.readFileSync(path.join(source, file))
+          );
+        }
+      }
+
       expect(fs.readdirSync(home)).toEqual([]);
     } finally {
       cleanup();

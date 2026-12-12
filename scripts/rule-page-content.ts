@@ -604,9 +604,9 @@ export const rulePageContent: RulePages = {
 
   "docker-doctor/require-labels": {
     bad: {
-      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nCMD ["node", "server.js"]',
+      code: "FROM node:22 AS build\nLABEL team=red\nFROM node:22-slim\nCOPY --from=build /usr/local/bin/node /usr/local/bin/node",
       lang: "dockerfile",
-      title: "Dockerfile — anonymous image",
+      title: "Dockerfile with labels only in the build stage",
     },
     description:
       "OCI image labels: using LABEL org.opencontainers.image.* to link a Docker image back to its source repo, revision, and license.",
@@ -618,7 +618,7 @@ export const rulePageContent: RulePages = {
     intro:
       "Six months from now, someone will be staring at an image in a registry asking: which repo builds this, which commit is it, who owns it? Without labels the answer is archaeology. This rule suggests adding `LABEL` metadata — ideally the standard `org.opencontainers.image.*` keys — so the image itself carries the answer.",
     notes:
-      "Keep static labels (source, license, description) in the Dockerfile and inject per-build values at build time: `docker build --label org.opencontainers.image.revision=$GIT_SHA`. If you build with `docker/metadata-action` in GitHub Actions, the standard OCI labels are generated for you. The full key list lives in the [OCI image spec annotations](https://github.com/opencontainers/image-spec/blob/main/annotations.md).",
+      "The final image inherits labels from earlier stages it builds `FROM`. `COPY --from` transfers files, not labels.\n\nKeep static labels (source, license, description) in the Dockerfile and inject per-build values at build time: `docker build --label org.opencontainers.image.revision=$GIT_SHA`. If you build with `docker/metadata-action` in GitHub Actions, the standard OCI labels are generated for you. The full key list lives in the [OCI image spec annotations](https://github.com/opencontainers/image-spec/blob/main/annotations.md).",
     why: "Labels are machine-readable provenance. Registries (GitHub Container Registry among them) read `org.opencontainers.image.source` to link an image to its repository; vulnerability scanners and SBOM tools pick up version and license labels; incident responders use `revision` to go from a running container to the exact commit. It's a few bytes of metadata that makes every downstream tool smarter, and CI can inject the dynamic values so they're never stale.",
   },
 

@@ -5632,6 +5632,69 @@ describe("Best Practices Rules", () => {
 
     expect(requireLabels.check(withOciLabels, "Dockerfile")).toHaveLength(0);
   });
+
+  test("require-labels ignores labels copied from a discarded build stage", () => {
+    const code = [
+      "ARG TAG=3.21",
+      "FROM node:22 AS build",
+      "LABEL team=red",
+      "FROM alpine:$TAG",
+      "COPY --from=build /app /app",
+    ].join("\r\n");
+
+    expect(
+      requireLabels.check(parseDockerfile(code), "Dockerfile")
+    ).toMatchObject([{ line: 4, severity: "info" }]);
+  });
+
+  test("require-labels follows named parents but not their other children", () => {
+    const base = "FROM node:22 AS Base\nFROM base AS sibling\nLABEL team=red\n";
+
+    const lines = (target: string) =>
+      requireLabels
+        .check(
+          parseDockerfile(
+            `${base}FROM --platform=linux/amd64 ${target} AS mid\nFROM mid`
+          ),
+          "Dockerfile"
+        )
+        .map(({ line }) => line);
+
+    expect(lines("SIBLING")).toEqual([]);
+    expect(lines("base")).toEqual([5]);
+    expect(lines("sibling:3")).toEqual([5]);
+  });
+
+  test("require-labels inherits only when a build argument selects a labeled parent", () => {
+    for (const { target, expected } of [
+      { expected: [], target: "build" },
+      { expected: [4], target: "build:3.21" },
+    ]) {
+      const code = [
+        `ARG TARGET=${target}`,
+        "FROM alpine:3.21 AS build",
+        "LABEL team=red",
+        `FROM \${TARGET}`,
+      ].join("\n");
+
+      expect(
+        requireLabels
+          .check(parseDockerfile(code), "Dockerfile")
+          .map(({ line }) => line)
+      ).toEqual(expected);
+    }
+  });
+
+  test("require-labels locates the first stage after directives and ARG", () => {
+    expect(
+      requireLabels.check(
+        parseDockerfile(
+          "# syntax=docker/dockerfile:1\nARG TAG=3.21\nFROM alpine:$TAG"
+        ),
+        "Dockerfile"
+      )
+    ).toMatchObject([{ line: 3 }]);
+  });
 });
 
 describe("BuildKit RUN flags", () => {

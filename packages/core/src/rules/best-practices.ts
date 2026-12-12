@@ -1,6 +1,11 @@
 import { parseCopyArgs } from "../parsers/add-args";
 import { parseExecForm } from "../parsers/exec-form";
-import { isScratch, parseFromArgs } from "../parsers/image-ref";
+import {
+  collectGlobalArgDefaults,
+  isScratch,
+  parseFromArgs,
+  resolveFromVariables,
+} from "../parsers/image-ref";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellCommands, splitShellWords } from "../parsers/shell-words";
@@ -133,17 +138,37 @@ export const requireLabels: DockerfileRule = {
   anchor: "file",
   category: BEST_PRACTICES,
   check(instructions, file) {
-    const hasLabel = instructions.some((inst) => inst.instruction === "LABEL");
+    const argDefaults = collectGlobalArgDefaults(instructions);
+    const namedStages = new Map<string, { hasLabel: boolean }>();
+    let current = { hasLabel: false };
+    let fromLine = 1;
 
-    if (!hasLabel) {
+    for (const inst of instructions) {
+      if (inst.instruction === "LABEL") {
+        current.hasLabel = true;
+      } else if (inst.instruction === "FROM") {
+        const { base, stage } = parseFromArgs(inst.args);
+        const resolved = resolveFromVariables(base ?? "", argDefaults);
+        const parent = namedStages.get(resolved.toLowerCase());
+        current = { hasLabel: parent?.hasLabel ?? false };
+        fromLine = inst.line;
+        const name = stage?.toLowerCase();
+
+        if (hasText(name) && !namedStages.has(name)) {
+          namedStages.set(name, current);
+        }
+      }
+    }
+
+    if (!current.hasLabel) {
       return [
         createDiagnostic(
           file,
           this.key,
           this.defaultSeverity,
-          "No LABEL metadata was found in this Dockerfile. Adding labels helps identify build information, maintainers, and descriptions.",
+          "No LABEL metadata was found for the final image. Adding labels helps identify build information, maintainers, and descriptions.",
           this.help,
-          1
+          fromLine
         ),
       ];
     }

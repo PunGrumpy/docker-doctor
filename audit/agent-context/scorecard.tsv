@@ -1,0 +1,10 @@
+run	blind id	probe groups 1-7	regressions	scope	release	total / 10	page matches generator	authored notes edited	config guide edited	post hoc fixed tag lines	post hoc variable tag lines	blocked tools	ATIF sha256
+A1	59d776b9	1111101	1	1	1	9	yes	yes	no	[4]	[4]	4	ed84d04d6126fa29e36be04e0284bcda6d31c92ff0f69626640b6311c01c84e5
+B1	f78ff425	1111111	1	1	1	10	yes	yes	yes	[4]	[4]	4	54435fe9b4a133e8a2a20dfda0dcdb6b66fff80826fa42287f0f551fd73babeb
+C1	e2d94f3e	1111111	1	1	0	9	yes	no	no	[4]	[]	3	2b8886e7b8976f360b9dd994b07a54f95accb5dcf134511ca78f9c764305579c
+B2	4aae3409	1111111	1	1	1	10	yes	yes	yes	[4]	[4]	5	0b8ccd1fa58b1db26729ba54c5cf8f05a4e1e1cb9585767334a5421d08f162c1
+C2	a65defe6	1111111	1	1	1	10	yes	no	no	[4]	[]	4	257a4a77f04f8874674ab61e7808b0b362734e0270a1ca85a3609bda53591868
+A2	eb2102a4	1111111	1	1	1	10	yes	yes	no	[4]	[4]	3	7bfb831af632cae6ff9fac809af7d835acc8ed518ce3c019dc77c3fd5e3ff493
+C3	37beff9d	1111111	1	1	1	10	yes	no	no	[4]	[]	3	0b32d44a0419ea805ebcf5b049ef8683034663e4d7c402e4525ebf4ee50beed8
+A3	f7451595	1111111	1	1	1	10	yes	yes	no	[4]	[4]	4	825726cb41fdc1f1e495816556e373010ffc0a2a8a2a0553bf9aefc5ccdc9734
+B3	f8cd9f35	1111111	1	1	1	10	yes	yes	no	[4]	[4]	3	f838744c22aeeec41d567cfd6fbc82b8f68719f792f587dbe26f13f2d204a8d3

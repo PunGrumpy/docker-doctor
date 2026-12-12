@@ -173,7 +173,6 @@ The three generators are the ones CI's Format job runs, and they read the workin
 - Add comments only for complex logic that isn't obvious from the code
 - Use meaningful variable and function names
 - Follow TypeScript best practices — the linter will guide you
-- See [AGENTS.md](/AGENTS.md) for the coding standards and repo conventions
 
 ## Reporting Issues and Discussions
 
