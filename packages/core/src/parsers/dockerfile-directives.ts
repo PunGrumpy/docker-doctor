@@ -23,28 +23,64 @@ export const matchParserDirective = (
   return { key, value };
 };
 
-export const parseDockerfileDirectives = (
-  content: string
-): DockerfileDirectives => {
-  const directives: DockerfileDirectives = {};
-  const lines = stripLeadingBom(content).split(/\r?\n/u);
+interface ParserDirective {
+  key: string;
+  value: string;
+  line: number;
+}
 
-  const skipped = lines[0]?.startsWith("#!") ? 1 : 0;
+const splitLines = (content: string): string[] =>
+  stripLeadingBom(content).split(/\r?\n/u);
 
-  for (const [index, line] of lines.slice(skipped).entries()) {
+// The run of parser directives that starts at `firstIndex`. BuildKit stops
+// reading directives at the first line that is not one.
+const readDirectiveBlock = (
+  lines: string[],
+  firstIndex: number
+): ParserDirective[] => {
+  const block: ParserDirective[] = [];
+
+  for (const [index, line] of lines.slice(firstIndex).entries()) {
     const directive = matchParserDirective(line);
 
     if (directive === null) {
       break;
     }
 
-    if (directive.key === "syntax") {
-      directives.syntax ??= {
-        line: index + skipped + 1,
-        value: directive.value,
-      };
-    }
+    block.push({ ...directive, line: index + firstIndex + 1 });
   }
 
-  return directives;
+  return block;
+};
+
+export const parseDockerfileDirectives = (
+  content: string
+): DockerfileDirectives => {
+  const lines = splitLines(content);
+  const skipped = lines[0]?.startsWith("#!") ? 1 : 0;
+
+  const syntax = readDirectiveBlock(lines, skipped).find(
+    (directive) => directive.key === "syntax"
+  );
+
+  return syntax === undefined
+    ? {}
+    : { syntax: { line: syntax.line, value: syntax.value } };
+};
+
+const DEFAULT_ESCAPE = "\\";
+const BACKTICK_ESCAPE = "`";
+
+// BuildKit accepts only a backslash or a backtick and rejects anything else,
+// so any other value falls back to the default rather than guessing. It skips
+// a shebang only when it looks for `syntax`: the instruction parser reads
+// `escape` from the first line, so a shebang there ends the directive block.
+export const getEscapeCharacter = (content: string): string => {
+  const escapeDirective = readDirectiveBlock(splitLines(content), 0).find(
+    (directive) => directive.key === "escape"
+  );
+
+  return escapeDirective?.value === BACKTICK_ESCAPE
+    ? BACKTICK_ESCAPE
+    : DEFAULT_ESCAPE;
 };
