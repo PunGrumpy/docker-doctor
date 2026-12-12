@@ -1,13 +1,28 @@
 import { describe, expect, test } from "bun:test";
 
-import { noBroadBindMount } from "../src/rules/compose-security";
+import {
+  noBroadBindMount,
+  noDockerSocketMount,
+} from "../src/rules/compose-security";
 import type { ComposeValue } from "../src/types/index";
 
+const serviceWith = (volume: ComposeValue): ComposeValue => ({
+  services: { web: { volumes: [volume] } },
+});
+
 const broadMounts = (volume: ComposeValue) =>
-  noBroadBindMount.check(
-    { services: { web: { volumes: [volume] } } },
-    "compose.yml"
-  );
+  noBroadBindMount.check(serviceWith(volume), "compose.yml");
+
+const socketMounts = (volume: ComposeValue) =>
+  noDockerSocketMount.check(serviceWith(volume), "compose.yml");
+
+const ENGINE_PIPE = "\\\\.\\pipe\\docker_engine";
+
+const npipeEngineMount = {
+  source: ENGINE_PIPE,
+  target: ENGINE_PIPE,
+  type: "npipe",
+};
 
 describe("no-broad-bind-mount on paths under /home/<user>", () => {
   test("a project directory under a user's home is not reported", () => {
@@ -28,5 +43,49 @@ describe("no-broad-bind-mount on paths under /home/<user>", () => {
 
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0].message).toContain(reason);
+  });
+});
+
+describe("no-docker-socket-mount on the Docker engine pipe", () => {
+  test.each([
+    {
+      count: 1,
+      name: "type: npipe with backslashes",
+      volume: npipeEngineMount,
+    },
+    {
+      count: 1,
+      name: "type: npipe with forward slashes",
+      volume: {
+        source: "//./pipe/docker_engine",
+        target: "//./pipe/docker_engine",
+        type: "npipe",
+      },
+    },
+    {
+      count: 0,
+      name: "type: npipe on another pipe",
+      volume: {
+        source: "\\\\.\\pipe\\some_other_pipe",
+        target: "\\\\.\\pipe\\some_other_pipe",
+        type: "npipe",
+      },
+    },
+    {
+      count: 1,
+      name: "the short syntax",
+      volume: `${ENGINE_PIPE}:${ENGINE_PIPE}`,
+    },
+    {
+      count: 0,
+      name: "type: volume",
+      volume: { source: "data", target: "/data", type: "volume" },
+    },
+  ])("$name gives $count finding", ({ count, volume }) => {
+    expect(socketMounts(volume)).toHaveLength(count);
+  });
+
+  test("the engine pipe is not also reported as a broad bind mount", () => {
+    expect(broadMounts(npipeEngineMount)).toHaveLength(0);
   });
 });

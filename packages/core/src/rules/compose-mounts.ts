@@ -195,10 +195,20 @@ const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
 
 /**
  * Whether the entry bind-mounts the Docker socket, under any of its host
- * spellings. A source that starts with `${VAR}` names no known host path,
- * but a `/docker.sock` suffix or a socket target still identifies it.
+ * spellings, or mounts the Windows engine pipe with `type: npipe`. A source
+ * that starts with `${VAR}` names no known host path, but a `/docker.sock`
+ * suffix or a socket target still identifies it.
  */
 export const mountsDockerSocket = (mount: VolumeMount): boolean => {
+  // A named pipe is not a host directory, so `bindMountSource` leaves it out
+  // and the broad-mount rules never see it; only this check reads it.
+  if (mount.type === "npipe") {
+    return (
+      hasText(mount.source) &&
+      isDockerSocketPath(mount.source.replaceAll("\\", "/"))
+    );
+  }
+
   const source = bindMountSource(mount);
 
   if (source !== undefined) {
