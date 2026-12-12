@@ -184,17 +184,17 @@ export const rulePageContent: RulePages = {
       title: "Dockerfile — unverified remote ADD",
     },
     description:
-      "Why ADD with a URL in a Dockerfile is a bad idea, and the curl/wget pattern to download files into an image instead.",
+      "Why ADD with an unverified URL in a Dockerfile is risky, and how ADD --checksum makes BuildKit verify the download.",
     good: {
-      code: 'FROM debian:12-slim\nRUN curl -fsSL https://example.com/tool.tar.gz -o /tmp/tool.tar.gz \\\n  && echo "d3adb33f…  /tmp/tool.tar.gz" | sha256sum -c - \\\n  && tar -xzf /tmp/tool.tar.gz -C /usr/local/bin \\\n  && rm /tmp/tool.tar.gz',
+      code: "FROM scratch AS download\nADD --checksum=sha256:d3adb33f… https://example.com/tool.tar.gz /tool.tar.gz\n\nFROM debian:12-slim\nRUN --mount=from=download,target=/download \\\n  tar -xzf /download/tool.tar.gz -C /usr/local/bin",
       lang: "dockerfile",
-      title: "Dockerfile — download, verify, extract, and clean in one layer",
+      title: "Dockerfile — verified download, extracted in a later stage",
     },
     intro:
-      '`ADD https://…` downloads a file straight into an image layer. It looks convenient, but the download is unverified, never cache-busted correctly, and — unlike `ADD` with a local archive — a remote archive is **not** auto-extracted, so the compressed file itself lands in the layer. This rule flags every `ADD` whose source is a remote URL, unless the instruction sets `--checksum`. It reads the source the way BuildKit does, so a quoted URL (`ADD "https://…" /dst`) and the JSON array form (`ADD ["https://…", "/dst"]`) count too.',
+      '`ADD https://…` downloads a file straight into an image layer. It looks convenient, but nothing verifies the download, and — unlike `ADD` with a local archive — a remote archive is **not** auto-extracted, so the compressed file itself lands in the layer. This rule flags every `ADD` whose source is a remote URL, unless the instruction sets `--checksum`. It reads the source the way BuildKit does, so a quoted URL (`ADD "https://…" /dst`) and the JSON array form (`ADD ["https://…", "/dst"]`) count too.',
     notes:
-      "Because the download, checksum verification, extraction, and cleanup happen inside a single `RUN`, the archive never survives into any layer — the image only contains the extracted tool. The `rm` in the bad example above does _not_ achieve this: it removes the file in a later layer while the `ADD` layer still carries the full archive.\n\n`ADD --checksum=sha256:<digest> <url> <dest>` is the other fix. BuildKit verifies the download, and the rule doesn't report it. The file still gets its own layer, so use this form for files you keep, such as a single binary. Keep `RUN curl` for archives you extract and delete.",
-    why: "Three separate problems stack up. **Integrity:** without `--checksum`, nothing verifies the download, so you're trusting the remote server and the network path at every build. **Size:** the downloaded file is committed to its own layer; even if a later instruction deletes it, the bytes stay in the image history. **Caching:** Docker cannot tell whether the remote content changed, leading to stale-or-rebuilt-forever cache behavior. A `RUN curl` line fixes all three in one move.",
+      "`--checksum` does not shrink the image. The downloaded file still gets its own layer, and the `rm` in the bad example above does _not_ remove it: it deletes the file in a later layer while the `ADD` layer still carries the full archive. The good example downloads the archive in a `scratch` stage and extracts it through a mount, so only the extracted tool reaches the final image. Docker's [build best practices](https://docs.docker.com/build/building/best-practices/#add-or-copy) use the same pattern.",
+    why: "Without `--checksum`, nothing verifies the download, so you're trusting the remote server and the network path at every build. With `--checksum=sha256:<digest>`, BuildKit checks what it downloaded against the digest you pinned. Docker's [build best practices](https://docs.docker.com/build/building/best-practices/#add-or-copy) prefer `ADD` to fetching and unpacking the file by hand with `wget` and `tar`, because `ADD` ensures a more precise build cache and has built-in checksum validation.",
   },
 
   "docker-doctor/no-broad-bind-mount": {
