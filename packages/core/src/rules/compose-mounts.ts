@@ -236,7 +236,9 @@ export type HostPathScope =
 
 // Absolute directories that hold host configuration, credentials, process
 // state, or the kernel's own interfaces. A container that can see them can
-// read more than the service it runs.
+// read more than the service it runs. `/home` and `/Users` hold every user's
+// home, so only the directories themselves land here: a path below them is
+// classified as the `~` of that user (see USER_HOME_DIRECTORY).
 const SYSTEM_DIRECTORIES = [
   "/etc",
   "/root",
@@ -254,6 +256,10 @@ const SYSTEM_DIRECTORIES = [
 // Directories whose children are ordinary application paths. `/var/www` and
 // `/dev/dri` are narrow mounts, but `/var` and `/dev` themselves are not.
 const EXACT_SYSTEM_DIRECTORIES = new Set(["/dev", "/var", "/var/lib"]);
+
+// `/home/alice/.ssh` is the same directory as `~/.ssh` on that host. A name
+// that starts with `.` is not a user, so `/home/.ecryptfs` stays a system path.
+const USER_HOME_DIRECTORY = /^\/(?:home|Users)\/[^/.][^/]*/u;
 
 const startsWithDirectory = (hostPath: string, directory: string): boolean =>
   hostPath === directory || hostPath.startsWith(`${directory}/`);
@@ -289,7 +295,10 @@ export const isReadOnlyExemptHostPath = (
  * else reaches outside it.
  */
 export const classifyHostPath = (hostPath: string): HostPathScope => {
-  const normalized = normalizeHostPath(hostPath);
+  const normalized = normalizeHostPath(hostPath).replace(
+    USER_HOME_DIRECTORY,
+    "~"
+  );
 
   if (normalized === "~") {
     return "home";
