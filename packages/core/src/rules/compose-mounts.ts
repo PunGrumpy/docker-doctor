@@ -188,15 +188,18 @@ export const bindMountSource = (mount: VolumeMount): string | undefined => {
   return resolved;
 };
 
+// Windows pipe names are case insensitive, unlike a Linux socket path, so
+// only the pipe is lowercased before the comparison.
+const isEnginePipePath = (pipePath: string): boolean =>
+  pipePath.replaceAll("\\", "/").toLowerCase().endsWith("/pipe/docker_engine");
+
 const isDockerSocketPath = (hostPath: string): boolean =>
-  hostPath.endsWith("/docker.sock") || hostPath.endsWith("/pipe/docker_engine");
+  hostPath.endsWith("/docker.sock") || isEnginePipePath(hostPath);
 
 const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
 
-// Windows pipe names are case insensitive, unlike a Linux socket path, so
-// only a pipe is lowercased before the comparison.
-const isEnginePipePath = (pipePath: string): boolean =>
-  isDockerSocketPath(pipePath.replaceAll("\\", "/").toLowerCase());
+const isDockerSocketTarget = (target: string): boolean =>
+  target === DOCKER_SOCKET_TARGET || isEnginePipePath(target);
 
 /**
  * Whether the entry bind-mounts the Docker socket, under any of its host
@@ -215,7 +218,7 @@ export const mountsDockerSocket = (mount: VolumeMount): boolean => {
     const pipe = resolveInterpolationDefaults(mount.source);
 
     return (
-      isEnginePipePath(pipe) ||
+      isDockerSocketPath(pipe) ||
       (pipe === "" &&
         isEnginePipePath(resolveInterpolationDefaults(mount.target ?? "")))
     );
@@ -240,7 +243,7 @@ export const mountsDockerSocket = (mount: VolumeMount): boolean => {
   return (
     isDockerSocketPath(remainder) ||
     (remainder === "" &&
-      resolveInterpolationDefaults(mount.target ?? "") === DOCKER_SOCKET_TARGET)
+      isDockerSocketTarget(resolveInterpolationDefaults(mount.target ?? "")))
   );
 };
 

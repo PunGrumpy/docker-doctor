@@ -91,6 +91,21 @@ describe("no-docker-socket-mount on the Docker engine pipe", () => {
     },
     {
       count: 1,
+      name: "short syntax with the pipe name in another case",
+      volume: `\\\\.\\PIPE\\Docker_Engine:${ENGINE_PIPE}`,
+    },
+    {
+      count: 1,
+      name: "short syntax with a variable source and the engine pipe as target",
+      volume: `\${DOCKER_PIPE}://./pipe/docker_engine`,
+    },
+    {
+      count: 0,
+      name: "a socket path in another case, which is another file on Linux",
+      volume: "/var/run/Docker.sock:/var/run/Docker.sock",
+    },
+    {
+      count: 1,
       name: "type: npipe with a variable source and the engine pipe as target",
       volume: {
         source: `\${DOCKER_PIPE}`,
