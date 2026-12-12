@@ -156,9 +156,9 @@ export const noSecretsInEnv: DockerfileRule = {
 
 // What is wrong with how a FROM pins its base image, judged on the base
 // once build argument defaults are applied. Undefined when it is pinned,
-// scratch, still a variable, or an earlier stage of the same file.
+// scratch, still a variable, or an earlier stage of the same file. A stage
+// can be chosen through a build argument, as in `FROM ${TARGET}`.
 const basePinIssue = (
-  imagePart: string,
   resolved: string,
   isEarlierStage: ReturnType<typeof createStageLookup>,
   line: number
@@ -168,7 +168,7 @@ const basePinIssue = (
   }
 
   const ref = parseImageRef(resolved);
-  const isStage = isEarlierStage(imagePart, line);
+  const isStage = isEarlierStage(resolved, line);
 
   return ref.isVariable || isStage ? undefined : mutableRefIssue(ref);
 };
@@ -202,12 +202,7 @@ export const pinImageVersion: DockerfileRule = {
       if (hasText(imagePart)) {
         const resolved = resolveFromVariables(imagePart, argDefaults);
 
-        const issue = basePinIssue(
-          imagePart,
-          resolved,
-          isEarlierStage,
-          inst.line
-        );
+        const issue = basePinIssue(resolved, isEarlierStage, inst.line);
 
         if (issue !== undefined) {
           diagnostics.push(

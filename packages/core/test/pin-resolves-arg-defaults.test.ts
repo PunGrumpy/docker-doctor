@@ -59,6 +59,23 @@ describe("pin-image-version with a global build argument default", () => {
     expect(checkPin(`ARG TAG="latest"\nFROM node:\${TAG}\n`)).toHaveLength(1);
   });
 
+  test("accepts an earlier stage chosen through a default", () => {
+    expect(
+      checkPin(
+        `ARG TARGET=prod\nFROM node:22.11.0-slim AS prod\nFROM \${TARGET} AS final\n`
+      )
+    ).toHaveLength(0);
+  });
+
+  test("reports a default that names a stage declared later", () => {
+    const diagnostics = checkPin(
+      `ARG TARGET=prod\nFROM \${TARGET} AS final\nFROM node:22.11.0-slim AS prod\n`
+    );
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].line).toBe(2);
+  });
+
   test("reads several defaults on one ARG line", () => {
     expect(checkPin(`ARG A=1 B=latest\nFROM node:\${B}\n`)).toHaveLength(1);
   });
