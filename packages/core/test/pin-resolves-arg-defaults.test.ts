@@ -154,6 +154,14 @@ describe("prefer-slim-base with a global build argument default", () => {
     expect(resolved[0].message).toContain("resolves to 'node:22' by default");
   });
 
+  test("falls back on the build platform variant too", () => {
+    expect(checkPin(`FROM node:\${BUILDVARIANT:-latest}\n`)).toHaveLength(1);
+  });
+
+  test("keeps the empty variant in the - form, leaving no tag to judge", () => {
+    expect(checkPin(`FROM node:\${TARGETVARIANT-latest}\n`)).toHaveLength(0);
+  });
+
   test("skips a base whose default leaves the image name empty", () => {
     expect(
       preferSlimBase.check(parseDockerfile(`FROM \${IMG:-}:7\n`), "Dockerfile")

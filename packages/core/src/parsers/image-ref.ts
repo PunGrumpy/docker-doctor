@@ -189,9 +189,7 @@ const FROM_VARIABLE_RE =
   /\$(?:\{(?<braced>[A-Za-z_]\w*)(?:(?<operator>:?-)(?<word>[^}$]*))?\}|(?<bare>[A-Za-z_]\w*))/gu;
 
 // BuildKit sets these in the global scope for every build, never empty, so
-// a FROM line that uses one never falls back to its word. TARGETVARIANT and
-// BUILDVARIANT are left out: a platform with no variant, such as
-// linux/amd64, sets them empty, and `${TARGETVARIANT:-word}` then uses word.
+// a FROM line that uses one never falls back to its word.
 const AUTOMATIC_PLATFORM_ARGS = new Set([
   "BUILDARCH",
   "BUILDOS",
@@ -200,6 +198,12 @@ const AUTOMATIC_PLATFORM_ARGS = new Set([
   "TARGETOS",
   "TARGETPLATFORM",
 ]);
+
+// BuildKit sets these too, but to an empty value on a platform with no
+// variant, such as linux/amd64. They are read as set and empty: `:-word`
+// uses the word, `-word` keeps the empty value, and a bare reference stays
+// as written.
+const PLATFORM_VARIANT_ARGS = new Set(["BUILDVARIANT", "TARGETVARIANT"]);
 
 /**
  * Replaces `$NAME`, `${NAME}`, `${NAME:-word}` and `${NAME-word}` in a FROM
@@ -225,7 +229,11 @@ export const resolveFromVariables = (
         return match;
       }
 
-      const value = defaults.get(name);
+      const variantValue = operator === undefined ? undefined : "";
+
+      const value = PLATFORM_VARIANT_ARGS.has(name)
+        ? variantValue
+        : defaults.get(name);
 
       const isUnset =
         value === undefined || (operator === ":-" && value === "");
