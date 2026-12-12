@@ -15,6 +15,14 @@ const ASSIGNMENT_RE =
 const SPACED_FLAG_RE =
   /(?<flag>--[a-z][\w-]*)(?<gap>\s+)(?<value>[^\s;&|-][^\s;&|]*)/giu;
 
+// `npm config set //registry.npmjs.org/:_authToken <value>`, and the same
+// form in yarn and pnpm. The key and the value end at whitespace or a shell
+// separator, and neither can hold whitespace, so each run backs off at most
+// its own length. A match starts only at a `config` that is not part of a
+// longer word, so a long key is never rescanned from inside.
+const CONFIG_SET_RE =
+  /(?<lead>(?<![\w-])config\s+set\s+)(?<key>[^\s;&|]+)(?<gap>\s+)(?<value>[^\s;&|]+)/gu;
+
 // A `scheme://host/path?query` URL up to whitespace, a quote, `#`, `;`, `|`,
 // `<`, `>` or `&&`. Parentheses belong to the URL (`pkg(v1).tar.gz?token=`),
 // so the `)` that closes a `$(curl url?x)` is masked with the query. A signed
@@ -183,6 +191,13 @@ export const redactSecrets = (text: string): string => {
       (match, flag: string, gap: string, value: string) =>
         looksSecret(flag) && isLiteralSecretValue(value)
           ? `${flag}${gap}${REDACTED}`
+          : match
+    )
+    .replaceAll(
+      CONFIG_SET_RE,
+      (match, lead: string, key: string, gap: string, value: string) =>
+        looksSecret(key) && isLiteralSecretValue(value)
+          ? `${lead}${key}${gap}${REDACTED}`
           : match
     )
     .replaceAll(ENV_SPACE_FORM_RE, maskEnvSpaceForm)

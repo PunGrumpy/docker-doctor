@@ -181,14 +181,15 @@ export const holdsUrlPassword = (key: string, value: string): boolean =>
   );
 
 // Provider token prefixes: OpenAI-style `sk-`, Hugging Face `hf_`, GitHub
-// `ghp_` and `github_pat_`, and AWS long-term (`AKIA`) and temporary (`ASIA`)
-// access key ids. The boundary keeps a longer word that merely ends in a
-// prefix, such as `task-`, out.
+// `ghp_` and `github_pat_`, npm access tokens (`npm_`), and AWS long-term
+// (`AKIA`) and temporary (`ASIA`) access key ids. The boundary keeps a longer
+// word that merely ends in a prefix, such as `task-`, out.
 const PROVIDER_TOKEN_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9])sk-[\w-]{20,}/gu,
   /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{20,}/gu,
   /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}/gu,
   /(?<![A-Za-z0-9])github_pat_\w{20,}/gu,
+  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/gu,
   /(?<![A-Za-z0-9])A(?:KI|SI)A[0-9A-Z]{16}(?![0-9A-Z])/gu,
 ];
 

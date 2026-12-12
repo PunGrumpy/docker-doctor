@@ -517,6 +517,10 @@ const adversarialInputs = [
     name: "spaces before ENV",
     text: `${" ".repeat(ADVERSARIAL_LENGTH)}ENV a b`,
   },
+  {
+    name: "a long config set key",
+    text: `config set ${"a".repeat(ADVERSARIAL_LENGTH)}`,
+  },
 ];
 
 describe("redactSecrets on a long adversarial line", () => {
