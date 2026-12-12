@@ -54,11 +54,11 @@ export const DocsMobileToc = ({ toc }: DocsMobileTocProps) => {
 
   return (
     <details
-      className="group bg-background sticky top-14 z-20 -mx-4 mt-6 mb-8 border-y border-dashed lg:mx-0 xl:hidden"
+      className="group bg-card shadow-custom sticky top-16 z-20 mt-6 mb-8 rounded-xl lg:top-4 xl:hidden"
       ref={detailsRef}
     >
       <summary
-        className="flex h-12 cursor-pointer list-none items-center justify-between px-4 text-sm font-medium lg:px-0 [&::-webkit-details-marker]:hidden"
+        className="flex h-11 cursor-pointer list-none items-center justify-between px-4 text-sm [&::-webkit-details-marker]:hidden"
         ref={summaryRef}
       >
         On this page
@@ -67,12 +67,12 @@ export const DocsMobileToc = ({ toc }: DocsMobileTocProps) => {
           className="text-muted-foreground size-4 transition-transform duration-200 ease-[var(--ease-out)] group-open:rotate-180"
         />
       </summary>
-      <div className="animate-in bg-background shadow-custom animation-duration-200 fade-in slide-in-from-top-1 absolute inset-x-0 top-full max-h-[60vh] overflow-y-auto overscroll-contain border-b border-dashed p-2 [--tw-ease:var(--ease-out)]">
+      <div className="animate-in bg-card shadow-custom animation-duration-200 fade-in slide-in-from-top-1 absolute inset-x-0 top-full mt-2 max-h-[60vh] overflow-y-auto overscroll-contain rounded-xl p-2 [--tw-ease:var(--ease-out)]">
         <AnchorProvider toc={toc}>
           <nav aria-label="On this page" className="flex flex-col">
             {toc.map((item) => (
               <TocLink
-                className="text-muted-foreground hover:bg-muted/50 hover:text-foreground data-[active=true]:text-foreground rounded-md py-1.5 text-sm"
+                className="text-muted-foreground hover:bg-muted/50 hover:text-foreground data-[active=true]:text-foreground rounded-lg py-1.5 text-sm"
                 item={item}
                 key={item.url}
                 onClick={close}

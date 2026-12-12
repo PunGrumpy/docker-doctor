@@ -47,8 +47,9 @@ export const Heading2 = ({
 }: ComponentProps<"h2">) => (
   <h2
     className={cn(
-      // scroll-mt matches the sticky header + mobile TOC stack below xl.
-      "mt-12 mb-4 scroll-mt-28 text-2xl font-normal tracking-tight xl:scroll-mt-24",
+      // scroll-mt clears the sticky bar and the sticky "On this page" card
+      // below lg, and that card alone from lg to xl.
+      "mt-11 mb-3.5 scroll-mt-32 text-[18.5px] leading-snug font-normal tracking-[-0.015em] lg:scroll-mt-24 xl:scroll-mt-10",
       className
     )}
     {...props}
@@ -64,7 +65,7 @@ export const Heading3 = ({
 }: ComponentProps<"h3">) => (
   <h3
     className={cn(
-      "mt-8 mb-3 scroll-mt-28 text-xl font-normal tracking-tight xl:scroll-mt-24",
+      "mt-8 mb-2.5 scroll-mt-32 text-base leading-snug font-normal tracking-[-0.01em] lg:scroll-mt-24 xl:scroll-mt-10",
       className
     )}
     {...props}
@@ -75,7 +76,7 @@ export const Heading3 = ({
 
 export const Paragraph = ({ className, ...props }: ComponentProps<"p">) => (
   <p
-    className={cn("text-foreground/90 my-4 leading-7", className)}
+    className={cn("my-3.5 text-[15px] leading-[1.65]", className)}
     {...props}
   />
 );
@@ -87,7 +88,7 @@ export const UnorderedList = ({
 }: ComponentProps<"ul">) => (
   <ul
     className={cn(
-      "text-foreground/90 my-4 block list-disc ps-6 text-base leading-7 [&_&]:my-1",
+      "text-foreground my-3.5 block list-disc ps-6 text-[15px] leading-[1.65] [&_&]:my-1",
       className
     )}
     {...props}
@@ -97,7 +98,7 @@ export const UnorderedList = ({
 export const OrderedList = ({ className, ...props }: ComponentProps<"ol">) => (
   <ol
     className={cn(
-      "text-foreground/90 my-4 block list-decimal ps-6 text-base leading-7 [&_&]:my-1",
+      "text-foreground my-3.5 block list-decimal ps-6 text-[15px] leading-[1.65] [&_&]:my-1",
       className
     )}
     {...props}
@@ -118,7 +119,7 @@ export const Anchor = ({
     return (
       <Link
         className={cn(
-          "text-primary underline underline-offset-4 hover:opacity-80",
+          "decoration-foreground/25 hover:decoration-foreground underline underline-offset-[3px] transition-[text-decoration-color] duration-150",
           className
         )}
         href={href}
@@ -132,7 +133,7 @@ export const Anchor = ({
   return (
     <a
       className={cn(
-        "text-primary underline underline-offset-4 hover:opacity-80",
+        "decoration-foreground/25 hover:decoration-foreground underline underline-offset-[3px] transition-[text-decoration-color] duration-150",
         className
       )}
       href={href}
@@ -146,11 +147,11 @@ export const Anchor = ({
 export const Code = ({ className, ...props }: ComponentProps<"code">) => (
   <code
     className={cn(
-      "bg-muted text-foreground rounded-md border px-1.5 py-0.5 font-mono text-[0.8125em]",
+      "bg-muted text-foreground rounded-[5px] px-[0.35em] py-[0.1em] font-mono text-[0.84em]",
       // Reset the inline-code chip when this `code` is the child of a `pre`
       // (a fenced/highlighted block) so shiki's own token colors show
       // through untouched.
-      "in-[pre]:font-inherit in-[pre]:rounded-none in-[pre]:border-0 in-[pre]:bg-transparent in-[pre]:p-0 in-[pre]:text-inherit",
+      "in-[pre]:font-inherit in-[pre]:rounded-none in-[pre]:bg-transparent in-[pre]:p-0 in-[pre]:text-inherit",
       className
     )}
     {...props}
@@ -169,21 +170,24 @@ export const Pre = ({
   const code = getNodeText(children);
 
   return (
-    <div className="group bg-background shadow-border relative my-6 overflow-hidden rounded-xl">
+    <div className="group bg-card shadow-custom relative my-5 overflow-hidden rounded-xl">
       {hasText(title) ? (
-        <div className="text-muted-foreground border-b border-dashed px-4 py-2 font-mono text-xs">
+        <div className="text-muted-foreground border-b px-4 py-2 font-mono text-xs">
           {title}
         </div>
       ) : null}
       <pre
-        className={cn("overflow-x-auto p-4 font-mono text-sm", className)}
+        className={cn(
+          "overflow-x-auto py-3.5 ps-4 pe-12 font-mono text-[13px] leading-[1.6]",
+          className
+        )}
         {...props}
       >
         {children}
       </pre>
       <CopyButton
         aria-label="Copy code"
-        className="absolute top-2 right-2 rounded-sm opacity-0 group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
+        className="hover:bg-muted absolute top-1.5 right-1.5 size-8 rounded-lg bg-transparent opacity-0 shadow-none group-hover:opacity-100 focus-visible:opacity-100 pointer-coarse:opacity-100"
         data-snippet={getSnippetLabel(code)}
         data-track="docs_code_copied"
         value={code}
@@ -193,7 +197,7 @@ export const Pre = ({
 };
 
 export const Table = ({ className, ...props }: ComponentProps<"table">) => (
-  <div className="shadow-border my-6 overflow-x-auto rounded-xl">
+  <div className="bg-card shadow-custom my-5 overflow-x-auto rounded-xl">
     <table className={cn("w-full text-sm", className)} {...props} />
   </div>
 );
@@ -204,7 +208,7 @@ export const TableHeaderCell = ({
 }: ComponentProps<"th">) => (
   <th
     className={cn(
-      "bg-muted/50 border-b px-4 py-2 text-start font-medium",
+      "text-muted-foreground border-b px-4 py-2.5 text-start font-normal",
       className
     )}
     {...props}
@@ -214,7 +218,7 @@ export const TableHeaderCell = ({
 export const TableCell = ({ className, ...props }: ComponentProps<"td">) => (
   <td
     className={cn(
-      "border-border/60 border-b px-4 py-2 in-[tr:last-child]:border-b-0",
+      "border-b px-4 py-2.5 in-[tr:last-child]:border-b-0",
       className
     )}
     {...props}
@@ -235,16 +239,16 @@ export const Card = ({ icon, title, href, children }: CardProps) => {
   const content = (
     <>
       {hasIcon ? (
-        <div className="bg-muted text-muted-foreground flex size-8 items-center justify-center rounded-lg [&>svg]:size-4">
+        <div className="bg-background text-foreground mb-3 flex size-10 items-center justify-center rounded-[10px] [&>svg]:size-[18px]">
           {icon}
         </div>
       ) : null}
-      <p className="mt-3 font-medium">{title}</p>
+      <p className="text-[15.5px] tracking-[-0.01em]">{title}</p>
       {hasBody ? (
         // `children` is the card body from MDX, already wrapped in our
         // custom `p` (Paragraph) component — use a `div` here so we don't
         // nest a `<p>` inside another `<p>`.
-        <div className="text-muted-foreground mt-1 text-sm [&>p]:my-0">
+        <div className="text-muted-foreground mt-1 text-[14.5px] leading-normal tracking-[-0.01em] [&>p]:my-0 [&>p]:text-[length:inherit] [&>p]:leading-[inherit]">
           {children}
         </div>
       ) : null}
@@ -254,10 +258,7 @@ export const Card = ({ icon, title, href, children }: CardProps) => {
   if (hasText(href)) {
     return (
       <Link
-        className={cn(
-          "bg-card shadow-custom rounded-xl p-4",
-          "hover:bg-muted/30 block transition-colors"
-        )}
+        className="bg-card shadow-custom hover:bg-card/80 block rounded-[14px] p-4 transition-[background-color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.99]"
         href={href}
       >
         {content}
@@ -265,11 +266,13 @@ export const Card = ({ icon, title, href, children }: CardProps) => {
     );
   }
 
-  return <div className="bg-card shadow-custom rounded-xl p-4">{content}</div>;
+  return (
+    <div className="bg-card shadow-custom rounded-[14px] p-4">{content}</div>
+  );
 };
 
 export const Cards = ({ children }: { readonly children: ReactNode }) => (
-  <div className="my-6 grid gap-3 sm:grid-cols-2">{children}</div>
+  <div className="my-5 grid gap-3 sm:grid-cols-2">{children}</div>
 );
 
 type PillVariant = NonNullable<ComponentProps<typeof Pill>["variant"]>;

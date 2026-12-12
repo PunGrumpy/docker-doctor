@@ -6,9 +6,8 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
 
-import { DocsSidebar } from "@/components/docs/sidebar";
 import { Logo } from "@/components/logo";
-import { ChangelogButton, LeaderboardButton } from "@/components/nav-buttons";
+import { SiteNav } from "@/components/shell/site-nav";
 
 // Closes the dialog when its backdrop is clicked. Returns the cleanup, which
 // also lets the page scroll again.
@@ -27,11 +26,11 @@ const closeOnBackdropClick = (dialog: HTMLDialogElement): (() => void) => {
   };
 };
 
-interface DocsMobileNavProps {
+interface MobileMenuProps {
   readonly tree: PageTreeRoot;
 }
 
-export const DocsMobileNav = ({ tree }: DocsMobileNavProps) => {
+export const MobileMenu = ({ tree }: MobileMenuProps) => {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const pathname = usePathname();
   const lastPathnameRef = useRef(pathname);
@@ -62,12 +61,16 @@ export const DocsMobileNav = ({ tree }: DocsMobileNavProps) => {
   const closeMenu = () => dialogRef.current?.close();
 
   return (
-    <>
+    <div className="bg-background sticky top-0 z-30 flex h-14 items-center justify-between px-5 lg:hidden">
+      <Link aria-label="Docker Doctor home" href="/">
+        <Logo aria-hidden="true" className="size-8" />
+      </Link>
+
       <button
-        aria-controls="docs-mobile-menu"
+        aria-controls="site-menu"
         aria-haspopup="dialog"
-        aria-label="Open documentation menu"
-        className="text-muted-foreground hover:bg-muted/50 hover:text-foreground relative -me-1 flex size-9 items-center justify-center rounded-lg transition-transform duration-150 after:absolute after:-inset-1 after:content-[''] active:scale-[0.96] lg:hidden"
+        aria-label="Open menu"
+        className="text-muted-foreground hover:text-foreground relative -me-2 flex size-10 items-center justify-center rounded-full transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97]"
         onClick={openMenu}
         type="button"
       >
@@ -75,41 +78,33 @@ export const DocsMobileNav = ({ tree }: DocsMobileNavProps) => {
       </button>
 
       <dialog
-        aria-label="Documentation"
-        className="bg-background text-foreground fixed inset-y-0 inset-s-auto inset-e-0 z-50 m-0 h-dvh max-h-dvh w-[min(19rem,85vw)] max-w-none border-s border-dashed transition-[transform,overlay,display] transition-discrete duration-350 ease-[var(--ease-drawer)] backdrop:bg-black/40 backdrop:opacity-0 backdrop:transition-[opacity,overlay,display] backdrop:transition-discrete backdrop:duration-350 backdrop:ease-[var(--ease-drawer)] open:translate-x-0 open:backdrop:opacity-100 motion-reduce:transition-none motion-reduce:backdrop:transition-none ltr:translate-x-full rtl:-translate-x-full starting:open:backdrop:opacity-0 starting:open:ltr:translate-x-full starting:open:rtl:-translate-x-full"
-        id="docs-mobile-menu"
+        aria-label="Site menu"
+        className="bg-background text-foreground shadow-custom fixed inset-y-0 inset-s-auto inset-e-0 z-50 m-0 h-dvh max-h-dvh w-[min(19rem,85vw)] max-w-none transition-[transform,overlay,display] transition-discrete duration-250 ease-[var(--ease-drawer)] backdrop:bg-black/40 backdrop:opacity-0 backdrop:transition-[opacity,overlay,display] backdrop:transition-discrete backdrop:duration-250 backdrop:ease-[var(--ease-drawer)] open:translate-x-0 open:duration-350 open:backdrop:opacity-100 open:backdrop:duration-350 motion-reduce:transition-none motion-reduce:backdrop:transition-none ltr:translate-x-full rtl:-translate-x-full starting:open:backdrop:opacity-0 starting:open:ltr:translate-x-full starting:open:rtl:-translate-x-full"
+        id="site-menu"
         onClose={() => {
           document.body.style.overflow = "";
         }}
         ref={dialogRef}
       >
         <div className="flex h-full flex-col">
-          <div className="flex h-14 items-center justify-between border-b border-dashed px-4">
-            <Link
-              className="flex items-center gap-1.5 font-medium"
-              href="/docs"
-            >
-              <Logo aria-hidden="true" className="size-4" />
-              Docker Doctor
+          <div className="flex h-14 shrink-0 items-center justify-between px-5">
+            <Link aria-label="Docker Doctor home" href="/">
+              <Logo aria-hidden="true" className="size-8" />
             </Link>
             <button
               aria-label="Close menu"
-              className="text-muted-foreground hover:bg-muted/50 hover:text-foreground relative -me-1 flex size-9 items-center justify-center rounded-lg transition-transform duration-150 after:absolute after:-inset-1 after:content-[''] active:scale-[0.96]"
+              className="text-muted-foreground hover:text-foreground relative -me-2 flex size-10 items-center justify-center rounded-full transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97]"
               onClick={closeMenu}
               type="button"
             >
               <X aria-hidden="true" className="size-5" />
             </button>
           </div>
-          <div className="flex-1 overflow-y-auto overscroll-contain px-4 py-6">
-            <DocsSidebar tree={tree} />
-          </div>
-          <div className="flex gap-2 border-t border-dashed p-4 pe-[max(1rem,env(safe-area-inset-right))] pb-[max(1rem,env(safe-area-inset-bottom))]">
-            <LeaderboardButton />
-            <ChangelogButton />
+          <div className="flex-1 overflow-y-auto overscroll-contain px-5 pt-4 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+            <SiteNav tree={tree} />
           </div>
         </div>
       </dialog>
-    </>
+    </div>
   );
 };

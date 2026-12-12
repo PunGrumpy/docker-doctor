@@ -4,8 +4,8 @@ import { notFound } from "next/navigation";
 import { DocsMobileToc } from "@/components/docs/mobile-toc";
 import { DocsToc } from "@/components/docs/toc";
 import { getMDXComponents } from "@/components/mdx";
+import { PageTitle } from "@/components/shell/page-title";
 import { getPageImageUrl, source } from "@/lib/source";
-import { hasText } from "@/lib/text";
 
 interface DocPageProps {
   readonly params: Promise<{ slug?: string[] }>;
@@ -46,15 +46,10 @@ const Page = async ({ params }: DocPageProps) => {
 
   return (
     <div className="flex gap-12">
-      <article className="max-w-[70ch] min-w-0 flex-1">
-        <h1 className="text-4xl font-normal tracking-tight">
-          {page.data.title}
-        </h1>
-        {hasText(page.data.description) ? (
-          <p className="text-muted-foreground mt-2">{page.data.description}</p>
-        ) : null}
+      <article className="max-w-[600px] min-w-0 flex-1">
+        <PageTitle title={page.data.title}>{page.data.description}</PageTitle>
         <DocsMobileToc toc={page.data.toc} />
-        <div className="mt-8">
+        <div className="mt-6">
           <MdxContent components={getMDXComponents()} />
         </div>
       </article>

@@ -68,7 +68,7 @@ const followActiveLink = (
   };
 };
 
-// A solid marker that slides along the dashed rail to track the active
+// A solid marker that slides along the rail to track the active
 // heading. It reads the active `TOCItem` anchor's offset within the nav (which
 // is `position: relative`), so it stays aligned regardless of item depth.
 const TocThumb = ({
@@ -109,23 +109,20 @@ export const DocsToc = ({ toc }: DocsTocProps) => {
 
   return (
     <aside className="hidden w-56 shrink-0 xl:block">
-      <div className="sticky top-24">
-        <p
-          className="text-muted-foreground mb-3 text-xs font-medium tracking-wider uppercase"
-          id="toc-heading"
-        >
+      <div className="sticky top-24 text-[13.5px] leading-normal tracking-[-0.01em]">
+        <p className="text-muted-foreground/60 mb-2.5" id="toc-heading">
           On this page
         </p>
         <AnchorProvider toc={toc}>
           <nav
             aria-labelledby="toc-heading"
-            className="dark:border-input relative flex flex-col gap-0.5 border-s border-dashed ps-4"
+            className="relative flex flex-col border-s ps-4"
             ref={navRef}
           >
             <TocThumb containerRef={navRef} />
             {toc.map((item) => (
               <TocLink
-                className="text-muted-foreground hover:text-foreground data-[active=true]:text-foreground py-1 text-sm"
+                className="text-muted-foreground hover:text-foreground data-[active=true]:text-foreground py-1 transition-colors duration-150"
                 item={item}
                 key={item.url}
                 style={{
