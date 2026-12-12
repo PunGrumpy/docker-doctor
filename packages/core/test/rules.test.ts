@@ -3657,15 +3657,44 @@ models:
     expect(diags[1].line).toBe(11);
   });
 
+  test("undefined-model-reference: skips dynamic list entries when models are declared", () => {
+    const source = `services:
+  app:
+    image: my-agent:1.0.0
+    models:
+      - \${MODEL:-llm}
+      - $MODEL
+      - ai-\${VAR}
+      - $$MODEL
+      - typo
+  literal:
+    image: my-agent:1.0.0
+    models:
+      $MODEL:
+        endpoint_var: MODEL_RUNNER_URL
+models:
+  llm:
+    model: ai/smollm2:360M
+`;
+
+    const composeContent = parseCompose(source, "compose.yml");
+
+    const diags = undefinedModelReference.check(composeContent, "compose.yml", {
+      locate: createComposeLocator(source),
+    });
+
+    expect(diags.map((diagnostic) => diagnostic.line)).toEqual([8, 9, 13]);
+  });
+
   test("undefined-model-reference: every reference is undefined without a top-level models section", () => {
     const composeContent = {
       services: {
-        agent: { image: "my-agent:1.0.0", models: ["gemma3"] },
+        agent: { image: "my-agent:1.0.0", models: ["gemma3", "$MODEL"] },
       },
     };
 
     const diags = undefinedModelReference.check(composeContent, "compose.yml");
-    expect(diags).toHaveLength(1);
+    expect(diags).toHaveLength(2);
     expect(diags[0].line).toBeUndefined();
   });
 
