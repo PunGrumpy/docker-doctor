@@ -23,12 +23,9 @@ const renderDocImage = async (
 
   const { title, description } = page.data;
 
-  const [regularFont, semiboldFont, backgroundImage] = await Promise.all([
+  const [regularFont, backgroundImage] = await Promise.all([
     readFile(
       path.join(process.cwd(), "app/og/docs/[...slug]/geist-sans-regular.ttf")
-    ),
-    readFile(
-      path.join(process.cwd(), "app/og/docs/[...slug]/geist-sans-semibold.ttf")
     ),
     readFile(path.join(process.cwd(), "app/og/docs/[...slug]/background.png")),
   ]);
@@ -73,11 +70,6 @@ const renderDocImage = async (
           data: regularFont,
           name: "Geist",
           weight: 400,
-        },
-        {
-          data: semiboldFont,
-          name: "Geist",
-          weight: 500,
         },
       ],
       height: 630,

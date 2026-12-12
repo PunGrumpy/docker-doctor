@@ -110,7 +110,7 @@ export const DocsToc = ({ toc }: DocsTocProps) => {
   return (
     <aside className="hidden w-56 shrink-0 xl:block">
       <div className="sticky top-24 text-[13.5px] leading-normal tracking-[-0.01em]">
-        <p className="text-muted-foreground/60 mb-2.5" id="toc-heading">
+        <p className="text-muted-foreground mb-2.5" id="toc-heading">
           On this page
         </p>
         <AnchorProvider toc={toc}>

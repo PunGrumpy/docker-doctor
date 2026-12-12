@@ -93,7 +93,9 @@ const NavNode = ({ node, pathname, depth }: NavNodeProps) => {
     if (depth === 0) {
       return (
         <div className="mt-5.5 first:mt-0">
-          <p className="text-muted-foreground/60 mb-1.5">{node.name}</p>
+          <p className="text-muted-foreground mb-1.5 text-[13px]">
+            {node.name}
+          </p>
           {folderChildren}
         </div>
       );
@@ -171,8 +173,7 @@ export const SiteNav = ({ tree }: SiteNavProps) => {
         </NavLink>
         <NavLink
           active={false}
-          data-destination="github"
-          data-track="nav_clicked"
+          data-track="github_clicked"
           href="https://github.com/PunGrumpy/docker-doctor"
           rel="noopener noreferrer"
           target="_blank"

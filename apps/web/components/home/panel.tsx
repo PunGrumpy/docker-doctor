@@ -11,13 +11,13 @@ interface PanelProps {
 export const Panel = ({ caption, children, className }: PanelProps) => (
   <div
     className={cn(
-      "text-foreground relative flex shrink-0 snap-start items-center justify-center overflow-hidden rounded-xl p-6 pb-12 lg:p-10 lg:pb-14",
+      "text-foreground relative flex shrink-0 snap-start items-center justify-center overflow-clip rounded-xl p-6 pb-12 lg:p-10 lg:pb-14",
       className
     )}
   >
-    {children}
-    <p className="absolute bottom-[18px] left-[22px] text-[13px] opacity-55 select-none">
+    <h2 className="absolute bottom-[18px] left-[22px] text-[13px] font-normal opacity-75 select-none">
       {caption}
-    </p>
+    </h2>
+    {children}
   </div>
 );

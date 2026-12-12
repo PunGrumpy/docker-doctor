@@ -83,7 +83,7 @@ export const Changelog = ({ data }: ChangelogProps) => {
               v<span className="tabular-nums">{version.version}</span>
             </h2>
             {index === 0 && (
-              <span className="bg-brand-soft text-brand inline-flex h-5.5 items-center rounded-full px-2.5 text-[13px]">
+              <span className="bg-brand-soft text-foreground inline-flex h-5.5 items-center rounded-full px-2.5 text-[13px]">
                 Latest
               </span>
             )}
@@ -91,7 +91,7 @@ export const Changelog = ({ data }: ChangelogProps) => {
 
           {version.minor.length > 0 && (
             <div className="mb-4 last:mb-0">
-              <h3 className="text-muted-foreground/70 mb-1 text-sm">
+              <h3 className="text-muted-foreground mb-1 text-sm">
                 Minor Changes
               </h3>
               <ul className="gap-3">
@@ -104,7 +104,7 @@ export const Changelog = ({ data }: ChangelogProps) => {
 
           {version.patch.length > 0 && (
             <div>
-              <h3 className="text-muted-foreground/70 mb-1 text-sm">
+              <h3 className="text-muted-foreground mb-1 text-sm">
                 Patch Changes
               </h3>
               <ul className="gap-3">

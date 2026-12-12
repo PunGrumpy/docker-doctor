@@ -121,8 +121,19 @@ export const InfoPanel = () => (
         </nav>
       </TooltipProvider>
 
-      <div className="text-muted-foreground/80 mt-8 space-y-1.5 text-xs">
-        <p className="tabular-nums">v{packageJson.version}</p>
+      <div className="text-muted-foreground mt-8 space-y-1.5 text-xs">
+        <p>
+          <span className="tabular-nums">v{packageJson.version}</span>
+          {" · Created by "}
+          <a
+            className="hover:text-foreground transition-colors duration-150"
+            href="https://www.pungrumpy.com"
+            rel="noopener noreferrer"
+            target="_blank"
+          >
+            Noppakorn Kaewsalabnil
+          </a>
+        </p>
         <p>
           Docker Doctor is an independent open source project. It is not
           affiliated with or endorsed by Docker, Inc. Docker is a trademark of
