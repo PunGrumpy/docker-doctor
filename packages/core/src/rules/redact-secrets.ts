@@ -16,13 +16,17 @@ const SPACED_FLAG_RE =
   /(?<flag>--[a-z][\w-]*)(?<gap>\s+)(?<value>[^\s;&|-][^\s;&|]*)/giu;
 
 // `npm config set //registry.npmjs.org/:_authToken <value>`, and the same
-// form in yarn and pnpm, with up to four flags between `set` and the key. A
-// key holds no `=`: `config set key=value` is an assignment, and the word
-// after it is not its value. A value may be quoted. Each word ends at
-// whitespace, so each run backs off at most its own length, and the flag
-// count is bounded, so a long run of flags is not rescanned.
-const CONFIG_SET_RE =
-  /(?<lead>\bconfig set\s+(?:-\S+\s+){0,4})(?<key>[^\s=;&|]+)(?<gap>\s+)(?<value>"[^"]*"|'[^']*'|[^\s;&|]+)/gu;
+// form in yarn and pnpm. The lead is `config` at the start of a word, which
+// a tool named `foo-config` also has, any run of
+// whitespace, then `set`. The words after it are read one at a time, up to
+// a newline, `;`, `&`, `|` or the word limit. A literal value right after a
+// secret key is masked wherever the pair sits, so `--location project
+// _authToken <value>` masks the value without knowing which flags take a
+// value. A key is neither a flag nor a `key=value` assignment, a value is
+// not a flag, and a quoted value is one word.
+const CONFIG_SET_LEAD_RE = /(?<!\w)config\s+set\s/gu;
+const CONFIG_SET_WORD_RE = /[ \t]*(?<word>"[^"]*"|'[^']*'|[^\s;&|]+)/uy;
+const CONFIG_SET_WORD_LIMIT = 8;
 
 // A `scheme://host/path?query` URL up to whitespace, a quote, `#`, `;`, `|`,
 // `<`, `>` or `&&`. Parentheses belong to the URL (`pkg(v1).tar.gz?token=`),
@@ -164,13 +168,70 @@ const maskMapping = (
 ): string =>
   maskNamedValue(match, lead, key, sep, rest.replace(TRAILING_COMMENT_RE, ""));
 
+interface Span {
+  end: number;
+  start: number;
+}
+
+const isConfigSetKey = (word: string): boolean =>
+  !(word.startsWith("-") || word.includes("=")) && looksSecret(word);
+
+const isConfigSetValue = (word: string): boolean =>
+  !word.startsWith("-") && isLiteralSecretValue(word);
+
+// Each lead reads a bounded number of words, and a quoted word ends at the
+// next quote of its kind, so the whole pass stays linear in the text.
+const findConfigSetValues = (text: string, from: number): Span[] => {
+  const spans: Span[] = [];
+  let afterKey = false;
+
+  CONFIG_SET_WORD_RE.lastIndex = from;
+
+  for (let count = 0; count < CONFIG_SET_WORD_LIMIT; count += 1) {
+    const word = CONFIG_SET_WORD_RE.exec(text)?.groups?.word;
+
+    if (word === undefined) {
+      break;
+    }
+
+    if (afterKey && isConfigSetValue(word)) {
+      const end = CONFIG_SET_WORD_RE.lastIndex;
+      spans.push({ end, start: end - word.length });
+    }
+
+    afterKey = isConfigSetKey(word);
+  }
+
+  return spans;
+};
+
+const maskConfigSet = (text: string): string => {
+  const parts: string[] = [];
+  let copied = 0;
+
+  for (const lead of text.matchAll(CONFIG_SET_LEAD_RE)) {
+    const from = lead.index + lead[0].length;
+
+    for (const span of findConfigSetValues(text, from)) {
+      if (span.start >= copied) {
+        parts.push(text.slice(copied, span.start), REDACTED);
+        copied = span.end;
+      }
+    }
+  }
+
+  parts.push(text.slice(copied));
+
+  return parts.join("");
+};
+
 /**
  * Masks credentials in text quoted from a scanned file before it becomes
  * part of a diagnostic. Detection stays with the secrets rules. This only
  * keeps a value they would flag out of messages, reports and PR comments.
  */
 export const redactSecrets = (text: string): string => {
-  const masked = text
+  const flagsMasked = text
     .replaceAll(URL_USERINFO_RE, `$<scheme>${REDACTED}@`)
     .replaceAll(URL_RE, maskQuery)
     .replaceAll(
@@ -193,16 +254,9 @@ export const redactSecrets = (text: string): string => {
         looksSecret(flag) && isLiteralSecretValue(value)
           ? `${flag}${gap}${REDACTED}`
           : match
-    )
-    .replaceAll(
-      CONFIG_SET_RE,
-      (match, lead: string, key: string, gap: string, value: string) =>
-        !value.startsWith("-") &&
-        looksSecret(key) &&
-        isLiteralSecretValue(value)
-          ? `${lead}${key}${gap}${REDACTED}`
-          : match
-    )
+    );
+
+  const masked = maskConfigSet(flagsMasked)
     .replaceAll(ENV_SPACE_FORM_RE, maskEnvSpaceForm)
     .replaceAll(MAPPING_LINE_RE, maskMapping);
 
