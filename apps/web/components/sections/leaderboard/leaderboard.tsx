@@ -10,11 +10,6 @@ import { cn } from "@/lib/utils";
 
 const BAR_STAGGER_MS = 40;
 
-// Shared by rows and the axis footer so the bars sit on one aligned
-// 0-100 track. Below sm the bar drops to a full-width second row.
-const ROW_GRID =
-  "grid grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-x-3 sm:grid-cols-[minmax(0,14rem)_minmax(0,1fr)_2.5rem]";
-
 const plural = (count: number, noun: string): string =>
   `${count} ${noun}${count === 1 ? "" : "s"}`;
 
@@ -65,9 +60,10 @@ const Row = ({
     <li className="border-b">
       <a
         className={cn(
-          ROW_GRID,
-          "gap-y-2 px-4 py-2.5 sm:gap-y-0",
-          "hover:bg-muted/40 transition-colors duration-150"
+          // The axis footer repeats these columns so the bars share one
+          // 0-100 track. Below sm the bar and score drop to a second row.
+          "grid grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-x-3 gap-y-2.5 px-4 py-3 sm:grid-cols-[minmax(0,19rem)_minmax(0,1fr)_2.5rem] sm:gap-y-0",
+          "hover:bg-muted/40 transition-[background-color] duration-150 ease-[var(--ease-out)]"
         )}
         href={`${entry.githubUrl}/tree/${entry.commitSha}`}
         onBlur={onDeactivate}
@@ -81,9 +77,9 @@ const Row = ({
         rel="noopener noreferrer"
         target="_blank"
       >
-        <div className="col-start-1 row-start-1 flex min-w-0 items-center gap-2.5 sm:col-auto sm:row-auto">
-          <span className="text-muted-foreground shrink-0 font-mono text-xs tabular-nums">
-            <span aria-hidden="true" className="inline-block w-4 text-right">
+        <div className="col-span-2 col-start-1 row-start-1 flex min-w-0 items-center gap-2.5 sm:col-span-1">
+          <span className="text-muted-foreground shrink-0 text-[13px] tabular-nums">
+            <span aria-hidden="true" className="inline-block w-5 text-right">
               {rank}
             </span>
             <span aria-hidden="true" className="inline-block w-2 text-left">
@@ -104,16 +100,11 @@ const Row = ({
             <span className="text-foreground block truncate text-sm">
               {entry.name}
             </span>
-            <span className="text-muted-foreground block truncate text-xs">
+            <span className="text-muted-foreground mt-0.5 block text-xs tabular-nums">
               {formatFiles(entry)}
               <span className="sr-only"> ({formatFilesDetail(entry)})</span>
-            </span>
-            <span className="text-muted-foreground block truncate text-xs tabular-nums">
-              <span
-                className={cn(
-                  entry.errorCount > 0 && "text-red-600 dark:text-red-400"
-                )}
-              >
+              {" · "}
+              <span className={cn(entry.errorCount > 0 && "text-destructive")}>
                 {plural(entry.errorCount, "error")}
               </span>
               {" · "}
@@ -124,7 +115,7 @@ const Row = ({
 
         <div
           aria-hidden="true"
-          className="bg-muted col-span-2 col-start-1 row-start-2 h-2 w-full overflow-hidden rounded-full sm:col-span-1 sm:col-start-2 sm:row-start-1"
+          className="bg-foreground/8 col-start-1 row-start-2 h-1 w-full overflow-hidden rounded-full sm:col-start-2 sm:row-start-1"
         >
           <div
             className="bar-grow h-full rounded-full"
@@ -136,7 +127,7 @@ const Row = ({
           />
         </div>
 
-        <span className="col-start-2 row-start-1 text-right font-mono text-sm tabular-nums sm:col-start-3">
+        <span className="text-foreground col-start-2 row-start-2 text-right text-sm tabular-nums sm:col-start-3 sm:row-start-1">
           {entry.score}
           <span className="sr-only"> out of 100</span>
         </span>
@@ -151,17 +142,19 @@ interface AxisProps {
 }
 
 const Axis = ({ active, visible }: AxisProps) => (
-  <div aria-hidden="true" className={cn(ROW_GRID, "w-full px-4 pt-2 pb-1.5")}>
+  <div
+    aria-hidden="true"
+    className="grid w-full grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-x-3 px-4 pt-2 pb-1.5 sm:grid-cols-[minmax(0,19rem)_minmax(0,1fr)_2.5rem]"
+  >
     <span className="hidden sm:block" />
-    <div className="text-muted-foreground relative col-span-2 col-start-1 h-5 font-mono text-xs tabular-nums select-none sm:col-span-1 sm:col-start-2">
+    <div className="text-muted-foreground relative col-start-1 h-5 text-xs tabular-nums select-none sm:col-start-2">
       <span className="absolute left-0">0</span>
       <span className="absolute left-1/2 -translate-x-1/2">50</span>
       <span className="absolute right-0">100</span>
       {/* floating value that tracks the hovered/focused row's bar */}
       <span
-        className="bg-card absolute -translate-x-1/2 px-1 whitespace-nowrap transition-[left,opacity,color] duration-150 ease-[var(--ease-out)]"
+        className="bg-card text-foreground absolute -translate-x-1/2 px-1 whitespace-nowrap transition-[left,opacity] duration-150 ease-[var(--ease-out)]"
         style={{
-          color: active ? getScoreData(active.score).color : undefined,
           left: `${active?.score ?? 0}%`,
           opacity: visible ? 1 : 0,
         }}
@@ -169,7 +162,7 @@ const Axis = ({ active, visible }: AxisProps) => (
         {active?.score}
       </span>
     </div>
-    <span className="hidden sm:block" />
+    <span />
   </div>
 );
 
