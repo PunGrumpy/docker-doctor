@@ -29,6 +29,8 @@ describe("COPY and ADD context sources", () => {
     { expected: [1, 1], instruction: "COPY package.json . /app/" },
     { expected: [0, 0], instruction: "COPY package.json ." },
     { expected: [0, 0], instruction: "COPY --from=build . /app/" },
+    { expected: [1, 1], instruction: "COPY -- --from=builder . /app/" },
+    { expected: [0, 0], instruction: "COPY --from=build -- . /app/" },
     { expected: [0, 0], instruction: 'COPY ["package.json", "."]' },
     { expected: [1, 0], instruction: 'COPY ["src/lib", "/app/src/lib"]' },
     { expected: [1, 1], instruction: 'ADD ["*", "/app/"]' },

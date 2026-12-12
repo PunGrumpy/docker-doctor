@@ -293,6 +293,12 @@ USER node
     }
   });
 
+  test("a trailing continuation cannot hide an unterminated heredoc", () => {
+    expect(() => parseDockerfile("FROM node:22\nRUN <<EOF \\")).toThrow(
+      ParseError
+    );
+  });
+
   test("a trailing backslash at EOF still emits the instruction", () => {
     const parsed = parseDockerfile("FROM node:22\nRUN echo a \\\n");
     expect(parsed).toHaveLength(2);

@@ -134,6 +134,23 @@ const processHeredocLine = (state: ParserState, trimmed: string): void => {
   }
 };
 
+const finishHeader = (state: ParserState): void => {
+  if (
+    HEREDOC_INSTRUCTIONS.has(state.currentInstruction) &&
+    state.currentArgs.includes("<<")
+  ) {
+    state.heredocQueue = findHeredocDelimiters(state.currentArgs);
+
+    if (state.heredocQueue.length > 0) {
+      state.heredocHeader = state.currentArgs;
+
+      return;
+    }
+  }
+
+  closeInstruction(state);
+};
+
 const processInstructionLine = (
   state: ParserState,
   trimmed: string,
@@ -159,24 +176,9 @@ const processInstructionLine = (
     }
   }
 
-  if (hasContinuation) {
-    return;
+  if (!hasContinuation) {
+    finishHeader(state);
   }
-
-  if (
-    HEREDOC_INSTRUCTIONS.has(state.currentInstruction) &&
-    state.currentArgs.includes("<<")
-  ) {
-    state.heredocQueue = findHeredocDelimiters(state.currentArgs);
-
-    if (state.heredocQueue.length > 0) {
-      state.heredocHeader = state.currentArgs;
-
-      return;
-    }
-  }
-
-  closeInstruction(state);
 };
 
 export const parseDockerfile = (
@@ -210,6 +212,10 @@ export const parseDockerfile = (
     }
   }
 
+  if (state.currentInstruction && state.heredocQueue.length === 0) {
+    finishHeader(state);
+  }
+
   // A heredoc that never closed swallowed every following instruction, so
   // the rules would scan a truncated file and report it clean. BuildKit
   // rejects this Dockerfile too, so fail it rather than scan a fiction.
@@ -219,8 +225,6 @@ export const parseDockerfile = (
       message: `Unterminated heredoc: delimiter "${state.heredocQueue[0]}" (opened on line ${state.startLine}) never closed. BuildKit rejects this Dockerfile too.`,
     });
   }
-
-  closeInstruction(state);
 
   return state.instructions;
 };

@@ -156,6 +156,10 @@ export const scanWords = (
       inWord = true;
       index += 2;
     } else if (WHITESPACE_CHAR_RE.test(char)) {
+      if (syntax === "flags" && word === "--") {
+        return { end: index + 1, words };
+      }
+
       endWord();
       index += 1;
     } else {
