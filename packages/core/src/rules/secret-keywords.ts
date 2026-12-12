@@ -117,15 +117,24 @@ const SWITCH_VALUE = /^(?:true|false|yes|no|on|off|0|1)$/iu;
 // the quotes are shell syntax, not a literal.
 const SURROUNDING_QUOTES_RE = /^(?<quote>["'])(?<inner>.*)\k<quote>$/su;
 
+// A value that is one `${NAME:-default}` or `${NAME-default}` interpolation.
+// Compose and Docker use the default whenever the variable is unset, so a
+// literal default is a secret kept in the file. The name excludes `}`, `$`,
+// `:` and `-`, and both ends are anchored, so a match cannot backtrack across
+// the value.
+const INTERPOLATION_DEFAULT_RE = /^\$\{[^}$:-]+:?-(?<fallback>[^}]*)\}$/u;
+
+const isLiteralText = (text: string): boolean =>
+  text.length > 0 &&
+  !text.startsWith("$") &&
+  !SWITCH_VALUE.test(text) &&
+  !CREDENTIAL_FREE_URL.test(text);
+
 export const isLiteralSecretValue = (value: string): boolean => {
   const unquoted = SURROUNDING_QUOTES_RE.exec(value)?.groups?.inner ?? value;
+  const fallback = INTERPOLATION_DEFAULT_RE.exec(unquoted)?.groups?.fallback;
 
-  return (
-    unquoted.length > 0 &&
-    !unquoted.startsWith("$") &&
-    !SWITCH_VALUE.test(unquoted) &&
-    !CREDENTIAL_FREE_URL.test(unquoted)
-  );
+  return isLiteralText(fallback ?? unquoted);
 };
 
 // The userinfo of any `scheme://user:password@host` URL. A bare token can
