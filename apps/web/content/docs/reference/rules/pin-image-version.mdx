@@ -6,7 +6,7 @@ description: >-
   Why FROM node or FROM node:latest breaks reproducible Docker builds, and how to pin base image tags (or digests) properly.
 ---
 
-`FROM node` and `FROM node:latest` mean "whatever the registry serves today". The same Dockerfile produces different images on different days, so a build that passed CI last week can fail — or ship different behavior — this week without a single line changing. This rule flags any `FROM` that uses no tag or the `latest` tag.
+`FROM node` and `FROM node:latest` mean "whatever the registry serves today". The same Dockerfile produces different images on different days, so a build that passed CI last week can fail — or ship different behavior — this week without a single line changing. This rule flags any `FROM` that uses no tag or the `latest` tag. A base that takes its tag from a build argument is judged by the default of that argument, so `ARG VERSION=latest` followed by `FROM node:$VERSION` is reported. A build argument with no default is skipped.
 
 ## What the rule catches
 
