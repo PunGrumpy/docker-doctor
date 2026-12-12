@@ -34,8 +34,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
       theme={theme as ToasterProps["theme"]}
       toastOptions={{
         classNames: {
-          toast: "shadow-custom!",
-          title: "text-sm font-medium",
+          toast: "shadow-custom! font-sans",
+          title: "text-sm",
           description: "text-muted-foreground text-sm",
         },
       }}
