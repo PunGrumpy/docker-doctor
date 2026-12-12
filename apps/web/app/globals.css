@@ -40,6 +40,8 @@
   --color-brand: var(--brand);
   --color-brand-foreground: var(--brand-foreground);
   --color-brand-soft: var(--brand-soft);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -54,6 +56,9 @@
 
 :root {
   /* Harbor palette. Paper canvas, white surfaces, ink text, one azure. */
+  /* Signal colours (--success, --warning, --destructive) are text-grade:
+     at least 4.5:1 on the card, the paper and the muted fill. They carry
+     severity only and are never used as brand. */
   --page: #fffdfa;
   --background: #f3f0ea;
   --foreground: #171613;
@@ -69,7 +74,9 @@
   --muted-foreground: #6b665f;
   --accent: #e9e6df;
   --accent-foreground: #171613;
-  --destructive: oklch(0.577 0.245 27.325);
+  --destructive: #c22f1b;
+  --success: #1c7c46;
+  --warning: #8f5607;
   --border: rgb(23 22 19 / 12%);
   --input: rgb(23 22 19 / 16%);
   --ring: #2463ff;
@@ -95,8 +102,8 @@
      Light values.
      `-200` seeds the subtle fill (the recipe keeps its chroma and hue and
      pins lightness); `-900` is the label colour. */
-  --badge-gray-200: hsl(0 0% 92%);
-  --badge-gray-1000: hsl(0 0% 9%);
+  --badge-gray-200: hsl(42 20% 90%);
+  --badge-gray-1000: hsl(45 10% 8%);
   --badge-blue-200: hsl(210 100% 96%);
   --badge-blue-900: hsl(211 100% 42%);
   --badge-purple-200: hsl(277 87% 97%);
@@ -147,7 +154,9 @@
   --muted-foreground: #a09b92;
   --accent: #24231f;
   --accent-foreground: #f0ede6;
-  --destructive: oklch(0.704 0.191 22.216);
+  --destructive: #ff8170;
+  --success: #62cf8f;
+  --warning: #e9b44c;
   --border: rgb(240 237 230 / 14%);
   --input: rgb(240 237 230 / 18%);
   --ring: #6b9bff;
@@ -172,8 +181,8 @@
      Dark values; the ramp flips so one class serves both themes.
      `-200` seeds the subtle fill (the recipe keeps its chroma and hue and
      pins lightness); `-900` is the label colour. */
-  --badge-gray-200: hsl(0 0% 12%);
-  --badge-gray-1000: hsl(0 0% 93%);
+  --badge-gray-200: hsl(48 6% 13%);
+  --badge-gray-1000: hsl(42 25% 92%);
   --badge-blue-200: hsl(214 59% 15%);
   --badge-blue-900: hsl(210 100% 66%);
   --badge-purple-200: hsl(281 38% 16%);
