@@ -1,15 +1,67 @@
-import type { ChangelogData, ChangeDetail } from "@/lib/changelog";
+import { Code } from "@/components/mdx/elements";
+import type { Change, ChangelogData } from "@/lib/changelog";
 import { cn } from "@/lib/utils";
 
-interface ChangeItemProps {
-  readonly change: {
-    sha: string;
-    title: string;
-    details: ChangeDetail[];
-  };
+interface Segment {
+  readonly code: boolean;
+  // Offset of the segment in the source text, unique within it.
+  readonly start: number;
+  readonly text: string;
 }
 
-const ChangeItem = ({ change }: ChangeItemProps) => (
+// `part` follows the index-th backtick. Odd parts sit inside a pair, except
+// the last part when it follows an unmatched backtick.
+const segmentOf = (
+  part: string,
+  index: number,
+  pairedCount: number,
+  start: number
+): Segment | null => {
+  if (index % 2 === 0) {
+    return part === "" ? null : { code: false, start, text: part };
+  }
+
+  if (index >= pairedCount) {
+    return { code: false, start, text: `\`${part}` };
+  }
+
+  return { code: part !== "", start, text: part === "" ? "``" : part };
+};
+
+// Release notes are markdown, so `apk add` is inline code. A backtick with
+// no partner and an empty pair stay literal text.
+const splitInlineCode = (text: string): Segment[] => {
+  const parts = text.split("`");
+  const pairedCount = parts.length % 2 === 1 ? parts.length : parts.length - 1;
+  const segments: Segment[] = [];
+  let start = 0;
+
+  for (const [index, part] of parts.entries()) {
+    const segment = segmentOf(part, index, pairedCount, start);
+
+    if (segment) {
+      segments.push(segment);
+    }
+
+    start += part.length + 1;
+  }
+
+  return segments;
+};
+
+const InlineText = ({ text }: { readonly text: string }) => (
+  <>
+    {splitInlineCode(text).map((segment) =>
+      segment.code ? (
+        <Code key={segment.start}>{segment.text}</Code>
+      ) : (
+        <span key={segment.start}>{segment.text}</span>
+      )
+    )}
+  </>
+);
+
+const ChangeItem = ({ change }: { readonly change: Change }) => (
   <li>
     <div className="text-sm leading-relaxed">
       <a
@@ -17,17 +69,13 @@ const ChangeItem = ({ change }: ChangeItemProps) => (
         target="_blank"
         rel="noopener noreferrer"
         className={cn(
-          "text-muted-foreground hover:text-foreground font-mono text-xs",
-          "transition-colors duration-200 ease-[var(--ease-out)]",
-          "relative after:absolute after:-inset-x-1 after:-inset-y-2.5 after:content-['']"
+          "bg-muted text-muted-foreground hover:text-foreground me-2 inline-flex h-5.5 items-center rounded-full px-2 font-mono text-[12px]",
+          "transition-[color] duration-150 ease-[var(--ease-out)]"
         )}
       >
         {change.sha}
       </a>
-      <span className="text-muted-foreground/40 mx-1.5" aria-hidden="true">
-        —
-      </span>
-      <span>{change.title}</span>
+      <InlineText text={change.title} />
     </div>
     {change.details.length > 0 && (
       <ul className="mt-1 space-y-0.5">
@@ -35,7 +83,7 @@ const ChangeItem = ({ change }: ChangeItemProps) => (
           detail.kind === "paragraph" ? (
             <li key={`${change.sha}-${i}`}>
               <p className="text-muted-foreground py-1 text-sm">
-                {detail.text}
+                <InlineText text={detail.text} />
               </p>
             </li>
           ) : (
@@ -49,13 +97,31 @@ const ChangeItem = ({ change }: ChangeItemProps) => (
               >
                 –
               </span>
-              {detail.text}
+              <InlineText text={detail.text} />
             </li>
           )
         )}
       </ul>
     )}
   </li>
+);
+
+interface ChangeListProps {
+  readonly changes: Change[];
+  readonly title: string;
+}
+
+const ChangeList = ({ changes, title }: ChangeListProps) => (
+  <div className="mb-4 last:mb-0">
+    <h3 className="text-muted-foreground mb-1 text-sm">{title}</h3>
+    <ul className="gap-3">
+      {changes.map((change) => (
+        // One commit can carry several changesets, so the hash alone
+        // repeats within a list.
+        <ChangeItem key={`${change.sha}-${change.title}`} change={change} />
+      ))}
+    </ul>
+  </div>
 );
 
 interface ChangelogProps {
@@ -90,29 +156,10 @@ export const Changelog = ({ data }: ChangelogProps) => {
           </div>
 
           {version.minor.length > 0 && (
-            <div className="mb-4 last:mb-0">
-              <h3 className="text-muted-foreground mb-1 text-sm">
-                Minor Changes
-              </h3>
-              <ul className="gap-3">
-                {version.minor.map((change) => (
-                  <ChangeItem key={change.sha} change={change} />
-                ))}
-              </ul>
-            </div>
+            <ChangeList changes={version.minor} title="Minor Changes" />
           )}
-
           {version.patch.length > 0 && (
-            <div>
-              <h3 className="text-muted-foreground mb-1 text-sm">
-                Patch Changes
-              </h3>
-              <ul className="gap-3">
-                {version.patch.map((change) => (
-                  <ChangeItem key={change.sha} change={change} />
-                ))}
-              </ul>
-            </div>
+            <ChangeList changes={version.patch} title="Patch Changes" />
           )}
         </section>
       ))}
