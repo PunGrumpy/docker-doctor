@@ -49,6 +49,17 @@ describe("pin-service-image with an interpolation default", () => {
     expect(diagnostics[0].message).toContain("does not specify a tag");
   });
 
+  test("reports a default written without a colon", () => {
+    const diagnostics = checkImage(`redis:\${REDIS_TAG-latest}`);
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain("'redis:latest'");
+  });
+
+  test("skips an empty default, which leaves no tag to judge", () => {
+    expect(checkImage(`redis:\${REDIS_TAG:-}`)).toHaveLength(0);
+  });
+
   test("accepts a tag whose default is pinned", () => {
     expect(checkImage(`redis:\${REDIS_TAG:-7.4.1}`)).toHaveLength(0);
   });

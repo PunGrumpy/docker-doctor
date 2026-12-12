@@ -238,6 +238,16 @@ export const resolveFromVariables = (
     }
   );
 
+/**
+ * True when applying defaults left nothing to judge: no text at all, or an
+ * empty tag as in `redis:${TAG:-}`, which only works once the variable is set.
+ */
+export const resolvesToNoReference = (
+  written: string,
+  resolved: string
+): boolean =>
+  !hasText(resolved) || (resolved !== written && resolved.endsWith(":"));
+
 // The reserved empty base, not a real image: nothing to pin a tag on, no
 // distribution to slim down, and no image config to inherit. One definition
 // so the rules cannot disagree about a given FROM line.

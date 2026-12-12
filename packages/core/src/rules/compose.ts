@@ -4,8 +4,11 @@ import {
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
-import { mutableRefIssue, parseImageRef } from "../parsers/image-ref";
-import { hasText } from "../text";
+import {
+  mutableRefIssue,
+  parseImageRef,
+  resolvesToNoReference,
+} from "../parsers/image-ref";
 import type { ComposeRule, ComposeValue, Diagnostic } from "../types/index";
 import { applyFoldsAndDefaults } from "./compose-mounts";
 import { composeServices, isProviderService } from "./compose-services";
@@ -217,7 +220,9 @@ export const pinServiceImage: ComposeRule = {
       const ref = parseImageRef(resolved);
 
       const issue =
-        !hasText(resolved) || ref.isVariable ? undefined : mutableRefIssue(ref);
+        resolvesToNoReference(image, resolved) || ref.isVariable
+          ? undefined
+          : mutableRefIssue(ref);
 
       if (issue !== undefined) {
         const problem =

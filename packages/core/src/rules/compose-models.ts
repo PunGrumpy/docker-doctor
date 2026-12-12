@@ -3,8 +3,11 @@ import {
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
-import { mutableRefIssue, parseImageRef } from "../parsers/image-ref";
-import { hasText } from "../text";
+import {
+  mutableRefIssue,
+  parseImageRef,
+  resolvesToNoReference,
+} from "../parsers/image-ref";
 import type {
   ComposeMapping,
   ComposeRule,
@@ -167,7 +170,9 @@ export const pinModelVersion: ComposeRule = {
       const ref = parseImageRef(resolved);
 
       const issue =
-        !hasText(resolved) || ref.isVariable ? undefined : mutableRefIssue(ref);
+        resolvesToNoReference(model, resolved) || ref.isVariable
+          ? undefined
+          : mutableRefIssue(ref);
 
       if (issue === undefined) {
         continue;

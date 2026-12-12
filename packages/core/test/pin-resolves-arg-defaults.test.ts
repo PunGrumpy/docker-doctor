@@ -91,6 +91,10 @@ describe("pin-image-version with a global build argument default", () => {
     expect(diagnostics[0].message).toContain("'node:latest'");
   });
 
+  test("skips an empty default that the - form keeps, leaving no tag to judge", () => {
+    expect(checkPin(`ARG TAG=\nFROM node:\${TAG-latest}\n`)).toHaveLength(0);
+  });
+
   test("leaves a platform argument that BuildKit always sets unresolved", () => {
     expect(checkPin(`FROM acme/base-\${TARGETARCH:-amd64}\n`)).toHaveLength(0);
   });

@@ -10,6 +10,7 @@ import {
   parseFromArgs,
   parseImageRef,
   resolveFromVariables,
+  resolvesToNoReference,
 } from "../parsers/image-ref";
 import { hasText } from "../text";
 import type { Diagnostic, DockerfileRule } from "../types/index";
@@ -159,11 +160,12 @@ export const noSecretsInEnv: DockerfileRule = {
 // scratch, still a variable, or an earlier stage of the same file. A stage
 // can be chosen through a build argument, as in `FROM ${TARGET}`.
 const basePinIssue = (
+  imagePart: string,
   resolved: string,
   isEarlierStage: ReturnType<typeof createStageLookup>,
   line: number
 ): ReturnType<typeof mutableRefIssue> => {
-  if (!hasText(resolved) || isScratch(resolved)) {
+  if (resolvesToNoReference(imagePart, resolved) || isScratch(resolved)) {
     return undefined;
   }
 
@@ -202,7 +204,12 @@ export const pinImageVersion: DockerfileRule = {
       if (hasText(imagePart)) {
         const resolved = resolveFromVariables(imagePart, argDefaults);
 
-        const issue = basePinIssue(resolved, isEarlierStage, inst.line);
+        const issue = basePinIssue(
+          imagePart,
+          resolved,
+          isEarlierStage,
+          inst.line
+        );
 
         if (issue !== undefined) {
           diagnostics.push(
