@@ -316,7 +316,7 @@ const invalidBlockingMessage = (ctx) =>
 const blockingNotice = (ctx) =>
   hasInvalidBlocking(ctx)
     ? [
-        `**Invalid \`blocking\` input:** \`${sanitizeText(blockingEcho(ctx))}\`. Use \`none\`, \`warning\` or \`error\`. The check fails until the input is fixed.`,
+        `**Invalid \`blocking\` input:** ${inlineCode(blockingEcho(ctx))}. Use \`none\`, \`warning\` or \`error\`. The check fails until the input is fixed.`,
         "",
       ]
     : [];

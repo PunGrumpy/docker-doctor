@@ -164,14 +164,19 @@ describe("gate and commit status", () => {
     }
   );
 
-  test("an unknown blocking value is not advisory on a push either", () => {
+  test("an unknown blocking value makes the commit status an error on a push", () => {
     const { outputs } = render(
       { DOCTOR_BLOCKING: "errors", GITHUB_EVENT_NAME: "push" },
       makeReport()
     );
 
-    expect(outputs["gate-status"]).toBe("1");
-    expect(outputs["status-state"]).not.toBe("success");
+    expect(outputs["status-state"]).toBe("error");
+  });
+
+  test("an unknown blocking value is shown as it was written", () => {
+    const { body } = render({ DOCTOR_BLOCKING: "<error>" }, makeReport());
+
+    expect(body).toContain("**Invalid `blocking` input:** `<error>`.");
   });
 
   test.each(["Error", " error "])(
