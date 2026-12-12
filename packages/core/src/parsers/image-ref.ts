@@ -248,9 +248,10 @@ export const resolveFromVariables = (
 
 /**
  * True when applying defaults left nothing to judge: no text at all, or an
- * empty name, tag or digest, as in `${IMG:-}:7`, `redis:${TAG:-}` and
- * `redis@${D:-}`, which only work once the variable is set. A reference
- * written that way with no variable is judged as written.
+ * empty name, path segment, tag or digest, as in `${IMG:-}:7`,
+ * `${REGISTRY:-}/node`, `redis:${TAG:-}` and `redis@${D:-}`, which only work
+ * once the variable is set. A reference written that way with no variable
+ * is judged as written.
  */
 export const resolvesToNoReference = (
   written: string,
@@ -266,7 +267,7 @@ export const resolvesToNoReference = (
 
   const { digest, name, tag } = parseImageRef(resolved);
 
-  return name === "" || tag === "" || digest === "";
+  return name.split("/").includes("") || tag === "" || digest === "";
 };
 
 // The reserved empty base, not a real image: nothing to pin a tag on, no

@@ -162,6 +162,19 @@ describe("prefer-slim-base with a global build argument default", () => {
     expect(checkPin(`FROM node:\${TARGETVARIANT-latest}\n`)).toHaveLength(0);
   });
 
+  test("skips a default that leaves an empty path segment", () => {
+    expect(checkPin(`FROM \${REGISTRY:-}/node\n`)).toHaveLength(0);
+  });
+
+  test("skips a tagged base whose default leaves the digest empty", () => {
+    expect(
+      preferSlimBase.check(
+        parseDockerfile(`FROM redis:7@\${D:-}\n`),
+        "Dockerfile"
+      )
+    ).toHaveLength(0);
+  });
+
   test("skips a base whose default leaves the image name empty", () => {
     expect(
       preferSlimBase.check(parseDockerfile(`FROM \${IMG:-}:7\n`), "Dockerfile")
