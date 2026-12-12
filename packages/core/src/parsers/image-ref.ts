@@ -188,17 +188,17 @@ export const collectGlobalArgDefaults = (
 const FROM_VARIABLE_RE =
   /\$(?:\{(?<braced>[A-Za-z_]\w*)(?:(?<operator>:?-)(?<word>[^}$]*))?\}|(?<bare>[A-Za-z_]\w*))/gu;
 
-// BuildKit sets these in the global scope for every build, so a FROM line
-// that uses one never falls back to its word.
+// BuildKit sets these in the global scope for every build, never empty, so
+// a FROM line that uses one never falls back to its word. TARGETVARIANT and
+// BUILDVARIANT are left out: a platform with no variant, such as
+// linux/amd64, sets them empty, and `${TARGETVARIANT:-word}` then uses word.
 const AUTOMATIC_PLATFORM_ARGS = new Set([
   "BUILDARCH",
   "BUILDOS",
   "BUILDPLATFORM",
-  "BUILDVARIANT",
   "TARGETARCH",
   "TARGETOS",
   "TARGETPLATFORM",
-  "TARGETVARIANT",
 ]);
 
 /**

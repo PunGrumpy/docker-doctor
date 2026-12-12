@@ -99,6 +99,15 @@ describe("pin-image-version with a global build argument default", () => {
     expect(checkPin(`FROM acme/base-\${TARGETARCH:-amd64}\n`)).toHaveLength(0);
   });
 
+  test("falls back on a platform variant argument, which amd64 leaves empty", () => {
+    const diagnostics = checkPin(`FROM node:\${TARGETVARIANT:-latest}\n`);
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain(
+      "resolves to 'node:latest' by default"
+    );
+  });
+
   test("resolves a long run of unclosed references in linear time", () => {
     const UNCLOSED_REFERENCES = 40_000;
     const BUDGET_MS = 1000;
