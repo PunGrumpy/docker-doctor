@@ -113,6 +113,31 @@ const findHeredocDelimiters = (lineContent: string): string[] => {
   );
 };
 
+export const instructionHeaderArgs = (inst: DockerfileInstruction): string => {
+  if (!inst.args.includes("<<")) {
+    return inst.args;
+  }
+
+  const lines = inst.raw.split("\n");
+
+  const opener = lines.findIndex(
+    (line) => findHeredocDelimiters(line).length > 0
+  );
+
+  if (opener === -1) {
+    return inst.args;
+  }
+
+  // Every line before the opener ended in the active escape character.
+  const header = lines
+    .slice(0, opener)
+    .map((line) => line.trim().slice(0, -1).trimEnd());
+
+  header.push(lines[opener].trim());
+
+  return header.join(" ").slice(inst.instruction.length).trim();
+};
+
 const processHeredocLine = (state: ParserState, trimmed: string): void => {
   if (trimmed === state.heredocQueue[0]) {
     state.heredocQueue.shift();

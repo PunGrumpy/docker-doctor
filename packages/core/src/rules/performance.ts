@@ -1,4 +1,5 @@
 import { parseCopyArgs } from "../parsers/add-args";
+import { instructionHeaderArgs } from "../parsers/dockerfile-parser";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import type {
@@ -137,20 +138,8 @@ const installsPipDependencies = (args: string): boolean =>
       PIP_INSTALL_RE.test(command) && !installsOnlyPipTooling(command)
   );
 
-const CONTINUED_LINE = /[\\`][ \t]*\r?\n/gu;
-
 const contextSources = (inst: DockerfileInstruction): string[] => {
-  // `args` flattens heredoc bodies into the operands, so use the raw header.
-  const header = inst.args.includes("<<")
-    ? inst.raw
-        .trimStart()
-        .slice(inst.instruction.length)
-        .replace(CONTINUED_LINE, " ")
-        .split("\n", 1)[0]
-        .trim()
-    : inst.args;
-
-  const { flags, operands } = parseCopyArgs(header);
+  const { flags, operands } = parseCopyArgs(instructionHeaderArgs(inst));
 
   if (flags.some((flag) => flag.startsWith("--from="))) {
     return [];

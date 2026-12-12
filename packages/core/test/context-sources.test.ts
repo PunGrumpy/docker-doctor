@@ -3,9 +3,12 @@ import { describe, expect, test } from "bun:test";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { orderLayers, useDockerignore } from "../src/rules/performance";
 
-const counts = (instruction: string): readonly [number, number] => {
+const counts = (
+  instruction: string,
+  directive = ""
+): readonly [number, number] => {
   const instructions = parseDockerfile(
-    `FROM node:22 AS build\nFROM node:22\n${instruction}\nRUN npm ci --omit=dev`
+    `${directive}FROM node:22 AS build\nFROM node:22\n${instruction}\nRUN npm ci --omit=dev`
   );
 
   return [
@@ -44,10 +47,21 @@ describe("COPY and ADD context sources", () => {
       expected: [1, 1],
       instruction: 'COPY --exclude="app --from=src" . /app/',
     },
+    { expected: [0, 0], instruction: "COPY <<EOF /app/`\n. more\nEOF" },
+    {
+      expected: [1, 1],
+      instruction: "COPY --chown=node \\\n<<EOF . /app/\ntext\nEOF",
+    },
   ])(
     "$instruction reports [order-layers, use-dockerignore] as $expected",
     ({ instruction, expected }) => {
       expect(counts(instruction)).toEqual(expected);
     }
   );
+
+  test("Windows escape keeps a backslash-ended destination out of the header", () => {
+    expect(counts("COPY <<EOF C:\\app\\\n. more\nEOF", "# escape=`\n")).toEqual(
+      [0, 0]
+    );
+  });
 });
