@@ -34,6 +34,16 @@ describe("COPY and ADD context sources", () => {
       expected: [0, 0],
       instruction: "COPY package.json <<EOF /app/\n. more\nEOF",
     },
+    { expected: [1, 1], instruction: "COPY <<EOF . /app/\ntext\nEOF" },
+    {
+      expected: [1, 1],
+      instruction: 'COPY --exclude="app *.test.js" [".", "/app/"]',
+    },
+    { expected: [1, 1], instruction: "COPY . #out/" },
+    {
+      expected: [1, 1],
+      instruction: 'COPY --exclude="app --from=src" . /app/',
+    },
   ])(
     "$instruction reports [order-layers, use-dockerignore] as $expected",
     ({ instruction, expected }) => {

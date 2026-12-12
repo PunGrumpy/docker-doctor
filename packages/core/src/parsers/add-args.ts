@@ -1,11 +1,8 @@
 import { parseExecForm } from "./exec-form";
-import { splitShellWords } from "./shell-words";
-
-const LEADING_FLAGS_RE = /^(?:--\S+\s+)*/u;
-const CHECKSUM_FLAG_RE = /(?:^|\s)--checksum=/u;
+import { scanWords } from "./shell-words";
 
 export interface CopyArgs {
-  flagText: string;
+  flags: string[];
   operands: string[];
 }
 
@@ -25,20 +22,20 @@ export interface AddArgs {
  * `ADD ["https://x/y", "/d"]` lists the same sources as strings.
  */
 export const parseCopyArgs = (args: string): CopyArgs => {
-  const flagText = LEADING_FLAGS_RE.exec(args)?.[0] ?? "";
-  const rest = args.slice(flagText.length).trim();
+  const { words: flags, end } = scanWords(args, "flags");
+  const rest = args.slice(end).trim();
 
   return {
-    flagText,
-    operands: parseExecForm(rest) ?? splitShellWords(rest),
+    flags,
+    operands: parseExecForm(rest) ?? scanWords(rest, "dockerfile").words,
   };
 };
 
 export const parseAddArgs = (args: string): AddArgs => {
-  const { flagText, operands } = parseCopyArgs(args);
+  const { flags, operands } = parseCopyArgs(args);
 
   return {
-    hasChecksum: CHECKSUM_FLAG_RE.test(flagText),
+    hasChecksum: flags.some((flag) => flag.startsWith("--checksum=")),
     source: operands.at(0),
   };
 };

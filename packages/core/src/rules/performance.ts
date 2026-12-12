@@ -1,7 +1,11 @@
 import { parseCopyArgs } from "../parsers/add-args";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
-import type { Diagnostic, DockerfileRule } from "../types/index";
+import type {
+  Diagnostic,
+  DockerfileInstruction,
+  DockerfileRule,
+} from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
 
 const BUILD_SCRIPTS = [
@@ -133,26 +137,31 @@ const installsPipDependencies = (args: string): boolean =>
       PIP_INSTALL_RE.test(command) && !installsOnlyPipTooling(command)
   );
 
-const FROM_FLAG = /(?:^|\s)--from=/u;
+const CONTINUED_LINE = /[\\`][ \t]*\r?\n/gu;
 
-// The build-context source operands of COPY or ADD. `--from` reads another
-// stage, and a heredoc opener ends the source list.
-const contextSources = (args: string): string[] => {
-  const { flagText, operands } = parseCopyArgs(args);
+const contextSources = (inst: DockerfileInstruction): string[] => {
+  // `args` flattens heredoc bodies into the operands, so use the raw header.
+  const header = inst.args.includes("<<")
+    ? inst.raw
+        .trimStart()
+        .slice(inst.instruction.length)
+        .replace(CONTINUED_LINE, " ")
+        .split("\n", 1)[0]
+        .trim()
+    : inst.args;
 
-  if (FROM_FLAG.test(flagText)) {
+  const { flags, operands } = parseCopyArgs(header);
+
+  if (flags.some((flag) => flag.startsWith("--from="))) {
     return [];
   }
 
-  const heredoc = operands.findIndex((operand) => operand.startsWith("<<"));
-
-  // `-1` excludes only the destination; otherwise the heredoc opener is excluded too.
-  return operands.slice(0, heredoc);
+  return operands.slice(0, -1).filter((src) => !src.startsWith("<<"));
 };
 
 // A COPY or ADD of the whole build context or of `src/`.
-const copiesAllSource = (args: string): boolean =>
-  contextSources(args).some((src) => {
+const copiesAllSource = (inst: DockerfileInstruction): boolean =>
+  contextSources(inst).some((src) => {
     const normalized = src.replace(LEADING_DOT_SLASH_RE, "");
 
     return (
@@ -235,7 +244,7 @@ export const orderLayers: DockerfileRule = {
       const copiesSource =
         inst.instruction === "COPY" || inst.instruction === "ADD";
 
-      if (copiesSource && copyAllLine === -1 && copiesAllSource(inst.args)) {
+      if (copiesSource && copyAllLine === -1 && copiesAllSource(inst)) {
         copyAllLine = inst.line;
       }
 
@@ -345,7 +354,7 @@ export const useDockerignore: DockerfileRule = {
     const hasCopyAll = instructions.some(
       (inst) =>
         (inst.instruction === "COPY" || inst.instruction === "ADD") &&
-        contextSources(inst.args).some(
+        contextSources(inst).some(
           (src) => src === "." || src === "./" || src === "*"
         )
     );
