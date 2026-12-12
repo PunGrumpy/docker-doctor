@@ -3,10 +3,10 @@
 # Do not edit by hand — run `bun run docs:rules` to regenerate.
 title: prefer-copy-over-add
 description: >-
-  COPY vs ADD in a Dockerfile: why COPY is the right default and the one case where ADD is actually the correct tool.
+  COPY vs ADD in a Dockerfile: why COPY is the right default and when ADD is the correct tool.
 ---
 
-`COPY` and `ADD` both copy files into the image, but `ADD` carries hidden extra behavior: it auto-extracts local tar archives and can fetch remote URLs. Using `ADD` for ordinary file copies means every reader has to stop and ask which of those behaviors you meant. This rule flags `ADD` instructions that are doing plain copies. A quoted or JSON array source is read the way BuildKit reads it, so `ADD "https://…" /dst` is a remote download and not a plain copy.
+Use `COPY` for ordinary files and directories. `ADD` can also unpack local tar archives, download files, or clone Git repositories. This rule reads quoted sources and JSON arrays as well as unquoted paths.
 
 ## What the rule catches
 
@@ -26,11 +26,11 @@ Scanning this file reports:
 
 ## Why it matters
 
-The magic is the problem. `ADD app.tar.gz /opt/` silently unpacks the archive — if you wanted the archive itself, you shipped a surprise instead. An `ADD` of a directory behaves like `COPY`, so the reader can't tell intent from the instruction. Docker's own best-practice guidance is blunt about it: use `COPY` unless you specifically need `ADD`'s extraction. Explicit beats implicit in a file that builds your production artifact.
+`ADD app.tar.gz /opt/` extracts the files by default. If you want the archive itself in the image, `COPY app.tar.gz /opt/` keeps it intact.
 
 ## How to fix it
 
-Use COPY instead of ADD unless you explicitly need auto-extraction of local compressed archives (tar, zip, etc.).
+Use COPY for ordinary files. Keep ADD when you need to extract a local tar archive, fetch a URL, or clone a Git repository.
 
 ```dockerfile title="Dockerfile — COPY states exactly what happens"
 FROM node:22-slim
@@ -39,7 +39,9 @@ COPY package.json ./
 COPY src/ ./src/
 ```
 
-The one legitimate `ADD` use: extracting a **local** tar archive into the image in a single instruction (`ADD rootfs.tar.gz /`), where the auto-extraction is the point. For remote URLs, `ADD` is flagged separately by [no-add-remote](/docs/reference/rules/no-add-remote) — use `RUN curl` with checksum verification instead.
+Keep `ADD` for a Git source such as `ADD git@github.com:moby/buildkit.git#v0.14.1:docs /src/`. For an HTTP or HTTPS download, use `ADD --checksum` to verify the file. See [no-add-remote](/docs/reference/rules/no-add-remote).
+
+Docker recognizes local tar archives by their contents. This rule checks filenames instead. It recognizes zstd tar names such as `app.tar.zst` and `app.tzst`, but treats `app.zip` and `app.zst` as ordinary files.
 
 ## Rule details
 

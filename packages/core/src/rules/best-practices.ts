@@ -57,8 +57,8 @@ export const requireHealthcheck: DockerfileRule = {
   message: "Add a HEALTHCHECK instruction",
 };
 
-// ADD auto-extracts local tar archives (identity, gzip, bzip2, xz). Zip files
-// are copied verbatim, so COPY is the right instruction for them.
+// ADD auto-extracts local tar archives (identity, gzip, bzip2, xz, zstd).
+// Zip files are copied verbatim, so COPY is the right instruction for them.
 const AUTO_EXTRACT_SUFFIXES = [
   ".tar",
   ".tar.gz",
@@ -68,7 +68,11 @@ const AUTO_EXTRACT_SUFFIXES = [
   ".tbz",
   ".tar.xz",
   ".txz",
+  ".tar.zst",
+  ".tzst",
 ] as const;
+
+const REMOTE_ADD_SOURCE = /^(?:(?:https?|ssh|git):\/\/|[\w-]+@[\w.-]+:)/iu;
 
 export const preferCopyOverAdd: DockerfileRule = {
   category: BEST_PRACTICES,
@@ -83,8 +87,7 @@ export const preferCopyOverAdd: DockerfileRule = {
           continue;
         }
 
-        const isRemote =
-          src.startsWith("http://") || src.startsWith("https://");
+        const isRemote = REMOTE_ADD_SOURCE.test(src);
 
         const isArchive = AUTO_EXTRACT_SUFFIXES.some((suffix) =>
           src.toLowerCase().endsWith(suffix)
@@ -108,7 +111,7 @@ export const preferCopyOverAdd: DockerfileRule = {
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "Use COPY instead of ADD unless you explicitly need auto-extraction of local compressed archives (tar, zip, etc.).",
+  help: "Use COPY for ordinary files. Keep ADD when you need to extract a local tar archive, fetch a URL, or clone a Git repository.",
   key: "docker-doctor/prefer-copy-over-add",
   message: "Prefer COPY over ADD",
 };

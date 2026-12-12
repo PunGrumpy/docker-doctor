@@ -5490,6 +5490,21 @@ describe("Best Practices Rules", () => {
     { args: "rootfs.tar.xz /", expected: 0 },
     { args: "base.tar.bz2 /", expected: 0 },
     { args: "app.tgz /app", expected: 0 },
+    { args: "archive.tar.zst /opt/", expected: 0 },
+    { args: "archive.tzst /opt/", expected: 0 },
+    {
+      args: '--chown=node:node ["git@github.com:moby/buildkit.git#v0.14.1:docs", "/src/"]',
+      expected: 0,
+    },
+    {
+      args: '"git@github.com:moby/buildkit.git#v0.14.1:docs" /src/',
+      expected: 0,
+    },
+    { args: "ssh://github.com/moby/buildkit.git /src/", expected: 0 },
+    { args: "git://github.com/moby/buildkit.git /src/", expected: 0 },
+    { args: "repo.git /src/", expected: 1 },
+    { args: "foo@bar.txt /tmp/", expected: 1 },
+    { args: "file.zst /tmp/", expected: 1 },
     { args: "app.zip /app", expected: 1 },
     { args: "config.json /etc/", expected: 1 },
   ];
