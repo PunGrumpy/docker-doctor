@@ -32,7 +32,7 @@ sbx run --kit "git+https://github.com/PunGrumpy/docker-doctor.git#dir=kits/docke
 The kit is a [Kit Specification v3](https://github.com/docker/sandbox-kit-spec) image, so everything it adds is ready before the agent starts:
 
 1. **The CLI.** A pinned `@docker-doctor/cli` with its own Node.js runtime, and `docker-doctor` on the PATH. The base image needs no Node.js, and sandbox creation does not download the CLI from npm. npm verifies the tarball against the registry's integrity metadata when the kit is built, so the version pin also pins content.
-2. **The agent skill.** The `/docker-doctor` triage skill ships with the CLI. sbx exposes it in every skills directory the agent's kit declares, which today means `~/.claude/skills` for Claude Code and `~/.agents/skills` for Codex. With other agents, the agent memory below names the skill's path in the image. Nothing is written to your mounted workspace, so your `git status` stays clean.
+2. **The agent skill.** The `/docker-doctor` triage skill ships with the CLI. sbx exposes it in every skills directory the agent's kit declares, for example `~/.claude/skills` for Claude Code. For an agent whose kit declares none, the agent memory below names the skill's path in the image. Nothing is written to your mounted workspace, so your `git status` stays clean.
 3. **Agent memory.** A short instruction tells the agent to run `docker-doctor` after editing any Dockerfile or Compose file, and to fix the diagnostics before committing.
 
 The result: the agent writes a Dockerfile, lints it, fixes what it finds, and only then commits — without you asking.

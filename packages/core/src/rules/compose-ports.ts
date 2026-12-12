@@ -221,6 +221,11 @@ const UNAUTHENTICATED_SERVICES: readonly UnauthenticatedService[] = [
     product: "MCP gateway",
     repository: "docker/mcp-gateway",
   },
+  {
+    hasAuth: () => false,
+    product: "Docker Model Runner",
+    repository: "docker/model-runner",
+  },
 ];
 
 const exposedProduct = (config: ComposeMapping): string | undefined => {
