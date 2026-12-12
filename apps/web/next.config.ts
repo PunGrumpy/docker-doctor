@@ -4,6 +4,7 @@ import type { NextConfig } from "next";
 const withMDX = createMDX();
 
 const nextConfig: NextConfig = {
+  agentRules: false,
   images: {
     formats: ["image/avif", "image/webp"],
     qualities: [75, 95],

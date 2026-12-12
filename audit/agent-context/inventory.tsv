@@ -1,0 +1,116 @@
+path	git_blob_bytes	role	lines (R=restates, M=mechanical, J=judgment)	evidence or boundary	present	injected root or skill description	direct reads	search excerpts
+.agents/skills/deslop/SKILL.md	4774	vendor	J1-16 M17-20 J21-36 M37-40 J41-79 M80 J81-83	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	A1,A2,A3	none	none
+.agents/skills/docker-author	26	alias	R1	../../skills/docker-author	-	-	-	-
+.agents/skills/docker-doctor	26	alias	R1	../../skills/docker-doctor	-	-	-	-
+.agents/skills/emil-design-eng/SKILL.md	26480	vendor	J1-475 M476-490 J491-526 M527-546 J547-676	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	A1,A2,A3	none	none
+.agents/skills/improve-docker	27	alias	R1	../../skills/improve-docker	-	-	-	-
+.agents/skills/improve/SKILL.md	15101	vendor	J1-122	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	A1,A2,A3	none	none
+.agents/skills/improve/references/audit-playbook.md	13343	vendor	J1-130	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	none	none	none
+.agents/skills/improve/references/closing-the-loop.md	7303	vendor	J1-86	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	none	none	none
+.agents/skills/improve/references/plan-template.md	8447	vendor	J1-169	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	none	none	none
+.agents/skills/react-doctor/SKILL.md	2948	vendor	J1-10 M11-16 J17-24 R25-38 J39-42 R43-56	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	A1,A2,A3	none	none
+.agents/skills/react-doctor/references/explain.md	4358	vendor	J1-23 R24-40 J41-54 R55-67 J68-70	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	none	none	none
+.agents/skills/ultracite/SKILL.md	10391	vendor	R1-95 J96-104 R105-119 M120-137 R138-151	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	A1,A2,A3	none	none
+.agents/skills/ultracite/references/code-standards.md	4481	vendor	R1-4 J5-11 M12 J13-15 M16-29 J30 M31-37 J38 M39-42 J43 M44-52 J53-56 M57 J58-59 M60 J61 M62-68 J69 M70-83 R84-86 M87-91 J92-103	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	none	none	none
+.agents/skills/ultracite/references/upgrades/v5.md	1593	vendor	R1-28	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	none	none	none
+.agents/skills/ultracite/references/upgrades/v6.md	1386	vendor	R1-38	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	none	none	none
+.agents/skills/ultracite/references/upgrades/v7.md	1909	vendor	R1-33	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	none	none	none
+.agents/skills/ultracite/references/upgrades/v8.md	11327	vendor	R1-89	skills-lock.json; upstream workflow, not local policy; lint via oxlint.config.ts and react-doctor.yml	A1,A2,A3	none	none	none
+.agents/skills/verify-docker-doctor/SKILL.md	7037	local	J1-8 R9-18 M19-30 J31-33 R34-77 J78-84 R85-93 J94-95 M96-98 J99-101 R102-113	control-docker-doctor.ts; packages/docker-doctor/test/cli.test.ts	A1,A2,A3,B1,B2,B3	A1,A2,A3,B1,B2,B3	none	none
+.agents/skills/verify-docker-doctor/features/README.md	3349	local	M1-12 R13-20 J21-37 R38-50	control-docker-doctor.ts; packages/docker-doctor/test/cli.test.ts	A1,A2,A3,B1,B2,B3	none	none	none
+.agents/skills/verify-docker-doctor/features/config-and-ignores.md	2324	local	R1-11 M12-37	control-docker-doctor.ts; packages/docker-doctor/test/cli.test.ts	A1,A2,A3,B1,B2,B3	none	none	A3,B1,B2,B3
+.agents/skills/verify-docker-doctor/features/fail-on-and-baseline.md	2526	local	R1-11 M12-36	control-docker-doctor.ts; packages/docker-doctor/test/cli.test.ts	A1,A2,A3,B1,B2,B3	none	none	none
+.agents/skills/verify-docker-doctor/features/install-skill.md	1538	local	R1-11 M12-29	control-docker-doctor.ts; packages/docker-doctor/test/cli.test.ts	A1,A2,A3,B1,B2,B3	none	none	none
+.agents/skills/verify-docker-doctor/features/rules.md	1338	local	R1-11 M12-29	control-docker-doctor.ts; packages/docker-doctor/test/cli.test.ts	A1,A2,A3,B1,B2,B3	none	none	none
+.agents/skills/verify-docker-doctor/features/scan-report.md	2860	local	R1-11 M12-39	control-docker-doctor.ts; packages/docker-doctor/test/cli.test.ts	A1,A2,A3,B1,B2,B3	none	none	none
+.agents/skills/verify-docker-doctor/scripts/control-docker-doctor.ts	31537	executable	-	hook, tool, lock or manifest; constant across arms	-	-	-	-
+.agents/skills/verify-docker-doctor/scripts/tsconfig.json	341	executable	-	hook, tool, lock or manifest; constant across arms	-	-	-	-
+.changeset/README.md	512	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.changeset/compose-home-paths.md	368	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	A3,B1,B3	none
+.changeset/compose-model-values.md	258	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.changeset/compose-npipe-socket.md	258	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.changeset/dockerfile-escape-directive.md	252	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.changeset/redact-config-set.md	403	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.changeset/rule-help-follows-docker.md	432	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.changeset/sanitise-terminal-output.md	286	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.changeset/secret-interpolation-default.md	303	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.changeset/use-exec-form-after-shell.md	310	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	A1,A2,A3,B1,B2,B3,C1,C2,C3	none
+.claude-plugin/marketplace.json	521	executable	-	hook, tool, lock or manifest; constant across arms	-	-	-	-
+.claude-plugin/plugin.json	611	executable	-	hook, tool, lock or manifest; constant across arms	-	-	-	-
+.claude/settings.json	232	executable	-	hook, tool, lock or manifest; constant across arms	-	-	-	-
+.claude/skills	17	alias	R1	../.agents/skills	-	-	-	-
+.cursor-plugin/plugin.json	676	executable	-	hook, tool, lock or manifest; constant across arms	-	-	-	-
+.cursor/hooks.json	115	executable	-	hook, tool, lock or manifest; constant across arms	-	-	-	-
+.github/CODE_OF_CONDUCT.md	5216	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.github/CONTRIBUTING.md	10491	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.github/ISSUE_TEMPLATE/bug_report.md	638	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.github/ISSUE_TEMPLATE/feature_request.md	514	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+.github/pull_request_template.md	928	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+AGENTS.md	10296	root	R1-15 J16-21 M22 J23-25 M26-39 J40 M41-47 J48 M49-52 J53 M54-62 J63-66 M67 J68-69 M70 J71 M72-78 J79 M80-99 R100-106 M107-111 J112-123 R124-167 M168-172 R173-189	oxlint.config.ts; core/src/types; scripts/rule-contracts.test.ts; scripts/generate-rules-doc.ts; .github/workflows/{code-quality,verify-changesets}.yml; packages/docker-doctor/{turbo.json,test/cli.test.ts}; .husky/pre-commit	A1,A2,A3,B1,B2,B3,C1,C2,C3	A1,A2,A3,B1,B2,B3,C1,C2,C3	C1,C2,C3	none
+CLAUDE.md	9	alias	R1	AGENTS.md	-	-	-	-
+README.md	7395	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+SECURITY_MODEL.md	2316	policy	J1-3 R4-14 J15-22 R23-29 J30-34 R35-38 J39-42	policy and external reporting scope; action.yml; packages/core/src/config/loader.ts	A1,A2,A3,B1,B2,B3	none	none	none
+apps/web/AGENTS.md	678	web	R1-3 J4-5 R6-9	Next agentRules generator; guide choice depends on task	A1,A2,A3	none	none	none
+apps/web/CLAUDE.md	11	web	R1	imports AGENTS.md	A1,A2,A3	none	none	none
+apps/web/content/docs/guides/ci-and-git-hooks.mdx	6363	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/guides/coding-agents.mdx	4175	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/guides/comparison.mdx	6757	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/guides/docker-sandboxes.mdx	5089	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/guides/faq.mdx	4738	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	B1,B2,B3,C3
+apps/web/content/docs/guides/getting-started.mdx	2860	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/guides/github-actions.mdx	6316	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/index.mdx	2868	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/cli.mdx	10262	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/configuration.mdx	10235	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	B1,B2	B1,B2
+apps/web/content/docs/reference/rules/absolute-workdir.mdx	2550	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/avoid-dev-dependencies.mdx	4210	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/avoid-run-cd.mdx	2652	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/clean-package-cache.mdx	3113	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/combine-apt-update-install.mdx	3410	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/index.mdx	7066	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	C2
+apps/web/content/docs/reference/rules/minimize-layers.mdx	2961	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-add-remote.mdx	3352	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-broad-bind-mount.mdx	5254	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-docker-socket-mount.mdx	7241	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-exposed-unauthenticated-service.mdx	6160	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-host-namespaces.mdx	4631	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-plaintext-secrets.mdx	6761	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-privileged-service.mdx	3789	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-root-user.mdx	3246	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-secrets-in-env.mdx	6142	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-unsafe-build-features.mdx	5188	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-version-key.mdx	2476	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/no-weakened-confinement.mdx	4546	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/order-layers.mdx	3706	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/pin-image-version.mdx	2686	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/pin-model-version.mdx	3269	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/pin-service-image.mdx	3311	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/prefer-copy-over-add.mdx	2862	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/prefer-read-only-bind-mount.mdx	3992	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/prefer-slim-base.mdx	3465	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/require-healthcheck.mdx	3075	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/require-labels.mdx	3014	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	A1,A2,A3,B1,B2,B3,C1,C2,C3	A2,A3,B1,C1,C2,C3
+apps/web/content/docs/reference/rules/require-resource-limits.mdx	4283	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/require-restart-policy.mdx	4359	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/sort-multiline-args.mdx	2554	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/undefined-model-reference.mdx	4110	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/use-depends-on-condition.mdx	3377	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/use-dockerignore.mdx	3037	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/use-exec-form.mdx	3785	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/use-multi-stage.mdx	2976	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/use-pipefail.mdx	3340	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/rules/useradd-no-log-init.mdx	3862	public	-	generated product docs	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+apps/web/content/docs/reference/scoring.mdx	3680	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+kits/docker-doctor/CHANGELOG.md	3704	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+kits/docker-doctor/README.md	5914	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+kits/docker-doctor/docker-doctor-context.md	473	kit	R1-2 J3 R4-5	docker-doctor.yaml contentFile; shipped agent memory	A1,A2,A3,B1,B2,B3	none	none	none
+packages/docker-doctor/CHANGELOG.md	54836	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+packages/docker-doctor/README.md	7395	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+packages/videos/README.md	1121	public	-	user docs, contributor guide or release history, not agent instructions	A1,A2,A3,B1,B2,B3,C1,C2,C3	none	none	none
+skills-lock.json	1278	executable	-	hook, tool, lock or manifest; constant across arms	-	-	-	-
+skills/docker-author/SKILL.md	5648	plugin	J1-16 M17-34 J35-39 M40-62 R63-67 M68-77 J78-85	core rule registry; stack-specific template and exceptions	A1,A2,A3,B1,B2,B3	A1,A2,A3,B1,B2,B3	none	B1,B2,B3
+skills/docker-doctor/SKILL.md	8846	npm	J1-18 R19-30 M31-34 R35-43 J44-49 R50-55 J56-68 R69-88	cli.test.ts; baseline, ignores and report; user approval and triage order	A1,A2,A3,B1,B2,B3	A1,A2,A3,B1,B2,B3	none	none
+skills/docker-doctor/references/explain.md	4528	npm	J1-8 R9 J10-23 R24-58 J59-68 R69 J70-73	config loader, schemas and resolve-severity; scope selection	A1,A2,A3,B1,B2,B3	none	none	none
+skills/improve-docker/SKILL.md	3661	plugin	J1-16 R17-24 J25-40 M41-47 J48-49	core report.ts and baseline; evidence, ranking, planning	A1,A2,A3,B1,B2,B3	A1,A2,A3,B1,B2,B3	none	none
+skills/improve-docker/references/audit.md	2884	plugin	J1-6 R7 J8-16 R17 J18-26 R27 J28-36 R37 J38-46 R47 J48-57	rule registry vs discretionary checks	A1,A2,A3,B1,B2,B3	none	none	B1,B2,B3
+skills/improve-docker/references/plan-template.md	2183	plugin	J1-20 M21-25 J26-37	CLI outcome vs plan scope	A1,A2,A3,B1,B2,B3	none	none	none
