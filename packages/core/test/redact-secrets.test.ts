@@ -521,6 +521,14 @@ const adversarialInputs = [
     name: "a long config set key",
     text: `config set ${"a".repeat(ADVERSARIAL_LENGTH)}`,
   },
+  {
+    name: "many flags after config set",
+    text: `config set ${"-a ".repeat(ADVERSARIAL_LENGTH / 3)}`,
+  },
+  {
+    name: "an unclosed quote after a config set key",
+    text: `config set token "${"a ".repeat(ADVERSARIAL_LENGTH / 2)}`,
+  },
 ];
 
 describe("redactSecrets on a long adversarial line", () => {

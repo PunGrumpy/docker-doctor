@@ -119,10 +119,10 @@ const SURROUNDING_QUOTES_RE = /^(?<quote>["'])(?<inner>.*)\k<quote>$/su;
 
 // A value that is one `${NAME:-default}` or `${NAME-default}` interpolation.
 // Compose and Docker use the default whenever the variable is unset, so a
-// literal default is a secret kept in the file. The name excludes `}`, `$`,
-// `:` and `-`, and both ends are anchored, so a match cannot backtrack across
-// the value.
-const INTERPOLATION_DEFAULT_RE = /^\$\{[^}$:-]+:?-(?<fallback>[^}]*)\}$/u;
+// literal default is a secret kept in the file. The name is a variable name
+// and nothing else, so the `-` in `${VAR?must-be-set}` or `${VAR+other-word}`
+// is not read as the default separator.
+const INTERPOLATION_DEFAULT_RE = /^\$\{[A-Za-z_]\w*:?-(?<fallback>[^}]*)\}$/u;
 
 const isLiteralText = (text: string): boolean =>
   text.length > 0 &&

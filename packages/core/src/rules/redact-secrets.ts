@@ -16,12 +16,13 @@ const SPACED_FLAG_RE =
   /(?<flag>--[a-z][\w-]*)(?<gap>\s+)(?<value>[^\s;&|-][^\s;&|]*)/giu;
 
 // `npm config set //registry.npmjs.org/:_authToken <value>`, and the same
-// form in yarn and pnpm. The key and the value end at whitespace or a shell
-// separator, and neither can hold whitespace, so each run backs off at most
-// its own length. A match starts only at a `config` that is not part of a
-// longer word, so a long key is never rescanned from inside.
+// form in yarn and pnpm, with up to four flags between `set` and the key. A
+// key holds no `=`: `config set key=value` is an assignment, and the word
+// after it is not its value. A value may be quoted. Each word ends at
+// whitespace, so each run backs off at most its own length, and the flag
+// count is bounded, so a long run of flags is not rescanned.
 const CONFIG_SET_RE =
-  /(?<lead>(?<![\w-])config\s+set\s+)(?<key>[^\s;&|]+)(?<gap>\s+)(?<value>[^\s;&|]+)/gu;
+  /(?<lead>\bconfig set\s+(?:-\S+\s+){0,4})(?<key>[^\s=;&|]+)(?<gap>\s+)(?<value>"[^"]*"|'[^']*'|[^\s;&|]+)/gu;
 
 // A `scheme://host/path?query` URL up to whitespace, a quote, `#`, `;`, `|`,
 // `<`, `>` or `&&`. Parentheses belong to the URL (`pkg(v1).tar.gz?token=`),
@@ -196,7 +197,9 @@ export const redactSecrets = (text: string): string => {
     .replaceAll(
       CONFIG_SET_RE,
       (match, lead: string, key: string, gap: string, value: string) =>
-        looksSecret(key) && isLiteralSecretValue(value)
+        !value.startsWith("-") &&
+        looksSecret(key) &&
+        isLiteralSecretValue(value)
           ? `${lead}${key}${gap}${REDACTED}`
           : match
     )

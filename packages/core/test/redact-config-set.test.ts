@@ -20,13 +20,28 @@ describe("redactSecrets on config set", () => {
     `npm config set //registry.npmjs.org/:_authToken ${FAKE_VALUE} && npm ci`,
     `yarn config set npmAuthToken ${FAKE_VALUE}`,
     `pnpm config set //registry.npmjs.org/:_authToken ${FAKE_VALUE}`,
+    `npm config set -g //registry.npmjs.org/:_authToken ${FAKE_VALUE}`,
+    `npm config set --location=project //registry.npmjs.org/:_authToken ${FAKE_VALUE}`,
   ])("masks the value of %s", (line) => {
     expect(redactSecrets(line)).not.toContain(FAKE_VALUE);
+  });
+
+  test("masks a quoted value whole", () => {
+    const masked = redactSecrets(
+      `pnpm config set //registry.npmjs.org/:_password "${FAKE_VALUE} second-word" && pnpm install`
+    );
+
+    expect(masked).not.toContain(FAKE_VALUE);
+    expect(masked).not.toContain("second-word");
+    expect(masked).toContain("pnpm install");
   });
 
   test.each([
     "npm config set registry https://registry.example.com",
     "npm config set //registry.npmjs.org/:_authToken $NPM_TOKEN",
+    `npm config set //registry.npmjs.org/:_authToken "$NPM_TOKEN"`,
+    `npm config set //registry.npmjs.org/:_authToken=\${NPM_TOKEN} --location=project`,
+    `npm config set _authToken=\${NPM_TOKEN} --global`,
   ])("leaves %s as written", (line) => {
     expect(redactSecrets(line)).toBe(line);
   });
