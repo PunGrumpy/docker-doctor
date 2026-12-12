@@ -188,18 +188,22 @@ export const collectGlobalArgDefaults = (
 const FROM_VARIABLE_RE =
   /\$(?:\{(?<braced>[A-Za-z_]\w*)(?:(?<operator>:?-)(?<word>[^}$]*))?\}|(?<bare>[A-Za-z_]\w*))/gu;
 
-// BuildKit sets these in the global scope for every build, so a FROM line
-// that uses one never falls back to its word.
+// BuildKit sets these in the global scope for every build, never empty, so
+// a FROM line that uses one never falls back to its word.
 const AUTOMATIC_PLATFORM_ARGS = new Set([
   "BUILDARCH",
   "BUILDOS",
   "BUILDPLATFORM",
-  "BUILDVARIANT",
   "TARGETARCH",
   "TARGETOS",
   "TARGETPLATFORM",
-  "TARGETVARIANT",
 ]);
+
+// BuildKit sets these too, but to an empty value on a platform with no
+// variant, such as linux/amd64. Without a default declared in the file they
+// are read as set and empty: `:-word` uses the word, `-word` keeps the empty
+// value, and a bare reference stays as written.
+const PLATFORM_VARIANT_ARGS = new Set(["BUILDVARIANT", "TARGETVARIANT"]);
 
 /**
  * Replaces `$NAME`, `${NAME}`, `${NAME:-word}` and `${NAME-word}` in a FROM
@@ -225,7 +229,10 @@ export const resolveFromVariables = (
         return match;
       }
 
-      const value = defaults.get(name);
+      const isEmptyVariant =
+        PLATFORM_VARIANT_ARGS.has(name) && operator !== undefined;
+
+      const value = defaults.get(name) ?? (isEmptyVariant ? "" : undefined);
 
       const isUnset =
         value === undefined || (operator === ":-" && value === "");
@@ -240,13 +247,27 @@ export const resolveFromVariables = (
 
 /**
  * True when applying defaults left nothing to judge: no text at all, or an
- * empty tag as in `redis:${TAG:-}`, which only works once the variable is set.
+ * empty name, path segment, tag or digest, as in `${IMG:-}:7`,
+ * `${REGISTRY:-}/node`, `redis:${TAG:-}` and `redis@${D:-}`, which only work
+ * once the variable is set. A reference written that way with no variable
+ * is judged as written.
  */
 export const resolvesToNoReference = (
   written: string,
   resolved: string
-): boolean =>
-  !hasText(resolved) || (resolved !== written && resolved.endsWith(":"));
+): boolean => {
+  if (!hasText(resolved)) {
+    return true;
+  }
+
+  if (resolved === written) {
+    return false;
+  }
+
+  const { digest, name, tag } = parseImageRef(resolved);
+
+  return name.split("/").includes("") || tag === "" || digest === "";
+};
 
 // The reserved empty base, not a real image: nothing to pin a tag on, no
 // distribution to slim down, and no image config to inherit. One definition

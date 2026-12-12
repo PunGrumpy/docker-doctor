@@ -6,6 +6,7 @@ import {
   parseFromArgs,
   parseImageRef,
   resolveFromVariables,
+  resolvesToNoReference,
 } from "../parsers/image-ref";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
@@ -305,7 +306,7 @@ const fullOsBase = (
 
   const resolved = resolveFromVariables(imagePart, argDefaults);
 
-  if (!hasText(resolved) || isScratch(resolved)) {
+  if (resolvesToNoReference(imagePart, resolved) || isScratch(resolved)) {
     return null;
   }
 

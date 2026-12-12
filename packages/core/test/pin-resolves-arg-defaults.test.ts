@@ -95,8 +95,30 @@ describe("pin-image-version with a global build argument default", () => {
     expect(checkPin(`ARG TAG=\nFROM node:\${TAG-latest}\n`)).toHaveLength(0);
   });
 
+  test("skips an empty default that leaves no digest to judge", () => {
+    expect(checkPin(`FROM redis@\${D:-}\n`)).toHaveLength(0);
+  });
+
+  test("still reports a literal reference that ends in a colon", () => {
+    const diagnostics = checkPin("FROM redis:\n");
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain(
+      "Base image 'redis:' does not specify a tag."
+    );
+  });
+
   test("leaves a platform argument that BuildKit always sets unresolved", () => {
     expect(checkPin(`FROM acme/base-\${TARGETARCH:-amd64}\n`)).toHaveLength(0);
+  });
+
+  test("falls back on a platform variant argument, which amd64 leaves empty", () => {
+    const diagnostics = checkPin(`FROM node:\${TARGETVARIANT:-latest}\n`);
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain(
+      "resolves to 'node:latest' by default"
+    );
   });
 
   test("resolves a long run of unclosed references in linear time", () => {
@@ -130,6 +152,43 @@ describe("prefer-slim-base with a global build argument default", () => {
     expect(resolved).toHaveLength(literal.length);
     expect(resolved[0].message).toContain(`'node:\${VERSION}'`);
     expect(resolved[0].message).toContain("resolves to 'node:22' by default");
+  });
+
+  test("falls back on the build platform variant too", () => {
+    expect(checkPin(`FROM node:\${BUILDVARIANT:-latest}\n`)).toHaveLength(1);
+  });
+
+  test("keeps the empty variant in the - form, leaving no tag to judge", () => {
+    expect(checkPin(`FROM node:\${TARGETVARIANT-latest}\n`)).toHaveLength(0);
+  });
+
+  test("uses a variant default the file declares", () => {
+    expect(
+      checkPin(`ARG TARGETVARIANT=v7\nFROM node:\${TARGETVARIANT:-latest}\n`)
+    ).toHaveLength(0);
+
+    expect(
+      checkPin(`ARG TARGETVARIANT=latest\nFROM node:\${TARGETVARIANT}\n`)
+    ).toHaveLength(1);
+  });
+
+  test("skips a default that leaves an empty path segment", () => {
+    expect(checkPin(`FROM \${REGISTRY:-}/node\n`)).toHaveLength(0);
+  });
+
+  test("skips a tagged base whose default leaves the digest empty", () => {
+    expect(
+      preferSlimBase.check(
+        parseDockerfile(`FROM redis:7@\${D:-}\n`),
+        "Dockerfile"
+      )
+    ).toHaveLength(0);
+  });
+
+  test("skips a base whose default leaves the image name empty", () => {
+    expect(
+      preferSlimBase.check(parseDockerfile(`FROM \${IMG:-}:7\n`), "Dockerfile")
+    ).toHaveLength(0);
   });
 
   test("skips a base whose argument has no default", () => {

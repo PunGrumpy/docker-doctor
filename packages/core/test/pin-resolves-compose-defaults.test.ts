@@ -60,6 +60,19 @@ describe("pin-service-image with an interpolation default", () => {
     expect(checkImage(`redis:\${REDIS_TAG:-}`)).toHaveLength(0);
   });
 
+  test("skips an empty default, which leaves no digest to judge", () => {
+    expect(checkImage(`redis@\${D:-}`)).toHaveLength(0);
+  });
+
+  test("still reports a literal image that ends in a colon", () => {
+    const diagnostics = checkImage("redis:");
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain(
+      "image 'redis:' does not specify a tag"
+    );
+  });
+
   test("accepts a tag whose default is pinned", () => {
     expect(checkImage(`redis:\${REDIS_TAG:-7.4.1}`)).toHaveLength(0);
   });
@@ -82,6 +95,10 @@ describe("pin-model-version with an interpolation default", () => {
 
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0].message).toContain("'ai/smollm2:latest'");
+  });
+
+  test("skips an empty default, which leaves no tag to judge", () => {
+    expect(checkModel(`ai/smollm2:\${TAG:-}`)).toHaveLength(0);
   });
 
   test("skips a model tag with no default", () => {

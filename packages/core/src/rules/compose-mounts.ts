@@ -188,26 +188,39 @@ export const bindMountSource = (mount: VolumeMount): string | undefined => {
   return resolved;
 };
 
+// Windows pipe names are case insensitive, unlike a Linux socket path, so
+// only the pipe is lowercased before the comparison.
+const isEnginePipePath = (pipePath: string): boolean =>
+  pipePath.replaceAll("\\", "/").toLowerCase().endsWith("/pipe/docker_engine");
+
 const isDockerSocketPath = (hostPath: string): boolean =>
-  hostPath.endsWith("/docker.sock") || hostPath.endsWith("/pipe/docker_engine");
+  hostPath.endsWith("/docker.sock") || isEnginePipePath(hostPath);
 
 const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
+
+const isDockerSocketTarget = (target: string): boolean =>
+  target === DOCKER_SOCKET_TARGET || isEnginePipePath(target);
 
 /**
  * Whether the entry bind-mounts the Docker socket, under any of its host
  * spellings, or mounts the Windows engine pipe with `type: npipe`. A source
  * that starts with `${VAR}` names no known host path, but a `/docker.sock`
- * suffix or a socket target still identifies it.
+ * suffix or a socket or engine pipe target still identifies it.
  */
 export const mountsDockerSocket = (mount: VolumeMount): boolean => {
   // A named pipe is not a host directory, so `bindMountSource` leaves it out
   // and the broad-mount rules never see it; only this check reads it.
   if (mount.type === "npipe") {
+    if (!hasText(mount.source)) {
+      return false;
+    }
+
+    const pipe = resolveInterpolationDefaults(mount.source);
+
     return (
-      hasText(mount.source) &&
-      isDockerSocketPath(
-        resolveInterpolationDefaults(mount.source).replaceAll("\\", "/")
-      )
+      isDockerSocketPath(pipe) ||
+      (pipe === "" &&
+        isEnginePipePath(resolveInterpolationDefaults(mount.target ?? "")))
     );
   }
 
@@ -230,7 +243,7 @@ export const mountsDockerSocket = (mount: VolumeMount): boolean => {
   return (
     isDockerSocketPath(remainder) ||
     (remainder === "" &&
-      resolveInterpolationDefaults(mount.target ?? "") === DOCKER_SOCKET_TARGET)
+      isDockerSocketTarget(resolveInterpolationDefaults(mount.target ?? "")))
   );
 };
 
