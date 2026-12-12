@@ -1,6 +1,7 @@
 import { ParseError } from "../errors";
 import { hasText } from "../text";
 import type { DockerfileInstruction } from "../types/index";
+import { getEscapeCharacter } from "./dockerfile-directives";
 import { maskQuotedText } from "./shell-quotes";
 
 const DOCKERFILE_KEYWORDS = new Set([
@@ -54,11 +55,13 @@ interface ParserState {
   startLine: number;
   rawAccumulator: string[];
   heredocQueue: string[];
+  escapeCharacter: string;
 }
 
-const createParserState = (): ParserState => ({
+const createParserState = (escapeCharacter: string): ParserState => ({
   currentArgs: "",
   currentInstruction: "",
+  escapeCharacter,
   heredocQueue: [],
   instructions: [],
   rawAccumulator: [],
@@ -129,7 +132,7 @@ const processInstructionLine = (
 ): void => {
   let lineContent = trimmed;
 
-  const hasContinuation = lineContent.endsWith("\\");
+  const hasContinuation = lineContent.endsWith(state.escapeCharacter);
 
   if (hasContinuation) {
     lineContent = lineContent.slice(0, -1).trim();
@@ -166,7 +169,7 @@ export const parseDockerfile = (
   content: string,
   file = "Dockerfile"
 ): DockerfileInstruction[] => {
-  const state = createParserState();
+  const state = createParserState(getEscapeCharacter(content));
   const lines = content.split(/\r?\n/u);
 
   for (const [i, rawLine] of lines.entries()) {
