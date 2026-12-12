@@ -722,6 +722,25 @@ describe("Security Rules", () => {
     { args: '["rootfs.tar.gz", "/"]', copy: 0, remote: 0 },
     { args: '"my files.tar.gz" /opt/', copy: 0, remote: 0 },
     { args: "ftp://example.com/x.tar.gz /opt/", copy: 0, remote: 0 },
+    { args: "--unpack=false archive.tar.zst /opt/", copy: 1, remote: 0 },
+    {
+      args: '--chown=node:node --unpack=false ["app.tar.gz", "/opt/"]',
+      copy: 1,
+      remote: 0,
+    },
+    { args: "--unpack=true archive.tar.zst /opt/", copy: 0, remote: 0 },
+    {
+      args: "--unpack=FALSE file.txt archive.tar.zst /opt/",
+      copy: 1,
+      remote: 0,
+    },
+    {
+      args: "file.txt git@github.com:moby/buildkit.git /src/",
+      copy: 0,
+      remote: 0,
+    },
+    { args: "file.txt archive.tar.zst /opt/", copy: 0, remote: 0 },
+    { args: "a.txt b.txt /opt/", copy: 1, remote: 0 },
     { args: "[]", copy: 0, remote: 0 },
   ];
 
@@ -5519,6 +5538,21 @@ describe("Best Practices Rules", () => {
     { args: "rootfs.tar.xz /", expected: 0 },
     { args: "base.tar.bz2 /", expected: 0 },
     { args: "app.tgz /app", expected: 0 },
+    { args: "archive.tar.zst /opt/", expected: 0 },
+    { args: "archive.tzst /opt/", expected: 0 },
+    {
+      args: '--chown=node:node ["git@github.com:moby/buildkit.git#v0.14.1:docs", "/src/"]',
+      expected: 0,
+    },
+    {
+      args: '"git@github.com:moby/buildkit.git#v0.14.1:docs" /src/',
+      expected: 0,
+    },
+    { args: "ssh://github.com/moby/buildkit.git /src/", expected: 0 },
+    { args: "git://github.com/moby/buildkit.git /src/", expected: 0 },
+    { args: "repo.git /src/", expected: 1 },
+    { args: "foo@bar.txt /tmp/", expected: 1 },
+    { args: "file.zst /tmp/", expected: 1 },
     { args: "app.zip /app", expected: 1 },
     { args: "config.json /etc/", expected: 1 },
   ];

@@ -1,4 +1,4 @@
-import { parseAddArgs } from "../parsers/add-args";
+import { parseCopyArgs } from "../parsers/add-args";
 import { parseExecForm } from "../parsers/exec-form";
 import { isScratch, parseFromArgs } from "../parsers/image-ref";
 import { stripRunFlags } from "../parsers/run-flags";
@@ -57,8 +57,8 @@ export const requireHealthcheck: DockerfileRule = {
   message: "Add a HEALTHCHECK instruction",
 };
 
-// ADD auto-extracts local tar archives (identity, gzip, bzip2, xz). Zip files
-// are copied verbatim, so COPY is the right instruction for them.
+// ADD auto-extracts local tar archives (identity, gzip, bzip2, xz, zstd).
+// Zip files are copied verbatim, so COPY is the right instruction for them.
 const AUTO_EXTRACT_SUFFIXES = [
   ".tar",
   ".tar.gz",
@@ -68,7 +68,38 @@ const AUTO_EXTRACT_SUFFIXES = [
   ".tbz",
   ".tar.xz",
   ".txz",
+  ".tar.zst",
+  ".tzst",
 ] as const;
+
+const REMOTE_ADD_SOURCE = /^(?:(?:https?|ssh|git):\/\/|[\w-]+@[\w.-]+:)/iu;
+
+const isPlainCopy = (inst: DockerfileInstruction): boolean => {
+  const { flags, operands } = parseCopyArgs(inst.heredocHeader ?? inst.args);
+  const sources = operands.slice(0, -1);
+
+  const unpack = !flags.some(
+    (flag) =>
+      flag.startsWith("--unpack=") &&
+      flag.slice("--unpack=".length).toLowerCase() === "false"
+  );
+
+  return (
+    sources.length > 0 &&
+    sources.every((src) => {
+      if (!hasText(src) || REMOTE_ADD_SOURCE.test(src)) {
+        return false;
+      }
+
+      const lower = src.toLowerCase();
+
+      return (
+        !unpack ||
+        !AUTO_EXTRACT_SUFFIXES.some((suffix) => lower.endsWith(suffix))
+      );
+    })
+  );
+};
 
 export const preferCopyOverAdd: DockerfileRule = {
   category: BEST_PRACTICES,
@@ -76,39 +107,24 @@ export const preferCopyOverAdd: DockerfileRule = {
     const diagnostics: Diagnostic[] = [];
 
     for (const inst of instructions) {
-      if (inst.instruction === "ADD") {
-        const { source: src } = parseAddArgs(inst.args);
-
-        if (!hasText(src)) {
-          continue;
-        }
-
-        const isRemote =
-          src.startsWith("http://") || src.startsWith("https://");
-
-        const isArchive = AUTO_EXTRACT_SUFFIXES.some((suffix) =>
-          src.toLowerCase().endsWith(suffix)
+      if (inst.instruction === "ADD" && isPlainCopy(inst)) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `ADD instruction used for regular files: '${inst.args}'. COPY is simpler and less prone to magic side effects.`,
+            this.help,
+            inst.line
+          )
         );
-
-        if (!isRemote && !isArchive) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              `ADD instruction used for regular files: '${inst.args}'. COPY is simpler and less prone to magic side effects.`,
-              this.help,
-              inst.line
-            )
-          );
-        }
       }
     }
 
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "Use COPY instead of ADD unless you explicitly need auto-extraction of local compressed archives (tar, zip, etc.).",
+  help: "Use COPY for ordinary files. Keep ADD when you need to extract a local tar archive, fetch a URL, or clone a Git repository.",
   key: "docker-doctor/prefer-copy-over-add",
   message: "Prefer COPY over ADD",
 };
