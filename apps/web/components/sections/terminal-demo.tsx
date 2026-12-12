@@ -496,7 +496,7 @@ export const TerminalDemo = () => {
             onClick={() => {
               setIsPaused(!isPaused);
             }}
-            className="bg-foreground/5 text-muted-foreground hover:text-foreground flex h-8 items-center justify-center gap-1.5 rounded-full px-3 transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100"
+            className="bg-foreground/5 text-muted-foreground hover:text-foreground relative flex h-8 items-center justify-center gap-1.5 rounded-full px-3 transition-[color,scale] duration-150 ease-[var(--ease-out)] after:absolute after:-inset-1 after:content-[''] active:scale-[0.97] motion-reduce:active:scale-100"
             aria-label={isPaused ? "Play simulation" : "Pause simulation"}
           >
             {isPaused ? (
@@ -518,7 +518,7 @@ export const TerminalDemo = () => {
               setTicks(0);
               setIsPaused(false);
             }}
-            className="bg-foreground/5 text-muted-foreground hover:text-foreground flex size-8 items-center justify-center rounded-full transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97] motion-reduce:active:scale-100"
+            className="bg-foreground/5 text-muted-foreground hover:text-foreground relative flex size-8 items-center justify-center rounded-full transition-[color,scale] duration-150 ease-[var(--ease-out)] after:absolute after:-inset-1 after:content-[''] active:scale-[0.97] motion-reduce:active:scale-100"
             aria-label="Restart simulation"
           >
             <RotateCcw aria-hidden="true" className="size-3.5" />

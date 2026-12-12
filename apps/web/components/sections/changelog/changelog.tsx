@@ -69,7 +69,9 @@ const ChangeItem = ({ change }: { readonly change: Change }) => (
         target="_blank"
         rel="noopener noreferrer"
         className={cn(
-          "bg-muted text-muted-foreground hover:text-foreground me-2 inline-flex h-5.5 items-center rounded-full px-2 font-mono text-[12px]",
+          "bg-muted text-muted-foreground hover:text-foreground relative me-2 inline-flex h-5.5 items-center rounded-full px-2 font-mono text-[13px]",
+          // 24px target. The rows sit too close for more without overlap.
+          "after:absolute after:inset-x-0 after:-inset-y-px after:content-['']",
           "transition-[color] duration-150 ease-[var(--ease-out)]"
         )}
       >
