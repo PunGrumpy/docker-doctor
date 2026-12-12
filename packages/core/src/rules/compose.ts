@@ -4,8 +4,13 @@ import {
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
-import { mutableRefIssue, parseImageRef } from "../parsers/image-ref";
+import {
+  mutableRefIssue,
+  parseImageRef,
+  resolvesToNoReference,
+} from "../parsers/image-ref";
 import type { ComposeRule, ComposeValue, Diagnostic } from "../types/index";
+import { applyFoldsAndDefaults } from "./compose-mounts";
 import { composeServices, isProviderService } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
@@ -211,14 +216,24 @@ export const pinServiceImage: ComposeRule = {
         continue;
       }
 
-      const ref = parseImageRef(image);
-      const issue = ref.isVariable ? undefined : mutableRefIssue(ref);
+      const resolved = applyFoldsAndDefaults(image);
+      const ref = parseImageRef(resolved);
+
+      const issue =
+        resolvesToNoReference(image, resolved) || ref.isVariable
+          ? undefined
+          : mutableRefIssue(ref);
 
       if (issue !== undefined) {
-        const detail =
+        const problem =
           issue === "untagged"
-            ? `Service '${name}' image '${image}' does not specify a tag.`
-            : `Service '${name}' image '${image}' uses the mutable 'latest' tag.`;
+            ? "does not specify a tag"
+            : "uses the mutable 'latest' tag";
+
+        const detail =
+          resolved === image
+            ? `Service '${name}' image '${image}' ${problem}.`
+            : `Service '${name}' image '${image}' resolves to '${resolved}' by default, which ${problem}.`;
 
         diagnostics.push(
           createDiagnostic(
