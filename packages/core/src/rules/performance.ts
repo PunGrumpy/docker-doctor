@@ -1,6 +1,6 @@
+import { parseCopyArgs } from "../parsers/add-args";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
-import { hasText } from "../text";
 import type { Diagnostic, DockerfileRule } from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
 
@@ -133,18 +133,33 @@ const installsPipDependencies = (args: string): boolean =>
       PIP_INSTALL_RE.test(command) && !installsOnlyPipTooling(command)
   );
 
-// A COPY or ADD of the whole build context or of `src/`.
-const copiesAllSource = (args: string): boolean => {
-  const src = args.split(WHITESPACE_RE).find((part) => !part.startsWith("--"));
+const FROM_FLAG = /(?:^|\s)--from=/u;
 
-  if (!hasText(src)) {
-    return false;
+// The build-context source operands of COPY or ADD. `--from` reads another
+// stage, and a heredoc opener ends the source list.
+const contextSources = (args: string): string[] => {
+  const { flagText, operands } = parseCopyArgs(args);
+
+  if (FROM_FLAG.test(flagText)) {
+    return [];
   }
 
-  const normalized = src.replace(LEADING_DOT_SLASH_RE, "");
+  const heredoc = operands.findIndex((operand) => operand.startsWith("<<"));
 
-  return COPY_ALL_SOURCES.has(normalized) || normalized.startsWith("src/");
+  // `-1` excludes only the destination; otherwise the heredoc opener is excluded too.
+  return operands.slice(0, heredoc);
 };
+
+// A COPY or ADD of the whole build context or of `src/`.
+const copiesAllSource = (args: string): boolean =>
+  contextSources(args).some((src) => {
+    const normalized = src.replace(LEADING_DOT_SLASH_RE, "");
+
+    return (
+      src !== "" &&
+      (COPY_ALL_SOURCES.has(normalized) || normalized.startsWith("src/"))
+    );
+  });
 
 // Whether the RUN downloads packages that the copy before it makes the build
 // fetch again.
@@ -327,28 +342,13 @@ export const useDockerignore: DockerfileRule = {
   anchor: "file",
   category: "Performance",
   check(instructions, file, context) {
-    const hasCopyAll = instructions.some((inst) => {
-      if (inst.instruction === "COPY" || inst.instruction === "ADD") {
-        // COPY --from=<stage> reads from a previous build stage, not the
-        // build context, so .dockerignore is irrelevant to it.
-        const isStageCopy = /(?:^|\s)--from=/u.test(inst.args);
-
-        if (isStageCopy) {
-          return false;
-        }
-
-        const parts = inst.args.split(/\s+/u);
-        const src = parts.find((p) => !p.startsWith("--"));
-
-        if (!hasText(src)) {
-          return false;
-        }
-
-        return src === "." || src === "./" || src === "*";
-      }
-
-      return false;
-    });
+    const hasCopyAll = instructions.some(
+      (inst) =>
+        (inst.instruction === "COPY" || inst.instruction === "ADD") &&
+        contextSources(inst.args).some(
+          (src) => src === "." || src === "./" || src === "*"
+        )
+    );
 
     if (
       hasCopyAll &&

@@ -1,0 +1,43 @@
+import { describe, expect, test } from "bun:test";
+
+import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { orderLayers, useDockerignore } from "../src/rules/performance";
+
+const counts = (instruction: string): readonly [number, number] => {
+  const instructions = parseDockerfile(
+    `FROM node:22 AS build\nFROM node:22\n${instruction}\nRUN npm ci --omit=dev`
+  );
+
+  return [
+    orderLayers.check(instructions, "Dockerfile").length,
+    useDockerignore.check(instructions, "Dockerfile", { projectFiles: [] })
+      .length,
+  ];
+};
+
+describe("COPY and ADD context sources", () => {
+  test.each([
+    { expected: [1, 1], instruction: "COPY . /app/" },
+    {
+      expected: [1, 1],
+      instruction: 'COPY --chown=node:node [".", "/app/"]',
+    },
+    { expected: [1, 1], instruction: 'ADD "." "/app/"' },
+    { expected: [1, 1], instruction: "COPY package.json . /app/" },
+    { expected: [0, 0], instruction: "COPY package.json ." },
+    { expected: [0, 0], instruction: "COPY --from=build . /app/" },
+    { expected: [0, 0], instruction: 'COPY ["package.json", "."]' },
+    { expected: [1, 0], instruction: 'COPY ["src/lib", "/app/src/lib"]' },
+    { expected: [1, 1], instruction: 'ADD ["*", "/app/"]' },
+    { expected: [0, 0], instruction: "COPY <<EOF /app/\n.\nEOF" },
+    {
+      expected: [0, 0],
+      instruction: "COPY package.json <<EOF /app/\n. more\nEOF",
+    },
+  ])(
+    "$instruction reports [order-layers, use-dockerignore] as $expected",
+    ({ instruction, expected }) => {
+      expect(counts(instruction)).toEqual(expected);
+    }
+  );
+});
