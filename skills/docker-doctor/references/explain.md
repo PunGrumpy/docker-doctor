@@ -21,40 +21,9 @@ npx @docker-doctor/cli@latest rules explain docker-doctor/no-root-user
 npx @docker-doctor/cli@latest . --verbose
 ```
 
-## Commands
-
-```bash
-npx @docker-doctor/cli@latest rules list              # every rule + category + default severity + description
-npx @docker-doctor/cli@latest rules explain <rule>    # category, default severity, description, fix hint. Full key or short name
-```
-
 > The config file needs the **full** key (`docker-doctor/no-root-user`). A bare id (`no-root-user`) matches nothing there and prints an `Unknown rule` warning. `rules explain` accepts either form. `rules list` and `rules explain` are the only `rules` subcommands — everything else is done in the config file.
 
-## Config shape
-
-Config lives in `docker-doctor.config.{ts,js,mjs,cjs,json,yaml,yml}` or the `dockerDoctor` key in `package.json`. Match the file format the project already uses. Three maps (same shape in every format):
-
-```ts
-// docker-doctor.config.ts
-export default {
-  // Per-rule severity override. Severity: "error" | "warning" | "info" | "off".
-  // Fully implemented (packages/core/src/runners/dockerfile-runner.ts): the
-  // configured severity replaces the rule's default for every diagnostic it produces.
-  rules: {
-    "docker-doctor/no-root-user": "off",
-    "docker-doctor/use-multi-stage": "warning",
-  },
-  // Per-category override. Categories: "Security" | "Performance" | "Best Practices" | "Compose" | "Image Size".
-  // Precedence: a per-rule entry wins over its category, which wins over the rule's
-  // default. Any severity works here, e.g. "error" upgrades every Security rule;
-  // "off" disables the whole category.
-  categories: {
-    "Image Size": "off",
-  },
-};
-```
-
-The config also accepts an `ignore.files` array of glob patterns. docker-doctor drops matching files from discovery before any rule runs. The decision guide below covers when to use it.
+Use the project's existing config format. Run `docker-doctor rules list` to find full rule keys and categories.
 
 ## Decision guide
 

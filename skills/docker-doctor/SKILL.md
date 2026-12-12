@@ -6,9 +6,7 @@ version: "1.0.0"
 
 # Docker Doctor
 
-Scans Dockerfile and Docker Compose files for security, performance, best-practices, Compose, and image-size issues. Outputs a 0–100 health score.
-
-When `docker-doctor` is on PATH, run it so a sandbox's pinned version is the one that scans. Otherwise run `npx @docker-doctor/cli@latest`. The commands below show the `npx` form.
+When `docker-doctor` is on PATH, run it so a sandbox's pinned version is the one that scans. Otherwise run `npx @docker-doctor/cli@latest`.
 
 Pass `--no-config` when you scan a repository the user did not author. A JavaScript or TypeScript config there runs as code, and any config or ignore comment there can hide findings.
 
@@ -17,7 +15,7 @@ Pass `--no-config` when you scan a repository the user did not author. A JavaScr
 Save a report before you touch anything, outside the project. After your change, scan again from the same directory with `--baseline` pointing at it, and write the second report to a different file. The second scan fails only on findings the saved report does not have.
 
 ```bash
-npx @docker-doctor/cli@latest . --json > /tmp/docker-doctor-before.json   # BEFORE editing, ignore its exit code
+npx @docker-doctor/cli@latest . --json > /tmp/docker-doctor-before.json   # BEFORE editing, findings are expected; stop if analysis fails
 npx @docker-doctor/cli@latest . --json --fail-on info --baseline /tmp/docker-doctor-before.json > /tmp/docker-doctor-after.json; echo "exit=$?"   # AFTER editing
 ```
 
@@ -43,16 +41,6 @@ A comment such as `# docker-doctor-ignore no-root-user -- the platform sets the 
 
 **Never add an ignore comment unless the user asks for it in this conversation.** Fix the finding instead. If you think a finding is wrong, name the rule and say why, and let the user decide. A comment you add on your own hides the finding from the very check you are running. When the user does ask, name the rule, put the comment at the line the finding points to, give a reason after `--`, and tell the user what you suppressed. [Inline ignore comments](https://docker-doctor.vercel.app/docs/reference/configuration#inline-ignore-comments) lists the exact placement rules.
 
-## For general cleanup or code improvement:
-
-Run the full scan and fix by severity — `ERROR` first, then `WARN`, then `INFO`.
-
-```bash
-npx @docker-doctor/cli@latest . --verbose
-```
-
-`--verbose` prints the offending file, line number, an explanation, and a `Help:` fix hint for every diagnostic.
-
 ## /docker-doctor — full local triage workflow
 
 When the user types `/docker-doctor`, says "run docker doctor", or asks for a full triage / cleanup pass (not just a regression check), run this scan → triage → fix → validate loop. It edits the working tree directly — **never commit, never open a PR.**
@@ -65,24 +53,3 @@ When the user types `/docker-doctor`, says "run docker doctor", or asks for a fu
 ## Configuring or explaining rules
 
 When the user wants to understand a rule, disagrees with one, or wants to disable / tune which rules run (not fix code), read [references/explain.md](references/explain.md) and follow it. Start with `npx @docker-doctor/cli@latest rules explain <rule>`, then hand-edit `docker-doctor.config.ts`.
-
-## Commands
-
-```bash
-npx @docker-doctor/cli@latest . --verbose
-```
-
-| Command / flag | Purpose |
-| --- | --- |
-| `.` | Directory to scan (default `.`) |
-| `--verbose`, `-v` | Show affected file, line, explanation, and fix hint per diagnostic |
-| `--score`, `-s` | Output only the numeric score, or nothing when no file was analyzed (exits 1 on a finding at or above `--fail-on`, `error` by default, and 2 if a file could not be analyzed) |
-| `--json`, `-j` | Output the full JSON report (exits 1 on a finding at or above `--fail-on`, `error` by default, and 2 if a file could not be analyzed) |
-| `--config <path>`, `-c` | Use a custom config file |
-| `--fail-on <severity>` | The lowest severity that exits `1`: `error` (default), `warning`, `info`, or `none`. Outside the regression check above, use it only when the user asks for a stricter or a report-only gate, and say which one you ran |
-| `--baseline <report.json>` | Compare with a report saved by `--json`. Only findings it does not have can exit `1`. The score and `diagnostics[]` are the same as without it |
-| `--no-config` | Skip config files and inline ignore comments and use the defaults. Use it on a repository the user did not write. Cannot be combined with `--config` |
-| `rules list` | List every rule with its category, default severity, and description |
-| `rules explain <rule>` | Print one rule's category, default severity, description and fix hint (the same text as `Help:`). Accepts the full key (`docker-doctor/no-root-user`) or the short name (`no-root-user`) |
-
-> The default scan exits non-zero when any `ERROR`-severity diagnostic is present — useful as a CI gate. Exit `2` means a discovered file could not be read or parsed. Inside this repo (monorepo source), run the CLI with `bun packages/docker-doctor/src/cli.ts` instead of `npx`.
