@@ -10,7 +10,7 @@ import type {
 import { findRule, redactSecrets } from "@docker-doctor/core";
 import chalk from "chalk";
 
-import { sanitizeMessage } from "../agents/sanitize";
+import { sanitizeMessage, sanitizeTerminalLine } from "../agents/sanitize";
 import { cursorUp, HIDE_CURSOR, SHOW_CURSOR } from "../terminal-control";
 import { hasText } from "../text";
 
@@ -34,7 +34,7 @@ const printCodeFrame = (
   for (let i = start; i <= end; i += 1) {
     // The frame quotes the file itself, so a secret the rules flagged would
     // print here as written.
-    const rawLine = redactSecrets(lines[i - 1]);
+    const rawLine = sanitizeTerminalLine(redactSecrets(lines[i - 1]));
     const isTarget = i === line;
     const lineNumberStr = String(i).padStart(5, " ");
 
@@ -53,10 +53,10 @@ const printCodeFrame = (
 const printDiscoveredFiles = (project: ProjectInfo): void => {
   console.log(`\nDiscovered Files:`);
   console.log(
-    `  Dockerfile(s): ${project.dockerfiles.length ? project.dockerfiles.map((f) => chalk.cyan(f)).join(", ") : chalk.dim("None")}`
+    `  Dockerfile(s): ${project.dockerfiles.length ? project.dockerfiles.map((f) => chalk.cyan(sanitizeTerminalLine(f))).join(", ") : chalk.dim("None")}`
   );
   console.log(
-    `  Compose file(s):  ${project.composeFiles.length ? project.composeFiles.map((f) => chalk.cyan(f)).join(", ") : chalk.dim("None")}`
+    `  Compose file(s):  ${project.composeFiles.length ? project.composeFiles.map((f) => chalk.cyan(sanitizeTerminalLine(f))).join(", ") : chalk.dim("None")}`
   );
 };
 
@@ -154,7 +154,7 @@ const printDiagnosticsByFile = (
   }
 
   for (const [file, fileDiags] of filesGrouped) {
-    console.log(`\n${chalk.underline.bold(file)}`);
+    console.log(`\n${chalk.underline.bold(sanitizeTerminalLine(file))}`);
 
     const content = fileContents[file];
     const lines = hasText(content) ? content.split(NEWLINE) : undefined;
@@ -176,7 +176,7 @@ const printDiagnosticsByFile = (
 
       printCodeFrame(lines, d.line, sevColor);
 
-      console.log(`    ${chalk.white(d.message)}`);
+      console.log(`    ${chalk.white(sanitizeTerminalLine(d.message))}`);
       console.log(`    ${chalk.dim("Help:")} ${d.help}`);
       console.log();
     }
@@ -231,7 +231,8 @@ const printSuppressed = (
   }
 
   for (const d of suppressed) {
-    const location = isLineNumber(d.line) ? `${d.file}:${d.line}` : d.file;
+    const file = sanitizeTerminalLine(d.file);
+    const location = isLineNumber(d.line) ? `${file}:${d.line}` : file;
 
     const reason = hasText(d.reason)
       ? `  ${chalk.dim(sanitizeMessage(d.reason))}`

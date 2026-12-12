@@ -56,7 +56,11 @@ import {
   AGENT_BINARIES,
   detectLaunchableAgents,
 } from "./agents/launchable-agents";
-import { sanitizePath } from "./agents/sanitize";
+import {
+  sanitizePath,
+  sanitizeTerminalLine,
+  sanitizeTerminalText,
+} from "./agents/sanitize";
 import { readBaseline } from "./baseline";
 import type { SavedBaseline } from "./baseline";
 import { formatTerminal } from "./formatters/terminal";
@@ -601,7 +605,10 @@ const printWarning = (message: string): void => {
     process.stdout.write(`\r${CLEAR_TO_LINE_END}`);
   }
 
-  console.error(message);
+  // Every warning can quote the scanned repository: a file name, a config
+  // key, a parser error. None of it may reach the terminal as a control
+  // sequence.
+  console.error(sanitizeTerminalText(message));
 };
 
 // Stderr, like the config warnings, so --json and --score stay parseable.
@@ -665,7 +672,9 @@ const runRulesEngine = async (
         // A file we could not read or parse has not been checked. The
         // caller refuses to report such a run as clean.
         const msg = error instanceof Error ? error.message : String(error);
-        printWarning(`Failed to analyze Dockerfile ${df}: ${msg}`);
+        printWarning(
+          `Failed to analyze Dockerfile ${sanitizeTerminalLine(df)}: ${msg}`
+        );
 
         return {
           analyzed: false,
@@ -695,7 +704,9 @@ const runRulesEngine = async (
         };
       } catch (error: unknown) {
         const msg = error instanceof Error ? error.message : String(error);
-        printWarning(`Failed to analyze Compose file ${cf}: ${msg}`);
+        printWarning(
+          `Failed to analyze Compose file ${sanitizeTerminalLine(cf)}: ${msg}`
+        );
 
         return { file: cf, message: msg };
       }
@@ -784,7 +795,9 @@ const reportScanFailures = (
   );
 
   for (const failure of failures) {
-    console.error(`  - ${failure.file}: ${flattenMessage(failure.message)}`);
+    console.error(
+      `  - ${sanitizeTerminalLine(failure.file)}: ${flattenMessage(sanitizeTerminalLine(failure.message))}`
+    );
   }
 };
 
@@ -1231,7 +1244,7 @@ program
           ignoreFiles: config.ignore?.files,
           onSkippedDirectory: (skippedDir) => {
             printWarning(
-              `Warning: skipped unreadable directory ${skippedDir} (permission denied)`
+              `Warning: skipped unreadable directory ${sanitizeTerminalLine(skippedDir)} (permission denied)`
             );
           },
         });
@@ -1312,7 +1325,9 @@ program
       }
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error);
-      console.error(`Error: ${msg}`);
+      // A config parse error quotes the config file, which the scanned
+      // repository supplies.
+      console.error(`Error: ${sanitizeTerminalText(msg)}`);
       // Set the code rather than exiting: a pending stdout write (a piped
       // --json report) must still be allowed to flush.
       process.exitCode = 1;
