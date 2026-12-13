@@ -1,5 +1,31 @@
 # docker-doctor-kit
 
+## 0.2.3
+
+### Patch Changes
+
+- 627c870: Only documentation and a descriptor comment changed. The kit docs no longer list by date which agents declare a skills directory, and say instead that the skill is exposed in every skills directory an agent's kit declares, and named by path for an agent whose kit declares none.
+- Updated dependencies [797922e]
+- Updated dependencies [ae11d37]
+- Updated dependencies [b90adb5]
+- Updated dependencies [28e76e3]
+- Updated dependencies [b90adb5]
+- Updated dependencies [c337d52]
+- Updated dependencies [690c848]
+- Updated dependencies [4b9d62d]
+- Updated dependencies [65d0fd4]
+- Updated dependencies [627c870]
+- Updated dependencies [a286450]
+- Updated dependencies [a286450]
+- Updated dependencies [482997a]
+- Updated dependencies [79c15d2]
+- Updated dependencies [079391b]
+- Updated dependencies [89e01f7]
+- Updated dependencies [79c15d2]
+- Updated dependencies [65d0fd4]
+- Updated dependencies [079391b]
+  - @docker-doctor/cli@0.11.2
+
 ## 0.2.2
 
 ### Patch Changes

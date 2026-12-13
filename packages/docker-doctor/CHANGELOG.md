@@ -1,5 +1,29 @@
 # @docker-doctor/cli
 
+## 0.11.2
+
+### Patch Changes
+
+- 797922e: `prefer-copy-over-add` no longer flags ADD instructions that clone Git sources, extract local zstd-compressed tar archives, or mix those sources with plain files. Plain files, zip archives, bare zstd files, local `.git` paths, multiple plain sources and archives copied with `--unpack=false` still prefer COPY.
+- ae11d37: `no-add-remote` now also reports an `ADD` whose source starts with `git@`, such as `ADD git@github.com:org/repo.git /src`, when it has no `--checksum`. It already reported Git repositories added by an `https://` address. For a Git source the checksum is the commit SHA.
+- b90adb5: `no-broad-bind-mount` now reads a bind mount under `/home/<user>` or `/Users/<user>` like the same path under `~`. A project directory such as `/home/alice/projects/site` is no longer reported as a host system directory, `/home/alice` is reported as the whole home directory, and `/home/alice/.ssh` as a hidden directory under it.
+- 28e76e3: Compose model list entries containing variable interpolation are no longer reported as undefined when the project declares models. Literal references, including mapping keys, are still checked against the declared names.
+- b90adb5: `no-docker-socket-mount` now reports a Windows service that mounts the Docker engine pipe in the long `volumes` syntax with `type: npipe`. Before, a long-syntax mount was caught only when its type was `bind` or left out.
+- c337d52: COPY and ADD context sources are now read with the same parser in both shell and JSON forms. The layer-ordering and .dockerignore rules now handle quoted paths, flags, multiple sources and stage copies, and no longer read heredoc body text as context sources. `parseDockerfile` returns an optional `heredocHeader` for instructions with heredocs while keeping `args` unchanged.
+- 690c848: Windows Dockerfiles that set `` # escape=` `` are now split into the right instructions, so a path ending in a backslash no longer swallows the next instruction and a line continued with a backtick is read in full.
+- 4b9d62d: `no-docker-socket-mount` now recognizes the Windows engine pipe whatever the letter case of its name, and when a variable source is mounted on the pipe as its target. The pinning rules read the `TARGETVARIANT` and `BUILDVARIANT` build arguments as set and empty unless the Dockerfile declares a default for them, and skip a reference whose default leaves the name, a path segment or the digest empty.
+- 65d0fd4: `require-labels` now reports missing labels at the final `FROM`. It follows named parent stages and ignores labels from stages used only by `COPY --from`.
+- 627c870: `no-exposed-unauthenticated-service` now reports a Compose service that runs the `docker/model-runner` image and publishes its port on all interfaces or uses `network_mode: host`. Docker Model Runner's API has no authentication, so anyone who can reach the port can pull and run models.
+- a286450: `pin-image-version` and `prefer-slim-base` now judge a `FROM` image by the default of the build argument it uses, so `ARG CODE_VERSION=latest` followed by `FROM node:${CODE_VERSION}` is reported as the `latest` tag. A `${TAG:-word}` fallback counts too, and a build argument with no default is still skipped.
+- a286450: `pin-service-image` and `pin-model-version` now judge a Compose image or model by its interpolation default, so `image: redis:${REDIS_TAG:-latest}` is reported as the `latest` tag. A reference that still depends on a variable with no default is still skipped.
+- 482997a: The `config set` mask now also covers a token after any spacing between `config` and `set`, and a key that follows a flag with a value, such as `npm config set --location project //registry.npmjs.org/:_authToken <token>`.
+- 79c15d2: A token passed to `npm config set`, `yarn config set` or `pnpm config set` with a space, such as `npm config set //registry.npmjs.org/:_authToken <token>`, is now masked in messages, JSON output and PR comments. npm access tokens (`npm_` followed by 36 letters or digits) are now recognized under any key, so the secrets rules report them and the output masks them.
+- 079391b: The help for `no-secrets-in-env` now points to a build secret mounted with `RUN --mount=type=secret`, or a secret supplied when the container starts, instead of build arguments. The help for `no-add-remote` now asks for `ADD --checksum` and no longer suggests downloading with `RUN curl` or `RUN wget`, and its finding now says that the download is unverified instead of pointing at image size.
+- 89e01f7: The terminal report and its warnings now replace control and invisible characters in scanned file names, quoted Dockerfile lines and parser errors with a space, so a scanned repository can no longer send escape sequences to your terminal or CI log.
+- 79c15d2: A secret written as the default of an interpolation, such as `POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hunter2}`, is now reported by `no-plaintext-secrets` and `no-secrets-in-env`, and the default is masked in every report. A plain `${VAR}` reference is still clean.
+- 65d0fd4: The bundled skill now separates triage from configuration guidance and stops on an incomplete baseline scan.
+- 079391b: `use-exec-form` no longer reports a shell-form `CMD` or `ENTRYPOINT` once the stage sets `SHELL`, or is built from an earlier stage that set it, matching Docker's own build check. A new base image still resets the shell, so a shell-form command after it is still reported.
+
 ## 0.11.1
 
 ### Patch Changes
