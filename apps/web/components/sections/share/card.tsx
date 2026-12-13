@@ -5,8 +5,6 @@ import type { ReactNode } from "react";
 import { useCallback, useSyncExternalStore } from "react";
 import { toast } from "sonner";
 
-import { Cursor } from "@/components/icons/cursor";
-import { Pill } from "@/components/pill";
 import { Toaster } from "@/components/ui/sonner";
 import { getScoreData } from "@/lib/score";
 import { hasText } from "@/lib/text";
@@ -57,8 +55,8 @@ const ShareButton = ({
         target="_blank"
         rel="noopener noreferrer"
         className={cn(
-          "bg-card shadow-custom flex h-10 w-full items-center justify-center rounded-full text-sm sm:w-auto sm:flex-1",
-          "hover:bg-accent transition-[background-color,transform,scale] duration-300 ease-[var(--ease-out)] active:scale-[0.96]"
+          "bg-foreground/5 text-muted-foreground hover:text-foreground flex h-10 w-full items-center justify-center rounded-full text-sm sm:w-auto sm:flex-1",
+          "transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97]"
         )}
       >
         {children}
@@ -74,8 +72,8 @@ const ShareButton = ({
       type="button"
       onClick={onClick}
       className={cn(
-        "bg-card shadow-custom flex h-10 w-full items-center justify-center rounded-full text-sm sm:w-auto sm:flex-1",
-        "hover:bg-accent transition-[background-color,transform,scale] duration-300 ease-[var(--ease-out)] active:scale-[0.96]"
+        "bg-foreground/5 text-muted-foreground hover:text-foreground flex h-10 w-full items-center justify-center rounded-full text-sm sm:w-auto sm:flex-1",
+        "transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97]"
       )}
     >
       {children}
@@ -84,7 +82,7 @@ const ShareButton = ({
 };
 
 export const Card = ({ score, warnings, errors }: CardProps) => {
-  const { label, background, border } = getScoreData(score);
+  const { color, label } = getScoreData(score);
 
   const origin = useOrigin();
 
@@ -122,63 +120,71 @@ export const Card = ({ score, warnings, errors }: CardProps) => {
   }, [shareUrl]);
 
   return (
-    <div className="bg-card/20 shadow-custom flex flex-col items-center justify-center rounded-2xl p-1">
+    <div className="bg-card shadow-custom flex flex-col overflow-hidden rounded-xl">
       <Toaster />
-      <div className="preview-card relative flex size-full flex-col overflow-hidden rounded-xl">
-        <div className="flex w-full grow flex-col items-center justify-center gap-5.5 pt-9.75 pb-6">
-          <div className="flex flex-col items-center gap-2.25">
-            <Pill className="shadow-custom">{label}</Pill>
-            <h2 className="text-2xl font-semibold tracking-[-0.01em] text-balance">
-              My Infrastructure Setup
-            </h2>
-          </div>
+      <div className="flex w-full flex-col items-center px-6 pt-10 pb-8 text-center">
+        <span className="bg-muted text-muted-foreground inline-flex h-6 items-center gap-1.5 rounded-full px-2.5 text-[13px]">
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full"
+            style={{ backgroundColor: color }}
+          />
+          {label}
+        </span>
+        <h2 className="mt-2.5 text-[22px] leading-snug tracking-[-0.015em] text-balance">
+          My Infrastructure Setup
+        </h2>
 
+        <p className="text-foreground mt-6 text-[56px] leading-none tracking-[-0.03em] tabular-nums">
+          {score}
+          <span className="sr-only"> out of 100</span>
+        </p>
+        <div
+          aria-hidden="true"
+          className="bg-foreground/8 mt-4 h-1 w-40 overflow-hidden rounded-full"
+        >
           <div
+            className="h-full rounded-full"
+            style={{ backgroundColor: color, width: `${score}%` }}
+          />
+        </div>
+
+        <div className="mt-6 flex flex-wrap justify-center gap-1.5 text-[13px] tabular-nums">
+          <span
             className={cn(
-              "relative flex size-20 shrink-0 items-center justify-center border",
-              border
+              "bg-muted inline-flex h-6 items-center rounded-full px-2.5",
+              errors > 0 ? "text-destructive" : "text-muted-foreground"
             )}
           >
-            <div className="bg-card shadow-custom relative flex size-18 items-center justify-center rounded-full">
-              <span className="text-foreground text-3xl font-medium tabular-nums">
-                {score}
-                <span className="sr-only"> out of 100</span>
-              </span>
-            </div>
-            <div className={cn("absolute inset-0", background)} />
-            <Cursor
-              aria-hidden="true"
-              className="absolute -right-3 -bottom-3 size-8"
-            />
-          </div>
-
-          <div className="flex gap-1.5">
-            <Pill contrast="low" variant={errors > 0 ? "red" : "gray"}>
-              {pluralize(errors, "error")}
-            </Pill>
-            <Pill contrast="low" variant={warnings > 0 ? "amber" : "gray"}>
-              {pluralize(warnings, "warning")}
-            </Pill>
-          </div>
-        </div>
-
-        <div className="border-border flex w-full flex-col items-stretch gap-2 [border-top-width:0.5px] px-4 pt-3 pb-3.75 sm:flex-row sm:items-center">
-          <ShareButton channel="x" href={twitterUrl} score={score}>
-            Share on X
-          </ShareButton>
-          <ShareButton channel="linkedin" href={linkedinUrl} score={score}>
-            Share on LinkedIn
-          </ShareButton>
-          <ShareButton
-            channel="badge"
-            onClick={() => {
-              void handleCopyBadge();
-            }}
-            score={score}
+            {pluralize(errors, "error")}
+          </span>
+          <span
+            className={cn(
+              "bg-muted inline-flex h-6 items-center rounded-full px-2.5",
+              warnings > 0 ? "text-warning" : "text-muted-foreground"
+            )}
           >
-            Copy GitHub badge
-          </ShareButton>
+            {pluralize(warnings, "warning")}
+          </span>
         </div>
+      </div>
+
+      <div className="flex w-full flex-col items-stretch gap-2 border-t p-3 sm:flex-row sm:items-center">
+        <ShareButton channel="x" href={twitterUrl} score={score}>
+          Share on X
+        </ShareButton>
+        <ShareButton channel="linkedin" href={linkedinUrl} score={score}>
+          Share on LinkedIn
+        </ShareButton>
+        <ShareButton
+          channel="badge"
+          onClick={() => {
+            void handleCopyBadge();
+          }}
+          score={score}
+        >
+          Copy GitHub badge
+        </ShareButton>
       </div>
     </div>
   );

@@ -9,7 +9,7 @@ import { ChevronDown } from "lucide-react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useRef } from "react";
-import type { ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 
 import { cn } from "@/lib/utils";
 
@@ -43,57 +43,44 @@ const containsPath = (node: PageTreeFolder, pathname: string): boolean => {
   });
 };
 
-interface DocsSidebarProps {
-  readonly tree: PageTreeRoot;
-}
-
-interface SidebarNodeProps {
-  readonly node: PageTreeNode;
-  readonly pathname: string;
-  readonly depth: number;
-}
-
-const SidebarLink = ({
-  href,
-  active,
-  children,
-}: {
-  readonly href: string;
+type NavLinkProps = ComponentProps<typeof Link> & {
   readonly active: boolean;
-  readonly children: ReactNode;
-}) => (
+};
+
+const NavLink = ({ active, children, ...props }: NavLinkProps) => (
   <Link
     aria-current={active ? "page" : undefined}
     className={cn(
-      "block rounded-lg px-3 py-1.5 text-sm",
-      active
-        ? "bg-muted text-foreground"
-        : "text-muted-foreground hover:bg-muted/50 hover:text-foreground"
+      "block py-0.5 transition-colors duration-150 max-lg:py-1.5",
+      active ? "text-foreground" : "text-muted-foreground hover:text-foreground"
     )}
-    href={href}
+    {...props}
   >
     {children}
   </Link>
 );
 
-const SidebarNode = ({ node, pathname, depth }: SidebarNodeProps) => {
+interface NavNodeProps {
+  readonly node: PageTreeNode;
+  readonly pathname: string;
+  readonly depth: number;
+}
+
+const NavNode = ({ node, pathname, depth }: NavNodeProps) => {
   if (node.type === "separator") {
     return null;
   }
 
   if (node.type === "folder") {
     const folderChildren = (
-      <div className="flex flex-col gap-0.5">
+      <div className="flex flex-col">
         {node.index ? (
-          <SidebarLink
-            active={pathname === node.index.url}
-            href={node.index.url}
-          >
+          <NavLink active={pathname === node.index.url} href={node.index.url}>
             Overview
-          </SidebarLink>
+          </NavLink>
         ) : null}
         {node.children.map((child) => (
-          <SidebarNode
+          <NavNode
             depth={depth + 1}
             key={nodeKey(child)}
             node={child}
@@ -105,8 +92,8 @@ const SidebarNode = ({ node, pathname, depth }: SidebarNodeProps) => {
 
     if (depth === 0) {
       return (
-        <div className="mt-6 first:mt-0">
-          <p className="text-muted-foreground px-3 pb-1.5 text-xs font-medium tracking-wider uppercase">
+        <div className="mt-5.5 first:mt-0">
+          <p className="text-muted-foreground mb-1.5 text-[13px]">
             {node.name}
           </p>
           {folderChildren}
@@ -116,26 +103,30 @@ const SidebarNode = ({ node, pathname, depth }: SidebarNodeProps) => {
 
     return (
       <details className="group" open={containsPath(node, pathname)}>
-        <summary className="text-muted-foreground hover:bg-muted/50 hover:text-foreground flex cursor-pointer list-none items-center justify-between rounded-lg px-3 py-1.5 text-sm [&::-webkit-details-marker]:hidden">
+        <summary className="text-muted-foreground hover:text-foreground flex cursor-pointer list-none items-center justify-between py-0.5 transition-colors duration-150 max-lg:py-1.5 [&::-webkit-details-marker]:hidden">
           {node.name}
           <ChevronDown
             aria-hidden="true"
-            className="size-4 transition-transform duration-200 ease-[var(--ease-out)] group-open:rotate-180"
+            className="size-3.5 transition-transform duration-200 ease-[var(--ease-out)] group-open:rotate-180"
           />
         </summary>
-        <div className="ms-3 border-s border-dashed ps-3">{folderChildren}</div>
+        <div className="ms-px mt-1 mb-2 border-s ps-3">{folderChildren}</div>
       </details>
     );
   }
 
   return (
-    <SidebarLink active={pathname === node.url} href={node.url}>
+    <NavLink active={pathname === node.url} href={node.url}>
       {node.name}
-    </SidebarLink>
+    </NavLink>
   );
 };
 
-export const DocsSidebar = ({ tree }: DocsSidebarProps) => {
+interface SiteNavProps {
+  readonly tree: PageTreeRoot;
+}
+
+export const SiteNav = ({ tree }: SiteNavProps) => {
   const pathname = usePathname();
   const navRef = useRef<HTMLElement>(null);
 
@@ -148,18 +139,48 @@ export const DocsSidebar = ({ tree }: DocsSidebarProps) => {
 
   return (
     <nav
-      aria-label="Documentation"
-      className="flex flex-col gap-1"
+      aria-label="Site"
+      className="flex flex-col text-[14.5px] leading-[1.72] tracking-[-0.01em]"
       ref={navRef}
     >
-      {tree.children.map((node) => (
-        <SidebarNode
-          depth={0}
-          key={nodeKey(node)}
-          node={node}
-          pathname={pathname}
-        />
-      ))}
+      <div className="flex flex-col">
+        {tree.children.map((node) => (
+          <NavNode
+            depth={0}
+            key={nodeKey(node)}
+            node={node}
+            pathname={pathname}
+          />
+        ))}
+      </div>
+
+      <div className="mt-5.5 flex flex-col">
+        <NavLink
+          active={pathname === "/leaderboard"}
+          data-destination="leaderboard"
+          data-track="nav_clicked"
+          href="/leaderboard"
+        >
+          Leaderboard
+        </NavLink>
+        <NavLink
+          active={pathname === "/changelog"}
+          data-destination="changelog"
+          data-track="nav_clicked"
+          href="/changelog"
+        >
+          Changelog
+        </NavLink>
+        <NavLink
+          active={false}
+          data-track="github_clicked"
+          href="https://github.com/PunGrumpy/docker-doctor"
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          GitHub
+        </NavLink>
+      </div>
     </nav>
   );
 };

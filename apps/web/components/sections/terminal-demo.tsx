@@ -1,19 +1,570 @@
 "use client";
 
-import { Play, Pause, RotateCcw, Check, AlertTriangle } from "lucide-react";
-import { useEffect, useState, useRef } from "react";
+import {
+  Check,
+  LoaderCircle,
+  Pause,
+  Play,
+  RotateCcw,
+  TriangleAlert,
+} from "lucide-react";
+import type { ReactNode } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
-import { ClaudeDiff } from "@/components/claude/claude-diff";
-import { ClaudeHeader } from "@/components/claude/claude-header";
-import { ClaudeThinking } from "@/components/claude/claude-thinking";
-import { ClaudeTodoList } from "@/components/claude/claude-todo-list";
-import { Plus } from "@/components/icons/plus";
-import { Section } from "@/components/section";
+import { getScoreData } from "@/lib/score";
 import { cn } from "@/lib/utils";
 
 const COMMAND = "docker-doctor .";
-const TOTAL_TICKS = 210;
 const TICK_MS = 100;
+
+// The command finishes typing this long into the first stage.
+const TYPING_MS = 1000;
+
+// How long the score takes to count up to a new value.
+const COUNT_MS = 700;
+
+// The whole loop, in order. The clock picks the current stage from the
+// elapsed time, and every part of the card derives what it shows from it.
+const STAGES = [
+  { id: "type", ms: 1400 },
+  { id: "discover", ms: 1000 },
+  { id: "analyze", ms: 1000 },
+  { id: "finding", ms: 3400 },
+  { id: "score", ms: 2600 },
+  { id: "handoff", ms: 1400 },
+  { id: "fix", ms: 3200 },
+  { id: "rescan", ms: 1200 },
+  { id: "clean", ms: 4800 },
+] as const;
+
+type StageId = (typeof STAGES)[number]["id"];
+
+const LOOP_MS = STAGES.reduce((total, stage) => total + stage.ms, 0);
+
+const stageIndex = (id: StageId): number =>
+  STAGES.findIndex((stage) => stage.id === id);
+
+interface Clock {
+  // Index into STAGES.
+  readonly stage: number;
+  // Milliseconds spent in that stage so far.
+  readonly into: number;
+}
+
+const LAST_STAGE = STAGES.length - 1;
+
+// Reduced motion skips the sequence and shows where the loop ends.
+const FINAL_CLOCK: Clock = { into: STAGES[LAST_STAGE].ms, stage: LAST_STAGE };
+
+const readClock = (elapsed: number): Clock => {
+  let start = 0;
+
+  for (const [index, stage] of STAGES.entries()) {
+    if (elapsed < start + stage.ms) {
+      return { into: elapsed - start, stage: index };
+    }
+
+    start += stage.ms;
+  }
+
+  return FINAL_CLOCK;
+};
+
+const reached = (clock: Clock, id: StageId): boolean =>
+  clock.stage >= stageIndex(id);
+
+const isStage = (clock: Clock, id: StageId): boolean =>
+  clock.stage === stageIndex(id);
+
+type StepState = "pending" | "running" | "done";
+
+interface Step {
+  readonly id: string;
+  readonly runsFrom: StageId;
+  readonly doneFrom: StageId;
+  readonly tone: "neutral" | "warning" | "success";
+  readonly label: Readonly<Record<StepState, ReactNode>>;
+}
+
+const STEPS: readonly Step[] = [
+  {
+    doneFrom: "analyze",
+    id: "discover",
+    label: {
+      done: "Read 1 Dockerfile",
+      pending: "Scan the workspace",
+      running: "Discovering workspace…",
+    },
+    runsFrom: "discover",
+    tone: "neutral",
+  },
+  {
+    doneFrom: "finding",
+    id: "report",
+    label: {
+      done: (
+        <>
+          Security <span className="text-muted-foreground">·</span>{" "}
+          <span className="text-warning">2 warnings</span>
+        </>
+      ),
+      pending: "Report findings",
+      running: "Analyzing 1 Dockerfile…",
+    },
+    runsFrom: "analyze",
+    tone: "warning",
+  },
+  {
+    doneFrom: "rescan",
+    id: "agent",
+    label: {
+      done: "Coding agent fixed 2 findings",
+      pending: "Hand off to your coding agent",
+      running: "Coding agent fixing 2 findings…",
+    },
+    runsFrom: "handoff",
+    tone: "neutral",
+  },
+  {
+    doneFrom: "clean",
+    id: "rescan",
+    label: {
+      done: "No issues found",
+      pending: "Rescan",
+      running: "Rescanning workspace…",
+    },
+    runsFrom: "rescan",
+    tone: "success",
+  },
+];
+
+const STEP_STATES: readonly StepState[] = ["pending", "running", "done"];
+
+const stepState = (clock: Clock, step: Step): StepState => {
+  if (reached(clock, step.doneFrom)) {
+    return "done";
+  }
+
+  return reached(clock, step.runsFrom) ? "running" : "pending";
+};
+
+// The score appears once the findings are read, then rises after the rescan.
+const SCORES: readonly { readonly from: StageId; readonly value: number }[] = [
+  { from: "score", value: 89 },
+  { from: "clean", value: 100 },
+];
+
+const easeOut = (t: number): number => 1 - (1 - t) ** 3;
+
+interface ScoreReading {
+  // The number on screen, mid count-up.
+  readonly shown: number;
+  // The number the count is heading for, which sets the band and the meter.
+  readonly target: number;
+}
+
+const readScore = (clock: Clock): ScoreReading | null => {
+  const index = SCORES.findLastIndex((score) => reached(clock, score.from));
+
+  if (index === -1) {
+    return null;
+  }
+
+  const { from, value } = SCORES[index];
+  const previous = SCORES[index - 1]?.value ?? 0;
+
+  const progress = isStage(clock, from)
+    ? easeOut(Math.min(1, clock.into / COUNT_MS))
+    : 1;
+
+  return {
+    shown: Math.round(previous + (value - previous) * progress),
+    target: value,
+  };
+};
+
+type LineMark = "context" | "flagged" | "removed" | "added";
+
+interface CodeLine {
+  readonly n: number;
+  readonly text: string;
+  readonly mark: LineMark;
+}
+
+// The line the finding flags and the agent rewrites.
+const UNPINNED_FROM = "FROM node:latest";
+
+const DOCKERFILE: readonly CodeLine[] = [
+  { mark: "context", n: 1, text: UNPINNED_FROM },
+  { mark: "context", n: 2, text: "COPY . ." },
+  { mark: "context", n: 3, text: "RUN npm install" },
+  { mark: "context", n: 4, text: 'CMD ["npm", "start"]' },
+];
+
+const FINDING_FRAME: readonly CodeLine[] = [
+  { mark: "flagged", n: 1, text: UNPINNED_FROM },
+];
+
+const FIX_DIFF: readonly CodeLine[] = [
+  { mark: "removed", n: 1, text: UNPINNED_FROM },
+  { mark: "added", n: 1, text: "FROM node:22.2.0-alpine" },
+  { mark: "context", n: 2, text: "COPY . ." },
+  { mark: "context", n: 3, text: "RUN npm install" },
+  { mark: "added", n: 4, text: "USER node" },
+  { mark: "context", n: 5, text: 'CMD ["npm", "start"]' },
+];
+
+const MARK_SIGN: Record<LineMark, string> = {
+  added: "+",
+  context: " ",
+  flagged: " ",
+  removed: "−",
+};
+
+const MARK_LABEL: Record<LineMark, string> = {
+  added: "added: ",
+  context: "",
+  flagged: "flagged: ",
+  removed: "removed: ",
+};
+
+const CodeLines = ({
+  lines,
+  signs,
+}: {
+  readonly lines: readonly CodeLine[];
+  readonly signs: boolean;
+}) => (
+  <div className="font-mono text-xs leading-5">
+    {lines.map((line) => (
+      <div
+        className={cn(
+          "flex min-w-0 border-l-2 pr-2 pl-2",
+          line.mark === "context" && "border-transparent",
+          line.mark === "flagged" && "border-warning bg-warning/10",
+          line.mark === "removed" && "border-destructive bg-destructive/10",
+          line.mark === "added" && "border-success bg-success/10"
+        )}
+        key={`${line.mark}-${line.n}`}
+      >
+        <span
+          aria-hidden="true"
+          className={
+            line.mark === "context"
+              ? "text-muted-foreground w-[2ch] shrink-0 text-right tabular-nums select-none"
+              : "w-[2ch] shrink-0 text-right tabular-nums select-none"
+          }
+        >
+          {line.n}
+        </span>
+        {signs ? (
+          <span
+            aria-hidden="true"
+            className="w-[3ch] shrink-0 text-center select-none"
+          >
+            {MARK_SIGN[line.mark]}
+          </span>
+        ) : (
+          <span aria-hidden="true" className="w-[2ch] shrink-0" />
+        )}
+        <span
+          className={
+            line.mark === "context"
+              ? "text-muted-foreground min-w-0 truncate"
+              : "text-foreground min-w-0 truncate"
+          }
+        >
+          <span className="sr-only">{MARK_LABEL[line.mark]}</span>
+          {line.text}
+        </span>
+      </div>
+    ))}
+  </div>
+);
+
+const InlineCode = ({ children }: { readonly children: ReactNode }) => (
+  <code className="bg-foreground/5 text-foreground rounded-md px-1 py-px font-mono text-xs">
+    {children}
+  </code>
+);
+
+const FileScene = () => (
+  <div className="bg-background flex h-full flex-col gap-2 rounded-lg py-3">
+    <div className="text-muted-foreground px-3 font-mono text-xs">
+      Dockerfile
+    </div>
+    <CodeLines lines={DOCKERFILE} signs={false} />
+    <p className="text-muted-foreground mt-auto px-3 pt-1 text-[13px] leading-5 text-pretty">
+      Static analysis only. Docker Doctor reads your Dockerfiles and Compose
+      files and never builds or runs them.
+    </p>
+  </div>
+);
+
+const FindingScene = () => (
+  <div className="bg-background flex h-full flex-col gap-3 rounded-lg py-3">
+    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-3 text-xs">
+      <span className="text-warning inline-flex items-center gap-1.5">
+        <span
+          aria-hidden="true"
+          className="bg-warning size-1.5 shrink-0 rounded-full"
+        />
+        Warning
+      </span>
+      <span className="text-foreground font-mono">
+        docker-doctor/pin-image-version
+      </span>
+    </div>
+    <CodeLines lines={FINDING_FRAME} signs={false} />
+    <div className="flex flex-col gap-1.5 px-3 text-[13px] leading-5 text-pretty">
+      <p className="text-foreground">
+        Base image &apos;node:latest&apos; uses the mutable &apos;latest&apos;
+        tag. This makes builds non-deterministic.
+      </p>
+      <p className="text-muted-foreground">
+        <span className="text-foreground">Help</span> Specify a concrete tag
+        instead of <InlineCode>latest</InlineCode> or no tag (e.g.,{" "}
+        <InlineCode>node:22.2.0-alpine</InlineCode>).
+      </p>
+    </div>
+  </div>
+);
+
+const DiffScene = () => (
+  <div className="bg-background flex h-full flex-col gap-2 rounded-lg py-3">
+    <div className="flex items-center justify-between gap-3 px-3 text-xs">
+      <span className="text-muted-foreground font-mono">Dockerfile</span>
+      <span className="tabular-nums">
+        <span className="text-success">+2</span>{" "}
+        <span className="text-destructive">−1</span>
+      </span>
+    </div>
+    <CodeLines lines={FIX_DIFF} signs />
+    <p className="text-muted-foreground px-3 pt-1 text-[13px] leading-5 text-pretty">
+      Pinned the base image and added a non-root user.
+    </p>
+  </div>
+);
+
+// The three views of the Dockerfile share one grid cell, so the area keeps
+// the height of the tallest and the card never jumps between them.
+const SCENES: readonly {
+  readonly id: string;
+  readonly from: StageId;
+  readonly view: ReactNode;
+}[] = [
+  { from: "type", id: "file", view: <FileScene /> },
+  { from: "finding", id: "finding", view: <FindingScene /> },
+  { from: "fix", id: "diff", view: <DiffScene /> },
+];
+
+const Scenes = ({ clock }: { readonly clock: Clock }) => {
+  const current = SCENES.findLast((scene) => reached(clock, scene.from));
+
+  return (
+    <div className="grid *:col-start-1 *:row-start-1">
+      {SCENES.map((scene) => {
+        const active = scene === current;
+
+        return (
+          <div
+            aria-hidden={!active}
+            className={cn(
+              "transition-[opacity,translate,filter] ease-[var(--ease-out)]",
+              active
+                ? "duration-[260ms]"
+                : "pointer-events-none translate-y-1 opacity-0 blur-[2px] duration-150"
+            )}
+            inert={!active}
+            key={scene.id}
+          >
+            {scene.view}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+// Each state's icon sits in the same cell and blurs in over the last one.
+const IconSwap = ({
+  children,
+  shown,
+}: {
+  readonly children: ReactNode;
+  readonly shown: boolean;
+}) => (
+  <span
+    className={cn(
+      "grid place-items-center transition-[opacity,scale,filter] duration-200 ease-[var(--ease-out)]",
+      !shown && "scale-75 opacity-0 blur-[2px]"
+    )}
+  >
+    {children}
+  </span>
+);
+
+const StepIcon = ({
+  state,
+  tone,
+}: {
+  readonly state: StepState;
+  readonly tone: Step["tone"];
+}) => (
+  <span
+    aria-hidden="true"
+    className="grid size-4 shrink-0 place-items-center *:col-start-1 *:row-start-1"
+  >
+    <IconSwap shown={state === "pending"}>
+      <span className="border-foreground/25 size-2.5 rounded-full border" />
+    </IconSwap>
+    <IconSwap shown={state === "running"}>
+      <LoaderCircle className="text-muted-foreground size-3.5 animate-spin" />
+    </IconSwap>
+    <IconSwap shown={state === "done"}>
+      {tone === "warning" ? (
+        <TriangleAlert className="text-warning size-3.5" />
+      ) : (
+        <Check
+          className={cn(
+            "size-3.5",
+            tone === "success" ? "text-success" : "text-muted-foreground"
+          )}
+        />
+      )}
+    </IconSwap>
+  </span>
+);
+
+const Steps = ({ clock }: { readonly clock: Clock }) => (
+  <ol className="m-0 flex list-none flex-col gap-1.5 p-0 text-[13px] leading-5 sm:gap-2">
+    {STEPS.map((step) => {
+      const state = stepState(clock, step);
+
+      return (
+        <li className="flex min-w-0 items-center gap-2.5" key={step.id}>
+          <StepIcon state={state} tone={step.tone} />
+          <span className="text-foreground grid min-w-0 flex-1 *:col-start-1 *:row-start-1">
+            {STEP_STATES.map((labelState) => (
+              <span
+                aria-hidden={labelState !== state}
+                className={cn(
+                  "truncate transition-[opacity,translate,filter] duration-200 ease-[var(--ease-out)]",
+                  labelState === "pending" && "text-muted-foreground",
+                  labelState !== state && "translate-y-1 opacity-0 blur-[2px]"
+                )}
+                key={labelState}
+              >
+                {step.label[labelState]}
+              </span>
+            ))}
+          </span>
+        </li>
+      );
+    })}
+  </ol>
+);
+
+const Score = ({ clock }: { readonly clock: Clock }) => {
+  const score = readScore(clock);
+  const band = score ? getScoreData(score.target) : null;
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="flex min-h-10 items-end justify-between gap-3">
+        {score ? (
+          <p className="flex items-baseline gap-1.5">
+            <span className="text-foreground text-[40px] leading-none tracking-[-0.03em] tabular-nums">
+              {score.shown}
+            </span>
+            <span
+              aria-hidden="true"
+              className="text-muted-foreground text-[13px] tabular-nums"
+            >
+              / 100
+            </span>
+            <span className="sr-only"> out of 100</span>
+          </p>
+        ) : (
+          <p className="text-muted-foreground leading-5">
+            The score appears after the scan
+          </p>
+        )}
+        <span
+          className={cn(
+            "bg-muted text-muted-foreground mb-1 inline-flex h-6 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs transition-opacity duration-200 ease-[var(--ease-out)]",
+            !band && "opacity-0"
+          )}
+        >
+          <span
+            aria-hidden="true"
+            className="size-1.5 shrink-0 rounded-full transition-[background-color] duration-300 ease-[var(--ease-out)]"
+            style={{ backgroundColor: band?.color }}
+          />
+          {band?.label}
+        </span>
+      </div>
+      <div
+        aria-hidden="true"
+        className="bg-foreground/8 h-1 w-full overflow-hidden rounded-full"
+      >
+        <div
+          className="h-full origin-left rounded-full transition-[scale,background-color] duration-700 ease-[var(--ease-out)]"
+          style={{
+            backgroundColor: band?.color,
+            scale: `${(score?.target ?? 0) / 100} 1`,
+          }}
+        />
+      </div>
+    </div>
+  );
+};
+
+const Command = ({ clock }: { readonly clock: Clock }) => {
+  const typing = isStage(clock, "type");
+
+  const typed = typing
+    ? COMMAND.slice(
+        0,
+        Math.floor(Math.min(1, clock.into / TYPING_MS) * COMMAND.length)
+      )
+    : COMMAND;
+
+  return (
+    <div className="bg-background text-foreground flex h-9 min-w-0 items-center rounded-full px-3.5 font-mono text-[13px]">
+      <span className="sr-only">{COMMAND}</span>
+      <span aria-hidden="true" className="truncate whitespace-pre">
+        {typed}
+      </span>
+      {typing ? (
+        <span
+          aria-hidden="true"
+          className="bg-foreground ml-px h-4 w-[1.5px] shrink-0"
+        />
+      ) : null}
+    </div>
+  );
+};
+
+const REDUCED_MOTION_QUERY = "(prefers-reduced-motion: reduce)";
+
+const subscribeReducedMotion = (onChange: () => void) => {
+  const query = window.matchMedia(REDUCED_MOTION_QUERY);
+  query.addEventListener("change", onChange);
+
+  return () => {
+    query.removeEventListener("change", onChange);
+  };
+};
+
+// The server snapshot (false) keeps the server render and hydration in
+// agreement; the client then switches to the final state if asked.
+const usePrefersReducedMotion = (): boolean =>
+  useSyncExternalStore(
+    subscribeReducedMotion,
+    () => window.matchMedia(REDUCED_MOTION_QUERY).matches,
+    () => false
+  );
 
 const startTicking = (tick: () => void): (() => void) => {
   const timer = setInterval(tick, TICK_MS);
@@ -23,544 +574,91 @@ const startTicking = (tick: () => void): (() => void) => {
   };
 };
 
-const SPINNERFRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const ControlButton = ({
+  children,
+  label,
+  onPress,
+  className,
+}: {
+  readonly children: ReactNode;
+  readonly label: string;
+  readonly onPress: () => void;
+  readonly className: string;
+}) => (
+  <button
+    aria-label={label}
+    className={cn(
+      "bg-foreground/5 text-muted-foreground hover:text-foreground relative flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-full text-xs transition-[color,scale] duration-150 ease-[var(--ease-out)] after:absolute after:-inset-1 after:content-[''] active:scale-[0.97] motion-reduce:active:scale-100",
+      className
+    )}
+    onClick={onPress}
+    type="button"
+  >
+    {children}
+  </button>
+);
 
-const Cursor = ({ visible }: { readonly visible: boolean }) => {
-  if (!visible) {
-    return null;
-  }
+export const TerminalDemo = () => {
+  const [elapsed, setElapsed] = useState(0);
+  const [isPaused, setIsPaused] = useState(false);
+  const reduceMotion = usePrefersReducedMotion();
 
-  return (
-    <span className="bg-foreground inline-block h-4 w-2 shrink-0 animate-pulse" />
+  useEffect(
+    () =>
+      isPaused || reduceMotion
+        ? undefined
+        : startTicking(() => {
+            setElapsed((prev) => (prev + TICK_MS) % LOOP_MS);
+          }),
+    [isPaused, reduceMotion]
   );
-};
 
-interface PromptLineProps {
-  readonly visible: boolean;
-  readonly cursorVisible: boolean;
-  readonly commandText: string;
-}
-
-const PromptLine = ({
-  visible,
-  cursorVisible,
-  commandText,
-}: PromptLineProps) => {
-  if (!visible) {
-    return null;
-  }
+  const clock = reduceMotion ? FINAL_CLOCK : readClock(elapsed);
 
   return (
-    <div
-      style={{
-        animation: "fadeInUp 300ms var(--ease-out) forwards",
-      }}
-    >
-      <div className="text-foreground flex items-center gap-2">
-        <span className="font-bold text-emerald-500 select-none">$</span>
-        <span>{commandText}</span>
-        <Cursor visible={cursorVisible} />
-      </div>
-    </div>
-  );
-};
-
-interface CommandOutputsProps {
-  readonly ticks: number;
-  readonly currentSpinner: string;
-}
-
-const getCommandSlice = (
-  ticks: number,
-  start: number,
-  duration: number,
-  command: string
-): string => {
-  if (ticks < start) {
-    return "";
-  }
-
-  if (ticks >= start + duration) {
-    return command;
-  }
-
-  const factor = (ticks - start) / duration;
-
-  return command.slice(0, Math.floor(factor * command.length));
-};
-
-const getProgressBar = (score: number): React.ReactNode => {
-  const filledBlocks = Math.round(score / 2);
-  const emptyBlocks = 50 - filledBlocks;
-
-  const filledColor =
-    score === 100
-      ? "text-emerald-500 dark:text-emerald-400"
-      : "text-amber-500 dark:text-amber-400";
-
-  const emptyColor = "text-muted-foreground/20 dark:text-muted-foreground/10";
-
-  return (
-    <span className="font-mono tracking-tighter select-none">
-      <span className={cn(filledColor, "font-bold")}>
-        {"█".repeat(filledBlocks)}
-      </span>
-      <span className={emptyColor}>{"░".repeat(emptyBlocks)}</span>
-    </span>
-  );
-};
-
-const Command1Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
-  if (ticks < 16) {
-    return null;
-  }
-
-  return (
-    <div className="space-y-4">
-      <div className="text-muted-foreground transition-opacity duration-200">
-        {ticks < 36 ? (
-          <div className="flex items-center gap-2">
-            <span className="font-bold text-cyan-500">{currentSpinner}</span>
-            <span>
-              {ticks < 23 && "Discovering workspace..."}
-              {ticks >= 23 && ticks < 29 && "Analyzing 1 Dockerfile(s)..."}
-              {ticks >= 29 && "Analyzing 1 Compose file(s)..."}
-            </span>
-          </div>
-        ) : (
-          <div className="flex items-center gap-2 text-emerald-500">
-            <Check className="size-3.5 text-emerald-500" />
-            <span>Scanning files completed!</span>
+    <div className="bg-card flex w-full max-w-[560px] flex-col overflow-hidden rounded-xl text-[13px] shadow-[var(--shadow-custom),0_24px_48px_-20px_rgb(0_0_0/35%)]">
+      <div className="flex items-center gap-2 border-b p-3 sm:px-4">
+        <Command clock={clock} />
+        {reduceMotion ? null : (
+          <div className="ml-auto flex shrink-0 items-center gap-2 pl-1">
+            <ControlButton
+              className="w-8 sm:w-auto sm:px-3"
+              label={isPaused ? "Resume demo" : "Pause demo"}
+              onPress={() => {
+                setIsPaused(!isPaused);
+              }}
+            >
+              {isPaused ? (
+                <Play aria-hidden="true" className="size-3.5 fill-current" />
+              ) : (
+                <Pause aria-hidden="true" className="size-3.5 fill-current" />
+              )}
+              <span aria-hidden="true" className="hidden sm:inline">
+                {isPaused ? "Resume" : "Pause"}
+              </span>
+            </ControlButton>
+            <ControlButton
+              className="w-8"
+              label="Restart demo"
+              onPress={() => {
+                setElapsed(0);
+                setIsPaused(false);
+              }}
+            >
+              <RotateCcw aria-hidden="true" className="size-3.5" />
+            </ControlButton>
           </div>
         )}
       </div>
 
-      {ticks >= 36 && (
-        <div className="stagger-enter flex flex-col gap-1 transition-opacity duration-200">
-          <div className="text-foreground font-semibold">Found 3 issue(s):</div>
-          <div className="flex items-center gap-2 pl-4 text-yellow-600 dark:text-yellow-400">
-            <AlertTriangle className="size-3.5" />
-            <span>Security › 1 warning</span>
-          </div>
-          <div className="flex items-center gap-2 pl-4 text-yellow-600 dark:text-yellow-400">
-            <AlertTriangle className="size-3.5" />
-            <span>Best Practices › 1 warning</span>
-          </div>
-        </div>
-      )}
-
-      {ticks >= 56 && (
-        <div className="space-y-4">
-          <div
-            className="text-foreground stagger-enter font-bold underline"
-            style={{ animationDelay: "0ms" }}
-          >
-            Dockerfile
-          </div>
-
-          <div
-            className="stagger-enter space-y-2 rounded-xl border border-yellow-500/25 bg-yellow-500/5 p-4"
-            style={{ animationDelay: "50ms" }}
-          >
-            <div className="flex items-center justify-between font-bold text-yellow-600 dark:text-yellow-400">
-              <span>⚠ WARN [docker-doctor/pin-image-version]:1</span>
-            </div>
-            <div className="text-muted-foreground space-y-1 border-l-2 border-yellow-500/40 pl-4 text-xs leading-relaxed">
-              <div className="flex font-mono">
-                <span className="text-muted-foreground/45 w-10 select-none">
-                  {" "}
-                  1 │{" "}
-                </span>
-                <span className="text-foreground">FROM node:latest</span>
-              </div>
-              <div className="flex font-mono opacity-50">
-                <span className="text-muted-foreground/45 w-10 select-none">
-                  {" "}
-                  2 │{" "}
-                </span>
-                <span>COPY . .</span>
-              </div>
-            </div>
-            <div className="text-foreground pl-4 text-xs font-medium">
-              Base image &apos;node&apos; uses the mutable &apos;latest&apos;
-              tag. This makes builds non-deterministic.
-            </div>
-            <div className="text-muted-foreground pl-4 text-xs">
-              <span className="text-foreground font-semibold">Help:</span>{" "}
-              Specify a concrete tag instead of &apos;latest&apos; or no tag
-              (e.g., &apos;node:22.2.0-alpine&apos;).
-            </div>
-          </div>
-
-          <div
-            className="bg-muted/10 stagger-enter flex flex-col items-center gap-4 rounded-xl border p-4 sm:flex-row"
-            style={{ animationDelay: "100ms" }}
-          >
-            <div className="flex shrink-0 flex-col text-center font-mono leading-none font-bold text-red-500/80 sm:text-left dark:text-red-500/60">
-              <span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</span>
-              <span>&nbsp;.---.&nbsp;&nbsp;</span>
-              <span>(&nbsp;x&nbsp;x&nbsp;)&gt;</span>
-              <span>&nbsp;\___/&nbsp;&nbsp;</span>
-            </div>
-            <div className="w-full flex-1 space-y-1 text-center sm:text-left">
-              <div className="flex flex-col justify-between gap-1 sm:flex-row sm:items-center">
-                <span className="font-mono font-bold text-red-500 tabular-nums dark:text-red-400">
-                  45 / 100
-                </span>
-                <span className="text-muted-foreground text-xs font-medium">
-                  Critical
-                </span>
-              </div>
-              <div className="w-full overflow-hidden text-left text-[11px] select-none">
-                {getProgressBar(45)}
-              </div>
-              <div className="text-muted-foreground font-mono text-[10px]">
-                Docker Doctor (https://docker-doctor.vercel.app)
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
-const Command2Outputs = ({ ticks }: { readonly ticks: number }) => {
-  if (ticks < 106) {
-    return null;
-  }
-
-  return (
-    <div
-      className="stagger-enter flex w-full flex-col space-y-4"
-      style={{ animationDelay: "0ms" }}
-    >
-      <ClaudeHeader
-        version="v2.1"
-        user="PunGrumpy"
-        model="Fable 5 with max effort"
-        org="docker-doctor Organization"
-        cwd="~/Developments/docker-doctor"
-        tips={[
-          "Ask Claude to fix configuration issues",
-          "Run /doctor to analyze performance",
-        ]}
-        whatsNew={[
-          "Interactive radiogroups for permission prompts",
-          "Accessible, keyboard-operable details blocks",
-        ]}
-        className="bg-card text-foreground dark:text-[#c0caf5]"
-      />
-
-      {ticks >= 112 && (
-        <ClaudeTodoList
-          todos={[
-            {
-              label: "Analyze Dockerfile layout",
-              status: "done",
-            },
-            {
-              label: "Pin Node.js base image version and add non-root user",
-              status: ticks >= 118 ? "done" : "active",
-            },
-          ]}
-        />
-      )}
-
-      {ticks < 118 && (
-        <ClaudeThinking
-          running
-          verbs={["Levitating", "Herding", "Percolating", "Conjuring"]}
-          showTokens
-          className="text-foreground dark:text-[#c0caf5]"
-        />
-      )}
-
-      {ticks >= 118 && (
-        <div
-          className="stagger-enter w-full space-y-4"
-          style={{ animationDelay: "50ms" }}
-        >
-          <ClaudeDiff
-            file="Dockerfile"
-            summary="Updated Dockerfile: pinned base image version, added non-root USER instruction"
-            lines={[
-              { n: 1, text: "FROM node:latest", type: "del" },
-              { n: 1, text: "FROM node:22.2.0-alpine", type: "add" },
-              { n: 2, text: "COPY . .", type: "ctx" },
-              { n: 3, text: "RUN npm install", type: "ctx" },
-              { n: 4, text: "USER node", type: "add" },
-              { n: 5, text: 'CMD ["npm", "start"]', type: "ctx" },
-            ]}
-            className="text-foreground w-full dark:text-[#c0caf5]"
-          />
-
-          <div
-            className="stagger-enter flex items-center gap-1.5 text-xs whitespace-nowrap text-[#424242] dark:text-[#C6C6C6]"
-            style={{ animationDelay: "100ms" }}
-          >
-            <span className="inline-block w-[1ch] text-center font-bold text-[#cd694a]">
-              ✻
-            </span>
-            <span className="font-mono text-[13px]">Done in 1.4s</span>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
-const Command3Outputs = ({ ticks, currentSpinner }: CommandOutputsProps) => {
-  if (ticks < 151) {
-    return null;
-  }
-
-  return (
-    <div className="space-y-4">
-      {ticks < 166 ? (
-        <div className="text-muted-foreground flex items-center gap-2">
-          <span className="font-bold text-cyan-500">{currentSpinner}</span>
-          <span>Analyzing workspace...</span>
-        </div>
-      ) : (
-        <div className="space-y-4">
-          <div
-            className="stagger-enter flex items-start gap-3 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-4"
-            style={{ animationDelay: "0ms" }}
-          >
-            <Check className="mt-0.5 size-5 shrink-0 text-emerald-500" />
-            <div className="space-y-1">
-              <div className="font-bold text-emerald-600 dark:text-emerald-400">
-                ✔ No issues found! Your Docker setup looks healthy.
-              </div>
-              <div className="text-muted-foreground text-wrap-pretty text-xs">
-                Static analysis only. docker-doctor reads your Dockerfiles and
-                Compose files and never builds or runs them.
-              </div>
-            </div>
-          </div>
-
-          <div
-            className="text-muted-foreground stagger-enter flex flex-col items-start gap-1 font-mono text-sm leading-relaxed"
-            style={{ animationDelay: "50ms" }}
-          >
-            <div className="text-foreground font-semibold">
-              ✅ All issues fixed
-            </div>
-            <div className="flex items-center gap-1.5">
-              <span>Docker Doctor score:</span>
-              <span className="relative inline-block font-bold whitespace-nowrap">
-                <span
-                  aria-hidden="true"
-                  className="bg-muted/40 dark:bg-muted/30 absolute -inset-x-[3px] inset-y-0 origin-left"
-                />
-                <span className="text-foreground dark:text-foreground relative">
-                  100/100
-                </span>
-              </span>
-            </div>
-          </div>
-
-          <div
-            className="bg-muted/10 stagger-enter flex flex-col items-center gap-4 rounded-xl border p-4 sm:flex-row"
-            style={{ animationDelay: "100ms" }}
-          >
-            <div className="flex shrink-0 flex-col text-center font-mono leading-none font-bold text-emerald-500/80 sm:text-left dark:text-emerald-500/60">
-              <span className="text-cyan-500/80">
-                &nbsp;&nbsp;&quot;:&quot;&nbsp;&nbsp;&nbsp;
-              </span>
-              <span>&nbsp;.---.&nbsp;&nbsp;</span>
-              <span>(&nbsp;◠&nbsp;◠&nbsp;)&gt;</span>
-              <span>&nbsp;\___/&nbsp;&nbsp;</span>
-            </div>
-            <div className="w-full flex-1 space-y-1 text-center sm:text-left">
-              <div className="flex flex-col justify-between gap-1 sm:flex-row sm:items-center">
-                <span className="font-mono font-bold text-emerald-500 tabular-nums dark:text-emerald-400">
-                  100 / 100
-                </span>
-                <span className="text-muted-foreground text-xs font-medium">
-                  Healthy
-                </span>
-              </div>
-              <div className="w-full overflow-hidden text-left text-[11px] select-none">
-                {getProgressBar(100)}
-              </div>
-              <div className="text-muted-foreground font-mono text-[10px]">
-                Docker Doctor (https://docker-doctor.vercel.app)
-              </div>
-            </div>
-          </div>
-
-          <div
-            className="text-muted-foreground/60 stagger-enter flex items-center justify-center gap-1.5 pt-2 text-center text-xs italic select-none"
-            style={{ animationDelay: "150ms" }}
-          >
-            <span>Completed loop. Restarting in a few seconds...</span>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
-export const TerminalDemo = () => {
-  const [ticks, setTicks] = useState<number>(0);
-  const [isPaused, setIsPaused] = useState<boolean>(false);
-  const terminalBodyRef = useRef<HTMLDivElement>(null);
-  const lastScrollHeightRef = useRef(0);
-
-  useEffect(() => {
-    const el = terminalBodyRef.current;
-
-    if (!el) {
-      return;
-    }
-
-    // Tick 0 is the loop restarting: the body empties and grows again.
-    if (ticks === 0) {
-      lastScrollHeightRef.current = 0;
-    }
-
-    if (el.scrollHeight <= lastScrollHeightRef.current) {
-      lastScrollHeightRef.current = el.scrollHeight;
-
-      return;
-    }
-
-    lastScrollHeightRef.current = el.scrollHeight;
-    el.scrollTo({ top: el.scrollHeight });
-  }, [ticks]);
-
-  useEffect(
-    () =>
-      isPaused
-        ? undefined
-        : startTicking(() => {
-            setTicks((prev) => {
-              if (prev >= TOTAL_TICKS) {
-                return 0;
-              }
-
-              return prev + 1;
-            });
-          }),
-    [isPaused]
-  );
-
-  const commandText1 = getCommandSlice(ticks, 1, 14, COMMAND);
-  const commandText2 = getCommandSlice(ticks, 86, 19, "claude");
-  const commandText3 = getCommandSlice(ticks, 136, 14, COMMAND);
-
-  const currentSpinner = SPINNERFRAMES[ticks % SPINNERFRAMES.length];
-
-  return (
-    <Section className="flex w-full flex-col items-center pt-8 pb-16 lg:pb-32">
-      <div className="bg-card shadow-border relative w-full max-w-2xl overflow-hidden rounded-3xl">
-        <div className="relative flex h-[45px] w-full shrink-0 items-center justify-center border-b border-b-[#EBEBEB] select-none dark:border-b-[#1f1f1f]">
-          <div className="w-max text-center text-[17px] leading-[145%] font-medium text-[#6E6E6E] dark:text-[#7A7A7A]">
-            Terminal - 592x648
-          </div>
-          <div className="absolute top-[15px] left-[18px] flex w-fit items-start gap-2">
-            <div className="size-[17px] shrink-0 rounded-full bg-[oklch(71.3%_0.171_26)] dark:bg-[#323232]" />
-            <div className="size-[17px] shrink-0 rounded-full bg-[oklch(82.5%_0.159_80.9)] dark:bg-[#323232]" />
-            <div className="size-[17px] shrink-0 rounded-full bg-[oklch(88.4%_0_0)] dark:bg-[#323232]" />
-          </div>
-        </div>
-
-        <div className="flex h-[38px] w-full shrink-0 select-none">
-          <div className="flex h-[38px] flex-1 items-center justify-center border-b border-b-[#EBEBEB] dark:border-b-[#1f1f1f]">
-            <span className="shrink-0 text-center text-[16px] leading-[145%] font-medium text-[#464646] dark:text-[#F1F1F1]">
-              docker-doctor
-            </span>
-          </div>
-          <div className="flex h-[38px] w-10 shrink-0 items-center justify-center border-b border-l border-b-[#EBEBEB] border-l-[#EBEBEB] bg-[#F9F9F9] dark:border-b-[#1f1f1f] dark:border-l-[#1f1f1f] dark:bg-[#08090a]">
-            <Plus
-              className="size-5 shrink-0 text-[#AFAFAF]"
-              aria-hidden="true"
-            />
-          </div>
-        </div>
-
-        <div
-          ref={terminalBodyRef}
-          className="bg-card h-[500px] space-y-4 overflow-hidden p-6 font-mono text-sm leading-relaxed antialiased select-text sm:text-[13px]"
-        >
-          <div className="text-foreground flex items-center gap-2">
-            <span className="font-bold text-emerald-500 select-none">$</span>
-            <span>{commandText1}</span>
-            <Cursor visible={ticks < 16} />
-          </div>
-
-          <Command1Outputs ticks={ticks} currentSpinner={currentSpinner} />
-
-          <PromptLine
-            visible={ticks >= 76}
-            cursorVisible={ticks < 106}
-            commandText={commandText2}
-          />
-
-          <Command2Outputs ticks={ticks} />
-
-          <PromptLine
-            visible={ticks >= 126}
-            cursorVisible={ticks < 151}
-            commandText={commandText3}
-          />
-
-          <Command3Outputs ticks={ticks} currentSpinner={currentSpinner} />
-        </div>
-
-        <div className="bg-muted/20 dark:bg-muted/5 flex items-center justify-between border-t px-5 py-3.5 text-xs select-none">
-          <div className="text-muted-foreground/60 flex items-center gap-2 font-mono">
-            <span>Tick:</span>
-            <span className="text-foreground w-8 font-semibold tabular-nums">
-              {ticks}
-            </span>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                setIsPaused(!isPaused);
-              }}
-              className={cn(
-                "flex h-9 items-center justify-center gap-1.5 rounded-lg border px-3 font-medium",
-                "bg-card hover:bg-muted/40",
-                "transition-[transform,background-color,border-color] duration-150 ease-out active:scale-[0.96]"
-              )}
-              aria-label={isPaused ? "Play simulation" : "Pause simulation"}
-            >
-              {isPaused ? (
-                <>
-                  <Play className="fill-foreground size-3.5" />
-                  <span>Resume</span>
-                </>
-              ) : (
-                <>
-                  <Pause className="fill-foreground size-3.5" />
-                  <span>Pause</span>
-                </>
-              )}
-            </button>
-
-            <button
-              type="button"
-              onClick={() => {
-                setTicks(0);
-                setIsPaused(false);
-              }}
-              className={cn(
-                "bg-card hover:bg-muted/40 flex size-9 items-center justify-center rounded-lg border",
-                "transition-[transform,background-color,border-color] duration-150 ease-out active:scale-[0.96]"
-              )}
-              aria-label="Restart simulation"
-            >
-              <RotateCcw className="size-3.5" />
-            </button>
-          </div>
-        </div>
+      <div className="flex flex-col gap-3.5 p-4 sm:gap-4 sm:p-5">
+        <Steps clock={clock} />
+        <Scenes clock={clock} />
       </div>
-    </Section>
+
+      <div className="border-t p-4 sm:px-5">
+        <Score clock={clock} />
+      </div>
+    </div>
   );
 };

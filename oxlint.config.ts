@@ -44,7 +44,7 @@ export default defineConfig({
       },
     },
     {
-      files: ["apps/web/app/docs/layout.tsx"],
+      files: ["apps/web/components/shell/skip-link.tsx"],
       // The skip link is shown on focus, which the rule cannot see.
       rules: { "github/a11y-no-visually-hidden-interactive-element": "off" },
     },

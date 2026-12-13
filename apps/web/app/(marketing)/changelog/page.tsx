@@ -3,7 +3,7 @@ import path from "node:path";
 import type { Metadata } from "next";
 
 import { Changelog } from "@/components/sections/changelog/changelog";
-import { Hero } from "@/components/sections/changelog/hero";
+import { PageTitle } from "@/components/shell/page-title";
 import { parseChangelog } from "@/lib/changelog";
 
 export const metadata: Metadata = {
@@ -28,7 +28,18 @@ const ChangelogPage = () => {
 
   return (
     <>
-      <Hero />
+      <PageTitle title="Changelog">
+        Release notes for the Docker Doctor CLI, read directly from the{" "}
+        <a
+          className="text-foreground decoration-foreground/25 hover:decoration-foreground underline underline-offset-[3px] transition-[text-decoration-color] duration-150"
+          href="https://github.com/PunGrumpy/docker-doctor/releases"
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          GitHub releases
+        </a>
+        .
+      </PageTitle>
       <Changelog data={changelog} />
     </>
   );

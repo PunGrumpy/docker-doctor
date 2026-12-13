@@ -1,9 +1,8 @@
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
-import { Section } from "@/components/section";
 import { Card } from "@/components/sections/share/card";
-import { Hero } from "@/components/sections/share/hero";
+import { PageTitle } from "@/components/shell/page-title";
 import { getScoreData, parseCountQuery, parseScoreQuery } from "@/lib/score";
 import { url as baseUrl } from "@/lib/url";
 
@@ -58,10 +57,12 @@ const SharePage = async ({
 
   return (
     <>
-      <Hero />
-      <Section className="grow items-stretch justify-center pb-8 sm:pb-16">
+      <PageTitle title="Infrastructure">
+        Scoring your infrastructure health with rules
+      </PageTitle>
+      <div className="mt-8 max-w-[600px]">
         <Card score={score} errors={errors} warnings={warnings} />
-      </Section>
+      </div>
     </>
   );
 };

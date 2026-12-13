@@ -1,6 +1,4 @@
 export interface ScoreData {
-  background: string;
-  border: string;
   color: string;
   label: string;
 }
@@ -12,9 +10,7 @@ interface ScoreBucket extends ScoreData {
 // The lowest bucket, and the last one in SCORE_BUCKETS. A score below every
 // threshold, which only a negative or NaN score is, lands here too.
 const CRITICAL_BUCKET: ScoreBucket = {
-  background: "bg-red-600/10",
-  border: "border-red-600",
-  color: "#dc2626",
+  color: "#dc4433",
   label: "Critical",
   min: 0,
 };
@@ -31,23 +27,17 @@ const CRITICAL_BUCKET: ScoreBucket = {
 // can. Removing this copy needs a `./scoring` subpath export on core.
 const SCORE_BUCKETS: readonly ScoreBucket[] = [
   {
-    background: "bg-green-500/10",
-    border: "border-green-500",
-    color: "#22c55e",
+    color: "#2fa36b",
     label: "Excellent",
     min: 90,
   },
   {
-    background: "bg-yellow-500/10",
-    border: "border-yellow-500",
-    color: "#eab308",
+    color: "#dfa40e",
     label: "Good",
     min: 75,
   },
   {
-    background: "bg-orange-500/10",
-    border: "border-orange-500",
-    color: "#f97316",
+    color: "#ea7a26",
     label: "Needs Work",
     min: 50,
   },

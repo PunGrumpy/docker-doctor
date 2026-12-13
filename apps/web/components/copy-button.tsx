@@ -15,14 +15,10 @@ const startResetTimer = (onReset: () => void): (() => void) => {
   };
 };
 
-interface CopyButtonProps extends Omit<ComponentProps<"button">, "onClick"> {
-  readonly value: string;
-}
-
-export const CopyButton = ({ value, className, ...props }: CopyButtonProps) => {
+export const useCopy = (value: string) => {
   const [copied, setCopied] = useState(false);
 
-  const handleCopy = useCallback(async () => {
+  const copy = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(value);
       setCopied(true);
@@ -44,17 +40,27 @@ export const CopyButton = ({ value, className, ...props }: CopyButtonProps) => {
     [copied]
   );
 
+  return { copied, copy };
+};
+
+interface CopyButtonProps extends Omit<ComponentProps<"button">, "onClick"> {
+  readonly value: string;
+}
+
+export const CopyButton = ({ value, className, ...props }: CopyButtonProps) => {
+  const { copied, copy } = useCopy(value);
+
   return (
     <button
       type="button"
       onClick={() => {
-        void handleCopy();
+        void copy();
       }}
       className={cn(
-        "shadow-border bg-background hover:bg-muted text-muted-foreground hover:text-foreground focus-visible:ring-primary focus-visible:ring-offset-background relative flex size-9 cursor-pointer items-center justify-center rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
-        "transition-[opacity,transform,background-color,border-color] duration-150 ease-out active:scale-[0.96]",
+        "bg-foreground/5 text-muted-foreground hover:text-foreground focus-visible:ring-primary focus-visible:ring-offset-background relative flex size-8 cursor-pointer items-center justify-center rounded-full focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2",
+        "transition-[opacity,scale,background-color,color] duration-150 ease-[var(--ease-out)] active:scale-[0.97]",
         // Hit area extended to 40x40px
-        "after:absolute after:-inset-0.5 after:content-['']",
+        "after:absolute after:-inset-1 after:content-['']",
         className
       )}
       aria-label="Copy to clipboard"
@@ -63,7 +69,7 @@ export const CopyButton = ({ value, className, ...props }: CopyButtonProps) => {
       <Copy
         aria-hidden="true"
         className={cn(
-          "size-4 transition-all duration-200 ease-[var(--ease-out)]",
+          "size-4 transition-[scale,opacity,filter] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity",
           copied
             ? "scale-[0.25] opacity-0 blur-xs"
             : "blur-0 scale-100 opacity-100"
@@ -72,7 +78,7 @@ export const CopyButton = ({ value, className, ...props }: CopyButtonProps) => {
       <Check
         aria-hidden="true"
         className={cn(
-          "absolute inset-0 m-auto size-4 transition-all duration-200 ease-[var(--ease-out)]",
+          "absolute inset-0 m-auto size-4 transition-[scale,opacity,filter] duration-200 ease-[var(--ease-out)] motion-reduce:transition-opacity",
           copied
             ? "blur-0 scale-100 opacity-100"
             : "scale-[0.25] opacity-0 blur-xs"

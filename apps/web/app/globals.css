@@ -36,6 +36,12 @@
   --color-card: var(--card);
   --color-foreground: var(--foreground);
   --color-background: var(--background);
+  --color-page: var(--page);
+  --color-brand: var(--brand);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-soft: var(--brand-soft);
+  --color-success: var(--success);
+  --color-warning: var(--warning);
   --radius-sm: calc(var(--radius) * 0.6);
   --radius-md: calc(var(--radius) * 0.8);
   --radius-lg: var(--radius);
@@ -49,45 +55,55 @@
 }
 
 :root {
-  --background: oklch(1 0 0);
-  --foreground: oklch(0.145 0 0);
-  --card: oklch(1 0 0);
-  --card-foreground: oklch(0.145 0 0);
-  --popover: oklch(1 0 0);
-  --popover-foreground: oklch(0.145 0 0);
-  --primary: oklch(0.205 0 0);
-  --primary-foreground: oklch(0.985 0 0);
-  --secondary: oklch(0.97 0 0);
-  --secondary-foreground: oklch(0.205 0 0);
-  --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
-  --accent: oklch(0.97 0 0);
-  --accent-foreground: oklch(0.205 0 0);
-  --destructive: oklch(0.577 0.245 27.325);
-  --border: oklch(0.922 0 0);
-  --input: oklch(0.922 0 0);
-  --ring: oklch(0.708 0 0);
+  /* Harbor palette. Paper canvas, white surfaces, ink text, one azure. */
+  /* Signal colours (--success, --warning, --destructive) are text-grade:
+     at least 4.5:1 on the card, the paper and the muted fill. They carry
+     severity only and are never used as brand. */
+  --page: #fffdfa;
+  --background: #f3f0ea;
+  --foreground: #171613;
+  --card: #ffffff;
+  --card-foreground: #171613;
+  --popover: #ffffff;
+  --popover-foreground: #171613;
+  --primary: #171613;
+  --primary-foreground: #fffdfa;
+  --secondary: #e9e6df;
+  --secondary-foreground: #171613;
+  --muted: #e9e6df;
+  --muted-foreground: #6b665f;
+  --accent: #e9e6df;
+  --accent-foreground: #171613;
+  --destructive: #c22f1b;
+  --success: #1a7542;
+  --warning: #8f5607;
+  --border: rgb(23 22 19 / 12%);
+  --input: rgb(23 22 19 / 16%);
+  --ring: #2463ff;
+  --brand: #2463ff;
+  --brand-foreground: #ffffff;
+  --brand-soft: #dbe6ff;
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --radius: 0.625rem;
-  --sidebar: oklch(0.985 0 0);
-  --sidebar-foreground: oklch(0.145 0 0);
-  --sidebar-primary: oklch(0.205 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.97 0 0);
-  --sidebar-accent-foreground: oklch(0.205 0 0);
-  --sidebar-border: oklch(0.922 0 0);
-  --sidebar-ring: oklch(0.708 0 0);
+  --radius: 0.75rem;
+  --sidebar: #f3f0ea;
+  --sidebar-foreground: #171613;
+  --sidebar-primary: #171613;
+  --sidebar-primary-foreground: #fffdfa;
+  --sidebar-accent: #e9e6df;
+  --sidebar-accent-foreground: #171613;
+  --sidebar-border: rgb(23 22 19 / 12%);
+  --sidebar-ring: #2463ff;
 
   /* Badge ramp, ported the pill tints match exactly.
      Light values.
      `-200` seeds the subtle fill (the recipe keeps its chroma and hue and
      pins lightness); `-900` is the label colour. */
-  --badge-gray-200: hsl(0 0% 92%);
-  --badge-gray-1000: hsl(0 0% 9%);
+  --badge-gray-200: hsl(42 20% 90%);
+  --badge-gray-1000: hsl(45 10% 8%);
   --badge-blue-200: hsl(210 100% 96%);
   --badge-blue-900: hsl(211 100% 42%);
   --badge-purple-200: hsl(277 87% 97%);
@@ -103,10 +119,10 @@
   --badge-teal-200: hsl(168 70% 90%);
   --badge-teal-900: hsl(174 91% 25%);
 
-  --shadow-border: 0px 0px 0px 1px #0000000f;
+  --shadow-border: 0 0 0 1px rgb(23 22 19 / 12%);
   --shadow-custom:
-    0px 0px 0px 1px #0000000f, 0px 1px 2px -1px #0000000f,
-    0px 2px 4px 0px #0000000a;
+    0 0 0 1px rgb(23 22 19 / 10%), 0 1px 1px rgb(23 22 19 / 3%),
+    0 2px 2px -1px rgb(23 22 19 / 3%), 0 4px 6px -3px rgb(23 22 19 / 5%);
 
   /* Strong ease-out for UI interactions */
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
@@ -123,44 +139,50 @@
 }
 
 .dark {
-  --background: oklch(0.145 0 0);
-  --foreground: oklch(0.985 0 0);
-  --card: oklch(0.205 0 0);
-  --card-foreground: oklch(0.985 0 0);
-  --popover: oklch(0.205 0 0);
-  --popover-foreground: oklch(0.985 0 0);
-  --primary: oklch(0.922 0 0);
-  --primary-foreground: oklch(0.205 0 0);
-  --secondary: oklch(0.269 0 0);
-  --secondary-foreground: oklch(0.985 0 0);
-  --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
-  --accent: oklch(0.269 0 0);
-  --accent-foreground: oklch(0.985 0 0);
-  --destructive: oklch(0.704 0.191 22.216);
-  --border: oklch(1 0 0 / 10%);
-  --input: oklch(1 0 0 / 15%);
-  --ring: oklch(0.556 0 0);
+  --page: #0c0c0b;
+  --background: #151513;
+  --foreground: #f0ede6;
+  --card: #1c1c19;
+  --card-foreground: #f0ede6;
+  --popover: #1c1c19;
+  --popover-foreground: #f0ede6;
+  --primary: #f0ede6;
+  --primary-foreground: #151513;
+  --secondary: #24231f;
+  --secondary-foreground: #f0ede6;
+  --muted: #24231f;
+  --muted-foreground: #a09b92;
+  --accent: #24231f;
+  --accent-foreground: #f0ede6;
+  --destructive: #ff8170;
+  --success: #62cf8f;
+  --warning: #e9b44c;
+  --border: rgb(240 237 230 / 14%);
+  --input: rgb(240 237 230 / 18%);
+  --ring: #6b9bff;
+  --brand: #6b9bff;
+  --brand-foreground: #08122b;
+  --brand-soft: #17233f;
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
   --chart-4: oklch(0.371 0 0);
   --chart-5: oklch(0.269 0 0);
-  --sidebar: oklch(0.205 0 0);
-  --sidebar-foreground: oklch(0.985 0 0);
-  --sidebar-primary: oklch(0.922 0 0);
-  --sidebar-primary-foreground: oklch(0.985 0 0);
-  --sidebar-accent: oklch(0.269 0 0);
-  --sidebar-accent-foreground: oklch(0.985 0 0);
-  --sidebar-border: oklch(1 0 0 / 10%);
-  --sidebar-ring: oklch(0.556 0 0);
+  --sidebar: #151513;
+  --sidebar-foreground: #f0ede6;
+  --sidebar-primary: #f0ede6;
+  --sidebar-primary-foreground: #151513;
+  --sidebar-accent: #24231f;
+  --sidebar-accent-foreground: #f0ede6;
+  --sidebar-border: rgb(240 237 230 / 14%);
+  --sidebar-ring: #6b9bff;
 
   /* Badge ramp, ported the pill tints match exactly.
      Dark values; the ramp flips so one class serves both themes.
      `-200` seeds the subtle fill (the recipe keeps its chroma and hue and
      pins lightness); `-900` is the label colour. */
-  --badge-gray-200: hsl(0 0% 12%);
-  --badge-gray-1000: hsl(0 0% 93%);
+  --badge-gray-200: hsl(48 6% 13%);
+  --badge-gray-1000: hsl(42 25% 92%);
   --badge-blue-200: hsl(214 59% 15%);
   --badge-blue-900: hsl(210 100% 66%);
   --badge-purple-200: hsl(281 38% 16%);
@@ -176,12 +198,27 @@
   --badge-teal-200: hsl(171 75% 13%);
   --badge-teal-900: hsl(174 90% 41%);
 
-  --shadow-border: 0 0 0 1px #ffffff14;
-  --shadow-custom: 0 0 0 1px #ffffff14;
+  --shadow-border: 0 0 0 1px rgb(240 237 230 / 14%);
+  --shadow-custom: 0 0 0 1px rgb(240 237 230 / 12%), 0 1px 1px rgb(0 0 0 / 20%);
 
   --scrollbar-track: transparent;
   --scrollbar-thumb: oklch(0.3 0 0);
   --scrollbar-thumb-hover: oklch(0.45 0 0);
+}
+
+/* Home gallery panel backgrounds. The wash reads the theme's own brand-soft
+   and paper, so only the azure gradient needs a dark value. */
+:root {
+  --panel-azure: linear-gradient(165deg, #8fb0ff 0%, #c9d9ff 45%, #f3e3d3 100%);
+  --panel-wash: linear-gradient(
+    200deg,
+    var(--brand-soft),
+    var(--background) 70%
+  );
+}
+
+.dark {
+  --panel-azure: linear-gradient(165deg, #1b3a8f 0%, #17233f 55%, #2a221b 100%);
 }
 
 /* This layer is by Verno Studio */
@@ -256,23 +293,6 @@
   }
 }
 
-@keyframes fadeInUp {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@utility stagger-enter {
-  opacity: 0;
-  transform: translateY(8px);
-  animation: fadeInUp 400ms var(--ease-out) forwards;
-}
-
 @keyframes growBar {
   from {
     transform: scaleX(0);
@@ -285,35 +305,6 @@
 @utility bar-grow {
   transform-origin: left;
   animation: growBar 600ms var(--ease-out) both;
-}
-
-/* Draws the architecture diagram's active route in, once, on entrance. The
-   paths declare `pathLength="1"`, so the offset runs in that same 0–1 space
-   and the drawn state (offset 0) is also the resting state. */
-@keyframes routeBeam {
-  from {
-    stroke-dashoffset: 1;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
-@utility route-beam {
-  animation: routeBeam 900ms var(--ease-out) both;
-  animation-delay: var(--beam-delay, 0s);
-
-  /* The diagram sits far below the fold, so a load-time entrance would finish
-     unseen. Where view timelines exist, the draw follows the scroll instead;
-     elsewhere the time-based run above stays as the fallback. */
-  @supports (animation-timeline: view()) {
-    animation-timeline: view();
-    animation-range: entry var(--beam-start, 15%) cover var(--beam-end, 40%);
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    animation: none;
-  }
 }
 
 @layer base {
@@ -341,18 +332,6 @@
   .dark .shiki,
   .dark .shiki span {
     color: var(--shiki-dark);
-  }
-
-  .preview-card {
-    background-color: var(--background);
-    width: 100%;
-    box-shadow: var(--shadow-custom);
-    border-radius: 0.75rem;
-    flex-direction: column;
-    justify-content: center;
-    align-items: center;
-    display: flex;
-    overflow: hidden;
   }
 }
 
