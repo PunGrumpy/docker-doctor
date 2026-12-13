@@ -1,182 +1,195 @@
-import {
-  AlertTriangle,
-  Check,
-  GitCommitHorizontal,
-  Hammer,
-  ScanSearch,
-} from "lucide-react";
+import { Check } from "lucide-react";
 import Link from "next/link";
+import type { ReactNode } from "react";
 
 import { CopyButton } from "@/components/copy-button";
+import { getScoreData } from "@/lib/score";
 
 const KIT_COMMAND =
   "sbx run --kit docker.io/pungrumpy/docker-doctor-kit:latest claude";
 
-const TrafficLights = () => (
-  <div aria-hidden="true" className="flex items-center gap-1.5">
-    <div className="bg-muted-foreground/25 size-2.5 shrink-0 rounded-full" />
-    <div className="bg-muted-foreground/25 size-2.5 shrink-0 rounded-full" />
-    <div className="bg-muted-foreground/25 size-2.5 shrink-0 rounded-full" />
-  </div>
-);
+const CLEAN_SCORE = 100;
 
-interface AgentStepProps {
-  readonly icon: React.ReactNode;
-  readonly label: string;
-  readonly actions?: readonly { text: string; warn?: boolean }[];
+interface Step {
+  readonly detail: ReactNode;
+  // Below lg the gallery is a fixed 600px tall, so the panel shows labels
+  // only, except where the detail is the point.
+  readonly detailWhenNarrow?: true;
+  readonly id: string;
+  readonly label: ReactNode;
 }
 
-const AgentStep = ({ icon, label, actions }: AgentStepProps) => (
-  <div className="bg-background flex flex-col gap-1.5 rounded-lg px-2.5 py-2">
-    <div className="text-foreground flex items-center gap-1.5">
-      <span aria-hidden="true" className="[&_svg]:size-3 [&_svg]:min-w-3">
-        {icon}
-      </span>
-      <span className="text-xs">{label}</span>
-    </div>
-    {actions && actions.length > 0 && (
-      <ul className="flex list-none flex-col gap-1">
-        {actions.map((action) => (
-          <li
-            className="text-muted-foreground flex min-w-0 items-center gap-1.5 font-mono text-xs"
-            key={action.text}
+const KIT_STEPS: readonly Step[] = [
+  {
+    detail: <code className="font-mono">@docker-doctor/cli</code>,
+    id: "cli",
+    label: "The CLI, pinned",
+  },
+  {
+    detail: <code className="font-mono">~/.claude/skills/docker-doctor</code>,
+    id: "skill",
+    label: "The agent skill",
+  },
+  {
+    detail: "Lint Docker changes before committing",
+    id: "memory",
+    label: "The agent memory",
+  },
+];
+
+const AGENT_STEPS: readonly Step[] = [
+  {
+    detail: "Containerize this app",
+    id: "write",
+    label: "Writes a Dockerfile",
+  },
+  {
+    detail: "3 issues found",
+    id: "scan",
+    label: (
+      <>
+        Runs <code className="font-mono">docker-doctor</code>
+      </>
+    ),
+  },
+  {
+    detail: (
+      <>
+        <code className="font-mono whitespace-nowrap">pin-image-version</code>,{" "}
+        <code className="font-mono whitespace-nowrap">no-root-user</code> and
+        one more
+      </>
+    ),
+    detailWhenNarrow: true,
+    id: "fix",
+    label: "Fixes what it finds",
+  },
+];
+
+export const Sandboxes = () => {
+  const band = getScoreData(CLEAN_SCORE);
+
+  return (
+    <div className="@container flex w-full max-w-[640px] flex-col gap-3">
+      <div className="bg-card shadow-custom flex items-start gap-2 rounded-xl py-1.5 pr-1.5 pl-3 text-xs/5 @md:gap-3 @md:pl-4 @md:text-[13px]/5">
+        <span
+          aria-hidden="true"
+          className="text-muted-foreground py-1.5 font-mono select-none"
+        >
+          $
+        </span>
+        <p className="min-w-0 flex-1 py-1.5 select-all">
+          <code className="text-foreground font-mono [overflow-wrap:anywhere]">
+            {KIT_COMMAND}
+          </code>
+        </p>
+        <CopyButton
+          aria-label="Copy sandbox kit command"
+          className="shrink-0"
+          data-track="sandbox_kit_command_copied"
+          value={KIT_COMMAND}
+        />
+      </div>
+
+      <section
+        aria-label="What happens in the sandbox"
+        className="bg-card shadow-custom rounded-xl p-4 @md:p-5"
+      >
+        <div className="grid gap-3 @md:gap-4 @lg:grid-cols-2 @lg:gap-6">
+          <div>
+            <h3 className="text-muted-foreground text-xs font-normal">
+              Inside the microVM, the kit adds
+            </h3>
+            <ul className="mt-3 list-none gap-2 p-0 @md:gap-3">
+              {KIT_STEPS.map((step) => (
+                <li className="flex gap-2.5" key={step.id}>
+                  <Check
+                    aria-hidden="true"
+                    className="text-success mt-0.5 size-4 shrink-0"
+                  />
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-foreground text-sm">
+                      {step.label}
+                    </span>
+                    <span className="text-muted-foreground hidden text-xs [overflow-wrap:anywhere] lg:block">
+                      {step.detail}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </div>
+
+          <div className="border-t pt-3 @md:pt-4 @lg:border-t-0 @lg:border-l @lg:pt-0 @lg:pl-6">
+            <h3 className="text-muted-foreground text-xs font-normal">
+              Then the agent
+            </h3>
+            <ol className="mt-3 list-none gap-2.5 p-0 @md:gap-3">
+              {AGENT_STEPS.map((step) => (
+                <li className="flex gap-2.5" key={step.id}>
+                  <span
+                    aria-hidden="true"
+                    className="flex h-5 w-4 shrink-0 items-center justify-center"
+                  >
+                    <span className="bg-muted-foreground size-1.5 rounded-full" />
+                  </span>
+                  <div className="flex min-w-0 flex-col gap-0.5">
+                    <span className="text-foreground text-sm">
+                      {step.label}
+                    </span>
+                    <span
+                      className={
+                        step.detailWhenNarrow
+                          ? "text-muted-foreground text-xs"
+                          : "text-muted-foreground hidden text-xs lg:block"
+                      }
+                    >
+                      {step.detail}
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </div>
+
+        <div className="bg-background mt-3 rounded-lg p-3 @md:mt-5">
+          <div className="flex items-end justify-between gap-3">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-sm">Clean commit</span>
+              <span className="text-muted-foreground text-xs">
+                Before it leaves the sandbox
+              </span>
+            </div>
+            <p className="text-[32px] leading-none tracking-[-0.03em] tabular-nums">
+              {CLEAN_SCORE}
+              <span className="sr-only"> out of 100</span>
+            </p>
+          </div>
+          <div
+            aria-hidden="true"
+            className="bg-foreground/8 mt-3 h-1 overflow-hidden rounded-full"
           >
-            {action.warn === true ? (
-              <AlertTriangle
-                aria-hidden="true"
-                className="text-warning size-3 min-w-3"
-              />
-            ) : (
-              <Check
-                aria-hidden="true"
-                className="text-success size-3 min-w-3"
-              />
-            )}
-            <span className="min-w-0 truncate">{action.text}</span>
-          </li>
-        ))}
-      </ul>
-    )}
-  </div>
-);
-
-export const Sandboxes = () => (
-  <div className="@container flex w-full max-w-[680px] flex-col gap-3">
-    <div className="relative lg:@lg:mb-10">
-      <section
-        aria-label="Sandbox demo"
-        className="bg-card w-full overflow-hidden rounded-xl shadow-[var(--shadow-custom),0_24px_48px_-20px_rgb(0_0_0/30%)]"
-      >
-        <header className="flex h-9 w-full shrink-0 items-center gap-3.5 border-b px-3 select-none">
-          <TrafficLights />
-          <h3 className="text-muted-foreground truncate text-xs font-normal">
-            <span className="hidden @sm:inline">Docker Sandbox — </span>microVM
-          </h3>
-        </header>
-
-        <div className="space-y-3 p-4 font-mono text-xs leading-relaxed lg:@lg:flex lg:@lg:min-h-[440px] lg:@lg:flex-col">
-          <div className="text-foreground flex items-center gap-2">
-            <span className="text-muted-foreground select-none">$</span>
-            <span className="min-w-0 truncate">{KIT_COMMAND}</span>
-          </div>
-          <div className="text-muted-foreground flex flex-col gap-1">
-            <div className="flex items-center gap-2">
-              <Check
-                aria-hidden="true"
-                className="text-success size-3.5 shrink-0"
-              />
-              <span>microVM started — private kernel and Docker daemon</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Check
-                aria-hidden="true"
-                className="text-success size-3.5 shrink-0"
-              />
-              <span>@docker-doctor/cli installed (pinned)</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Check
-                aria-hidden="true"
-                className="text-success size-3.5 shrink-0"
-              />
-              <span>agent skill → ~/.claude/skills/docker-doctor</span>
-            </div>
-            <div className="flex items-center gap-2">
-              <Check
-                aria-hidden="true"
-                className="text-success size-3.5 shrink-0"
-              />
-              <span>agent memory: lint Docker changes before committing</span>
-            </div>
-          </div>
-          <div className="flex flex-wrap items-center gap-x-2 pt-1 lg:@lg:mt-auto lg:@lg:justify-end lg:@lg:pl-56 lg:@lg:text-right">
-            <span className="text-foreground inline-flex items-center gap-1.5">
-              <Check aria-hidden="true" className="text-success size-3.5" />
-              Committed clean:
-            </span>
-            <span className="text-muted-foreground">
-              Dockerfile scored 100/100 before it left the sandbox
-            </span>
+            <div
+              className="h-full rounded-full"
+              style={{
+                backgroundColor: band.color,
+                width: `${CLEAN_SCORE}%`,
+              }}
+            />
           </div>
         </div>
       </section>
 
-      <section
-        aria-label="Agent conversation"
-        className="bg-card absolute -bottom-8 -left-4 hidden w-52 overflow-hidden rounded-xl shadow-[var(--shadow-custom),0_24px_48px_-20px_rgb(0_0_0/35%)] lg:@lg:block"
-      >
-        <header className="flex h-9 w-full shrink-0 items-center gap-3.5 border-b px-3 select-none">
-          <TrafficLights />
-          <h3 className="text-muted-foreground text-xs font-normal">Agent</h3>
-        </header>
-        <div className="flex flex-col gap-2 p-3">
-          <div className="bg-muted text-foreground ml-6 rounded-lg px-2.5 py-1.5 text-xs">
-            Containerize this app
-          </div>
-          <AgentStep
-            actions={[{ text: "Dockerfile" }]}
-            icon={<Hammer aria-hidden="true" />}
-            label="Write Dockerfile"
-          />
-          <AgentStep
-            actions={[
-              { text: "3 issues found", warn: true },
-              { text: "pin-image-version → fixed" },
-              { text: "no-root-user → fixed" },
-            ]}
-            icon={<ScanSearch aria-hidden="true" />}
-            label="Run docker-doctor"
-          />
-          <AgentStep
-            actions={[{ text: "0 issues · score 100/100" }]}
-            icon={<GitCommitHorizontal aria-hidden="true" />}
-            label="Commit"
-          />
-        </div>
-      </section>
+      <p className="text-muted-foreground text-xs">
+        <Link
+          className="hover:text-foreground underline decoration-1 underline-offset-[3px] transition-colors duration-150 ease-[var(--ease-out)]"
+          data-track="sandbox_guide_clicked"
+          href="/docs/guides/docker-sandboxes"
+        >
+          Read the Docker Sandboxes guide <span aria-hidden="true">→</span>
+        </Link>
+      </p>
     </div>
-
-    <div className="bg-card shadow-custom flex w-full items-start gap-3 rounded-xl py-1.5 pr-1.5 pl-4 font-mono text-[13px]/5">
-      <span className="text-muted-foreground py-1.5 select-none">$</span>
-      <pre className="min-w-0 flex-1 py-1.5 [overflow-wrap:anywhere] whitespace-normal select-all">
-        <code className="text-foreground font-mono">{KIT_COMMAND}</code>
-      </pre>
-      <CopyButton
-        className="shrink-0"
-        aria-label="Copy sandbox kit command"
-        data-track="sandbox_kit_command_copied"
-        value={KIT_COMMAND}
-      />
-    </div>
-
-    <p className="text-muted-foreground text-xs">
-      <Link
-        className="hover:text-foreground underline decoration-1 underline-offset-[3px] transition-colors duration-150 ease-[var(--ease-out)]"
-        data-track="sandbox_guide_clicked"
-        href="/docs/guides/docker-sandboxes"
-      >
-        Read the Docker Sandboxes guide <span aria-hidden="true">→</span>
-      </Link>
-    </p>
-  </div>
-);
+  );
+};
