@@ -2,10 +2,11 @@
  * Mirrors the Docker Sandboxes kit's version and CLI pin from
  * `kits/docker-doctor/package.json`, the file Changesets manages, into
  * `kits/docker-doctor/docker-doctor.yaml`, the Kit Specification v3
- * descriptor that `docker buildx build` publishes.
+ * descriptor that `docker buildx build` publishes, and the kit version into
+ * the install examples of the kit docs.
  *
- *   bun run kit:sync           rewrite the descriptor
- *   bun run kit:sync --check   exit 1 if the descriptor is out of sync
+ *   bun run kit:sync           rewrite the descriptor and the docs
+ *   bun run kit:sync --check   exit 1 if any of them is out of sync
  *
  * The descriptor carries the kit version on its `version:` line and the CLI
  * pin as the default of its `cliVersion` arg, which the frontend expands
@@ -18,8 +19,21 @@
 import { readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
-const KIT_DIR = path.resolve(import.meta.dirname, "../kits/docker-doctor");
+const ROOT = path.resolve(import.meta.dirname, "..");
+const KIT_DIR = path.join(ROOT, "kits/docker-doctor");
 const DESCRIPTOR_PATH = path.join(KIT_DIR, "docker-doctor.yaml");
+
+const DOC_PATHS = [
+  path.join(KIT_DIR, "README.md"),
+  path.join(ROOT, "apps/web/content/docs/guides/docker-sandboxes.mdx"),
+];
+
+const KIT_TAG =
+  /(?<image>docker\.io\/pungrumpy\/docker-doctor-kit:)(?<tag>\d+\.\d+\.\d+(?:-[\w.-]+)?)/gu;
+
+// The last kit in the v2 format, which sbx before 0.51 still needs. The docs
+// name it on purpose, so it never follows the current version.
+const LAST_V2_KIT = "0.1.14";
 const CLI_PACKAGE = "@docker-doctor/cli";
 const VERSION_LINE = /^version: "[^"]*"$/mu;
 const CLI_PIN = /^(?<block> {2}cliVersion:\n {4}default: )"[^"]*"$/mu;
@@ -69,6 +83,11 @@ export const syncKitDescriptor = (source: string, pins: KitPins): string => {
     .replace(CLI_PIN, `$<block>"${pins.cliVersion}"`);
 };
 
+export const syncKitDocs = (source: string, kitVersion: string): string =>
+  source.replace(KIT_TAG, (match, image: string, tag: string) =>
+    tag === LAST_V2_KIT ? match : `${image}${kitVersion}`
+  );
+
 const readPins = async (): Promise<KitPins> => {
   const manifest: unknown = JSON.parse(
     await readFile(path.join(KIT_DIR, "package.json"), "utf-8")
@@ -101,23 +120,62 @@ const readPins = async (): Promise<KitPins> => {
   return { cliVersion, kitVersion: manifest.version };
 };
 
+interface SyncTarget {
+  path: string;
+  sync: (source: string) => string;
+}
+
+const syncFile = async (
+  target: SyncTarget,
+  checkOnly: boolean,
+  summary: string
+): Promise<boolean> => {
+  const name = path.relative(ROOT, target.path);
+  const before = await readFile(target.path, "utf-8");
+  const after = target.sync(before);
+
+  if (after === before) {
+    console.log(`${name} already in sync (${summary})`);
+
+    return true;
+  }
+
+  if (checkOnly) {
+    console.error(
+      `${name} is out of sync with kits/docker-doctor/package.json (${summary}). Run \`bun run kit:sync\``
+    );
+
+    return false;
+  }
+
+  await writeFile(target.path, after);
+  console.log(`${name} updated (${summary})`);
+
+  return true;
+};
+
 const main = async (): Promise<void> => {
   const checkOnly = process.argv.includes("--check");
   const pins = await readPins();
   const summary = `kit ${pins.kitVersion}, ${CLI_PACKAGE}@${pins.cliVersion}`;
-  const before = await readFile(DESCRIPTOR_PATH, "utf-8");
-  const after = syncKitDescriptor(before, pins);
 
-  if (after === before) {
-    console.log(`kit descriptor already in sync (${summary})`);
-  } else if (checkOnly) {
-    console.error(
-      `kit descriptor is out of sync with package.json (${summary}). Run \`bun run kit:sync\``
-    );
+  const targets: SyncTarget[] = [
+    {
+      path: DESCRIPTOR_PATH,
+      sync: (source) => syncKitDescriptor(source, pins),
+    },
+    ...DOC_PATHS.map((docPath) => ({
+      path: docPath,
+      sync: (source: string) => syncKitDocs(source, pins.kitVersion),
+    })),
+  ];
+
+  const results = await Promise.all(
+    targets.map(async (target) => await syncFile(target, checkOnly, summary))
+  );
+
+  if (results.includes(false)) {
     process.exitCode = 1;
-  } else {
-    await writeFile(DESCRIPTOR_PATH, after);
-    console.log(`kit descriptor updated (${summary})`);
   }
 };
 
