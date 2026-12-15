@@ -133,11 +133,15 @@ runs:
       with:
         script: |
           const fs = require("node:fs");
-          const marker = "<!-- docker-doctor:summary -->";
           // Anyone can post a comment that starts with the marker, so only a
           // comment written with the workflow token counts as this action's.
           const author = "github-actions[bot]";
           const body = fs.readFileSync(process.env.DOCTOR_COMMENT_FILE, "utf8");
+          // The renderer starts the body with the marker of the scanned
+          // directory. Only an exact first line counts, so the root's comment
+          // and a subdirectory's never match each other.
+          const firstLine = (text) => text.split(/\r?\n/u, 1)[0];
+          const marker = firstLine(body);
           try {
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...context.repo,
@@ -145,7 +149,7 @@ runs:
               per_page: 100,
             });
             const previous = comments.find(
-              (c) => c.user?.login === author && c.body?.startsWith(marker)
+              (c) => c.user?.login === author && firstLine(c.body ?? "") === marker
             );
             if (previous) {
               await github.rest.issues.updateComment({
@@ -174,6 +178,7 @@ runs:
       env:
         DOCTOR_STATUS_STATE: ${{ steps.render.outputs.status-state }}
         DOCTOR_STATUS_DESCRIPTION: ${{ steps.render.outputs.status-description }}
+        DOCTOR_STATUS_CONTEXT: ${{ steps.render.outputs.status-context }}
         # On a PR, `github.sha` is the synthetic merge commit; the status must
         # land on the head commit. `github.sha` covers pushes.
         DOCTOR_STATUS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -191,7 +196,7 @@ runs:
               ...context.repo,
               sha: process.env.DOCTOR_STATUS_SHA,
               state: process.env.DOCTOR_STATUS_STATE || fallbackState,
-              context: "Docker Doctor",
+              context: process.env.DOCTOR_STATUS_CONTEXT || "Docker Doctor",
               description: description.slice(0, 140),
               target_url: process.env.DOCTOR_RUN_URL,
             });
