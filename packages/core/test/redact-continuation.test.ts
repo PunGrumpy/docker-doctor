@@ -23,6 +23,12 @@ describe("redactSecrets on a continuation with trailing blanks", () => {
       redactSecrets(`npm config set _authToken \\  \n    ${FAKE_TOKEN}`)
     ).toBe("npm config set _authToken \\  \n    ***");
   });
+
+  test("keeps the line breaks of a quoted value it masks", () => {
+    expect(
+      redactSecrets('export API_KEY="fake \\\nvalue" && npm install')
+    ).toBe("export API_KEY=***\n && npm install");
+  });
 });
 
 describe("redactSecretLines on lines BuildKit joins", () => {
@@ -52,6 +58,40 @@ describe("redactSecretLines on lines BuildKit joins", () => {
       "    *** && npm install",
     ]);
   });
+
+  test("masks a value after a comment line that ends in a carriage return", () => {
+    expect(
+      redactSecretLines([
+        "RUN npm config set _authToken \\\r",
+        "# note\r",
+        `    ${FAKE_TOKEN}\r`,
+      ])
+    ).toEqual(["RUN npm config set _authToken \\\r", "# note\r", "    ***\r"]);
+  });
+
+  test.each([
+    ["a backslash", "&& \\"],
+    ["a backslash and a space", "&& \\ "],
+  ])(
+    "masks a config set value joined by %s to a quoted value that spans lines",
+    (_name, join) => {
+      expect(
+        redactSecretLines([
+          "RUN npm config set _authToken \\",
+          `    ${FAKE_TOKEN} ${join}`,
+          "    # note",
+          '    export API_KEY="fake \\',
+          'value" && npm install',
+        ])
+      ).toEqual([
+        "RUN npm config set _authToken \\",
+        `    *** ${join}`,
+        "    # note",
+        "    export API_KEY=***",
+        " && npm install",
+      ]);
+    }
+  );
 
   test("masks the word after a secret flag across trailing spaces and a comment", () => {
     expect(

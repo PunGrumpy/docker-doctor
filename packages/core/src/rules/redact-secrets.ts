@@ -11,6 +11,13 @@ import {
 
 const REDACTED = "***";
 
+const LINE_BREAK_RE = /\r?\n/gu;
+
+// A quoted value may span lines. Its mask keeps the value's line breaks, so
+// the masked text has as many lines as the text it came from.
+const maskValue = (value: string): string =>
+  `${REDACTED}${value.match(LINE_BREAK_RE)?.join("") ?? ""}`;
+
 // `KEY=value` as a shell assignment or a flag (`--password=value`). A value
 // in quotes may contain spaces.
 const ASSIGNMENT_RE =
@@ -247,7 +254,10 @@ const maskConfigSet = (
 
     for (const span of findConfigSetValues(joined, from)) {
       if (span.start >= copied) {
-        parts.push(text.slice(copied, span.start), REDACTED);
+        parts.push(
+          text.slice(copied, span.start),
+          maskValue(text.slice(span.start, span.end))
+        );
         copied = span.end;
       }
     }
@@ -265,15 +275,15 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
     .replaceAll(
       USER_FLAG_RE,
       (match, flag: string, gap: string, value: string) =>
-        isUserCredential(value) ? `${flag}${gap}${REDACTED}` : match
+        isUserCredential(value) ? `${flag}${gap}${maskValue(value)}` : match
     )
     .replaceAll(ATTACHED_USER_RE, (match, flag: string, value: string) =>
-      isUserCredential(value) ? `${flag}${REDACTED}` : match
+      isUserCredential(value) ? `${flag}${maskValue(value)}` : match
     )
     .replaceAll(HEADER_RE, maskField)
     .replaceAll(ASSIGNMENT_RE, (match, key: string, value: string) =>
       looksSecret(key) && isMaskedSecretValue(value)
-        ? `${key}=${REDACTED}`
+        ? `${key}=${maskValue(value)}`
         : match
     )
     .replaceAll(
@@ -314,7 +324,7 @@ const TRAILING_FLAG_RE = /(?<![\w-])(?<flag>--?[a-z][\w-]*)[ \t]+$/iu;
 
 // BuildKit drops a comment or blank line inside a continuation, and the
 // continuation goes on past it.
-const SKIPPED_LINE_RE = /^\s*(?:#.*)?$/u;
+const SKIPPED_LINE_RE = /^\s*(?:#[^\n]*)?$/u;
 
 const LEADING_WORD_RE =
   /^(?<indent>[ \t]*)(?<value>"[^"]*"|'[^']*'|[^\s;&|\\]+)/u;
@@ -434,8 +444,8 @@ const findJoinedRuns = (
 
 // `redactSecrets` reads a `config set` key and its value across a line
 // continuation, so each run of joined lines is masked as one text. A mask
-// that spans a line break leaves too few lines to line up, and that run is
-// masked line by line.
+// keeps the line breaks of the value it hides, so the run splits back into
+// as many lines as it had.
 const redactJoinedRuns = (
   lines: readonly string[],
   escapeCharacter: EscapeCharacter
@@ -443,16 +453,13 @@ const redactJoinedRuns = (
   const masked = [...lines];
 
   for (const run of findJoinedRuns(lines, escapeCharacter)) {
-    const runLines = run.map((index) => lines[index]);
-    const joined = redactText(runLines.join("\n"), escapeCharacter).split("\n");
-
-    const runMasked =
-      joined.length === run.length
-        ? joined
-        : runLines.map((line) => redactText(line, escapeCharacter));
+    const joined = redactText(
+      run.map((index) => lines[index]).join("\n"),
+      escapeCharacter
+    ).split("\n");
 
     for (const [position, index] of run.entries()) {
-      masked[index] = runMasked[position];
+      masked[index] = joined[position];
     }
   }
 
