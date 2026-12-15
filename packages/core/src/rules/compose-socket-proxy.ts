@@ -5,6 +5,7 @@ import { applyFoldsAndDefaults } from "./compose-mounts";
 import {
   commandTokens,
   environmentVariables,
+  isHostNetwork,
   publishedOnAllInterfaces,
 } from "./compose-ports";
 
@@ -218,6 +219,10 @@ export const socketProxyRisk = (config: ComposeMapping): string | undefined => {
 
   if (writeRisk !== undefined) {
     return writeRisk;
+  }
+
+  if (isHostNetwork(config)) {
+    return "uses host networking, so it listens on every host interface";
   }
 
   return publishesPort(config)

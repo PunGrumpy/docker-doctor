@@ -2633,6 +2633,17 @@ describe("Compose Security Rules", () => {
       name: "a wollomatic proxy that publishes its port",
       reason: "publishes its port on every interface",
     },
+    {
+      extra: { network_mode: "host" },
+      name: "host networking",
+      reason: "uses host networking",
+    },
+    {
+      extra: { command: ["-allowfrom=traefik"], network_mode: "host" },
+      image: "wollomatic/socket-proxy:1.8",
+      name: "a wollomatic proxy on host networking",
+      reason: "uses host networking",
+    },
   ];
 
   test.each(writableProxyCases)(
@@ -2705,6 +2716,10 @@ describe("Compose Security Rules", () => {
       name: "a port bound to loopback",
     },
     { extra: { ports: ["[::1]:2375:2375"] }, name: "a port bound to ::1" },
+    {
+      extra: { network_mode: "bridge", ports: ["127.0.0.1:2375:2375"] },
+      name: "bridge networking and a loopback port",
+    },
     {
       extra: {
         ports: [{ host_ip: "127.0.0.1", published: 2375, target: 2375 }],

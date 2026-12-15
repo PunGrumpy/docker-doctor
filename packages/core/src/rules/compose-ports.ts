@@ -262,7 +262,7 @@ const exposedProduct = (config: ComposeMapping): string | undefined => {
   return row && !row.hasAuth(config) ? row.product : undefined;
 };
 
-const isHostNetwork = (config: ComposeMapping): boolean =>
+export const isHostNetwork = (config: ComposeMapping): boolean =>
   isComposeString(config.network_mode) &&
   config.network_mode.trim().toLowerCase() === "host";
 
