@@ -1,4 +1,8 @@
-import { isPinnedGitSource, parseAddArgs } from "../parsers/add-args";
+import {
+  isPinnedGitSource,
+  parseAddArgs,
+  parseCopyArgs,
+} from "../parsers/add-args";
 import {
   collectGlobalArgDefaults,
   createStageLookup,
@@ -200,6 +204,21 @@ const describeBasePinIssue = (
     : `Base image '${imagePart}' resolves to '${resolved}' by default, which ${problem}.`;
 };
 
+const COPY_FROM_FLAG = "--from=";
+
+// `COPY --from` also takes a stage name, a stage number or a named build
+// context, so a source with no tag may not be an image at all. Only an
+// explicit `latest` is reported.
+const describeCopyFromIssue = (args: string): string | undefined => {
+  const source = parseCopyArgs(args)
+    .flags.find((flag) => flag.startsWith(COPY_FROM_FLAG))
+    ?.slice(COPY_FROM_FLAG.length);
+
+  return hasText(source) && mutableRefIssue(parseImageRef(source)) === "latest"
+    ? `COPY takes files from image '${source}', which uses the mutable 'latest' tag.`
+    : undefined;
+};
+
 export const pinImageVersion: DockerfileRule = {
   category: "Security",
   check(instructions, file) {
@@ -207,7 +226,29 @@ export const pinImageVersion: DockerfileRule = {
     const isEarlierStage = createStageLookup(instructions);
     const argDefaults = collectGlobalArgDefaults(instructions);
 
+    const report = (line: number, problem: string): void => {
+      diagnostics.push(
+        createDiagnostic(
+          file,
+          this.key,
+          this.defaultSeverity,
+          `${problem} This makes builds non-deterministic.`,
+          this.help,
+          line
+        )
+      );
+    };
+
     for (const inst of instructions) {
+      const copyProblem =
+        inst.instruction === "COPY"
+          ? describeCopyFromIssue(inst.args)
+          : undefined;
+
+      if (copyProblem !== undefined) {
+        report(inst.line, copyProblem);
+      }
+
       const imagePart =
         inst.instruction === "FROM" ? parseFromArgs(inst.args).base : null;
 
@@ -222,16 +263,7 @@ export const pinImageVersion: DockerfileRule = {
         );
 
         if (issue !== undefined) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              `${describeBasePinIssue(imagePart, resolved, issue)} This makes builds non-deterministic.`,
-              this.help,
-              inst.line
-            )
-          );
+          report(inst.line, describeBasePinIssue(imagePart, resolved, issue));
         }
       }
     }
@@ -241,7 +273,7 @@ export const pinImageVersion: DockerfileRule = {
   defaultSeverity: "warning",
   help: "Specify a concrete tag instead of `latest` or no tag (e.g., `node:22.2.0-alpine` instead of `node`).",
   key: "docker-doctor/pin-image-version",
-  message: "Pin base images to a specific tag or digest",
+  message: "Pin images in FROM and COPY --from to a specific tag or digest",
 };
 
 // Docker reads a source as remote only when it begins with one of these,
