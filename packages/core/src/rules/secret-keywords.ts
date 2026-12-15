@@ -136,23 +136,29 @@ const INTERPOLATION_DEFAULT_RE = /^\$\{[A-Za-z_]\w*:?-(?<fallback>[^}]*)\}$/u;
 // that holds the credential, like a `_FILE` key does.
 const ABSOLUTE_PATH = /^\/[^\s]*$/u;
 
-const NOT_LITERAL_PATTERNS: readonly RegExp[] = [
-  SWITCH_VALUE,
-  CREDENTIAL_FREE_URL,
-  ABSOLUTE_PATH,
-];
-
 const isLiteralText = (text: string): boolean =>
   text.length > 0 &&
   !text.startsWith("$") &&
-  !NOT_LITERAL_PATTERNS.some((pattern) => pattern.test(text));
+  !SWITCH_VALUE.test(text) &&
+  !CREDENTIAL_FREE_URL.test(text);
 
-export const isLiteralSecretValue = (value: string): boolean => {
+const withoutQuotesAndDefault = (value: string): string => {
   const unquoted = SURROUNDING_QUOTES_RE.exec(value)?.groups?.inner ?? value;
-  const fallback = INTERPOLATION_DEFAULT_RE.exec(unquoted)?.groups?.fallback;
 
-  return isLiteralText(fallback ?? unquoted);
+  return INTERPOLATION_DEFAULT_RE.exec(unquoted)?.groups?.fallback ?? unquoted;
 };
+
+/**
+ * Whether a value under a secret key must not be printed. An absolute path
+ * counts, because a base64 key can start with `/` and look like one.
+ */
+export const isMaskedSecretValue = (value: string): boolean =>
+  isLiteralText(withoutQuotesAndDefault(value));
+
+/** Whether the secrets rules report a value under a secret key. */
+export const isLiteralSecretValue = (value: string): boolean =>
+  isMaskedSecretValue(value) &&
+  !ABSOLUTE_PATH.test(withoutQuotesAndDefault(value));
 
 // The userinfo of any `scheme://user:password@host` URL. A bare token can
 // sit in the user part (`https://<token>@github.com`), so the redactor masks
