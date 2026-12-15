@@ -1,4 +1,8 @@
 import {
+  matchParserDirective,
+  stripLeadingBom,
+} from "../parsers/dockerfile-directives";
+import {
   isMaskedSecretValue,
   isSecretKey,
   maskProviderTokens,
@@ -30,8 +34,22 @@ const CONFIG_SET_WORD_RE = /[ \t]*(?<word>"[^"]*"|'[^']*'|[^\s;&|]+)/uy;
 const CONFIG_SET_WORD_LIMIT = 8;
 const END_OF_OPTIONS = "--";
 
-// The shell joins the lines around a backslash before a newline.
-const LINE_CONTINUATION_RE = /\\\r?\n/gu;
+// BuildKit joins a line that ends in its escape character, then spaces or
+// tabs, to the next line, unless that escape character is escaped itself
+// (`lineContinuationRegex` in moby/buildkit frontend/dockerfile/parser).
+// The escape character is a backslash unless an `escape` directive sets a
+// backtick.
+type EscapeCharacter = "\\" | "`";
+
+const LINE_CONTINUATION_RE: Record<EscapeCharacter, RegExp> = {
+  "\\": /(?<!\\)\\[ \t]*\r?\n/gu,
+  "`": /(?<!`)`[ \t]*\r?\n/gu,
+};
+
+const CONTINUED_LINE_RE: Record<EscapeCharacter, RegExp> = {
+  "\\": /(?<!\\)\\[ \t]*\r?$/u,
+  "`": /(?<!`)`[ \t]*\r?$/u,
+};
 
 // A `scheme://host/path?query` URL up to whitespace, a quote, `#`, `;`, `|`,
 // `<`, `>` or `&&`. Parentheses belong to the URL (`pkg(v1).tar.gz?token=`),
@@ -213,8 +231,11 @@ const findConfigSetValues = (text: string, from: number): Span[] => {
 // The words are read from a copy with each line continuation turned into
 // spaces of the same length, so a span found there masks the same
 // characters in the text.
-const maskConfigSet = (text: string): string => {
-  const joined = text.replaceAll(LINE_CONTINUATION_RE, (gap) =>
+const maskConfigSet = (
+  text: string,
+  escapeCharacter: EscapeCharacter
+): string => {
+  const joined = text.replaceAll(LINE_CONTINUATION_RE[escapeCharacter], (gap) =>
     " ".repeat(gap.length)
   );
 
@@ -237,13 +258,7 @@ const maskConfigSet = (text: string): string => {
   return parts.join("");
 };
 
-/**
- * Masks credentials in text quoted from a scanned file before it becomes
- * part of a diagnostic. Detection stays with the secrets rules. This only
- * keeps a value they would flag, or an absolute path under a secret key, out
- * of messages, reports and PR comments.
- */
-export const redactSecrets = (text: string): string => {
+const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
   const flagsMasked = text
     .replaceAll(URL_USERINFO_RE, `$<scheme>${REDACTED}@`)
     .replaceAll(URL_RE, maskQuery)
@@ -269,12 +284,20 @@ export const redactSecrets = (text: string): string => {
           : match
     );
 
-  const masked = maskConfigSet(flagsMasked)
+  const masked = maskConfigSet(flagsMasked, escapeCharacter)
     .replaceAll(ENV_SPACE_FORM_RE, maskEnvSpaceForm)
     .replaceAll(MAPPING_LINE_RE, maskMapping);
 
   return maskProviderTokens(masked, REDACTED);
 };
+
+/**
+ * Masks credentials in text quoted from a scanned file before it becomes
+ * part of a diagnostic. Detection stays with the secrets rules. This only
+ * keeps a value they would flag, or an absolute path under a secret key, out
+ * of messages, reports and PR comments.
+ */
+export const redactSecrets = (text: string): string => redactText(text, "\\");
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper
@@ -285,8 +308,13 @@ const BLOCK_SCALAR_KEY_RE =
 const BLOCK_INDICATOR_RE = /^[|>](?:[1-9][-+]?|[-+][1-9]?)?$/u;
 
 // A flag at the end of a line continued with a backslash: `--password \`.
-// Its value is the first word of the next line.
-const CONTINUED_FLAG_RE = /(?<![\w-])(?<flag>--?[a-z][\w-]*)[ \t]+\\$/iu;
+// Its value is the first word of the next line. This reads the line without
+// its continuation.
+const TRAILING_FLAG_RE = /(?<![\w-])(?<flag>--?[a-z][\w-]*)[ \t]+$/iu;
+
+// BuildKit drops a comment or blank line inside a continuation, and the
+// continuation goes on past it.
+const SKIPPED_LINE_RE = /^\s*(?:#.*)?$/u;
 
 const LEADING_WORD_RE =
   /^(?<indent>[ \t]*)(?<value>"[^"]*"|'[^']*'|[^\s;&|\\]+)/u;
@@ -311,7 +339,10 @@ const isBlockIndicator = (text: string): boolean => {
   );
 };
 
-const continuationAfter = (line: string): Continuation => {
+const continuationAfter = (
+  line: string,
+  escapeCharacter: EscapeCharacter
+): Continuation => {
   const block = BLOCK_SCALAR_KEY_RE.exec(line)?.groups;
 
   if (
@@ -322,7 +353,12 @@ const continuationAfter = (line: string): Continuation => {
     return { keyColumn: block.lead.length, kind: "block" };
   }
 
-  const flag = CONTINUED_FLAG_RE.exec(line)?.groups?.flag;
+  const continued = CONTINUED_LINE_RE[escapeCharacter].exec(line);
+
+  const flag =
+    continued === null
+      ? undefined
+      : TRAILING_FLAG_RE.exec(line.slice(0, continued.index))?.groups?.flag;
 
   return flag !== undefined && looksSecret(flag)
     ? { kind: "nextWord" }
@@ -346,29 +382,77 @@ const maskLeadingWord = (line: string): string =>
     isMaskedSecretValue(value) ? `${indent}${REDACTED}` : match
   );
 
-// A trailing backslash joins a line to the next, and `redactSecrets` reads a
-// `config set` key and its value across that join, so each run of joined
-// lines is masked as one text. A mask that spans a line break leaves too
-// few lines to line up, and that run is masked line by line.
-const redactJoinedRuns = (lines: readonly string[]): string[] => {
-  const masked: string[] = [];
-  let start = 0;
+// The escape directive sits in the run of parser directives at the top of
+// a Dockerfile. Any other file has none, so it keeps the backslash.
+const escapeCharacterOf = (lines: readonly string[]): EscapeCharacter => {
+  for (const [index, line] of lines.entries()) {
+    const directive = matchParserDirective(
+      index === 0 ? stripLeadingBom(line) : line
+    );
+
+    if (directive === null) {
+      break;
+    }
+
+    if (directive.key === "escape") {
+      return directive.value === "`" ? "`" : "\\";
+    }
+  }
+
+  return "\\";
+};
+
+// The indexes of the lines BuildKit joins into one, each run in order. A
+// comment or blank line is a run of its own, so the run around it holds
+// only the lines whose text BuildKit keeps.
+const findJoinedRuns = (
+  lines: readonly string[],
+  escapeCharacter: EscapeCharacter
+): number[][] => {
+  const runs: number[][] = [];
+  let run: number[] = [];
 
   for (const [index, line] of lines.entries()) {
-    if (index === lines.length - 1 || !line.endsWith("\\")) {
-      const run = lines.slice(start, index + 1);
-      const joined = redactSecrets(run.join("\n")).split("\n");
+    if (SKIPPED_LINE_RE.test(line)) {
+      runs.push([index]);
+    } else {
+      run.push(index);
 
-      const runMasked =
-        joined.length === run.length
-          ? joined
-          : run.map((runLine) => redactSecrets(runLine));
-
-      for (const maskedLine of runMasked) {
-        masked.push(maskedLine);
+      if (!CONTINUED_LINE_RE[escapeCharacter].test(line)) {
+        runs.push(run);
+        run = [];
       }
+    }
+  }
 
-      start = index + 1;
+  if (run.length > 0) {
+    runs.push(run);
+  }
+
+  return runs;
+};
+
+// `redactSecrets` reads a `config set` key and its value across a line
+// continuation, so each run of joined lines is masked as one text. A mask
+// that spans a line break leaves too few lines to line up, and that run is
+// masked line by line.
+const redactJoinedRuns = (
+  lines: readonly string[],
+  escapeCharacter: EscapeCharacter
+): string[] => {
+  const masked = [...lines];
+
+  for (const run of findJoinedRuns(lines, escapeCharacter)) {
+    const runLines = run.map((index) => lines[index]);
+    const joined = redactText(runLines.join("\n"), escapeCharacter).split("\n");
+
+    const runMasked =
+      joined.length === run.length
+        ? joined
+        : runLines.map((line) => redactText(line, escapeCharacter));
+
+    for (const [position, index] of run.entries()) {
+      masked[index] = runMasked[position];
     }
   }
 
@@ -379,10 +463,12 @@ const redactJoinedRuns = (lines: readonly string[]): string[] => {
  * Masks the lines of a file like `redactSecrets`, and also a secret value
  * that starts on a later line than its key: a YAML block scalar under a
  * secret key, the word after a secret flag that ends a line with `\`, or a
- * `config set` value on a line joined to its key with `\`.
+ * `config set` value on a line joined to its key with `\`. Lines are joined
+ * as BuildKit joins them, with the escape character a Dockerfile sets.
  */
 export const redactSecretLines = (lines: readonly string[]): string[] => {
-  const joinedRuns = redactJoinedRuns(lines);
+  const escapeCharacter = escapeCharacterOf(lines);
+  const joinedRuns = redactJoinedRuns(lines, escapeCharacter);
   let continuation: Continuation = { kind: "none" };
 
   return lines.map((line, index) => {
@@ -393,12 +479,16 @@ export const redactSecretLines = (lines: readonly string[]): string[] => {
       return maskBlockLine(line);
     }
 
+    if (continuation.kind === "nextWord" && SKIPPED_LINE_RE.test(line)) {
+      return joinedRuns[index];
+    }
+
     const masked =
       continuation.kind === "nextWord"
         ? maskLeadingWord(joinedRuns[index])
         : joinedRuns[index];
 
-    continuation = continuationAfter(line);
+    continuation = continuationAfter(line, escapeCharacter);
 
     return masked;
   });
