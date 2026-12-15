@@ -286,14 +286,24 @@ type Continuation =
   | { kind: "nextWord" }
   | { kind: "none" };
 
+// `|-`, `>2` or `| # note`. Split at the first blank instead of stripping
+// the comment with a pattern, which backtracks on a run of `\t#`.
+const isBlockIndicator = (text: string): boolean => {
+  const blank = text.search(/[ \t]/u);
+  const indicator = blank === -1 ? text : text.slice(0, blank);
+  const rest = blank === -1 ? "" : text.slice(blank).trimStart();
+
+  return (
+    BLOCK_INDICATOR_RE.test(indicator) && (rest === "" || rest.startsWith("#"))
+  );
+};
+
 const continuationAfter = (line: string): Continuation => {
   const block = BLOCK_SCALAR_KEY_RE.exec(line)?.groups;
 
   if (
     block !== undefined &&
-    BLOCK_INDICATOR_RE.test(
-      block.indicator.replace(TRAILING_COMMENT_RE, "").trimEnd()
-    ) &&
+    isBlockIndicator(block.indicator) &&
     looksSecret(block.key)
   ) {
     return { keyColumn: block.lead.length, kind: "block" };
