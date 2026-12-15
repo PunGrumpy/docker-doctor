@@ -3538,6 +3538,7 @@ describe("Compose Ports Rules", () => {
     { entry: "[::]:11434:11434", exposed: true },
     { entry: `\${PORT:-11434}:11434`, exposed: true },
     { entry: `\${BIND:-0.0.0.0}:11434:11434`, exposed: true },
+    { entry: `\${BIND:-\${FALLBACK:-0.0.0.0}}:11434:11434`, exposed: true },
     { entry: "127.0.0.1:11434:11434", exposed: false },
     { entry: "[::1]:11434:11434", exposed: false },
     { entry: "::1:11434:11434", exposed: false },
@@ -3545,6 +3546,7 @@ describe("Compose Ports Rules", () => {
     { entry: ":::11434:11434", exposed: true },
     { entry: "192.168.1.5:11434:11434", exposed: false },
     { entry: `\${BIND:-127.0.0.1}:11434:11434`, exposed: false },
+    { entry: `\${BIND:-\${FALLBACK:-127.0.0.1}}:11434:11434`, exposed: false },
     { entry: `\${BIND}:11434:11434`, exposed: false },
   ];
 
