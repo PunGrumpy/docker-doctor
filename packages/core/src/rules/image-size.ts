@@ -415,20 +415,40 @@ const cacheMountTargets = (args: string): string[] => {
   return targets;
 };
 
+const TRAILING_SLASHES_RE = /(?<!\/)\/+$/u;
+
+const isSameOrAbove = (path: string, dir: string): boolean => {
+  const parent = path.replace(TRAILING_SLASHES_RE, "");
+
+  return dir === parent || dir.startsWith(`${parent}/`);
+};
+
 // A recursive `rm` and its operands, which end at the next shell separator.
 // `rm -rf`, `rm -fr`, `rm -r`, `rm -Rf` and `rm --recursive --force` all
 // count.
 const RECURSIVE_RM_RE =
   /\brm\s+(?:--?[A-Za-z][A-Za-z-]*\s+)*?(?:-[A-QS-Za-qs-z]*[rR][A-Za-z]*|--recursive)\s[^;&|]*/gu;
 
-// `rm -rf /tmp/* <dir>/*` removes <dir> as much as `rm -rf <dir>/*` does.
+const TRAILING_GLOB_RE = /\/\*$/u;
+
+// `rm -rf /tmp/* <dir>/*` removes <dir> as much as `rm -rf <dir>/*` does, and
+// so does removing a directory above it, or everything in one.
 // The match runs on the text with quoted spans blanked, so
 // `echo "rm -rf <dir>"` is not a cleanup. The operands are read from the
 // original text, so `rm -rf "<dir>"/*` still is.
 const removesRecursively = (args: string, dir: string): boolean =>
-  [...maskQuotedText(args).matchAll(RECURSIVE_RM_RE)].some((match) =>
-    args.slice(match.index, match.index + match[0].length).includes(dir)
-  );
+  [...maskQuotedText(args).matchAll(RECURSIVE_RM_RE)].some((match) => {
+    const command = args.slice(match.index, match.index + match[0].length);
+
+    return (
+      command.includes(dir) ||
+      splitShellWords(command).some(
+        (word) =>
+          word.startsWith("/") &&
+          isSameOrAbove(word.replace(TRAILING_GLOB_RE, ""), dir)
+      )
+    );
+  });
 
 // `apk add --no-cache`, with the option as a whole word in the same command.
 // `pip install --no-cache-dir` in a later command does not count.
@@ -467,8 +487,6 @@ const apkAddHasNoCache = (masked: string): boolean =>
 const APT_LISTS_DIR = "/var/lib/apt/lists";
 const APK_CACHE_DIRS = ["/var/cache/apk", "/etc/apk/cache"];
 
-const TRAILING_SLASHES_RE = /(?<!\/)\/+$/u;
-
 const hasCacheMountFor = (args: string, cacheDirs: string[]): boolean =>
   cacheMountTargets(args).some((target) =>
     cacheDirs.some((dir) => target === dir || target.startsWith(`${dir}/`))
@@ -476,11 +494,7 @@ const hasCacheMountFor = (args: string, cacheDirs: string[]): boolean =>
 
 // True when a cache mount sits on `dir` or on a directory above it.
 const hasCacheMountOver = (args: string, dir: string): boolean =>
-  cacheMountTargets(args).some((target) => {
-    const mount = target.replace(TRAILING_SLASHES_RE, "");
-
-    return dir === mount || dir.startsWith(`${mount}/`);
-  });
+  cacheMountTargets(args).some((target) => isSameOrAbove(target, dir));
 
 // yum is dnf on current systems, and microdnf and dnf5 share its subcommands.
 // Known limitation, as for apt-get: an option value written as a separate word
