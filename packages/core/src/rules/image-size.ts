@@ -11,6 +11,7 @@ import {
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellCommands, splitShellWords } from "../parsers/shell-words";
+import { isDefaultYarnInstall } from "../parsers/yarn-args";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -556,23 +557,13 @@ const NODE_PACKAGE_MANAGERS = new Set(["npm", "yarn", "pnpm", "bun"]);
 const MANAGERS_HONORING_NODE_ENV = new Set(["npm", "yarn"]);
 const INSTALL_VERBS = new Set(["install", "ci", "i"]);
 
-// `yarn --version` and friends print something instead of installing.
-const YARN_INFO_FLAGS = new Set(["--version", "-v", "--help", "-h"]);
-
 // A bare `yarn`, with or without flags, is Yarn's default `yarn install`.
 const withYarnDefaultVerb = (command: string[]): string[] => {
-  const [manager, first, ...rest] = command;
+  const [manager, ...args] = command;
 
-  if (manager !== "yarn") {
-    return command;
-  }
-
-  const bare =
-    first === undefined ||
-    (first.startsWith("-") &&
-      ![first, ...rest].some((arg) => YARN_INFO_FLAGS.has(arg)));
-
-  return bare ? [manager, "install", ...command.slice(1)] : command;
+  return manager === "yarn" && isDefaultYarnInstall(args)
+    ? [manager, "install", ...args]
+    : command;
 };
 
 // Flags that mean the install leaves devDependencies out of the image.

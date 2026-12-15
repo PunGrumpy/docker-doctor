@@ -171,6 +171,8 @@ const namedCommands = (script: string, names: string[]): string[][] =>
 const HEREDOC_SCRIPT_RE =
   /^<<-?(?<quote>['"]?)(?<delimiter>[^\s'"<>;&|()]+)\k<quote>(?:\s|$)/u;
 
+const COMMENT_LINE_RE = /^\s*#/u;
+
 const heredocScript = (inst: DockerfileInstruction): string | null => {
   const delimiter = HEREDOC_SCRIPT_RE.exec(stripRunFlags(inst.args))?.groups
     ?.delimiter;
@@ -186,7 +188,11 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
     (line, index) => index > opener && line.trim() === delimiter
   );
 
-  return lines.slice(opener + 1, closer === -1 ? undefined : closer).join("\n");
+  // An apostrophe in a comment would read as an open quote.
+  return lines
+    .slice(opener + 1, closer === -1 ? undefined : closer)
+    .filter((line) => !COMMENT_LINE_RE.test(line))
+    .join("\n");
 };
 
 /**
@@ -208,7 +214,7 @@ export const runCommandWords = (
   const argv = parseExecForm(inst.args);
 
   if (argv === null) {
-    return namedCommands(stripRunFlags(inst.args), names);
+    return namedCommands(stripRunFlags(inst.heredocHeader ?? inst.args), names);
   }
 
   const [shell, ...rest] = argv;

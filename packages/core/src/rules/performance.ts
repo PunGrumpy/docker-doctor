@@ -1,7 +1,8 @@
 import { parseCopyArgs } from "../parsers/add-args";
+import { runCommandWords } from "../parsers/run-commands";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
-import { splitShellCommands, splitShellWords } from "../parsers/shell-words";
+import { isDefaultYarnInstall } from "../parsers/yarn-args";
 import type {
   Diagnostic,
   DockerfileInstruction,
@@ -33,10 +34,8 @@ const INSTALL_COMMANDS = [
 const LEADING_INSTALL_RE =
   /^(?:pip3 install|npm i|go mod download|bundle install)(?: |$)/u;
 
-// `yarn --version` and friends print something instead of installing.
-const YARN_INFO_FLAGS = new Set(["--version", "-v", "--help", "-h"]);
+const LEADING_INSTALLERS = ["pip3", "npm", "yarn", "go", "bundle"];
 
-const ENV_ASSIGNMENT_RE = /^[A-Za-z_]\w*=/u;
 const PIP_INSTALL_RE = /pip install(?<pipArgs>.*)/isu;
 const NO_DEPS_FLAGS = new Set(["--no-deps", "--no-dependencies"]);
 const SHELL_SEPARATOR_RE = /&&|\|\||[;|]/gu;
@@ -53,8 +52,6 @@ const DEPENDENCY_MANIFESTS = new Set([
   "Gemfile.lock",
   "bun.lock",
   "bun.lockb",
-  "go.mod",
-  "go.sum",
   "npm-shrinkwrap.json",
   "pnpm-lock.yaml",
   "pyproject.toml",
@@ -63,7 +60,7 @@ const DEPENDENCY_MANIFESTS = new Set([
   "yarn.lock",
 ]);
 
-const MANIFEST_PATTERN_RE = /^(?:package.*\.json|requirements.*\.txt)$/u;
+const MANIFEST_PATTERN_RE = /^(?:package.*\.json|requirements.*\.txt|go\..*)$/u;
 const TRAILING_STAR_RE = /\*$/u;
 
 // Whether the last segment of a path names a manifest or lockfile. A trailing
@@ -97,30 +94,9 @@ const shellCommands = (args: string): string[] => {
   return commands;
 };
 
-// The words of each command a RUN starts, without leading `NAME=value` words.
-const runCommandWords = (inst: DockerfileInstruction): string[][] => {
-  const script = stripRunFlags(inst.heredocHeader ?? inst.args);
-
-  // `RUN <<EOF` runs the heredoc body, and only `raw` keeps its line breaks.
-  return splitShellCommands(script.startsWith("<<") ? inst.raw : script).map(
-    (command) => {
-      const words = splitShellWords(command);
-      const start = words.findIndex((word) => !ENV_ASSIGNMENT_RE.test(word));
-
-      return start === -1 ? [] : words.slice(start);
-    }
-  );
-};
-
-// A bare `yarn`, with or without flags, is Yarn's default `yarn install`.
-const isBareYarn = ([command, ...options]: string[]): boolean =>
-  command === "yarn" &&
-  options.every(
-    (option) => option.startsWith("-") && !YARN_INFO_FLAGS.has(option)
-  );
-
 const startsWithInstall = (words: string[]): boolean =>
-  isBareYarn(words) || LEADING_INSTALL_RE.test(words.join(" "));
+  (words[0] === "yarn" && isDefaultYarnInstall(words.slice(1))) ||
+  LEADING_INSTALL_RE.test(words.join(" "));
 
 const matchedInstallCommands = (command: string): string[] => {
   const lowered = command.toLowerCase();
@@ -206,7 +182,7 @@ const installsPipDependencies = (inst: DockerfileInstruction): boolean =>
       PIP_INSTALL_RE.test(command) &&
       !installsOnlyPipTooling(pipInstallWords(command))
   ) ||
-  runCommandWords(inst)
+  runCommandWords(inst, ["pip3"])
     .map(pip3InstallWords)
     .some((words) => words !== undefined && !installsOnlyPipTooling(words));
 
@@ -244,7 +220,7 @@ const refetchesPackages = (
       matchedInstallCommands(command).length > 0 &&
       !installsOnlyTheProject(pipInstallWords(command), dependenciesInstalled)
   ) ||
-  runCommandWords(inst).some(
+  runCommandWords(inst, LEADING_INSTALLERS).some(
     (words) =>
       startsWithInstall(words) &&
       !installsOnlyTheProject(pip3InstallWords(words), dependenciesInstalled)
@@ -260,7 +236,7 @@ const BUILD_TOOL_COMMAND_RE =
 const runsBuild = (inst: DockerfileInstruction): boolean =>
   BUILD_SCRIPTS.some((script) => inst.args.includes(script)) ||
   BUILD_TOOL_COMMAND_RE.test(maskQuotedText(stripRunFlags(inst.args))) ||
-  runCommandWords(inst).some(
+  runCommandWords(inst, ["go"]).some(
     ([command, verb]) => command === "go" && verb === "build"
   );
 

@@ -29,6 +29,17 @@ describe("order-layers: install commands after COPY . .", () => {
     "--mount=type=cache,target=/root/.npm npm i",
     "<<EOF\nset -e\nnpm i\nEOF",
     "<<EOF\npip3 install -r requirements.txt\nEOF",
+    "<<EOF\n# don't reinstall\nnpm i\nEOF",
+    "if [ -f yarn.lock ]; then yarn --frozen-lockfile; fi",
+    "if [ -f go.mod ]; then go mod download; fi",
+    "{ go mod download; }",
+    "env CI=1 npm i",
+    "sudo pip3 install flask",
+    '["pip3", "install", "flask"]',
+    "yarn --network-timeout 100000",
+    "yarn --cwd app --frozen-lockfile",
+    "yarn --frozen-lockfile 2>/dev/null",
+    "yarn --frozen-lockfile > /dev/null",
   ])("RUN %s is reported", (run) => {
     expect(afterCopy(run)).toHaveLength(1);
   });
@@ -40,6 +51,9 @@ describe("order-layers: install commands after COPY . .", () => {
     "yarn --version",
     "yarn -v",
     "yarn --offline --help",
+    "yarn --cwd app build",
+    "yarn --network-timeout 100000 build",
+    "yarn build > /dev/null",
     "npm init -y",
     "npm info x",
     "go mod tidy",
@@ -69,6 +83,8 @@ describe("order-layers: install commands after COPY . .", () => {
 
   test.each([
     { copy: "src/go.mod src/go.sum ./", install: "go mod download" },
+    { copy: "src/go.* ./", install: "go mod download" },
+    { copy: "src/go.work src/go.work.sum ./", install: "go mod download" },
     { copy: "src/Gemfile src/Gemfile.lock ./", install: "bundle install" },
   ])("COPY $copy before RUN $install is not reported", (layers) => {
     expect(report(`COPY ${layers.copy}`, `RUN ${layers.install}`)).toEqual([]);

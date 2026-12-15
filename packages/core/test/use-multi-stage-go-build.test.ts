@@ -19,6 +19,10 @@ describe("use-multi-stage: go build", () => {
     "(cd /src && go build ./cmd/app)",
     "--mount=type=cache,target=/root/.cache/go-build go build -o /app .",
     "<<EOF\nset -e\ngo build -o /app .\nEOF",
+    "<<EOF\n# don't strip\ngo build -o /app .\nEOF",
+    "env CGO_ENABLED=0 go build .",
+    "for cmd in api worker; do go build ./cmd/$cmd; done",
+    '["go", "build", "-o", "/app", "."]',
   ])("one stage with RUN %s is reported", (run) => {
     expect(check(`RUN ${run}`)).toHaveLength(1);
   });
