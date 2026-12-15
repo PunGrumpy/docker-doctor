@@ -36,10 +36,12 @@ Use HEALTHCHECK (e.g., `HEALTHCHECK --interval=30s --timeout=3s CMD curl -f http
 ```dockerfile title="Dockerfile — Docker probes the app itself"
 FROM node:22-slim
 WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 COPY . .
-RUN npm ci
+USER node
 HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
-  CMD curl -f http://localhost:3000/health || exit 1
+  CMD ["node", "-e", "fetch('http://localhost:3000/health').then((res) => process.exit(res.ok ? 0 : 1))"]
 CMD ["node", "server.js"]
 ```
 

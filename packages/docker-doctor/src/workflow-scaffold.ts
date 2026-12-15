@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { isWriteContained } from "./contained-path";
+
 export const WORKFLOW_RELATIVE_PATH = ".github/workflows/docker-doctor.yml";
 
 export type ScaffoldStatus = "created" | "kept" | "updated";
@@ -72,12 +74,21 @@ export const scaffoldActionWorkflow = async (options: {
 
   const workflowDir = path.join(repositoryRoot, ".github", "workflows");
   const workflowPath = path.join(workflowDir, "docker-doctor.yml");
+
+  if (!(await isWriteContained(repositoryRoot, workflowPath))) {
+    throw new Error(
+      `${WORKFLOW_RELATIVE_PATH} points outside the project or to a missing file, so it was not written`
+    );
+  }
+
   const existing = await fileExists(workflowPath);
 
   if (existing && !(await options.confirmOverwrite())) {
     return "kept";
   }
 
+  // Without the concurrency group, a run for an older push that finishes
+  // last overwrites the sticky comment with a stale result.
   const workflowYaml = `name: Docker Doctor
 on:
   pull_request:
@@ -86,6 +97,9 @@ permissions:
   pull-requests: write
   issues: write
   statuses: write
+concurrency:
+  group: docker-doctor-\${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   docker-doctor:
     runs-on: ubuntu-latest

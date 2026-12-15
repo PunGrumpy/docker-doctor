@@ -33,6 +33,34 @@ const WHITESPACE_RE = /\s+/u;
 const QUOTE_RE = /["']/gu;
 const LEADING_DOT_SLASH_RE = /^\.\//u;
 
+// The manifests and lockfiles that INSTALL_COMMANDS read. `pnpm install` is
+// among those commands because it contains `npm install`.
+const DEPENDENCY_MANIFESTS = new Set([
+  "Cargo.lock",
+  "Cargo.toml",
+  "bun.lock",
+  "bun.lockb",
+  "npm-shrinkwrap.json",
+  "pnpm-lock.yaml",
+  "pyproject.toml",
+  "setup.cfg",
+  "setup.py",
+  "yarn.lock",
+]);
+
+const MANIFEST_PATTERN_RE = /^(?:package.*\.json|requirements.*\.txt)$/u;
+const TRAILING_STAR_RE = /\*$/u;
+
+// Whether the last segment of a path names a manifest or lockfile. A trailing
+// `*` marks a file that may be missing, as in `yarn.lock*`.
+const isDependencyManifest = (src: string): boolean => {
+  const name = src
+    .slice(src.lastIndexOf("/") + 1)
+    .replace(TRAILING_STAR_RE, "");
+
+  return DEPENDENCY_MANIFESTS.has(name) || MANIFEST_PATTERN_RE.test(name);
+};
+
 // `pip`, `setuptools` and `wheel`, each with an optional version specifier.
 const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 
@@ -147,14 +175,16 @@ const contextSources = (inst: DockerfileInstruction): string[] => {
   return operands.slice(0, -1).filter((src) => !src.startsWith("<<"));
 };
 
-// A COPY or ADD of the whole build context or of `src/`.
+// A COPY or ADD of the whole build context or of `src/`. A manifest under
+// `src/` is not the source: copying it first is the order the rule asks for.
 const copiesAllSource = (inst: DockerfileInstruction): boolean =>
   contextSources(inst).some((src) => {
     const normalized = src.replace(LEADING_DOT_SLASH_RE, "");
 
     return (
       src !== "" &&
-      (COPY_ALL_SOURCES.has(normalized) || normalized.startsWith("src/"))
+      (COPY_ALL_SOURCES.has(normalized) ||
+        (normalized.startsWith("src/") && !isDependencyManifest(normalized)))
     );
   });
 

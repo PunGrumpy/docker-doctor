@@ -3,6 +3,7 @@ import path from "node:path";
 
 import type { Diagnostic, JsonReport } from "@docker-doctor/core";
 
+import { isWriteContained } from "../contained-path";
 import { sanitizeMessage, sanitizePath } from "./sanitize";
 
 export const DIAGNOSTICS_DIR_NAME = ".docker-doctor";
@@ -131,9 +132,15 @@ export const writeDiagnosticsDirectory = async (
 
 // Keeps the scan output out of version control: appends `.docker-doctor/` to
 // the project's .gitignore when it isn't covered yet. Only creates a new
-// .gitignore when the project is actually a git repository.
+// .gitignore when the project is actually a git repository. A .gitignore that
+// links outside the project is left alone: the entry is a convenience, and
+// `.docker-doctor/` ignores itself.
 export const ensureGitignoreEntry = async (rootDir: string): Promise<void> => {
   const gitignorePath = path.join(rootDir, ".gitignore");
+
+  if (!(await isWriteContained(rootDir, gitignorePath))) {
+    return;
+  }
 
   let existing: string | null = null;
 

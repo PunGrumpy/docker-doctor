@@ -14,6 +14,16 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { getScoreData } from "@/lib/score";
 import { cn } from "@/lib/utils";
 
+import {
+  DOCKERFILE_AFTER,
+  DOCKERFILE_BEFORE,
+  FINDING_CATEGORY,
+  SCORE_AFTER,
+  SCORE_BEFORE,
+  SHOWN_FINDING,
+  WARNING_COUNT,
+} from "./terminal-demo-data";
+
 const COMMAND = "docker-doctor .";
 const TICK_MS = 100;
 
@@ -104,8 +114,8 @@ const STEPS: readonly Step[] = [
     label: {
       done: (
         <>
-          Security <span className="text-muted-foreground">·</span>{" "}
-          <span className="text-warning">2 warnings</span>
+          {FINDING_CATEGORY} <span className="text-muted-foreground">·</span>{" "}
+          <span className="text-warning">{WARNING_COUNT} warnings</span>
         </>
       ),
       pending: "Report findings",
@@ -118,9 +128,9 @@ const STEPS: readonly Step[] = [
     doneFrom: "rescan",
     id: "agent",
     label: {
-      done: "Coding agent fixed 2 findings",
+      done: `Coding agent fixed ${WARNING_COUNT} findings`,
       pending: "Hand off to your coding agent",
-      running: "Coding agent fixing 2 findings…",
+      running: `Coding agent fixing ${WARNING_COUNT} findings…`,
     },
     runsFrom: "handoff",
     tone: "neutral",
@@ -150,8 +160,8 @@ const stepState = (clock: Clock, step: Step): StepState => {
 
 // The score appears once the findings are read, then rises after the rescan.
 const SCORES: readonly { readonly from: StageId; readonly value: number }[] = [
-  { from: "score", value: 89 },
-  { from: "clean", value: 100 },
+  { from: "score", value: SCORE_BEFORE },
+  { from: "clean", value: SCORE_AFTER },
 ];
 
 const easeOut = (t: number): number => 1 - (1 - t) ** 3;
@@ -191,27 +201,42 @@ interface CodeLine {
   readonly mark: LineMark;
 }
 
-// The line the finding flags and the agent rewrites.
-const UNPINNED_FROM = "FROM node:latest";
-
-const DOCKERFILE: readonly CodeLine[] = [
-  { mark: "context", n: 1, text: UNPINNED_FROM },
-  { mark: "context", n: 2, text: "COPY . ." },
-  { mark: "context", n: 3, text: "RUN npm install" },
-  { mark: "context", n: 4, text: 'CMD ["npm", "start"]' },
-];
+const DOCKERFILE = DOCKERFILE_BEFORE.map((text, index): CodeLine => ({
+  mark: "context",
+  n: index + 1,
+  text,
+}));
 
 const FINDING_FRAME: readonly CodeLine[] = [
-  { mark: "flagged", n: 1, text: UNPINNED_FROM },
+  {
+    mark: "flagged",
+    n: SHOWN_FINDING.line,
+    text: DOCKERFILE_BEFORE[SHOWN_FINDING.line - 1],
+  },
 ];
 
+const textsBefore = new Set<string>(DOCKERFILE_BEFORE);
+const textsAfter = new Set<string>(DOCKERFILE_AFTER);
+
+const REMOVED_LINES = DOCKERFILE.flatMap((line): CodeLine[] =>
+  textsAfter.has(line.text) ? [] : [{ ...line, mark: "removed" }]
+);
+
+const FIXED_LINES = DOCKERFILE_AFTER.map((text, index): CodeLine => ({
+  mark: textsBefore.has(text) ? "context" : "added",
+  n: index + 1,
+  text,
+}));
+
+const ADDED_LINES = FIXED_LINES.filter(({ mark }) => mark === "added");
+
+// The only removed line is the first one, so it leads the diff. Of the rest,
+// only the added lines and their neighbours show, which keeps the card short.
 const FIX_DIFF: readonly CodeLine[] = [
-  { mark: "removed", n: 1, text: UNPINNED_FROM },
-  { mark: "added", n: 1, text: "FROM node:22.2.0-alpine" },
-  { mark: "context", n: 2, text: "COPY . ." },
-  { mark: "context", n: 3, text: "RUN npm install" },
-  { mark: "added", n: 4, text: "USER node" },
-  { mark: "context", n: 5, text: 'CMD ["npm", "start"]' },
+  ...REMOVED_LINES,
+  ...FIXED_LINES.filter(({ n }) =>
+    ADDED_LINES.some((added) => Math.abs(added.n - n) <= 1)
+  ),
 ];
 
 const MARK_SIGN: Record<LineMark, string> = {
@@ -301,6 +326,11 @@ const FileScene = () => (
   </div>
 );
 
+// Backticks in the help text mark code, so every second part is code.
+const HELP_PARTS = SHOWN_FINDING.help
+  .split("`")
+  .map((text, index) => ({ isCode: index % 2 === 1, text }));
+
 const FindingScene = () => (
   <div className="bg-background flex h-full flex-col gap-3 rounded-lg py-3">
     <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 px-3 text-xs">
@@ -311,20 +341,16 @@ const FindingScene = () => (
         />
         Warning
       </span>
-      <span className="text-foreground font-mono">
-        docker-doctor/pin-image-version
-      </span>
+      <span className="text-foreground font-mono">{SHOWN_FINDING.rule}</span>
     </div>
     <CodeLines lines={FINDING_FRAME} signs={false} />
     <div className="flex flex-col gap-1.5 px-3 text-[13px] leading-5 text-pretty">
-      <p className="text-foreground">
-        Base image &apos;node:latest&apos; uses the mutable &apos;latest&apos;
-        tag. This makes builds non-deterministic.
-      </p>
+      <p className="text-foreground">{SHOWN_FINDING.message}</p>
       <p className="text-muted-foreground">
-        <span className="text-foreground">Help</span> Specify a concrete tag
-        instead of <InlineCode>latest</InlineCode> or no tag (e.g.,{" "}
-        <InlineCode>node:22.2.0-alpine</InlineCode>).
+        <span className="text-foreground">Help</span>{" "}
+        {HELP_PARTS.map(({ isCode, text }) =>
+          isCode ? <InlineCode key={text}>{text}</InlineCode> : text
+        )}
       </p>
     </div>
   </div>
@@ -335,8 +361,8 @@ const DiffScene = () => (
     <div className="flex items-center justify-between gap-3 px-3 text-xs">
       <span className="text-muted-foreground font-mono">Dockerfile</span>
       <span className="tabular-nums">
-        <span className="text-success">+2</span>{" "}
-        <span className="text-destructive">−1</span>
+        <span className="text-success">+{ADDED_LINES.length}</span>{" "}
+        <span className="text-destructive">−{REMOVED_LINES.length}</span>
       </span>
     </div>
     <CodeLines lines={FIX_DIFF} signs />
@@ -362,7 +388,7 @@ const Scenes = ({ clock }: { readonly clock: Clock }) => {
   const current = SCENES.findLast((scene) => reached(clock, scene.from));
 
   return (
-    <div className="grid *:col-start-1 *:row-start-1">
+    <div className="grid grid-cols-1 *:col-start-1 *:row-start-1">
       {SCENES.map((scene) => {
         const active = scene === current;
 

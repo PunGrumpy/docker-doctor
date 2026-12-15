@@ -1,4 +1,5 @@
 import { allDockerfileRules } from "../rules/index";
+import { onbuildTriggerRules } from "../rules/security";
 import type {
   DockerfileDirectives,
   DockerfileInstruction,
@@ -7,6 +8,32 @@ import type {
 } from "../types/index";
 import { isAnalyzableDockerfile } from "./analyzable";
 import { resolveSeverity } from "./resolve-severity";
+
+const TRIGGER_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>\S[\s\S]*)$/u;
+
+// Each `ONBUILD <INSTRUCTION> <args>` followed by its trigger as an
+// instruction of its own, on the same line.
+const withOnbuildTriggers = (
+  instructions: DockerfileInstruction[]
+): DockerfileInstruction[] =>
+  instructions.flatMap((inst) => {
+    const groups =
+      inst.instruction === "ONBUILD"
+        ? TRIGGER_RE.exec(inst.args.trim())?.groups
+        : undefined;
+
+    return groups === undefined
+      ? [inst]
+      : [
+          inst,
+          {
+            args: groups.args,
+            instruction: groups.inst.toUpperCase(),
+            line: inst.line,
+            raw: inst.raw,
+          },
+        ];
+  });
 
 export const runDockerfileRules = (
   instructions: DockerfileInstruction[],
@@ -24,6 +51,7 @@ export const runDockerfileRules = (
   }
 
   const diagnostics: Diagnostic[] = [];
+  const withTriggers = withOnbuildTriggers(instructions);
 
   for (const rule of allDockerfileRules) {
     const severity = resolveSeverity(rule, rulesConfig, categoriesConfig);
@@ -32,10 +60,17 @@ export const runDockerfileRules = (
       continue;
     }
 
-    const ruleDiagnostics = rule.check(instructions, file, {
-      directives,
-      projectFiles,
-    });
+    // A trigger runs in a child build, so only rules that judge an
+    // instruction by its own text see it. Stage rules such as no-root-user
+    // describe this image and would misread it.
+    const ruleDiagnostics = rule.check(
+      onbuildTriggerRules.has(rule) ? withTriggers : instructions,
+      file,
+      {
+        directives,
+        projectFiles,
+      }
+    );
 
     for (const diag of ruleDiagnostics) {
       diag.category = rule.category;

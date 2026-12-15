@@ -88,18 +88,32 @@ export const isHardenedRuntimeImage = (imagePart: string): boolean => {
 
 const DOCKER_HUB_REGISTRIES = new Set(["docker.io", "index.docker.io"]);
 
-/**
- * Docker's agent sandbox templates default to `USER agent`. Registry reads on
- * 2026-11-08 found every `docker/sandbox-templates` tag running non-root.
- */
-export const isDockerSandboxTemplate = (imagePart: string): boolean => {
+const isDockerHubRepository = (
+  imagePart: string,
+  repository: string
+): boolean => {
   const { name, registry } = parseImageRef(imagePart);
 
   return (
     (registry === undefined || DOCKER_HUB_REGISTRIES.has(registry)) &&
-    name.toLowerCase() === "docker/sandbox-templates"
+    name.toLowerCase() === repository
   );
 };
+
+/**
+ * Docker's agent sandbox templates default to `USER agent`. Registry reads on
+ * 2026-11-08 found every `docker/sandbox-templates` tag running non-root.
+ */
+export const isDockerSandboxTemplate = (imagePart: string): boolean =>
+  isDockerHubRepository(imagePart, "docker/sandbox-templates");
+
+/**
+ * The unprivileged nginx build. Registry reads on 2026-12-15 of the `latest`,
+ * `1.27-alpine`, `1.29-alpine-slim`, `stable-perl` and `1.18` tags all found
+ * user 101.
+ */
+export const isNginxUnprivileged = (imagePart: string): boolean =>
+  isDockerHubRepository(imagePart, "nginxinc/nginx-unprivileged");
 
 const DISTROLESS_NONROOT_TAG_RE = /(?:^|-)nonroot(?:-|$)/u;
 
@@ -115,6 +129,24 @@ export const isDistrolessNonroot = (imagePart: string): boolean => {
     name.startsWith("distroless/") &&
     tag !== undefined &&
     DISTROLESS_NONROOT_TAG_RE.test(tag)
+  );
+};
+
+const CHISELED_TAG_RE = /(?:^|-)chiseled(?:-|$)/u;
+
+/**
+ * .NET images built on chiseled Ubuntu. Registry reads on 2026-12-15 of
+ * chiseled 6.0, 8.0, 9.0 and 10.0 tags, with and without `-extra`, all found
+ * user 1654.
+ */
+export const isDotnetChiseled = (imagePart: string): boolean => {
+  const { name, registry, tag } = parseImageRef(imagePart);
+
+  return (
+    registry === "mcr.microsoft.com" &&
+    name.startsWith("dotnet/") &&
+    tag !== undefined &&
+    CHISELED_TAG_RE.test(tag)
   );
 };
 
@@ -155,34 +187,6 @@ export const parseFromArgs = (args: string): FromArgs => {
   };
 };
 
-/**
- * The defaults of the build arguments declared before the first FROM, the
- * only ones a FROM line can use. An ARG without a default is left out.
- */
-export const collectGlobalArgDefaults = (
-  instructions: DockerfileInstruction[]
-): Map<string, string> => {
-  const defaults = new Map<string, string>();
-
-  for (const inst of instructions) {
-    if (inst.instruction === "FROM") {
-      break;
-    }
-
-    if (inst.instruction === "ARG") {
-      for (const word of splitShellWords(inst.args)) {
-        const equalsIndex = word.indexOf("=");
-
-        if (equalsIndex > 0) {
-          defaults.set(word.slice(0, equalsIndex), word.slice(equalsIndex + 1));
-        }
-      }
-    }
-  }
-
-  return defaults;
-};
-
 // The word stops at the next `$`, so a line of unclosed `${` is not scanned
 // to its end from every start.
 const FROM_VARIABLE_RE =
@@ -205,16 +209,24 @@ const AUTOMATIC_PLATFORM_ARGS = new Set([
 // value, and a bare reference stays as written.
 const PLATFORM_VARIANT_ARGS = new Set(["BUILDVARIANT", "TARGETVARIANT"]);
 
+// Docker caps a name at 255 characters and a tag at 128, so no real reference
+// is this long. Without a limit, a short file of ARGs that each repeat the one
+// above it expands until memory runs out.
+const MAX_REFERENCE_LENGTH = 1024;
+
 /**
  * Replaces `$NAME`, `${NAME}`, `${NAME:-word}` and `${NAME-word}` in a FROM
  * base with what a plain `docker build` uses: the ARG default, else `word`.
- * A variable with neither stays as written.
+ * A variable with neither stays as written, and so does a whole base that
+ * would grow past MAX_REFERENCE_LENGTH.
  */
 export const resolveFromVariables = (
   base: string,
   defaults: ReadonlyMap<string, string>
-): string =>
-  base.replace(
+): string => {
+  let { length } = base;
+
+  const resolved = base.replace(
     FROM_VARIABLE_RE,
     (
       match: string,
@@ -238,12 +250,51 @@ export const resolveFromVariables = (
         value === undefined || (operator === ":-" && value === "");
 
       if (!isUnset) {
-        return value;
+        length += value.length;
+
+        // Past the limit the result is dropped, so stop building it.
+        return length > MAX_REFERENCE_LENGTH ? "" : value;
       }
 
       return operator === undefined ? match : (word ?? "");
     }
   );
+
+  return length > MAX_REFERENCE_LENGTH ? base : resolved;
+};
+
+/**
+ * The defaults of the build arguments declared before the first FROM, the
+ * only ones a FROM line can use. An ARG without a default is left out. As in
+ * a build, a default sees only the ARGs above it, so a reference to itself or
+ * to a later ARG stays as written and nothing can loop.
+ */
+export const collectGlobalArgDefaults = (
+  instructions: DockerfileInstruction[]
+): Map<string, string> => {
+  const defaults = new Map<string, string>();
+
+  for (const inst of instructions) {
+    if (inst.instruction === "FROM") {
+      break;
+    }
+
+    if (inst.instruction === "ARG") {
+      for (const word of splitShellWords(inst.args)) {
+        const equalsIndex = word.indexOf("=");
+
+        if (equalsIndex > 0) {
+          defaults.set(
+            word.slice(0, equalsIndex),
+            resolveFromVariables(word.slice(equalsIndex + 1), defaults)
+          );
+        }
+      }
+    }
+  }
+
+  return defaults;
+};
 
 /**
  * True when applying defaults left nothing to judge: no text at all, or an

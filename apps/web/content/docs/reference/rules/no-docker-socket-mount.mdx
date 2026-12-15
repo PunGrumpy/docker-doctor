@@ -80,6 +80,8 @@ The rule reads `environment` in map and list form and `command`. It does not rea
 
 Mounting the socket `:ro` does _not_ help. Writes go through the connected socket, not the file, so a read-only mount still allows every API call.
 
+The Docker MCP gateway starts a container for each MCP server, which a read-only proxy refuses, so the rule gives the gateway its own help. Docker's [compose-static example](https://github.com/docker/mcp-gateway/tree/main/examples/compose-static) runs the gateway with `--static=true` and no socket, and runs each MCP server as its own Compose service. Docker marks static mode as experimental.
+
 ## Rule details
 
 - **Rule key** — `docker-doctor/no-docker-socket-mount`

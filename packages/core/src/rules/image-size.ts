@@ -216,6 +216,7 @@ const applyNodeEnv = (
 
 const collectStages = (instructions: DockerfileInstruction[]): BuildStage[] => {
   const stages: BuildStage[] = [];
+  const argDefaults = collectGlobalArgDefaults(instructions);
   // Where each name was first declared. A later stage with the same name
   // does not take it over.
   const firstIndexByName = new Map<string, number>();
@@ -229,7 +230,11 @@ const collectStages = (instructions: DockerfileInstruction[]): BuildStage[] => {
 
     if (inst.instruction === "FROM") {
       const { base, stage } = parseFromArgs(inst.args);
-      const baseKey = base?.toLowerCase() ?? "";
+
+      const baseKey = resolveFromVariables(
+        base ?? "",
+        argDefaults
+      ).toLowerCase();
 
       const parent = firstIndexByName.get(baseKey) ?? -1;
       const name = stage?.toLowerCase() ?? null;
@@ -477,50 +482,59 @@ const hasCacheMountOver = (args: string, dir: string): boolean =>
     return dir === mount || dir.startsWith(`${mount}/`);
   });
 
+// A fragment with no FROM has no stage to discard, so all its RUNs count.
+const shippedRuns = (
+  instructions: DockerfileInstruction[]
+): DockerfileInstruction[] => {
+  const stages = collectStages(instructions);
+
+  return stages.length === 0
+    ? instructions.filter(({ instruction }) => instruction === "RUN")
+    : shippedStages(stages).flatMap(({ runs }) => runs.map(({ inst }) => inst));
+};
+
 export const cleanPackageCache: DockerfileRule = {
   category: IMAGE_SIZE,
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const inst of instructions) {
-      if (inst.instruction === "RUN") {
-        const { args } = inst;
-        const maskedArgs = maskQuotedText(args);
+    for (const inst of shippedRuns(instructions)) {
+      const { args } = inst;
+      const maskedArgs = maskQuotedText(args);
 
-        if (
-          hasAptGetInstall(args) &&
-          !removesRecursively(args, APT_LISTS_DIR) &&
-          !hasCacheMountOver(args, APT_LISTS_DIR)
-        ) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              `Running 'apt-get install' without removing package lists afterwards. This keeps metadata caches inside the image layer.`,
-              this.help,
-              inst.line
-            )
-          );
-        }
+      if (
+        hasAptGetInstall(args) &&
+        !removesRecursively(args, APT_LISTS_DIR) &&
+        !hasCacheMountOver(args, APT_LISTS_DIR)
+      ) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `Running 'apt-get install' without removing package lists afterwards. This keeps metadata caches inside the image layer.`,
+            this.help,
+            inst.line
+          )
+        );
+      }
 
-        if (
-          APK_ADD_RE.test(maskedArgs) &&
-          !apkAddHasNoCache(maskedArgs) &&
-          !removesRecursively(args, "/var/cache/apk") &&
-          !hasCacheMountFor(args, APK_CACHE_DIRS)
-        ) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              `Running 'apk add' without '--no-cache' or cleaning the apk cache. This increases layer size.`,
-              this.help,
-              inst.line
-            )
-          );
-        }
+      if (
+        APK_ADD_RE.test(maskedArgs) &&
+        !apkAddHasNoCache(maskedArgs) &&
+        !removesRecursively(args, "/var/cache/apk") &&
+        !hasCacheMountFor(args, APK_CACHE_DIRS)
+      ) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `Running 'apk add' without '--no-cache' or cleaning the apk cache. This increases layer size.`,
+            this.help,
+            inst.line
+          )
+        );
       }
     }
 
