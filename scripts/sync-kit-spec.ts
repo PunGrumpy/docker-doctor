@@ -24,6 +24,8 @@ const KIT_DIR = path.join(ROOT, "kits/docker-doctor");
 const DESCRIPTOR_PATH = path.join(KIT_DIR, "docker-doctor.yaml");
 
 const DOC_PATHS = [
+  path.join(ROOT, "README.md"),
+  path.join(ROOT, "packages/docker-doctor/README.md"),
   path.join(KIT_DIR, "README.md"),
   path.join(ROOT, "apps/web/content/docs/guides/docker-sandboxes.mdx"),
 ];
