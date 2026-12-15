@@ -97,6 +97,47 @@ describe("redactSecrets on config set spacing and flags", () => {
   });
 });
 
+// A `--` that ends the options and a backslash that joins two lines both
+// sit between the words the shell passes to `config set`.
+describe("redactSecrets on config set across `--` and line continuations", () => {
+  test.each([
+    `npm config set _authToken -- ${FAKE_TOKEN} && npm install`,
+    `npm config set //registry.npmjs.org/:_authToken -- ${FAKE_TOKEN}`,
+    `npm config set -- _authToken ${FAKE_TOKEN}`,
+    `npm config set \\\n    _authToken ${FAKE_TOKEN} && npm install`,
+    `npm config set\\\n    _authToken ${FAKE_TOKEN}`,
+    `npm config \\\n    set _authToken ${FAKE_TOKEN}`,
+    `npm config set _authToken \\\n    ${FAKE_TOKEN}`,
+    `npm config set _authToken\\\n    ${FAKE_TOKEN}`,
+    `npm config set \\\r\n    _authToken ${FAKE_TOKEN}`,
+  ])("masks the value of %j", (line) => {
+    const masked = redactSecrets(line);
+
+    expect(masked).not.toContain(FAKE_TOKEN);
+    expect(masked).toContain("***");
+  });
+
+  test("keeps the `--` and the command after it", () => {
+    expect(
+      redactSecrets(`npm config set _authToken -- ${FAKE_TOKEN} && npm install`)
+    ).toBe("npm config set _authToken -- *** && npm install");
+  });
+
+  test("keeps the continuation", () => {
+    expect(
+      redactSecrets(`npm config set \\\n    _authToken ${FAKE_TOKEN}`)
+    ).toBe("npm config set \\\n    _authToken ***");
+  });
+
+  test.each([
+    "npm config set registry -- https://registry.example.com/",
+    "npm config set _authToken -- $NPM_TOKEN",
+    "npm config set \\\n    _authToken $NPM_TOKEN",
+  ])("leaves %j as written", (line) => {
+    expect(redactSecrets(line)).toBe(line);
+  });
+});
+
 describe("redactSecrets on an npm access token", () => {
   test("masks the token under no key", () => {
     expect(redactSecrets(`echo ${FAKE_NPM_TOKEN}`)).not.toContain(
