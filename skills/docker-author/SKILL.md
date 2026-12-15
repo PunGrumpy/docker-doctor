@@ -21,6 +21,7 @@ Apply these when authoring. If you deviate, say why.
 | **Slim/alpine/distroless runtime base** (e.g. `node:22-alpine`, `python:3.12-slim`) | `prefer-slim-base` |
 | **Run as non-root** — create a user and `USER node` / `USER 1000` before `CMD` | `no-root-user`, `useradd-no-log-init` |
 | **No secrets in `ENV`/`ARG`** — pass at runtime or use `RUN --mount=type=secret` | `no-secrets-in-env` |
+| **Official BuildKit frontend and sandboxed `RUN`s** (`# syntax=docker/dockerfile:1`, no `--security=insecure` or `--network=host`) | `no-unsafe-build-features` |
 | **`COPY` not `ADD`** (except local tar auto-extract); `ADD` a remote URL only with `--checksum` | `prefer-copy-over-add`, `no-add-remote` |
 | **Cache-friendly layer order** — copy manifests + install deps _before_ copying source | `order-layers` |
 | **One `RUN` per logical step**, `&&`-chained; `apt-get update && apt-get install` in the same layer | `minimize-layers`, `combine-apt-update-install`, `avoid-run-cd` |
@@ -50,12 +51,17 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
 
+FROM node:22-alpine AS prod-deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
+
 FROM node:22-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 LABEL org.opencontainers.image.source="https://github.com/acme/app"
 COPY --from=build /app/dist ./dist
-COPY --from=deps /app/node_modules ./node_modules
+COPY --from=prod-deps /app/node_modules ./node_modules
 USER node
 HEALTHCHECK --interval=30s --timeout=3s CMD wget -q --spider http://localhost:3000/health || exit 1
 CMD ["node", "dist/server.js"]
@@ -66,6 +72,8 @@ CMD ["node", "dist/server.js"]
 | Default | Rule |
 | --- | --- |
 | **No top-level `version:` key** (obsolete in Compose v2) | `no-version-key` |
+| **Pin service images** to a concrete tag or digest (`nginx:1.27-alpine`, never `nginx` or `nginx:latest`) | `pin-service-image` |
+| **No literal secrets in `environment` or `build.args`** (use `secrets:`, or a `${VAR}` with no literal default in `environment`) | `no-plaintext-secrets` |
 | **Resource limits** — `deploy.resources.limits` (cpus/memory) per service | `require-resource-limits` |
 | **`restart:` policy** (`unless-stopped` / `on-failure`) | `require-restart-policy` |
 | **`depends_on` with `condition: service_healthy`**, not the short list form | `use-depends-on-condition` |
