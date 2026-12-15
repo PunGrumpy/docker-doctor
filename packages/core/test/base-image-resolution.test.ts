@@ -73,3 +73,41 @@ describe("no-root-user with a base behind a build argument", () => {
     expect(checkRoot(`ARG BASE\nFROM \${BASE}\n`)).toHaveLength(1);
   });
 });
+
+describe("no-root-user with images that declare a non-root user", () => {
+  const nonrootImages = [
+    "mcr.microsoft.com/dotnet/aspnet:8.0-noble-chiseled",
+    "mcr.microsoft.com/dotnet/runtime-deps:9.0-noble-chiseled-extra",
+    "nginxinc/nginx-unprivileged",
+    "nginxinc/nginx-unprivileged:1.27-alpine",
+    "docker.io/nginxinc/nginx-unprivileged:1.27-alpine",
+  ];
+
+  for (const image of nonrootImages) {
+    test(`accepts ${image}, written out or behind an argument`, () => {
+      expect(checkRoot(`FROM ${image}\n`)).toHaveLength(0);
+      expect(checkRoot(`ARG BASE=${image}\nFROM \${BASE}\n`)).toHaveLength(0);
+    });
+
+    test(`reports USER root after ${image}`, () => {
+      const diagnostics = checkRoot(`FROM ${image}\nUSER root\n`);
+
+      expect(diagnostics).toHaveLength(1);
+      expect(diagnostics[0].line).toBe(2);
+    });
+  }
+
+  const rootImages = [
+    "mcr.microsoft.com/dotnet/aspnet:8.0",
+    "mcr.microsoft.com/dotnet/aspnet",
+    "registry.example.com/dotnet/aspnet:8.0-noble-chiseled",
+    "registry.example.com/nginxinc/nginx-unprivileged:1.27-alpine",
+    "nginx:1.27-alpine",
+  ];
+
+  for (const image of rootImages) {
+    test(`still reports ${image}`, () => {
+      expect(checkRoot(`FROM ${image}\n`)).toHaveLength(1);
+    });
+  }
+});

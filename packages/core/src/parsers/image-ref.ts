@@ -88,18 +88,32 @@ export const isHardenedRuntimeImage = (imagePart: string): boolean => {
 
 const DOCKER_HUB_REGISTRIES = new Set(["docker.io", "index.docker.io"]);
 
-/**
- * Docker's agent sandbox templates default to `USER agent`. Registry reads on
- * 2026-11-08 found every `docker/sandbox-templates` tag running non-root.
- */
-export const isDockerSandboxTemplate = (imagePart: string): boolean => {
+const isDockerHubRepository = (
+  imagePart: string,
+  repository: string
+): boolean => {
   const { name, registry } = parseImageRef(imagePart);
 
   return (
     (registry === undefined || DOCKER_HUB_REGISTRIES.has(registry)) &&
-    name.toLowerCase() === "docker/sandbox-templates"
+    name.toLowerCase() === repository
   );
 };
+
+/**
+ * Docker's agent sandbox templates default to `USER agent`. Registry reads on
+ * 2026-11-08 found every `docker/sandbox-templates` tag running non-root.
+ */
+export const isDockerSandboxTemplate = (imagePart: string): boolean =>
+  isDockerHubRepository(imagePart, "docker/sandbox-templates");
+
+/**
+ * The unprivileged nginx build. Registry reads on 2026-12-15 of the `latest`,
+ * `1.27-alpine`, `1.29-alpine-slim`, `stable-perl` and `1.18` tags all found
+ * user 101.
+ */
+export const isNginxUnprivileged = (imagePart: string): boolean =>
+  isDockerHubRepository(imagePart, "nginxinc/nginx-unprivileged");
 
 const DISTROLESS_NONROOT_TAG_RE = /(?:^|-)nonroot(?:-|$)/u;
 
@@ -115,6 +129,24 @@ export const isDistrolessNonroot = (imagePart: string): boolean => {
     name.startsWith("distroless/") &&
     tag !== undefined &&
     DISTROLESS_NONROOT_TAG_RE.test(tag)
+  );
+};
+
+const CHISELED_TAG_RE = /(?:^|-)chiseled(?:-|$)/u;
+
+/**
+ * .NET images built on chiseled Ubuntu. Registry reads on 2026-12-15 of
+ * chiseled 6.0, 8.0, 9.0 and 10.0 tags, with and without `-extra`, all found
+ * user 1654.
+ */
+export const isDotnetChiseled = (imagePart: string): boolean => {
+  const { name, registry, tag } = parseImageRef(imagePart);
+
+  return (
+    registry === "mcr.microsoft.com" &&
+    name.startsWith("dotnet/") &&
+    tag !== undefined &&
+    CHISELED_TAG_RE.test(tag)
   );
 };
 

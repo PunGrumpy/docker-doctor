@@ -4,7 +4,9 @@ import {
   createStageLookup,
   isDistrolessNonroot,
   isDockerSandboxTemplate,
+  isDotnetChiseled,
   isHardenedRuntimeImage,
+  isNginxUnprivileged,
   isScratch,
   mutableRefIssue,
   parseFromArgs,
@@ -30,10 +32,16 @@ const isRootUser = (value: string): boolean => {
   return user === "root" || user === "0";
 };
 
+const NONROOT_IMAGE_FAMILIES = [
+  isHardenedRuntimeImage,
+  isDistrolessNonroot,
+  isDockerSandboxTemplate,
+  isDotnetChiseled,
+  isNginxUnprivileged,
+] as const;
+
 const defaultsToNonroot = (image: string): boolean =>
-  isHardenedRuntimeImage(image) ||
-  isDistrolessNonroot(image) ||
-  isDockerSandboxTemplate(image);
+  NONROOT_IMAGE_FAMILIES.some((isFamily) => isFamily(image));
 
 export const noRootUser: DockerfileRule = {
   anchor: "file",
