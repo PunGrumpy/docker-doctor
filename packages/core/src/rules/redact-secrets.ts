@@ -345,15 +345,46 @@ const maskLeadingWord = (line: string): string =>
     isLiteralSecretValue(value) ? `${indent}${REDACTED}` : match
   );
 
+// A trailing backslash joins a line to the next, and `redactSecrets` reads a
+// `config set` key and its value across that join, so each run of joined
+// lines is masked as one text. A mask that spans a line break leaves too
+// few lines to line up, and that run is masked line by line.
+const redactJoinedRuns = (lines: readonly string[]): string[] => {
+  const masked: string[] = [];
+  let start = 0;
+
+  for (const [index, line] of lines.entries()) {
+    if (index === lines.length - 1 || !line.endsWith("\\")) {
+      const run = lines.slice(start, index + 1);
+      const joined = redactSecrets(run.join("\n")).split("\n");
+
+      const runMasked =
+        joined.length === run.length
+          ? joined
+          : run.map((runLine) => redactSecrets(runLine));
+
+      for (const maskedLine of runMasked) {
+        masked.push(maskedLine);
+      }
+
+      start = index + 1;
+    }
+  }
+
+  return masked;
+};
+
 /**
  * Masks the lines of a file like `redactSecrets`, and also a secret value
  * that starts on a later line than its key: a YAML block scalar under a
- * secret key, or the word after a secret flag that ends a line with `\`.
+ * secret key, the word after a secret flag that ends a line with `\`, or a
+ * `config set` value on a line joined to its key with `\`.
  */
 export const redactSecretLines = (lines: readonly string[]): string[] => {
+  const joinedRuns = redactJoinedRuns(lines);
   let continuation: Continuation = { kind: "none" };
 
-  return lines.map((line) => {
+  return lines.map((line, index) => {
     if (
       continuation.kind === "block" &&
       isInBlock(line, continuation.keyColumn)
@@ -363,8 +394,8 @@ export const redactSecretLines = (lines: readonly string[]): string[] => {
 
     const masked =
       continuation.kind === "nextWord"
-        ? maskLeadingWord(redactSecrets(line))
-        : redactSecrets(line);
+        ? maskLeadingWord(joinedRuns[index])
+        : joinedRuns[index];
 
     continuation = continuationAfter(line);
 

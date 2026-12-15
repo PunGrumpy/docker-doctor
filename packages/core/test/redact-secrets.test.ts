@@ -425,6 +425,29 @@ describe("redactSecretLines", () => {
     ]);
   });
 
+  test("masks a config set value on a line joined to its key", () => {
+    expect(
+      redactSecretLines([
+        "RUN npm config set \\",
+        "    _authToken FAKEtokenvalue123456 && npm install",
+        "RUN echo done",
+      ])
+    ).toEqual([
+      "RUN npm config set \\",
+      "    _authToken *** && npm install",
+      "RUN echo done",
+    ]);
+  });
+
+  test("masks a config set value on the line after its key", () => {
+    expect(
+      redactSecretLines([
+        "RUN npm config set _authToken \\",
+        "    FAKEtokenvalue123456",
+      ])
+    ).toEqual(["RUN npm config set _authToken \\", "    ***"]);
+  });
+
   test("masks each line as redactSecrets does", () => {
     const line = `ENV NPM_TOKEN=${PLACEHOLDER}`;
 
