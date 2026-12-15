@@ -35,3 +35,47 @@ describe("prefer-copy-over-add with variables in a source", () => {
     expect(reports("prefer-copy-over-add", args)).toBe(true);
   });
 });
+
+describe("no-add-remote with a Git source pinned in its URL", () => {
+  const sha1 = "eb6279e0ad8a10003718656c6867539bd9426ad8";
+  const sha256 = sha1.padEnd(64, "0");
+  const repo = "https://github.com/dvdksn/buildme.git";
+
+  test.each([
+    `${repo}#${sha1} .`,
+    `${repo}#${sha256} .`,
+    `${repo}#${sha1}:subdir .`,
+    `["${repo}#${sha1}", "."]`,
+    `git@github.com:dvdksn/buildme.git#${sha1} .`,
+    `git@github.com:dvdksn/buildme#${sha1}:subdir .`,
+    `${repo}?tag=v1&checksum=${sha1} .`,
+    `${repo}?tag=v1&commit=${sha1} .`,
+    `${repo}?checksum=eb6279e#v1.0:subdir .`,
+    `git@github.com:dvdksn/buildme.git?branch=main&commit=eb6279e .`,
+    `${repo}?tag=v1&checksum=\${COMMIT} .`,
+  ])("ADD %s is clean, since BuildKit checks the commit", (args) => {
+    expect(reports("no-add-remote", args)).toBe(false);
+  });
+
+  test.each([
+    `${repo} .`,
+    `${repo}#v1.0 .`,
+    `${repo}#main:${sha1} .`,
+    `${repo}#eb6279e .`,
+    `${repo}#${sha1}0 .`,
+    `${repo}#${sha1.toUpperCase()} .`,
+    `${repo}#\${COMMIT} .`,
+    `${repo}?tag=v1 .`,
+    `${repo}?checksum= .`,
+    `${repo}?checksum=v1.0 .`,
+    `${repo}?tag=v1#checksum=${sha1} .`,
+    `git@github.com:dvdksn/buildme.git#v1.0 .`,
+    `https://example.com/file#${sha1} .`,
+    `https://example.com/file?checksum=${sha1} .`,
+    `https://example.com/file?name=a.git#${sha1} .`,
+    `https://example.git#${sha1} .`,
+    `${repo}#${sha1} https://example.com/file .`,
+  ])("ADD %s is reported, since nothing pins the content", (args) => {
+    expect(reports("no-add-remote", args)).toBe(true);
+  });
+});

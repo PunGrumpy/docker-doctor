@@ -1,4 +1,4 @@
-import { parseAddArgs } from "../parsers/add-args";
+import { isPinnedGitSource, parseAddArgs } from "../parsers/add-args";
 import {
   collectGlobalArgDefaults,
   createStageLookup,
@@ -249,8 +249,11 @@ export const noAddRemote: DockerfileRule = {
 
         const src = isVerified
           ? undefined
-          : sources.find((source) =>
-              REMOTE_ADD_PREFIXES.some((prefix) => source.startsWith(prefix))
+          : sources.find(
+              (source) =>
+                REMOTE_ADD_PREFIXES.some((prefix) =>
+                  source.startsWith(prefix)
+                ) && !isPinnedGitSource(source)
             );
 
         if (src !== undefined) {
