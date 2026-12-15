@@ -46,6 +46,34 @@ describe("pin-image-version with chained build argument defaults", () => {
   });
 });
 
+describe("build argument defaults that grow past any image reference", () => {
+  const latest = "FROM node:latest\n";
+
+  test("a chain of doubling defaults leaves the rest of the file judged", () => {
+    const chain = Array.from(
+      { length: 40 },
+      (_, index) => `ARG A${index + 1}=$A${index}$A${index}\n`
+    ).join("");
+
+    const diagnostics = checkPin(
+      `ARG A0=node:latest\n${chain}FROM $A40\nFROM \${A40:-node:latest}\n${latest}`
+    );
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].line).toBe(44);
+  });
+
+  test("one line that repeats a long default leaves the rest judged", () => {
+    const long = `ARG A=${"x".repeat(1000)}\n`;
+    const repeated = "$A".repeat(3_000_000);
+
+    expect(
+      checkPin(`${long}ARG B=${repeated}\nFROM $B\n${latest}`)
+    ).toHaveLength(1);
+    expect(checkPin(`${long}FROM ${repeated}\n${latest}`)).toHaveLength(1);
+  });
+});
+
 describe("no-root-user with a base behind a build argument", () => {
   test("accepts a hardened runtime image", () => {
     expect(

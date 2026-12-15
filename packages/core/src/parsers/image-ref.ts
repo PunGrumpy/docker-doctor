@@ -209,16 +209,24 @@ const AUTOMATIC_PLATFORM_ARGS = new Set([
 // value, and a bare reference stays as written.
 const PLATFORM_VARIANT_ARGS = new Set(["BUILDVARIANT", "TARGETVARIANT"]);
 
+// Docker caps a name at 255 characters and a tag at 128, so no real reference
+// is this long. Without a limit, a short file of ARGs that each repeat the one
+// above it expands until memory runs out.
+const MAX_REFERENCE_LENGTH = 1024;
+
 /**
  * Replaces `$NAME`, `${NAME}`, `${NAME:-word}` and `${NAME-word}` in a FROM
  * base with what a plain `docker build` uses: the ARG default, else `word`.
- * A variable with neither stays as written.
+ * A variable with neither stays as written, and so does a whole base that
+ * would grow past MAX_REFERENCE_LENGTH.
  */
 export const resolveFromVariables = (
   base: string,
   defaults: ReadonlyMap<string, string>
-): string =>
-  base.replace(
+): string => {
+  let { length } = base;
+
+  const resolved = base.replace(
     FROM_VARIABLE_RE,
     (
       match: string,
@@ -242,12 +250,18 @@ export const resolveFromVariables = (
         value === undefined || (operator === ":-" && value === "");
 
       if (!isUnset) {
-        return value;
+        length += value.length;
+
+        // Past the limit the result is dropped, so stop building it.
+        return length > MAX_REFERENCE_LENGTH ? "" : value;
       }
 
       return operator === undefined ? match : (word ?? "");
     }
   );
+
+  return length > MAX_REFERENCE_LENGTH ? base : resolved;
+};
 
 /**
  * The defaults of the build arguments declared before the first FROM, the
