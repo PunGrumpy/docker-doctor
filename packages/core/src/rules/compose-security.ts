@@ -31,7 +31,7 @@ import { createDiagnostic } from "./create-diagnostic";
 import {
   containsProviderToken,
   holdsUrlPassword,
-  isLiteralSecretValue,
+  isLiteralComposeSecretValue,
   isSecretKey,
 } from "./secret-keywords";
 
@@ -516,7 +516,7 @@ const literalValue = (value: ComposeValue | undefined): string | undefined => {
 const isSecretAssignment = (key: string, value: string): boolean =>
   containsProviderToken(value) ||
   holdsUrlPassword(key, value) ||
-  (isSecretKey(key) && isLiteralSecretValue(value));
+  (isSecretKey(key) && isLiteralComposeSecretValue(value));
 
 // The key of a "KEY=value" list entry whose value is a literal secret, or
 // null. A bare "KEY" passes the host value through and holds no literal.

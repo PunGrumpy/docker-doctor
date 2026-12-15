@@ -15,7 +15,9 @@ import { applyFoldsAndDefaults, volumeMount } from "./compose-mounts";
 import { composeServices } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
-const WILDCARD_ADDRESSES = new Set(["", "0.0.0.0", "::"]);
+// Every spelling of the unspecified address: nothing, `0.0.0.0`, `::`, `::0`
+// and the IPv4-mapped `::ffff:0.0.0.0`.
+const WILDCARD_ADDRESS = /^(?:::ffff:)?[0.:]*$/iu;
 
 const QDRANT_API_KEY = "QDRANT__SERVICE__API_KEY";
 const QDRANT_CONFIG_DIR = "/qdrant/config";
@@ -59,7 +61,7 @@ const bindsAllInterfaces = (address: string): boolean => {
     return false;
   }
 
-  return WILDCARD_ADDRESSES.has(resolved.replace(BRACKETED_ADDRESS, "$1"));
+  return WILDCARD_ADDRESS.test(resolved.replace(BRACKETED_ADDRESS, "$1"));
 };
 
 // The host and container ports are the last two parts. Docker reads every

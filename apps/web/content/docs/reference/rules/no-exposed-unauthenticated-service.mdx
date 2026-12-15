@@ -13,7 +13,7 @@ A `ports` entry such as `11434:11434` publishes the container on every network i
 - **The Docker MCP gateway** creates a bearer token by default. The rule reports it only when `command` contains `--allow-unauthenticated`.
 - **Docker Model Runner** is not authenticated, as [Docker's page](https://docs.docker.com/ai/model-runner/) says: any client that can reach it can pull, load and run models and send inference requests. Its `docker/model-runner` image sets `MODEL_RUNNER_PORT=12434`, and the server listens on that port on every interface of the container.
 
-The rule reads `ports` in the short and the long syntax. It reports an entry with no host address and an entry bound to `0.0.0.0` or `[::]`. A `${BIND:-0.0.0.0}` address resolves to its default. A `${BIND}` address with no default is unknown, so the rule does not report it. `network_mode: host` counts as published. `expose` does not, because it never opens a port on the host. The rule matches the image name and skips a service with `build:`, since its `image:` value is only a tag.
+The rule reads `ports` in the short and the long syntax. It reports an entry with no host address and an entry bound to `0.0.0.0`, `[::]` or another spelling of either, such as `::0`. A `${BIND:-0.0.0.0}` address resolves to its default. A `${BIND}` address with no default is unknown, so the rule does not report it. `network_mode: host` counts as published. `expose` does not, because it never opens a port on the host. The rule matches the image name and skips a service with `build:`, since its `image:` value is only a tag.
 
 ## What the rule catches
 

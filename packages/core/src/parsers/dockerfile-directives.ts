@@ -1,3 +1,4 @@
+import { ParseError } from "../errors";
 import { hasText } from "../text";
 import type { DockerfileDirectives } from "../types/index";
 
@@ -71,16 +72,32 @@ export const parseDockerfileDirectives = (
 const DEFAULT_ESCAPE = "\\";
 const BACKTICK_ESCAPE = "`";
 
-// BuildKit accepts only a backslash or a backtick and rejects anything else,
-// so any other value falls back to the default rather than guessing. It skips
-// a shebang only when it looks for `syntax`: the instruction parser reads
-// `escape` from the first line, so a shebang there ends the directive block.
-export const getEscapeCharacter = (content: string): string => {
-  const escapeDirective = readDirectiveBlock(splitLines(content), 0).find(
+// BuildKit accepts one escape directive, set to a backslash or a backtick,
+// and rejects any other Dockerfile, so this does too. It skips a shebang only
+// when it looks for `syntax`: the instruction parser reads `escape` from the
+// first line, so a shebang there ends the directive block.
+export const getEscapeCharacter = (content: string, file: string): string => {
+  const [first, repeated] = readDirectiveBlock(splitLines(content), 0).filter(
     (directive) => directive.key === "escape"
   );
 
-  return escapeDirective?.value === BACKTICK_ESCAPE
-    ? BACKTICK_ESCAPE
-    : DEFAULT_ESCAPE;
+  if (repeated !== undefined) {
+    throw new ParseError({
+      file,
+      message: `Repeated escape directive on line ${repeated.line}: a Dockerfile can set escape only once. BuildKit rejects this Dockerfile too.`,
+    });
+  }
+
+  if (first === undefined) {
+    return DEFAULT_ESCAPE;
+  }
+
+  if (first.value !== DEFAULT_ESCAPE && first.value !== BACKTICK_ESCAPE) {
+    throw new ParseError({
+      file,
+      message: `Invalid escape directive on line ${first.line}: "${first.value}" is not a backslash or a backtick. BuildKit rejects this Dockerfile too.`,
+    });
+  }
+
+  return first.value;
 };
