@@ -55,3 +55,44 @@ describe("line continuation", () => {
     ).toBe("2 RUN echo a && echo b");
   });
 });
+
+describe("heredoc openers", () => {
+  test.each([
+    "ONBUILD COPY <<EOF /x",
+    "ONBUILD ADD <<EOF /x",
+    "onbuild run <<EOF",
+  ])("%s opens a heredoc", (opener) => {
+    const instructions = parseDockerfile(
+      ["FROM alpine:3.21", opener, "FROM users;", "EOF", ENV_SECRET].join("\n")
+    );
+
+    expect(instructions.map(({ instruction }) => instruction)).toEqual([
+      "FROM",
+      "ONBUILD",
+      "ENV",
+    ]);
+  });
+
+  test("<< in another ONBUILD trigger does not open a heredoc", () => {
+    expect(
+      secretLines(["FROM alpine:3.21", "ONBUILD CMD cat <<EOF", ENV_SECRET])
+    ).toEqual([3]);
+  });
+
+  test.each([
+    { opener: "<<\\EOF", terminator: "EOF" },
+    { opener: "<<-E\\OF", terminator: "EOF" },
+    { opener: "<<\\\\EOF", terminator: "\\EOF" },
+    { opener: "<<'\\EOF'", terminator: "\\EOF" },
+  ])("RUN $opener ends at $terminator", ({ opener, terminator }) => {
+    expect(
+      secretLines([
+        "FROM alpine:3.21",
+        `RUN ${opener}`,
+        "FROM users;",
+        terminator,
+        ENV_SECRET,
+      ])
+    ).toEqual([5]);
+  });
+});

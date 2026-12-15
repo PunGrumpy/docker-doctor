@@ -37,16 +37,18 @@ const INSTRUCTION_LINE_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>(?:\S.*)?)$/u;
 // character-shifted alignment inside `<<<` (here-strings) fails too; (2) the
 // delimiter must be attached directly to `<<` with no whitespace, so
 // `$((1 << 3))` and shell `cat << EOF` (both redirection, not a Dockerfile
-// heredoc) don't match; (3) callers only invoke this for RUN/COPY/ADD, the
-// only instructions BuildKit supports heredocs on. A fourth constraint lives
-// in findHeredocDelimiters: an opener whose `<<` sits inside a quoted string
-// (`RUN echo "text <<EOF more"`) is discarded.
+// heredoc) don't match; (3) callers only invoke this for RUN/COPY/ADD, alone
+// or as an ONBUILD trigger, the only instructions BuildKit supports heredocs
+// on. A fourth constraint lives in findHeredocDelimiters: an opener whose `<<`
+// sits inside a quoted string (`RUN echo "text <<EOF more"`) is discarded.
 // Global so a single line (e.g. `COPY <<FILE1 <<FILE2 /dest/`) can open more
 // than one. BuildKit takes any word as the delimiter (`<<END-OF-SCRIPT`,
 // `<<nginx.conf`), so the name ends at the next whitespace, quote or shell
 // operator.
 const HEREDOC_OPENER_RE =
   /(?<=^|\s)<<(?<dash>-?)(?<quote>['"]?)(?<delim>[^\s'"<>;&|()]+)\k<quote>/gu;
+
+const ESCAPED_CHARACTER = /\\(?<character>.)/gu;
 
 // BuildKit ends a heredoc only on a line that is exactly the delimiter.
 // With `<<-` it strips leading tabs (not spaces) before comparing.
@@ -118,6 +120,16 @@ const matchInstructionKeyword = (
   return null;
 };
 
+// BuildKit reads an unquoted delimiter as a shell word, so `<<\EOF` ends at
+// `EOF`. Quotes keep the backslash.
+const delimiterName = (groups: Record<string, string> | undefined): string => {
+  const name = groups?.delim ?? "";
+
+  return groups?.quote === ""
+    ? name.replaceAll(ESCAPED_CHARACTER, "$<character>")
+    : name;
+};
+
 // Openers are matched on the original text (a quoted delimiter like
 // <<'EOT' must keep its name) and then dropped when the `<<` itself sits
 // inside a quoted string — the masked copy has a space there instead.
@@ -128,7 +140,7 @@ const findHeredocDelimiters = (lineContent: string): HeredocDelimiter[] => {
     masked[match.index] === "<"
       ? [
           {
-            name: match.groups?.delim ?? "",
+            name: delimiterName(match.groups),
             stripTabs: match.groups?.dash === "-",
           },
         ]
@@ -156,11 +168,17 @@ const processHeredocLine = (
   }
 };
 
+const canOpenHeredoc = (state: ParserState): boolean => {
+  const instruction =
+    state.currentInstruction === "ONBUILD"
+      ? matchInstructionKeyword(state.currentArgs)?.instruction
+      : state.currentInstruction;
+
+  return instruction !== undefined && HEREDOC_INSTRUCTIONS.has(instruction);
+};
+
 const finishHeader = (state: ParserState): void => {
-  if (
-    HEREDOC_INSTRUCTIONS.has(state.currentInstruction) &&
-    state.currentArgs.includes("<<")
-  ) {
+  if (canOpenHeredoc(state) && state.currentArgs.includes("<<")) {
     state.heredocQueue = findHeredocDelimiters(state.currentArgs);
 
     if (state.heredocQueue.length > 0) {
