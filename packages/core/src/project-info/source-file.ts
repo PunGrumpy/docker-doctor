@@ -47,7 +47,7 @@ const isCodeLine = (line: string): boolean => {
 
 // Only the first instruction is parsed, so a broken heredoc further down
 // stays an error for the scan to report.
-const startsLikeDockerfile = (content: string): boolean => {
+const startsLikeDockerfile = (content: string, file: string): boolean => {
   const lines = content.split(/\r?\n/u);
   const firstLine = lines.find(isCodeLine)?.trim() ?? "";
 
@@ -55,7 +55,7 @@ const startsLikeDockerfile = (content: string): boolean => {
     return false;
   }
 
-  const escapeCharacter = getEscapeCharacter(content);
+  const escapeCharacter = getEscapeCharacter(content, file);
 
   const lastIndex = lines.findIndex(
     (line) => isCodeLine(line) && !line.trim().endsWith(escapeCharacter)
@@ -93,7 +93,7 @@ export const isProgramSource = (file: string): boolean => {
     // Synchronous reads keep one file open at a time.
     return (
       fs.lstatSync(file).isFile() &&
-      !startsLikeDockerfile(fs.readFileSync(file, "utf-8"))
+      !startsLikeDockerfile(fs.readFileSync(file, "utf-8"), file)
     );
   } catch {
     // The scan reads the file again and reports why it could not.

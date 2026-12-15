@@ -1,5 +1,5 @@
 import {
-  isLiteralComposeSecretValue,
+  isMaskedSecretValue,
   isSecretKey,
   maskProviderTokens,
   URL_USERINFO_RE,
@@ -92,9 +92,7 @@ const isSecretField = (name: string, sep: string): boolean =>
 // The credential of `Bearer <token>` is its last word, so `Bearer $TOKEN`
 // stays visible.
 const isLiteralCredential = (value: string): boolean =>
-  isLiteralComposeSecretValue(
-    value.trim().split(WHITESPACE_RE).at(-1) ?? value
-  );
+  isMaskedSecretValue(value.trim().split(WHITESPACE_RE).at(-1) ?? value);
 
 // A cookie header holds `name=value` pairs, so it is only free of a literal
 // when the whole value is one variable reference such as `$SESSION`. Any pair
@@ -104,7 +102,7 @@ const COOKIE_PAIR_RE = /[\s;]/u;
 const isLiteralCookie = (value: string): boolean => {
   const trimmed = value.trim();
 
-  return COOKIE_PAIR_RE.test(trimmed) || isLiteralComposeSecretValue(trimmed);
+  return COOKIE_PAIR_RE.test(trimmed) || isMaskedSecretValue(trimmed);
 };
 
 const maskQuery = (url: string): string => {
@@ -122,7 +120,7 @@ const maskEnvSpaceForm = (
   sep: string,
   value: string
 ): string =>
-  looksSecret(key) && isLiteralComposeSecretValue(value.trimEnd())
+  looksSecret(key) && isMaskedSecretValue(value.trimEnd())
     ? `${lead}${key}${sep}${REDACTED}`
     : match;
 
@@ -179,7 +177,7 @@ const isConfigSetKey = (word: string): boolean =>
   !(word.startsWith("-") || word.includes("=")) && looksSecret(word);
 
 const isConfigSetValue = (word: string): boolean =>
-  !word.startsWith("-") && isLiteralComposeSecretValue(word);
+  !word.startsWith("-") && isMaskedSecretValue(word);
 
 // Each lead reads a bounded number of words, and a quoted word ends at the
 // next quote of its kind, so the whole pass stays linear in the text.
@@ -230,9 +228,8 @@ const maskConfigSet = (text: string): string => {
 /**
  * Masks credentials in text quoted from a scanned file before it becomes
  * part of a diagnostic. Detection stays with the secrets rules. This only
- * keeps a value they would flag out of messages, reports and PR comments.
- * Values are read as Compose reads them, so a literal behind `$$` is masked
- * in every kind of file. Masking more than a rule flags is harmless.
+ * keeps a value they would flag, or an absolute path under a secret key, out
+ * of messages, reports and PR comments.
  */
 export const redactSecrets = (text: string): string => {
   const flagsMasked = text
@@ -248,14 +245,14 @@ export const redactSecrets = (text: string): string => {
     )
     .replaceAll(HEADER_RE, maskField)
     .replaceAll(ASSIGNMENT_RE, (match, key: string, value: string) =>
-      looksSecret(key) && isLiteralComposeSecretValue(value)
+      looksSecret(key) && isMaskedSecretValue(value)
         ? `${key}=${REDACTED}`
         : match
     )
     .replaceAll(
       SPACED_FLAG_RE,
       (match, flag: string, gap: string, value: string) =>
-        looksSecret(flag) && isLiteralComposeSecretValue(value)
+        looksSecret(flag) && isMaskedSecretValue(value)
           ? `${flag}${gap}${REDACTED}`
           : match
     );
@@ -334,7 +331,7 @@ const maskBlockLine = (line: string): string => {
 
 const maskLeadingWord = (line: string): string =>
   line.replace(LEADING_WORD_RE, (match, indent: string, value: string) =>
-    isLiteralComposeSecretValue(value) ? `${indent}${REDACTED}` : match
+    isMaskedSecretValue(value) ? `${indent}${REDACTED}` : match
   );
 
 /**

@@ -1,3 +1,5 @@
+import { applyNestedDefaults } from "./compose-mounts";
+
 // A bare `_KEY` suffix would also catch PRIMARY_KEY and PUBLIC_KEY, so only
 // the words that name a credential count.
 const CREDENTIAL_KEY_WORDS = [
@@ -130,45 +132,58 @@ const SURROUNDING_QUOTES_RE = /^(?<quote>["'])(?<inner>.*)\k<quote>$/su;
 // literal default is a secret kept in the file. The name is a variable name
 // and nothing else, so the `-` in `${VAR?must-be-set}` or `${VAR+other-word}`
 // is not read as the default separator.
-const INTERPOLATION_DEFAULT_RE = /^\$\{[A-Za-z_]\w*:?-(?<fallback>[^}]*)\}$/u;
+const INTERPOLATION_DEFAULT_RE = /^\$\{[A-Za-z_]\w*:?-(?<fallback>.*)\}$/su;
 
 // `GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp.json` names the file
 // that holds the credential, like a `_FILE` key does.
 const ABSOLUTE_PATH = /^\/[^\s]*$/u;
 
-const NOT_LITERAL_PATTERNS: readonly RegExp[] = [
-  SWITCH_VALUE,
-  CREDENTIAL_FREE_URL,
-  ABSOLUTE_PATH,
-];
-
 const isLiteralText = (text: string): boolean =>
   text.length > 0 &&
   !text.startsWith("$") &&
-  !NOT_LITERAL_PATTERNS.some((pattern) => pattern.test(text));
+  !SWITCH_VALUE.test(text) &&
+  !CREDENTIAL_FREE_URL.test(text);
 
-export const isLiteralSecretValue = (value: string): boolean => {
+const withoutQuotesAndDefault = (value: string): string => {
   const unquoted = SURROUNDING_QUOTES_RE.exec(value)?.groups?.inner ?? value;
+
   const fallback = INTERPOLATION_DEFAULT_RE.exec(unquoted)?.groups?.fallback;
 
-  return isLiteralText(fallback ?? unquoted);
+  if (fallback === undefined) {
+    return unquoted;
+  }
+
+  const resolved = applyNestedDefaults(fallback);
+
+  // A `}` that is left closes a variable with no default, or the value is
+  // `${A:-x}${B:-y}` and not one interpolation.
+  return resolved.includes("}") ? unquoted : resolved;
 };
 
+// Compose reads `$$` as one literal `$`, so `$$FAKE123` holds the text
+// `$FAKE123` and names no variable. A Dockerfile gives `$$` no such meaning.
 const ESCAPED_DOLLARS_RE = /^(?:\$\$)+/u;
 
-/**
- * Like {@link isLiteralSecretValue}, for a Compose value. Compose reads `$$`
- * as one literal `$`, so `$$FAKE123` holds the text `$FAKE123` and names no
- * variable. A Dockerfile gives `$$` no such meaning.
- */
-export const isLiteralComposeSecretValue = (value: string): boolean => {
-  const unquoted = SURROUNDING_QUOTES_RE.exec(value)?.groups?.inner ?? value;
-  const escaped = ESCAPED_DOLLARS_RE.exec(unquoted)?.[0];
+const withoutEscapedDollars = (text: string): string =>
+  text.slice(ESCAPED_DOLLARS_RE.exec(text)?.[0].length ?? 0);
 
-  return escaped === undefined
-    ? isLiteralSecretValue(value)
-    : isLiteralText(unquoted.slice(escaped.length));
-};
+/**
+ * Whether a value under a secret key must not be printed. An absolute path
+ * counts, because a base64 key can start with `/` and look like one. A
+ * literal behind Compose's `$$` counts in every kind of file, since masking
+ * more than a rule flags is harmless.
+ */
+export const isMaskedSecretValue = (value: string): boolean =>
+  isLiteralText(withoutEscapedDollars(withoutQuotesAndDefault(value)));
+
+/** Whether the secrets rules report a value under a secret key. */
+export const isLiteralSecretValue = (value: string): boolean =>
+  isLiteralText(withoutQuotesAndDefault(value)) &&
+  !ABSOLUTE_PATH.test(withoutQuotesAndDefault(value));
+
+/** Like {@link isLiteralSecretValue}, for a Compose value, which reads `$$`. */
+export const isLiteralComposeSecretValue = (value: string): boolean =>
+  isLiteralSecretValue(withoutEscapedDollars(withoutQuotesAndDefault(value)));
 
 // The userinfo of any `scheme://user:password@host` URL. A bare token can
 // sit in the user part (`https://<token>@github.com`), so the redactor masks
