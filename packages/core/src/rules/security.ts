@@ -368,6 +368,14 @@ export const noUnsafeBuildFeatures: DockerfileRule = {
   message: "Avoid untrusted BuildKit frontends and insecure RUN flags",
 };
 
+// The rules that judge one instruction by its own text. They also check
+// each ONBUILD trigger, which the image stores and every child build runs.
+export const onbuildTriggerRules: ReadonlySet<DockerfileRule> = new Set([
+  noSecretsInEnv,
+  noAddRemote,
+  noUnsafeBuildFeatures,
+]);
+
 export const securityRules = [
   noRootUser,
   noSecretsInEnv,
