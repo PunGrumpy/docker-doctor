@@ -9,22 +9,22 @@ Safe for your **host**, that is. The Dockerfiles the agent writes still ship to 
 
 ## Install the kit
 
-Kits extend a sandbox at creation time. The Docker Doctor kit is published to Docker Hub, which sbx trusts by default — no configuration needed:
+Kits extend a sandbox at creation time. The Docker Doctor kit is published to Docker Hub, which sbx trusts by default, so no configuration is needed. Name a version tag:
 
 ```bash
-sbx run --kit docker.io/pungrumpy/docker-doctor-kit:latest claude
+sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.2.3 claude
 ```
 
-Kit releases from 0.2.0 on need sbx 0.51 or later. The tag is required, because sbx does not default to `:latest` for registry kits. Pin a kit version tag instead if you want reproducible sandboxes. Each kit release ships one exact, pinned CLI version.
+Kit releases from 0.2.0 on need sbx 0.51 or later. Each kit release ships one exact, pinned CLI version, so a version tag keeps your sandboxes reproducible. The `latest` tag follows the newest release, which can need a later sbx. Docker's [kit docs](https://docs.docker.com/ai/sandboxes/customize/use-kits/) recommend a version tag, or a digest to pin the exact content.
 
 On sbx older than 0.51, use `docker.io/pungrumpy/docker-doctor-kit:0.1.14`, the last kit in the v2 format. From 0.51 on, the built-in agents such as `claude` are v3 kits, and sbx refuses to combine them with v1 or v2 kits ([release notes](https://github.com/docker/sbx-releases/releases/tag/v0.51.0)).
 
 It's a `mixin` kit, so it composes with any agent (`claude`, `codex`, `copilot`, `opencode`, …) and stacks with your other kits.
 
-You can also pull it straight from the repository (requires allowing the source once with `sbx settings set kit.allowedSources '["docker.io/","github.com/PunGrumpy/"]'`):
+You can also pull it straight from the repository (requires allowing the source once with `sbx settings set kit.allowedSources '["docker.io/","github.com/PunGrumpy/"]'`). Set `ref` to a commit of this repository, so the kit you get does not change under you:
 
 ```bash
-sbx run --kit "git+https://github.com/PunGrumpy/docker-doctor.git#dir=kits/docker-doctor" claude
+sbx run --kit "git+https://github.com/PunGrumpy/docker-doctor.git#ref=<COMMIT>&dir=kits/docker-doctor" claude
 ```
 
 ## What the kit does
