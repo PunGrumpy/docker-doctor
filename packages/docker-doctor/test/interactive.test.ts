@@ -14,14 +14,15 @@ const TERMINAL_ROWS = 40;
 const RUN_TIMEOUT_MS = 10_000;
 const TEST_TIMEOUT_MS = 15_000;
 
-// CI skips the score animation so the output settles at once.
-const STILL_ENV = { CI: "1" };
+// Skips the score animation so the output settles at once. CI would do that
+// too, but it also turns the prompts off.
+const STILL_ENV = { NO_ANIMATION: "1" };
 
-// Each test sets the color variables it means, so the shell's own do not leak in.
-const COLOR_VARIABLES = new Set(["NO_COLOR", "FORCE_COLOR"]);
+// Each test sets the variables it means, so the shell's own do not leak in.
+const TESTED_VARIABLES = new Set(["CI", "NO_COLOR", "FORCE_COLOR"]);
 
 const BASE_ENV = Object.fromEntries(
-  Object.entries(process.env).filter(([name]) => !COLOR_VARIABLES.has(name))
+  Object.entries(process.env).filter(([name]) => !TESTED_VARIABLES.has(name))
 );
 
 const SCAN_SUMMARY =
@@ -153,6 +154,53 @@ describe("interactive color", () => {
     "an empty NO_COLOR is ignored",
     async () => {
       expect(await colorFor({ FORCE_COLOR: "1", NO_COLOR: "" })).toBe(true);
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
+describe("prompts in CI", () => {
+  test.each(["true", "1"])(
+    "CI=%s ends by itself after the report, with no question",
+    async (ci) => {
+      let output = "";
+
+      const proc = Bun.spawn(["node", CLI, fixture("with-error")], {
+        env: { ...BASE_ENV, CI: ci },
+        terminal: {
+          cols: TERMINAL_COLUMNS,
+          data: (_terminal, data) => {
+            output += decoder.decode(data, { stream: true });
+          },
+          rows: TERMINAL_ROWS,
+        },
+      });
+
+      const exitCode = await Promise.race([
+        proc.exited,
+        Bun.sleep(RUN_TIMEOUT_MS),
+      ]);
+
+      proc.kill("SIGKILL");
+      await proc.exited;
+      proc.terminal?.close();
+
+      expect(output).not.toMatch(WORKFLOW_PROMPT);
+      expect(exitCode).toBe(1);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test.each(["", "0", "false"])(
+    "CI=%j still asks",
+    async (ci) => {
+      const output = await runOnTerminal(
+        [fixture("with-error")],
+        WORKFLOW_PROMPT,
+        { CI: ci }
+      );
+
+      expect(output).toMatch(WORKFLOW_PROMPT);
     },
     TEST_TIMEOUT_MS
   );

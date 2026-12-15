@@ -107,4 +107,4 @@ export {
   type ReportSuppressed,
 } from "./report";
 
-export { redactSecrets } from "./rules/redact-secrets";
+export { redactSecretLines, redactSecrets } from "./rules/redact-secrets";
