@@ -1,4 +1,5 @@
 import {
+  composeField,
   isComposeMapping,
   isComposeSequence,
   isComposeString,
@@ -43,16 +44,26 @@ export const topLevelModels = (
   return isComposeMapping(models) ? models : {};
 };
 
+const hasIncludes = (project: ComposeValue): boolean => {
+  const include = composeField(project, "include");
+
+  return isComposeSequence(include) && include.length > 0;
+};
+
 export const undefinedModelReference: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
-    const diagnostics: Diagnostic[] = [];
-
     // With an override, a model the base declares can be referenced from
     // the override and the other way round.
-    const defined = new Set(
-      Object.keys(topLevelModels(context?.project ?? composeContent))
-    );
+    const project = context?.project ?? composeContent;
+
+    // Included files are not read, and any of them may declare the model.
+    if (hasIncludes(project)) {
+      return [];
+    }
+
+    const diagnostics: Diagnostic[] = [];
+    const defined = new Set(Object.keys(topLevelModels(project)));
 
     const flag = (
       serviceName: string,
