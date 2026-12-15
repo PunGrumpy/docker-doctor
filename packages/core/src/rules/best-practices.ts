@@ -583,7 +583,7 @@ export const usePipefail: DockerfileRule = {
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: 'Prepend `set -o pipefail &&` to pipe commands, use exec form with a shell that supports it (e.g., `RUN ["/bin/bash", "-c", "set -o pipefail && ..."]`), or set `SHELL ["/bin/bash", "-o", "pipefail", "-c"]` at the top of the stage.',
+  help: 'Choose a shell that supports `pipefail`: use the exec form (`RUN ["/bin/bash", "-c", "set -o pipefail && ..."]`), or set `SHELL ["/bin/bash", "-o", "pipefail", "-c"]` at the top of the stage. `set -o pipefail &&` alone works where `/bin/sh` supports the option, such as on Alpine, but not on every Debian-based image.',
   key: "docker-doctor/use-pipefail",
   message: "Use pipefail to catch pipeline command failures",
 };
