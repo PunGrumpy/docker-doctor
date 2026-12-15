@@ -45,10 +45,7 @@ import { Command, Option } from "commander";
 
 import packageJson from "../package.json" with { type: "json" };
 import { copyToClipboard } from "./agents/clipboard";
-import {
-  ensureGitignoreEntry,
-  writeDiagnosticsDirectory,
-} from "./agents/diagnostics-dir";
+import { writeDiagnosticsDirectory } from "./agents/diagnostics-dir";
 import { buildHandoffPayload } from "./agents/handoff-payload";
 import { launchAgent } from "./agents/launch-agent";
 import {
@@ -443,7 +440,6 @@ const runAgentHandoff = async (context: WizardContext): Promise<void> => {
     context.report,
     context.rootDir
   );
-  await ensureGitignoreEntry(context.rootDir);
 
   const payload = buildHandoffPayload({
     diagnostics: context.diagnostics,
@@ -545,8 +541,8 @@ const runInteractiveWizard = async (
     return true;
   } catch (error: unknown) {
     // The prompts never reject, so anything caught here is a failed write:
-    // the workflow scaffold, .docker-doctor/, or .gitignore. Say so — a
-    // silent no-op after the user said "yes" is worse than the error.
+    // the workflow scaffold or .docker-doctor/. Say so — a silent no-op after
+    // the user said "yes" is worse than the error.
     const msg = error instanceof Error ? error.message : String(error);
     console.error(`\n  ${chalk.yellow("⚠")} Post-scan step failed: ${msg}`);
 
