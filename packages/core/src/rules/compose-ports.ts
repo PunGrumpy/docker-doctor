@@ -61,7 +61,8 @@ const bindsAllInterfaces = (address: string): boolean => {
   return WILDCARD_ADDRESSES.has(resolved.replace(BRACKETED_ADDRESS, "$1"));
 };
 
-const HOST_IP_PART_COUNT = 3;
+// The host port and the container port.
+const PORT_PART_COUNT = 2;
 
 export const publishedOnAllInterfaces = (entry: ComposeValue): boolean => {
   if (isComposeNumber(entry)) {
@@ -69,9 +70,13 @@ export const publishedOnAllInterfaces = (entry: ComposeValue): boolean => {
   }
 
   if (isComposeString(entry)) {
-    const parts = splitOnTopLevelColons(entry);
+    // Docker reads the last two parts as the ports and joins the rest into the
+    // address, so an IPv6 address needs no brackets.
+    const address = splitOnTopLevelColons(entry)
+      .slice(0, -PORT_PART_COUNT)
+      .join(":");
 
-    return parts.length < HOST_IP_PART_COUNT || bindsAllInterfaces(parts[0]);
+    return bindsAllInterfaces(address);
   }
 
   if (isComposeMapping(entry)) {
