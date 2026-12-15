@@ -46,7 +46,14 @@ const INSTRUCTION_LINE_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>(?:\S.*)?)$/u;
 // `<<nginx.conf`), so the name ends at the next whitespace, quote or shell
 // operator.
 const HEREDOC_OPENER_RE =
-  /(?<=^|\s)<<-?(?<quote>['"]?)(?<delim>[^\s'"<>;&|()]+)\k<quote>/gu;
+  /(?<=^|\s)<<(?<dash>-?)(?<quote>['"]?)(?<delim>[^\s'"<>;&|()]+)\k<quote>/gu;
+
+// BuildKit ends a heredoc only on a line that is exactly the delimiter.
+// With `<<-` it strips leading tabs (not spaces) before comparing.
+interface HeredocDelimiter {
+  name: string;
+  stripTabs: boolean;
+}
 
 interface ParserState {
   instructions: DockerfileInstruction[];
@@ -54,7 +61,7 @@ interface ParserState {
   currentArgs: string;
   startLine: number;
   rawAccumulator: string[];
-  heredocQueue: string[];
+  heredocQueue: HeredocDelimiter[];
   heredocHeader: string | null;
   escapeCharacter: string;
 }
@@ -114,16 +121,31 @@ const matchInstructionKeyword = (
 // Openers are matched on the original text (a quoted delimiter like
 // <<'EOT' must keep its name) and then dropped when the `<<` itself sits
 // inside a quoted string — the masked copy has a space there instead.
-const findHeredocDelimiters = (lineContent: string): string[] => {
+const findHeredocDelimiters = (lineContent: string): HeredocDelimiter[] => {
   const masked = maskQuotedText(lineContent);
 
   return [...lineContent.matchAll(HEREDOC_OPENER_RE)].flatMap((match) =>
-    masked[match.index] === "<" ? [match.groups?.delim ?? ""] : []
+    masked[match.index] === "<"
+      ? [
+          {
+            name: match.groups?.delim ?? "",
+            stripTabs: match.groups?.dash === "-",
+          },
+        ]
+      : []
   );
 };
 
-const processHeredocLine = (state: ParserState, trimmed: string): void => {
-  if (trimmed === state.heredocQueue[0]) {
+const isHeredocEnd = (rawLine: string, delimiter: HeredocDelimiter): boolean =>
+  (delimiter.stripTabs ? rawLine.replace(/^\t+/u, "") : rawLine) ===
+  delimiter.name;
+
+const processHeredocLine = (
+  state: ParserState,
+  rawLine: string,
+  trimmed: string
+): void => {
+  if (isHeredocEnd(rawLine, state.heredocQueue[0])) {
     state.heredocQueue.shift();
   } else {
     state.currentArgs += (state.currentArgs ? " " : "") + trimmed;
@@ -206,7 +228,7 @@ export const parseDockerfile = (
     state.rawAccumulator.push(rawLine);
 
     if (insideHeredoc) {
-      processHeredocLine(state, trimmed);
+      processHeredocLine(state, rawLine, trimmed);
     } else {
       processInstructionLine(state, trimmed, lineNum);
     }
@@ -222,7 +244,7 @@ export const parseDockerfile = (
   if (state.heredocQueue.length > 0) {
     throw new ParseError({
       file,
-      message: `Unterminated heredoc: delimiter "${state.heredocQueue[0]}" (opened on line ${state.startLine}) never closed. BuildKit rejects this Dockerfile too.`,
+      message: `Unterminated heredoc: delimiter "${state.heredocQueue[0].name}" (opened on line ${state.startLine}) never closed. BuildKit rejects this Dockerfile too.`,
     });
   }
 

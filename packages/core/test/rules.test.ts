@@ -4859,6 +4859,42 @@ describe("Best Practices Rules", () => {
       expectedRules: [],
       name: "an interior comment containing a pipe does not trigger",
     },
+    {
+      dockerfile: "RUN <<EOF\ncurl -s https://x.sh | sh\nEOF\n",
+      expectedRules: ["docker-doctor/use-pipefail"],
+      name: "a pipe in a shell heredoc body is reported",
+    },
+    {
+      dockerfile: "RUN <<EOF\n#!/bin/bash\ncurl -s https://x.sh | sh\nEOF\n",
+      expectedRules: ["docker-doctor/use-pipefail"],
+      name: "a pipe in a heredoc with a bash shebang is reported",
+    },
+    {
+      dockerfile: "RUN <<EOF\n#!/usr/bin/env python3\nprint(1 | 2)\nEOF\n",
+      expectedRules: [],
+      name: "a heredoc with a python shebang is not shell",
+    },
+    {
+      dockerfile: "RUN <<EOF\n#!/usr/bin/node\nconsole.log(1 | 2)\nEOF\n",
+      expectedRules: [],
+      name: "a heredoc with a node shebang is not shell",
+    },
+    {
+      dockerfile: "RUN python3 <<EOF\nprint(1 | 2)\nEOF\n",
+      expectedRules: [],
+      name: "a heredoc fed to python3 is not shell",
+    },
+    {
+      dockerfile:
+        "RUN --mount=type=cache,target=/root/.cache perl <<EOF\nprint 1 | 2;\nEOF\n",
+      expectedRules: [],
+      name: "a heredoc fed to perl after RUN flags is not shell",
+    },
+    {
+      dockerfile: "RUN python3 <<EOF | tee /tmp/log\nprint(1)\nEOF\n",
+      expectedRules: ["docker-doctor/use-pipefail"],
+      name: "a pipe in the header of a python heredoc is reported",
+    },
   ];
 
   test.each(pipefailCases)(
