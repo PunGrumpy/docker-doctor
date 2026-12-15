@@ -396,10 +396,11 @@ const groupByFile = (diagnostics, seedFiles = []) => {
   return byFile;
 };
 
-// Messages quote Dockerfile text such as `ADD . /app`. A period ends the
-// sentence only when it touches the text before it, not a space or a quote
-// opened after one, and a capital letter or a quote starts the next sentence.
-const SENTENCE_END_RE = /(?<=[^\s'"`]|\S['"`])\.(?=\s+[A-Z'"`])/u;
+// Messages quote Dockerfile text such as `ADD . /app` or `cp -r src/. "$DIR"`.
+// A period ends the sentence only when it touches the text before it, not a
+// space, a path separator or a quote opened after a space, and a capital
+// letter or a quote starts the next sentence.
+const SENTENCE_END_RE = /(?<=[^\s'"`/.]|\S['"`])\.(?=\s+[A-Z'"`])/u;
 
 /** @type {(message: string) => string} */
 const shortMessage = (message) => {

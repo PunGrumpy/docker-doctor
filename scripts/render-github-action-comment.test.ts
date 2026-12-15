@@ -561,6 +561,10 @@ describe("the first sentence of a message", () => {
       "COPY is simpler and less prone to magic side effects.",
     ],
     [
+      `ADD instruction used for regular files: './src/. "$APP_HOME"/'.`,
+      "COPY is simpler and less prone to magic side effects.",
+    ],
+    [
       "Running package installation command 'cp -r . /build && npm install' after copying application files (at line 2).",
       ORDER_LAYERS_TAIL,
     ],
