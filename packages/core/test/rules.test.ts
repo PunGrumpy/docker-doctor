@@ -1024,6 +1024,34 @@ describe("secret key words and value shapes", () => {
     expect(isSecretKey(key)).toBe(false);
   });
 
+  // Frameworks ship a PUBLIC_ variable to the browser by design.
+  const publicKeys = [
+    "NEXT_PUBLIC_API_KEY",
+    "PUBLIC_TOKEN",
+    "VITE_PUBLIC_KEY",
+    "PUBLIC_AUTH_SECRET",
+    "stripe-public-token",
+  ];
+
+  test.each(publicKeys)("%s is public, not a secret", (key) => {
+    expect(isSecretKey(key)).toBe(false);
+  });
+
+  test("public must be a whole word", () => {
+    expect(isSecretKey("PUBLICATION_TOKEN")).toBe(true);
+    expect(isSecretKey("REPUBLIC_API_KEY")).toBe(true);
+  });
+
+  test("ENV reports the passwd key and not the public one", () => {
+    const diagnostics = noSecretsInEnv.check(
+      parseDockerfile("ENV DB_PASSWD=FAKEpasswd NEXT_PUBLIC_API_KEY=pk_FAKE"),
+      "Dockerfile"
+    );
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain("'DB_PASSWD'");
+  });
+
   const providerTokens = [
     { name: "OpenAI", value: `sk-${"a1".repeat(20)}` },
     {
