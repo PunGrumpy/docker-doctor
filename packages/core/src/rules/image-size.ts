@@ -482,6 +482,52 @@ const hasCacheMountOver = (args: string, dir: string): boolean =>
     return dir === mount || dir.startsWith(`${mount}/`);
   });
 
+// yum is dnf on current systems, and microdnf and dnf5 share its subcommands.
+// Known limitation, as for apt-get: an option value written as a separate word
+// before `install` (`--installroot /mnt`) breaks the match.
+const DNF_INSTALL_RE =
+  /(?<![\w-])(?<manager>dnf5?|microdnf|yum)(?:\s+-[^\s;&|]*)*\s+install(?![\w-])/gu;
+
+const DNF_COMMAND_RE = /(?<![\w-])(?:dnf5?|microdnf|yum)(?=\s)/u;
+const CLEAN_ALL_RE = /\sclean(?:\s+-\S+)*\s+all(?![\w-])/u;
+
+// dnf, yum, and the dnf5 of current Fedora.
+const DNF_CACHE_DIRS = [
+  "/var/cache/dnf",
+  "/var/cache/yum",
+  "/var/cache/libdnf5",
+];
+
+// Looks for `clean all` anywhere after the manager's name, so the
+// `yum --installroot /mnt clean all` of a ubi-micro build counts.
+const commandCleansDnf = (command: string): boolean => {
+  const manager = DNF_COMMAND_RE.exec(command);
+
+  return manager !== null && CLEAN_ALL_RE.test(command.slice(manager.index));
+};
+
+// The manager behind the last install of a RUN when nothing after that install
+// removes the cache. A cleanup before it does not count, as the install fills
+// the cache again.
+const dnfLeavingCache = (args: string, masked: string): string | undefined => {
+  const install = [...masked.matchAll(DNF_INSTALL_RE)].at(-1);
+
+  if (!install) {
+    return undefined;
+  }
+
+  const end = install.index + install[0].length;
+
+  const cleaned =
+    masked.slice(end).split(COMMAND_SEPARATOR_RE).some(commandCleansDnf) ||
+    DNF_CACHE_DIRS.some(
+      (dir) =>
+        removesRecursively(args.slice(end), dir) || hasCacheMountOver(args, dir)
+    );
+
+  return cleaned ? undefined : install.groups?.manager;
+};
+
 // A fragment with no FROM has no stage to discard, so all its RUNs count.
 const shippedRuns = (
   instructions: DockerfileInstruction[]
@@ -536,12 +582,27 @@ export const cleanPackageCache: DockerfileRule = {
           )
         );
       }
+
+      const dnf = dnfLeavingCache(args, maskedArgs);
+
+      if (dnf !== undefined) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `Running '${dnf} install' without '${dnf} clean all' afterwards. This keeps package metadata and downloads inside the image layer.`,
+            this.help,
+            inst.line
+          )
+        );
+      }
     }
 
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "For apt-get, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf/yum, run `yum clean all`.",
+  help: "For apt-get, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf, append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same for yum and microdnf.",
   key: "docker-doctor/clean-package-cache",
   message: "Clean up package manager cache in the same RUN layer",
 };
