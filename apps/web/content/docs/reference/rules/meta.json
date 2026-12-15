@@ -28,6 +28,7 @@
     "no-host-namespaces",
     "no-weakened-confinement",
     "no-docker-socket-mount",
+    "no-weakened-mcp-gateway",
     "no-broad-bind-mount",
     "prefer-read-only-bind-mount",
     "no-plaintext-secrets",

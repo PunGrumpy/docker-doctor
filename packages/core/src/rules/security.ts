@@ -245,15 +245,15 @@ export const noAddRemote: DockerfileRule = {
 
     for (const inst of instructions) {
       if (inst.instruction === "ADD") {
-        const { hasChecksum: isVerified, source: src } = parseAddArgs(
-          inst.args
-        );
+        const { hasChecksum: isVerified, sources } = parseAddArgs(inst.args);
 
-        if (!hasText(src) || isVerified) {
-          continue;
-        }
+        const src = isVerified
+          ? undefined
+          : sources.find((source) =>
+              REMOTE_ADD_PREFIXES.some((prefix) => source.startsWith(prefix))
+            );
 
-        if (REMOTE_ADD_PREFIXES.some((prefix) => src.startsWith(prefix))) {
+        if (src !== undefined) {
           diagnostics.push(
             createDiagnostic(
               file,
@@ -367,6 +367,14 @@ export const noUnsafeBuildFeatures: DockerfileRule = {
   key: "docker-doctor/no-unsafe-build-features",
   message: "Avoid untrusted BuildKit frontends and insecure RUN flags",
 };
+
+// The rules that judge one instruction by its own text. They also check
+// each ONBUILD trigger, which the image stores and every child build runs.
+export const onbuildTriggerRules: ReadonlySet<DockerfileRule> = new Set([
+  noSecretsInEnv,
+  noAddRemote,
+  noUnsafeBuildFeatures,
+]);
 
 export const securityRules = [
   noRootUser,
