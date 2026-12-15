@@ -438,6 +438,26 @@ export const rulePageContent: RulePages = {
     why: "A container shares the host's kernel, so the capabilities, syscall filter and security profile are the only things that limit what a compromised process can ask of it. Removing them widens the kernel surface it can attack and turns an ordinary bug into a host compromise. The runc escapes [CVE-2025-31133](https://github.com/opencontainers/runc/security/advisories/GHSA-9493-h29p-rfm2) and [CVE-2025-52565](https://github.com/opencontainers/runc/security/advisories/GHSA-qw9x-cqr3-wc7r) show how much rides on these defaults. Their advisories say not to run untrusted images, and for containers without user namespaces to avoid root privileges and turn on no new privileges. A service that adds `SYS_ADMIN` or sets `seccomp:unconfined` works against that advice.",
   },
 
+  "docker-doctor/no-weakened-mcp-gateway": {
+    bad: {
+      code: "services:\n  gateway:\n    image: docker/mcp-gateway:v0.43.1\n    command:\n      - --transport=streaming\n      - --servers=fetch\n      - --verify-signatures=false\n      - --block-secrets=false",
+      lang: "yaml",
+      title: "compose.yaml — the gateway with both protections off",
+    },
+    description:
+      "Running the Docker MCP gateway with --verify-signatures=false or --block-secrets=false turns off its image signature check and its secret scanning. What each flag protects and how to keep them on.",
+    good: {
+      code: "services:\n  gateway:\n    image: docker/mcp-gateway:v0.43.1\n    command:\n      - --transport=streaming\n      - --servers=fetch",
+      lang: "yaml",
+      title: "compose.yaml — the gateway on its defaults",
+    },
+    intro:
+      "The Docker MCP gateway sits between an MCP client and the MCP servers it runs. `docker mcp gateway run` turns on two protections by default, and a Compose `command:` can turn either off. This rule reports a service that runs the `docker/mcp-gateway` image and sets one of them to false:\n\n- **`--verify-signatures`** verifies Docker MCP images from the Docker Hub `mcp/` namespace before the gateway pulls or runs them, and requires those images to be referenced by digest.\n- **`--block-secrets`** scans tool-call arguments and text responses for secret-like values before and after each tool call.\n\nThe gateway reads its flags with Go's pflag, so the rule reads them the same way. `--block-secrets=false`, `=0`, `=f` and `=False` all turn the flag off, and the last occurrence of a flag wins. `--block-secrets false` with a space does not turn it off. pflag treats `false` as an argument, and `gateway run` refuses to start. The rule matches the image name and skips a service with `build:`, since its `image:` value is only a tag.",
+    notes:
+      "Remove the `=false` flags and let the defaults apply. If an image fails verification, reference it by digest, as the `mcp/` images require, instead of turning the check off. If `--block-secrets` blocks a value that is not a secret, change the tool's input rather than the gateway.\n\nThe rule reads `command` only. It does not read flags passed through `entrypoint` or an environment variable. See the [`gateway run` reference](https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/) for every flag and its default.",
+    why: "Docker's [security model for the gateway](https://github.com/docker/mcp-gateway/blob/main/docs/security.md) assumes the code inside an MCP server may be malicious. Signature verification is how the gateway knows an `mcp/` image is the one Docker built and reviewed, and not a look-alike pushed under a tag. Secret blocking is how it keeps a tool from receiving your tokens in its arguments or echoing them back into the model's context. The same document calls `--verify-signatures=false` an explicit opt-out. Once a file sets it, an unverified image is the configuration working as written, not a gateway bug.",
+  },
+
   "docker-doctor/order-layers": {
     bad: {
       code: NODE_APP_AS_ROOT,
