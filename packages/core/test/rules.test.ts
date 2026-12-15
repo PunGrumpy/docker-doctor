@@ -2633,6 +2633,17 @@ describe("Compose Security Rules", () => {
       name: "a wollomatic proxy that publishes its port",
       reason: "publishes its port on every interface",
     },
+    {
+      extra: { network_mode: "host" },
+      name: "host networking",
+      reason: "uses host networking",
+    },
+    {
+      extra: { command: ["-allowfrom=traefik"], network_mode: "host" },
+      image: "wollomatic/socket-proxy:1.8",
+      name: "a wollomatic proxy on host networking",
+      reason: "uses host networking",
+    },
   ];
 
   test.each(writableProxyCases)(
@@ -2705,6 +2716,10 @@ describe("Compose Security Rules", () => {
       name: "a port bound to loopback",
     },
     { extra: { ports: ["[::1]:2375:2375"] }, name: "a port bound to ::1" },
+    {
+      extra: { network_mode: "bridge", ports: ["127.0.0.1:2375:2375"] },
+      name: "bridge networking and a loopback port",
+    },
     {
       extra: {
         ports: [{ host_ip: "127.0.0.1", published: 2375, target: 2375 }],
@@ -3523,10 +3538,15 @@ describe("Compose Ports Rules", () => {
     { entry: "[::]:11434:11434", exposed: true },
     { entry: `\${PORT:-11434}:11434`, exposed: true },
     { entry: `\${BIND:-0.0.0.0}:11434:11434`, exposed: true },
+    { entry: `\${BIND:-\${FALLBACK:-0.0.0.0}}:11434:11434`, exposed: true },
     { entry: "127.0.0.1:11434:11434", exposed: false },
     { entry: "[::1]:11434:11434", exposed: false },
+    { entry: "::1:11434:11434", exposed: false },
+    { entry: "fd00::5:11434:11434", exposed: false },
+    { entry: ":::11434:11434", exposed: true },
     { entry: "192.168.1.5:11434:11434", exposed: false },
     { entry: `\${BIND:-127.0.0.1}:11434:11434`, exposed: false },
+    { entry: `\${BIND:-\${FALLBACK:-127.0.0.1}}:11434:11434`, exposed: false },
     { entry: `\${BIND}:11434:11434`, exposed: false },
   ];
 

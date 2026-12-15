@@ -62,7 +62,9 @@ const bindsAllInterfaces = (address: string): boolean => {
   return WILDCARD_ADDRESSES.has(resolved.replace(BRACKETED_ADDRESS, "$1"));
 };
 
-const HOST_IP_PART_COUNT = 3;
+// The host and container ports are the last two parts. Docker reads every
+// part before them as the host IP, so an unbracketed `::1` is still loopback.
+const PORT_PART_COUNT = 2;
 
 export const publishedOnAllInterfaces = (entry: ComposeValue): boolean => {
   if (isComposeNumber(entry)) {
@@ -72,7 +74,10 @@ export const publishedOnAllInterfaces = (entry: ComposeValue): boolean => {
   if (isComposeString(entry)) {
     const parts = splitOnTopLevelColons(entry);
 
-    return parts.length < HOST_IP_PART_COUNT || bindsAllInterfaces(parts[0]);
+    return (
+      parts.length <= PORT_PART_COUNT ||
+      bindsAllInterfaces(parts.slice(0, -PORT_PART_COUNT).join(":"))
+    );
   }
 
   if (isComposeMapping(entry)) {
@@ -292,7 +297,7 @@ const exposedProduct = (config: ComposeMapping): string | undefined => {
   return row && !row.hasAuth(config) ? row.product : undefined;
 };
 
-const isHostNetwork = (config: ComposeMapping): boolean =>
+export const isHostNetwork = (config: ComposeMapping): boolean =>
   isComposeString(config.network_mode) &&
   config.network_mode.trim().toLowerCase() === "host";
 
