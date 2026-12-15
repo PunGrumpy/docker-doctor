@@ -1,6 +1,8 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 
+import { isWriteContained } from "./contained-path";
+
 export const WORKFLOW_RELATIVE_PATH = ".github/workflows/docker-doctor.yml";
 
 export type ScaffoldStatus = "created" | "kept" | "updated";
@@ -72,6 +74,13 @@ export const scaffoldActionWorkflow = async (options: {
 
   const workflowDir = path.join(repositoryRoot, ".github", "workflows");
   const workflowPath = path.join(workflowDir, "docker-doctor.yml");
+
+  if (!(await isWriteContained(repositoryRoot, workflowPath))) {
+    throw new Error(
+      `${WORKFLOW_RELATIVE_PATH} points outside the project or to a missing file, so it was not written`
+    );
+  }
+
   const existing = await fileExists(workflowPath);
 
   if (existing && !(await options.confirmOverwrite())) {

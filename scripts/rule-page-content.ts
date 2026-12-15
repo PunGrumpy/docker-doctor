@@ -54,7 +54,7 @@ const NOT_FOLLOWED =
 // service after its override merges in.
 const OVERRIDE_PAIRING_NOTE = `${OVERRIDE_PAIRING} this rule judges each service after the override merges over the base, the way \`docker compose\` does without \`-f\`. A setting in either file counts. When the base sets one and the override takes it away with \`!reset\` or \`!override\`, the finding lands on the override at that tag, because only the override can give it back. Any other finding lands on the base at the service's line, because that is where you add the setting. A service that only the override defines is reported on the override. ${NOT_FOLLOWED}`;
 
-const MODEL_PAIRING_NOTE = `${OVERRIDE_PAIRING} a model that either file declares satisfies a reference in the other, the way \`docker compose\` resolves them without \`-f\`. A finding lands in the file that writes the reference, at its line. ${NOT_FOLLOWED}`;
+const MODEL_PAIRING_NOTE = `${OVERRIDE_PAIRING} a model that either file declares satisfies a reference in the other, the way \`docker compose\` resolves them without \`-f\`. A finding lands in the file that writes the reference, at its line. ${NOT_FOLLOWED} When the project has a top-level \`include\`, the rule reports nothing, because an included file may declare the model.`;
 
 export const rulePageContent: RulePages = {
   "docker-doctor/absolute-workdir": {
@@ -106,9 +106,9 @@ export const rulePageContent: RulePages = {
     description:
       "cd in a Dockerfile RUN doesn't persist to the next instruction. Use WORKDIR to change directories in Docker builds.",
     good: {
-      code: "FROM node:22-slim\nWORKDIR /app\nRUN npm ci\nRUN npm run build",
+      code: 'FROM node:22-slim AS build\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci\nCOPY . .\nRUN npm run build\n\nFROM node:22-slim\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci --omit=dev\nCOPY --from=build /app/dist ./dist\nCMD ["node", "dist/server.js"]',
       lang: "dockerfile",
-      title: "Dockerfile — WORKDIR persists for every instruction after it",
+      title: "Dockerfile — WORKDIR persists for the rest of its stage",
     },
     intro:
       'Every `RUN` starts a fresh shell, so `RUN cd /app` changes directory for that one instruction and is forgotten by the next line — the most common "why is my file not where I put it" surprise in Dockerfile debugging. This rule flags `cd` used inside `RUN` to establish directory context.',
@@ -191,9 +191,9 @@ export const rulePageContent: RulePages = {
       title: "Dockerfile — verified download, extracted in a later stage",
     },
     intro:
-      '`ADD https://…` downloads a file straight into an image layer. It looks convenient, but nothing verifies the download, and — unlike `ADD` with a local archive — a remote archive is **not** auto-extracted, so the compressed file itself lands in the layer. This rule flags every `ADD` whose source begins with `http://`, `https://` or `git@`, the prefixes Docker reads as remote, unless the instruction sets `--checksum`. It reads the source the way BuildKit does, so a quoted URL (`ADD "https://…" /dst`) and the JSON array form (`ADD ["https://…", "/dst"]`) count too.',
+      '`ADD https://…` downloads a file straight into an image layer. It looks convenient, but nothing verifies the download, and — unlike `ADD` with a local archive — a remote archive is **not** auto-extracted, so the compressed file itself lands in the layer. This rule flags every `ADD` whose source begins with `http://`, `https://` or `git@`, the prefixes Docker reads as remote, unless the instruction sets `--checksum` or a Git URL names its commit. It reads the source the way BuildKit does, so a quoted URL (`ADD "https://…" /dst`) and the JSON array form (`ADD ["https://…", "/dst"]`) count too.',
     notes:
-      "`--checksum` does not shrink the image. The downloaded file still gets its own layer, and the `rm` in the bad example above does _not_ remove it: it deletes the file in a later layer while the `ADD` layer still carries the full archive. The good example downloads the archive in a `scratch` stage and extracts it through a mount, so only the extracted tool reaches the final image. Docker's [build best practices](https://docs.docker.com/build/building/best-practices/#add-or-copy) use the same pattern.",
+      "A Git source can carry the commit in its URL instead of `--checksum`. The rule accepts a full 40- or 64-character commit after `#`, as in `ADD https://github.com/dvdksn/buildme.git#eb6279e0ad8a10003718656c6867539bd9426ad8 .`, and a [`checksum` or `commit` query](https://docs.docker.com/build/concepts/context/#url-queries), as in `.git?tag=v1.0&checksum=eb6279e`. A tag, a branch or a short commit after `#` is still reported.\n\n`--checksum` does not shrink the image. The downloaded file still gets its own layer, and the `rm` in the bad example above does _not_ remove it: it deletes the file in a later layer while the `ADD` layer still carries the full archive. The good example downloads the archive in a `scratch` stage and extracts it through a mount, so only the extracted tool reaches the final image. Docker's [build best practices](https://docs.docker.com/build/building/best-practices/#add-or-copy) use the same pattern.",
     why: "Without `--checksum`, nothing verifies the download, so you're trusting the remote server and the network path at every build. With `--checksum=sha256:<digest>`, BuildKit checks what it downloaded against the digest you pinned. For a Git source the checksum is the commit SHA, in full or as a prefix. Docker's [build best practices](https://docs.docker.com/build/building/best-practices/#add-or-copy) prefer `ADD` to fetching and unpacking the file by hand with `wget` and `tar`, because `ADD` ensures a more precise build cache and has built-in checksum validation.",
   },
 
@@ -333,14 +333,14 @@ export const rulePageContent: RulePages = {
     description:
       "Docker containers run as root by default. How to add a non-root USER to your Dockerfile and why it matters for container security.",
     good: {
-      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN npm ci\nUSER node\nCMD ["node", "server.js"]',
+      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci --omit=dev\nCOPY . .\nUSER node\nCMD ["node", "server.js"]',
       lang: "dockerfile",
       title: "Dockerfile — drops to a non-root user",
     },
     intro:
       "Unless a Dockerfile says otherwise, every process in the container runs as root. Most images never say otherwise: there is no `USER` instruction, so the app inherits root from the base image. This rule flags any Dockerfile whose final stage still runs as root — including the case where a `USER` instruction exists but sets `root` or UID `0`.",
     notes:
-      "Official language images usually ship a ready-made unprivileged user: `node` in the Node.js images, `nobody` almost everywhere. If your base image has none, create one:\n\n```dockerfile\nRUN useradd --no-log-init -r appuser\nUSER appuser\n```\n\nSwitch users **after** the instructions that need root (package installs, `chown`), and remember that `USER` resets to root at every new `FROM` — the final stage needs its own `USER` line. If the app must bind a port below 1024, listen on a high port instead and map it (`-p 80:8080`).\n\nRuntime variants of [Docker Hardened Images](https://docs.docker.com/dhi/) (the `dhi.io` registry) default to a nonroot user, so this rule does not report them. A `-dev` variant in the final stage still reports. The same goes for Docker's agent sandbox templates (`docker/sandbox-templates`), which default to `USER agent`.",
+      "Official language images usually ship a ready-made unprivileged user: `node` in the Node.js images, `nobody` almost everywhere. If your base image has none, create one:\n\n```dockerfile\nRUN useradd --no-log-init -r appuser\nUSER appuser\n```\n\nSwitch users **after** the instructions that need root (package installs, `chown`), and remember that `USER` resets to root at every new `FROM` — the final stage needs its own `USER` line. If the app must bind a port below 1024, listen on a high port instead and map it (`-p 80:8080`).\n\nRuntime variants of [Docker Hardened Images](https://docs.docker.com/dhi/) (the `dhi.io` registry) default to a nonroot user, so this rule does not report them. A `-dev` variant in the final stage still reports. The same goes for Docker's agent sandbox templates (`docker/sandbox-templates`), which default to `USER agent`. .NET chiseled images (`mcr.microsoft.com/dotnet/*` with `chiseled` in the tag) and `nginxinc/nginx-unprivileged` are not reported either. A base behind a build argument, as in `FROM $BASE`, is judged by the argument's default.",
     why: "A container is not a security boundary on its own. If an attacker gets code execution inside a root container — through your app, a dependency, or a supply-chain compromise — they hold root on any file or volume the container can reach, and any kernel or runtime vulnerability becomes a path to root **on the host**. Dropping to an unprivileged user turns most of those escalations into dead ends, which is why it is the first hardening step every container security guide agrees on.",
   },
 
@@ -357,7 +357,7 @@ export const rulePageContent: RulePages = {
     description:
       "ENV and ARG values are baked into Docker image layers and readable with docker history. Where to put API keys and passwords instead.",
     good: {
-      code: "FROM node:22-slim\n# Needed at build time? Use a BuildKit secret mount — never a layer:\nRUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci",
+      code: "FROM node:22-slim\n# Needed at build time? Use a BuildKit secret mount — never a layer:\nRUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci --omit=dev",
       lang: "dockerfile",
       title: "Dockerfile — secret only exists during one RUN",
     },
@@ -467,7 +467,7 @@ export const rulePageContent: RulePages = {
     description:
       "npm install reruns on every Docker build? Fix Dockerfile layer order so dependency installs cache until the lockfile actually changes.",
     good: {
-      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci\nCOPY . .\nCMD ["node", "server.js"]',
+      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci --omit=dev\nCOPY . .\nCMD ["node", "server.js"]',
       lang: "dockerfile",
       title: "Dockerfile — npm ci caches until the lockfile changes",
     },
@@ -557,7 +557,7 @@ export const rulePageContent: RulePages = {
     intro:
       "Use `COPY` for ordinary files and directories. `ADD` can also unpack local tar archives, download files, or clone Git repositories. This rule reads quoted sources and JSON arrays as well as unquoted paths.",
     notes:
-      "Keep `ADD` for a Git source such as `ADD git@github.com:moby/buildkit.git#v0.14.1:docs /src/`. For a download or a Git source, use `ADD --checksum` so BuildKit verifies what it fetched. See [no-add-remote](/docs/reference/rules/no-add-remote).\n\nDocker recognizes local tar archives by their contents. This rule checks filenames instead. It recognizes zstd tar names such as `app.tar.zst` and `app.tzst`, but treats `app.zip` and `app.zst` as ordinary files. With `--unpack=false`, `ADD` copies local archives without extracting them, so use `COPY` instead.",
+      "Keep `ADD` for a Git source such as `ADD git@github.com:moby/buildkit.git#v0.14.1:docs /src/`. For a download or a Git source, use `ADD --checksum` so BuildKit verifies what it fetched. See [no-add-remote](/docs/reference/rules/no-add-remote).\n\nDocker recognizes local tar archives by their contents. This rule checks filenames instead. It recognizes zstd tar names such as `app.tar.zst` and `app.tzst`, but treats `app.zip` and `app.zst` as ordinary files. With `--unpack=false`, `ADD` copies local archives without extracting them, so use `COPY` instead.\n\nThe rule stays silent when a source starts with a variable, as in `ADD $JAR_URL /app.jar`, because `COPY` fails if the value is a URL. It also stays silent when a source ends with a variable, as in `ADD rootfs.$EXT /`, because the value may name a tar archive. `ADD app-$VERSION.txt /` is still reported.",
     why: "`ADD app.tar.gz /opt/` extracts the files by default. If you want the archive itself in the image, `COPY app.tar.gz /opt/` keeps it intact.",
   },
 
@@ -611,7 +611,7 @@ export const rulePageContent: RulePages = {
     description:
       "Docker HEALTHCHECK examples and why containers without one report as running even when the app inside is dead.",
     good: {
-      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN npm ci\nHEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \\\n  CMD curl -f http://localhost:3000/health || exit 1\nCMD ["node", "server.js"]',
+      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci --omit=dev\nCOPY . .\nUSER node\nHEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \\\n  CMD ["node", "-e", "fetch(\'http://localhost:3000/health\').then((res) => process.exit(res.ok ? 0 : 1))"]\nCMD ["node", "server.js"]',
       lang: "dockerfile",
       title: "Dockerfile — Docker probes the app itself",
     },

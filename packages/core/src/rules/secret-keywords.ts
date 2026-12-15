@@ -30,6 +30,8 @@ const OTHER_SECRET_KEY_PATTERNS: readonly RegExp[] = [
   // No leading separator, for PGPASSWORD and PGPASSWD.
   /passw(?:or)?d(?:[_-]|$)/iu,
   /(?:^|[_-])(?:pword|psw)(?:[_-]|$)/iu,
+  // SMTP_PASS. Only as the last word, so PASS_THROUGH and BYPASS stay out.
+  /[_-]pass$/iu,
   /(?:^|[_-])credentials?(?:[_-]|$)/iu,
   /(?:^|[_-])secret(?:[_-]|$)/iu,
   /(?:^|[_-])api_key(?:[_-]|$)/iu,

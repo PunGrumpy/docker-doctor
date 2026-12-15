@@ -79,6 +79,12 @@ const AUTO_EXTRACT_SUFFIXES = [
 
 const REMOTE_ADD_SOURCE = /^(?:(?:https?|ssh|git):\/\/|[\w-]+@[\w.-]+:)/iu;
 
+const TRAILING_VARIABLE = /\$\w+$/u;
+
+// The variable may hold an archive suffix.
+const endsInVariable = (src: string): boolean =>
+  TRAILING_VARIABLE.test(src) || (src.endsWith("}") && src.includes("${"));
+
 const isPlainCopy = (inst: DockerfileInstruction): boolean => {
   const { flags, operands } = parseCopyArgs(inst.heredocHeader ?? inst.args);
   const sources = operands.slice(0, -1);
@@ -92,7 +98,8 @@ const isPlainCopy = (inst: DockerfileInstruction): boolean => {
   return (
     sources.length > 0 &&
     sources.every((src) => {
-      if (!hasText(src) || REMOTE_ADD_SOURCE.test(src)) {
+      // A variable at the start may hold a URL, which COPY rejects.
+      if (!hasText(src) || src.startsWith("$") || REMOTE_ADD_SOURCE.test(src)) {
         return false;
       }
 
@@ -100,7 +107,8 @@ const isPlainCopy = (inst: DockerfileInstruction): boolean => {
 
       return (
         !unpack ||
-        !AUTO_EXTRACT_SUFFIXES.some((suffix) => lower.endsWith(suffix))
+        (!endsInVariable(src) &&
+          !AUTO_EXTRACT_SUFFIXES.some((suffix) => lower.endsWith(suffix)))
       );
     })
   );
