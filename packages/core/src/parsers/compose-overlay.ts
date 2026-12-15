@@ -96,7 +96,7 @@ export const pairComposeFiles = (
   return overlays;
 };
 
-export const isDeepEqual = (left: ComposeValue, right: ComposeValue): boolean =>
+const isDeepEqual = (left: ComposeValue, right: ComposeValue): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
 
 // `override/merge.go:202-210`: override entries are appended unless an
