@@ -203,6 +203,20 @@ const mergeValue = (
   return right;
 };
 
+/**
+ * A service merged over the service it extends. Compose merges the two by
+ * the rules it merges an override with (compose-go `override/extends.go`).
+ */
+export const extendService = (
+  parent: ComposeMapping,
+  child: ComposeMapping,
+  name: string
+): ComposeMapping => {
+  const merged = mergeValue(parent, child, ["services", name]);
+
+  return isComposeMapping(merged) ? merged : child;
+};
+
 // `loader/reset.go:285-324`: the value at a tagged path is deleted from the
 // files loaded so far, before the tagged file merges over them.
 const withoutPath = (value: ComposeValue, path: ComposePath): ComposeValue => {
