@@ -1,9 +1,15 @@
 import { describe, expect, test } from "bun:test";
 
-import { parseCompose } from "../src/parsers/compose-parser";
+import { parseCompose, readComposeFile } from "../src/parsers/compose-parser";
 import { pinServiceImage } from "../src/rules/compose";
+import { runComposeFiles } from "../src/runners/compose-runner";
 
 const FILE = "compose.yaml";
+
+const composeSource = (file: string, service: string) => ({
+  compose: readComposeFile(`services:\n${service}`, file),
+  file,
+});
 
 const reported = (source: string) =>
   pinServiceImage
@@ -70,22 +76,37 @@ describe("pin-service-image and an image another service builds", () => {
     ).toHaveLength(0);
   });
 
-  test("looks for the build in the whole project", () => {
-    const project = parseCompose(
-      `services:
+  test.each([
+    ["build: null", "missing"],
+    ["build: .", "always"],
+    ["build: .", "daily"],
+  ])("reports the image of a service with %s and %s", (build, policy) => {
+    expect(
+      reported(`services:
   web:
-    build: .
+    ${build}
     image: myapp
+    pull_policy: ${policy}
   worker:
     image: myapp
-`,
-      FILE
-    );
+`)
+    ).toHaveLength(1);
+  });
 
-    const own = parseCompose("services:\n  worker:\n    image: myapp\n", FILE);
+  test.each([
+    ["compose.yaml", "compose.override.yaml"],
+    ["compose.override.yaml", "compose.yaml"],
+  ])("skips a build in %s used in %s", (builder, user) => {
+    const findings = runComposeFiles([
+      composeSource(builder, "  web:\n    build: .\n    image: myapp\n"),
+      composeSource(user, "  worker:\n    image: myapp\n"),
+    ]);
 
-    expect(pinServiceImage.check(own, FILE, { project })).toHaveLength(0);
-    expect(pinServiceImage.check(own, FILE)).toHaveLength(1);
+    expect(
+      (findings.get(user) ?? []).filter(
+        ({ rule }) => rule === pinServiceImage.key
+      )
+    ).toEqual([]);
   });
 });
 
@@ -98,7 +119,7 @@ describe("pin-service-image and pull_policy", () => {
     expect(withPolicy(policy)).toHaveLength(1);
   });
 
-  test.each(["always", "daily", "weekly", "every_12h"])(
+  test.each(["always", "daily", "weekly", "every_12h", "refresh"])(
     "reports an image another service builds when %s pulls over it",
     (policy) => {
       expect(builtWithPolicy(policy)).toHaveLength(1);

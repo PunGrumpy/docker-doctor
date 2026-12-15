@@ -9,7 +9,12 @@ import {
   parseImageRef,
   resolvesToNoReference,
 } from "../parsers/image-ref";
-import type { ComposeRule, ComposeValue, Diagnostic } from "../types/index";
+import type {
+  ComposeMapping,
+  ComposeRule,
+  ComposeValue,
+  Diagnostic,
+} from "../types/index";
 import { applyFoldsAndDefaults } from "./compose-mounts";
 import { composeServices, isProviderService } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
@@ -216,11 +221,24 @@ export const useDependsOnCondition: ComposeRule = {
 const imageKey = (resolved: string): string =>
   resolved.replace(/:latest$/u, "");
 
+// The policies that go to the registry even when the image is on the host.
+// The docs leave out `refresh`, which the Compose schema accepts.
+const REPULLING_POLICY = /^(?:always|daily|weekly|refresh|every_)/u;
+
+const pullPolicy = ({ pull_policy: policy }: ComposeMapping): string =>
+  isComposeString(policy) ? applyFoldsAndDefaults(policy) : "";
+
+// A service that pulls over its own image may run the registry's build of it.
 const builtImages = (project: ComposeValue): Set<string> => {
   const built = new Set<string>();
 
   for (const [, config] of composeServices(project)) {
-    if ("build" in config && isComposeString(config.image)) {
+    if (
+      config.build !== undefined &&
+      config.build !== null &&
+      isComposeString(config.image) &&
+      !REPULLING_POLICY.test(pullPolicy(config))
+    ) {
       built.add(imageKey(applyFoldsAndDefaults(config.image)));
     }
   }
@@ -228,17 +246,12 @@ const builtImages = (project: ComposeValue): Set<string> => {
   return built;
 };
 
-// The policies that go to the registry even when the image is on the host.
-const REPULLING_POLICY = /^(?:always|daily|weekly|every_)/u;
-
 const runsLocalImage = (
-  pullPolicy: ComposeValue | undefined,
+  config: ComposeMapping,
   resolvedImage: string,
   built: ReadonlySet<string>
 ): boolean => {
-  const policy = isComposeString(pullPolicy)
-    ? applyFoldsAndDefaults(pullPolicy)
-    : "";
+  const policy = pullPolicy(config);
 
   return (
     policy === "never" ||
@@ -267,7 +280,7 @@ export const pinServiceImage: ComposeRule = {
       const issue =
         resolvesToNoReference(image, resolved) ||
         ref.isVariable ||
-        runsLocalImage(config.pull_policy, resolved, built)
+        runsLocalImage(config, resolved, built)
           ? undefined
           : mutableRefIssue(ref);
 

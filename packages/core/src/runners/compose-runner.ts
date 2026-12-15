@@ -2,6 +2,7 @@ import { overlayCompose, pairComposeFiles } from "../parsers/compose-overlay";
 import type { ComposeFile, ComposePath } from "../parsers/compose-parser";
 import { composeField } from "../parsers/compose-value";
 import {
+  pinServiceImage,
   requireResourceLimits,
   requireRestartPolicy,
   useDependsOnCondition,
@@ -106,9 +107,10 @@ const EFFECTIVE_SERVICE_RULES: ReadonlyMap<
 ]);
 
 // The rules that look a name up in the merged project. They judge each
-// file's own lines, but a model or service the base declares can serve a
-// name the override writes.
+// file's own lines, but a model, a service or an image build in one file can
+// serve a name the other writes.
 const PROJECT_LOOKUP_RULES: ReadonlySet<ComposeRule> = new Set([
+  pinServiceImage,
   undefinedModelReference,
   useDependsOnCondition,
 ]);
