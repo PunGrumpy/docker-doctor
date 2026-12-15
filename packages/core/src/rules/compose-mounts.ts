@@ -26,10 +26,16 @@ export const applyInterpolationDefaults = (value: string): string => {
   let resolved = value;
 
   for (let pass = 0; pass < NESTED_DEFAULT_PASSES; pass += 1) {
-    resolved = resolved.replace(
+    const next = resolved.replace(
       INTERPOLATION_WITH_DEFAULT,
       (_match, fallback: string) => fallback
     );
+
+    if (next === resolved) {
+      break;
+    }
+
+    resolved = next;
   }
 
   return resolved;

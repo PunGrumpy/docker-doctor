@@ -7,6 +7,7 @@ import {
   applyFoldsAndDefaults,
   resolveInterpolationDefaults,
 } from "../src/rules/compose-mounts";
+import { publishedOnAllInterfaces } from "../src/rules/compose-ports";
 import {
   noBroadBindMount,
   noPlaintextSecrets,
@@ -81,6 +82,17 @@ describe("a nested interpolation default in a Compose service", () => {
 
     expect(diagnostics).toHaveLength(1);
     expect(diagnostics[0].message).toContain("/etc");
+  });
+
+  test("four nested defaults give the innermost one", () => {
+    expect(
+      resolveInterpolationDefaults(`\${A:-\${B:-\${C:-\${D:-/etc}}}}`)
+    ).toBe("/etc");
+  });
+
+  test("a nested wildcard address is published on every interface", () => {
+    expect(publishedOnAllInterfaces(`\${B:-\${C:-0.0.0.0}}:1:1`)).toBe(true);
+    expect(publishedOnAllInterfaces(`\${B:-\${C:-127.0.0.1}}:1:1`)).toBe(false);
   });
 
   test("an alternative value is not read as a default", () => {

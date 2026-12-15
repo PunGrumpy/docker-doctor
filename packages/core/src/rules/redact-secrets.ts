@@ -228,7 +228,8 @@ const maskConfigSet = (text: string): string => {
 /**
  * Masks credentials in text quoted from a scanned file before it becomes
  * part of a diagnostic. Detection stays with the secrets rules. This only
- * keeps a value they would flag out of messages, reports and PR comments.
+ * keeps a value they would flag, or an absolute path under a secret key, out
+ * of messages, reports and PR comments.
  */
 export const redactSecrets = (text: string): string => {
   const flagsMasked = text
