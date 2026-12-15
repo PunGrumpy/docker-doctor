@@ -7,7 +7,7 @@ import type {
   RuleCategory,
   SuppressedDiagnostic,
 } from "@docker-doctor/core";
-import { findRule, redactSecrets } from "@docker-doctor/core";
+import { findRule, redactSecretLines } from "@docker-doctor/core";
 import chalk from "chalk";
 
 import { sanitizeMessage, sanitizeTerminalLine } from "../agents/sanitize";
@@ -32,9 +32,7 @@ const printCodeFrame = (
   const end = Math.min(lines.length, line + 1);
 
   for (let i = start; i <= end; i += 1) {
-    // The frame quotes the file itself, so a secret the rules flagged would
-    // print here as written.
-    const rawLine = sanitizeTerminalLine(redactSecrets(lines[i - 1]));
+    const rawLine = sanitizeTerminalLine(lines[i - 1]);
     const isTarget = i === line;
     const lineNumberStr = String(i).padStart(5, " ");
 
@@ -157,7 +155,13 @@ const printDiagnosticsByFile = (
     console.log(`\n${chalk.underline.bold(sanitizeTerminalLine(file))}`);
 
     const content = fileContents[file];
-    const lines = hasText(content) ? content.split(NEWLINE) : undefined;
+
+    // The frame quotes the file itself, so a secret the rules flagged would
+    // print here as written. The whole file is masked because a value can
+    // sit on a line below its key, outside the frame's view of it.
+    const lines = hasText(content)
+      ? redactSecretLines(content.split(NEWLINE))
+      : undefined;
 
     for (const d of fileDiags) {
       let sevColor = chalk.cyan;

@@ -635,16 +635,36 @@ const printIgnoreWarnings = (warnings: IgnoreFileWarning[]): void => {
   }
 };
 
-// A symlink to a device or a FIFO committed under a Dockerfile name would
-// stall the read or exhaust memory, so only regular files are read.
-const readRegularFile = async (fullPath: string): Promise<string> => {
-  const stats = await fs.stat(fullPath);
+const isInsideDirectory = (dir: string, target: string): boolean => {
+  const relative = path.relative(dir, target);
+
+  return (
+    relative !== ".." &&
+    !relative.startsWith(`..${path.sep}`) &&
+    !path.isAbsolute(relative)
+  );
+};
+
+// A pull request can commit a symlink under a Dockerfile name. One that
+// points outside the checkout would get a runner file read and quoted in the
+// report. One that points at a device or a FIFO would stall the read or
+// exhaust memory. Only regular files inside the scanned directory are read.
+const readScannedFile = async (
+  realRootDir: string,
+  fullPath: string
+): Promise<string> => {
+  const realPath = await fs.realpath(fullPath);
+  const stats = await fs.stat(realPath);
 
   if (!stats.isFile()) {
     throw new Error("not a regular file");
   }
 
-  return await fs.readFile(fullPath, "utf-8");
+  if (!isInsideDirectory(realRootDir, realPath)) {
+    throw new Error("links outside the scanned directory");
+  }
+
+  return await fs.readFile(realPath, "utf-8");
 };
 
 const runRulesEngine = async (
@@ -657,6 +677,10 @@ const runRulesEngine = async (
   setStatus: (text: string) => void,
   readIgnores: boolean
 ): Promise<RulesEngineResult> => {
+  // The root itself may sit behind a link, such as macOS's /var, so files
+  // are compared against its resolved path.
+  const realRootDir = await fs.realpath(rootDir);
+
   setStatus(`Analyzing ${project.dockerfiles.length} Dockerfile(s)...`);
 
   const dockerfileResults = await Promise.all(
@@ -664,7 +688,7 @@ const runRulesEngine = async (
       const fullPath = path.join(rootDir, df);
 
       try {
-        const content = await readRegularFile(fullPath);
+        const content = await readScannedFile(realRootDir, fullPath);
         fileContents[df] = content;
         const instructions = parseDockerfile(content, df);
 
@@ -708,7 +732,7 @@ const runRulesEngine = async (
       const fullPath = path.join(rootDir, cf);
 
       try {
-        const content = await readRegularFile(fullPath);
+        const content = await readScannedFile(realRootDir, fullPath);
         fileContents[cf] = content;
 
         return {

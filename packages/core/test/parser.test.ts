@@ -272,6 +272,38 @@ USER node
     }
   });
 
+  test("an indented delimiter does not end a <<EOF heredoc", () => {
+    const insts = parseDockerfile(
+      'FROM alpine:3.20\nRUN <<EOF\n  EOF\nUSER app\ntrue\nEOF\nCMD ["x"]\n'
+    );
+
+    expect(insts.map((inst) => inst.instruction)).toEqual([
+      "FROM",
+      "RUN",
+      "CMD",
+    ]);
+  });
+
+  test("a tab-indented delimiter ends a <<-EOF heredoc", () => {
+    const insts = parseDockerfile(
+      "FROM alpine:3.20\nRUN <<-EOF\n\techo hi\n\tEOF\nUSER app\n"
+    );
+
+    expect(insts.map((inst) => inst.instruction)).toEqual([
+      "FROM",
+      "RUN",
+      "USER",
+    ]);
+  });
+
+  test("a space-indented delimiter does not end a <<-EOF heredoc", () => {
+    const insts = parseDockerfile(
+      "FROM alpine:3.20\nRUN <<-EOF\n  EOF\nUSER app\nEOF\n"
+    );
+
+    expect(insts.map((inst) => inst.instruction)).toEqual(["FROM", "RUN"]);
+  });
+
   test("throws ParseError on an unterminated heredoc", () => {
     const content = "FROM node:22\nRUN <<EOF\necho hi\nUSER node\n";
     expect(() => parseDockerfile(content, "svc/Dockerfile")).toThrow(
