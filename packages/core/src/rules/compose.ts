@@ -9,7 +9,12 @@ import {
   parseImageRef,
   resolvesToNoReference,
 } from "../parsers/image-ref";
-import type { ComposeRule, ComposeValue, Diagnostic } from "../types/index";
+import type {
+  ComposeMapping,
+  ComposeRule,
+  ComposeValue,
+  Diagnostic,
+} from "../types/index";
 import { applyFoldsAndDefaults } from "./compose-mounts";
 import { composeServices, isProviderService } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
@@ -112,6 +117,12 @@ const oneShotServices = (project: ComposeValue): Set<string> => {
   return oneShot;
 };
 
+// Swarm runs these to completion instead of keeping their tasks up.
+const JOB_MODES: ReadonlySet<ComposeValue | undefined> = new Set([
+  "global-job",
+  "replicated-job",
+]);
+
 // Compose applies no policy when `restart` is empty or defaults to nothing.
 // A variable with no default is set where the project runs, so it counts.
 const setsRestart = (value: ComposeValue | undefined): boolean =>
@@ -126,7 +137,11 @@ export const requireRestartPolicy: ComposeRule = {
     const oneShot = oneShotServices(context?.project ?? composeContent);
 
     for (const [name, config] of composeServices(composeContent)) {
-      if (oneShot.has(name) || isProviderService(config)) {
+      if (
+        oneShot.has(name) ||
+        isProviderService(config) ||
+        JOB_MODES.has(composeField(config.deploy, "mode"))
+      ) {
         continue;
       }
 
@@ -152,7 +167,7 @@ export const requireRestartPolicy: ComposeRule = {
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "Define `restart: always` or `restart: unless-stopped` (or `deploy.restart_policy`) so services restart on crashes or host reboot. A one-shot job that another service waits on with `condition: service_completed_successfully` is exempt.",
+  help: "Define `restart: always` or `restart: unless-stopped` (or `deploy.restart_policy`) so services restart on crashes or host reboot. A one-shot job that another service waits on with `condition: service_completed_successfully`, or a Swarm job (`deploy.mode: replicated-job` or `global-job`), is exempt.",
   key: "docker-doctor/require-restart-policy",
   message: "Set restart policy for services",
 };
@@ -209,10 +224,55 @@ export const useDependsOnCondition: ComposeRule = {
   message: "Use long-form depends_on with healthcheck conditions",
 };
 
+// `myapp` and `myapp:latest` name the same image.
+const imageKey = (resolved: string): string =>
+  resolved.replace(/:latest$/u, "");
+
+// The policies that go to the registry even when the image is on the host.
+// The docs leave out `refresh`, which the Compose schema accepts.
+const REPULLING_POLICY = /^(?:always|daily|weekly|refresh|every_)/u;
+
+const pullPolicy = ({ pull_policy: policy }: ComposeMapping): string =>
+  isComposeString(policy) ? applyFoldsAndDefaults(policy) : "";
+
+// A service that pulls over its own image may run the registry's build of it.
+const builtImages = (project: ComposeValue): Set<string> => {
+  const built = new Set<string>();
+
+  for (const [, config] of composeServices(project)) {
+    if (
+      config.build !== undefined &&
+      config.build !== null &&
+      isComposeString(config.image) &&
+      !REPULLING_POLICY.test(pullPolicy(config))
+    ) {
+      built.add(imageKey(applyFoldsAndDefaults(config.image)));
+    }
+  }
+
+  return built;
+};
+
+const runsLocalImage = (
+  config: ComposeMapping,
+  resolvedImage: string,
+  built: ReadonlySet<string>
+): boolean => {
+  const policy = pullPolicy(config);
+
+  return (
+    policy === "never" ||
+    (built.has(imageKey(resolvedImage)) && !REPULLING_POLICY.test(policy))
+  );
+};
+
 export const pinServiceImage: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
+    const project = context?.project ?? composeContent;
+    const built = builtImages(project);
+    const merged = new Map(composeServices(project));
 
     for (const [name, config] of composeServices(composeContent)) {
       const { image } = config;
@@ -227,7 +287,9 @@ export const pinServiceImage: ComposeRule = {
       const ref = parseImageRef(resolved);
 
       const issue =
-        resolvesToNoReference(image, resolved) || ref.isVariable
+        resolvesToNoReference(image, resolved) ||
+        ref.isVariable ||
+        runsLocalImage(merged.get(name) ?? config, resolved, built)
           ? undefined
           : mutableRefIssue(ref);
 

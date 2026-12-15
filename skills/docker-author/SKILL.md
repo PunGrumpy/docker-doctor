@@ -88,7 +88,7 @@ CMD ["node", "dist/server.js"]
 | **Keep confinement** — no `SYS_ADMIN`, `SYS_MODULE`, `SYS_RAWIO` or `DAC_READ_SEARCH` in `cap_add`, no `unconfined` or `label:disable` in `security_opt`, and never `cap_add: [ALL]` | `no-weakened-confinement`, `no-privileged-service` |
 | **Models in the top-level `models:` element** — declare each with a pinned tag (`model: ai/gemma3:4B-Q4_0`, not `ai/gemma3`), and list only declared names under a service's `models:` | `pin-model-version`, `undefined-model-reference` |
 | **Loopback for unauthenticated AI services** — bind Ollama, Qdrant and Docker Model Runner to `127.0.0.1` or an internal network, and never publish an MCP gateway started with `--allow-unauthenticated`. An internal network does not make Model Runner safe. Its API has no authentication, so every container on that network can pull, load and run models. Attach only the services that call it | `no-exposed-unauthenticated-service` |
-| **Keep the MCP gateway's protections** — never set `--verify-signatures=false` or `--block-secrets=false` in its `command` | `no-weakened-mcp-gateway` |
+| **Keep the MCP gateway's protections** — never set `--verify-signatures=false` or `--block-secrets=false` in its `command`, or `DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS` in its `environment` | `no-weakened-mcp-gateway` |
 
 ## Verify before handing off
 
