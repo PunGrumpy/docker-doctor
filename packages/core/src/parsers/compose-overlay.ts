@@ -96,7 +96,7 @@ export const pairComposeFiles = (
   return overlays;
 };
 
-export const isDeepEqual = (left: ComposeValue, right: ComposeValue): boolean =>
+const isDeepEqual = (left: ComposeValue, right: ComposeValue): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
 
 // `override/merge.go:202-210`: override entries are appended unless an
@@ -139,8 +139,8 @@ const toMapping = (
 // rules read, as the default each entry of the short list form takes. Both
 // merge as mappings (`merge.go:161-170`). Every other path merges by the
 // generic rule, which only approximates compose-go for `environment`,
-// `labels`, `volumes` and the like. No rule reads those from the merged
-// project.
+// `labels`, `volumes` and the like. A base mount that the override replaces
+// at the same target stays in the merged list.
 const MAPPING_ATTRIBUTES = new Map<string, ComposeValue>([
   ["depends_on", { condition: "service_started", required: true }],
   ["models", null],

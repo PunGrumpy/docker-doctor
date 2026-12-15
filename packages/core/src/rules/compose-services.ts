@@ -1,5 +1,9 @@
 import { extendService } from "../parsers/compose-overlay";
-import { isComposeMapping, isComposeString } from "../parsers/compose-value";
+import {
+  isComposeMapping,
+  isComposeSequence,
+  isComposeString,
+} from "../parsers/compose-value";
 import type { ComposeMapping, ComposeValue } from "../types/index";
 
 // Compose casts these spellings to `true` (compose-go's `toBoolean`), so
@@ -140,3 +144,88 @@ export const composeServices = (
     return [name, merged];
   });
 };
+
+// A parent that is still named after resolving is not in this file, such as
+// one from an `include`. An empty `file` keeps the service marked as extending
+// something unread, without matching a service that another file adds later.
+const detachParent = (config: ComposeMapping): ComposeMapping => {
+  const service = extendedName(config);
+
+  return service === undefined
+    ? config
+    : { ...config, extends: { file: "", service } };
+};
+
+/**
+ * The document with every service merged over the one it extends, ready to be
+ * merged with another file without its services extending that file's.
+ */
+export const resolveExtends = (composeContent: ComposeValue): ComposeValue =>
+  isComposeMapping(composeContent) && isComposeMapping(composeContent.services)
+    ? {
+        ...composeContent,
+        services: Object.fromEntries(
+          composeServices(composeContent).map(([name, config]) => [
+            name,
+            detachParent(config),
+          ])
+        ),
+      }
+    : composeContent;
+
+/** A part of a Compose document whose settings the security rules judge. */
+export interface ComposeUnit {
+  config: ComposeMapping;
+  /** How a message names it after the word "service". */
+  label: string;
+  /** Where it is in the document with `extends` resolved. */
+  path: readonly (string | number)[];
+}
+
+const listedUnits = (
+  name: string,
+  config: ComposeMapping,
+  key: string,
+  noun: string
+): ComposeUnit[] => {
+  const entries = config[key];
+
+  return isComposeSequence(entries)
+    ? entries.flatMap((entry, index) =>
+        isComposeMapping(entry)
+          ? [
+              {
+                config: entry,
+                label: `'${name}' ${key} ${noun} ${index + 1}`,
+                path: ["services", name, key, index],
+              },
+            ]
+          : []
+      )
+    : [];
+};
+
+/**
+ * Every container a document describes: each service and each `pre_start`
+ * step, which runs in a container of its own. A step holds only what it sets
+ * itself. What it takes from the service is judged on the service.
+ */
+export const composeContainers = (
+  composeContent: ComposeValue
+): ComposeUnit[] =>
+  composeServices(composeContent).flatMap(([name, config]) => [
+    { config, label: `'${name}'`, path: ["services", name] },
+    ...listedUnits(name, config, "pre_start", "step"),
+  ]);
+
+/**
+ * The `post_start` and `pre_stop` hooks of every service. Each is a command
+ * run inside the service's container, so of the security settings it has
+ * only `privileged` and `environment`.
+ */
+export const composeHooks = (composeContent: ComposeValue): ComposeUnit[] =>
+  composeServices(composeContent).flatMap(([name, config]) =>
+    ["post_start", "pre_stop"].flatMap((key) =>
+      listedUnits(name, config, key, "hook")
+    )
+  );

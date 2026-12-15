@@ -16,7 +16,12 @@ import type {
   Diagnostic,
 } from "../types/index";
 import { applyFoldsAndDefaults } from "./compose-mounts";
-import { composeServices, isProviderService } from "./compose-services";
+import {
+  composeContainers,
+  composeServices,
+  isComposeTrue,
+  isProviderService,
+} from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
 export const noVersionKey: ComposeRule = {
@@ -191,6 +196,52 @@ const namesOrdinaryService = (
   );
 };
 
+// The service sets no healthcheck, or turns the image's HEALTHCHECK off with
+// `disable: true` or `test: ["NONE"]`. A service that `extends` another may
+// inherit one, so it is left out.
+const definesNoHealthcheck = (config: ComposeValue): boolean => {
+  if (composeField(config, "extends") !== undefined) {
+    return false;
+  }
+
+  const healthcheck = composeField(config, "healthcheck");
+
+  if (!isComposeMapping(healthcheck)) {
+    return true;
+  }
+
+  const { test } = healthcheck;
+
+  return (
+    isComposeTrue(healthcheck.disable) ||
+    (isComposeSequence(test) && test[0] === "NONE")
+  );
+};
+
+// `docker compose up` stops with "container <name> has no healthcheck
+// configured" when `service_healthy` waits on such a dependency.
+const dependenciesWithoutHealthcheck = (
+  dependsOn: readonly ComposeValue[],
+  project: ComposeValue
+): string[] => {
+  const services = new Map(composeServices(project));
+
+  return dependsOn.filter((dependency): dependency is string => {
+    const config = isComposeString(dependency)
+      ? services.get(dependency)
+      : undefined;
+
+    return (
+      config !== undefined &&
+      !isProviderService(config) &&
+      definesNoHealthcheck(config)
+    );
+  });
+};
+
+const withoutHealthcheckHelp = (dependencies: readonly string[]): string =>
+  `No \`healthcheck\` is set on \`${dependencies.join("`, `")}\`. Unless the image sets a \`HEALTHCHECK\`, \`condition: service_healthy\` stops \`docker compose up\` with an error. Add a \`healthcheck\` first, then use \`condition: service_healthy\`. A one-shot job that exits fits \`condition: service_completed_successfully\`, and \`condition: service_started\` waits only for the container to start, as the list does now.`;
+
 export const useDependsOnCondition: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -202,13 +253,18 @@ export const useDependsOnCondition: ComposeRule = {
         isComposeSequence(config.depends_on) &&
         namesOrdinaryService(config.depends_on, project)
       ) {
+        const missing = dependenciesWithoutHealthcheck(
+          config.depends_on,
+          project
+        );
+
         diagnostics.push(
           createDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
             `Service '${name}' uses shorthand depends_on list. This only checks if containers are started, not if they are ready/healthy.`,
-            this.help,
+            missing.length > 0 ? withoutHealthcheckHelp(missing) : this.help,
             context?.locate?.(["services", name, "depends_on"]) ??
               context?.locate?.(["services", name])
           )
@@ -219,7 +275,7 @@ export const useDependsOnCondition: ComposeRule = {
     return diagnostics;
   },
   defaultSeverity: "info",
-  help: "Instead of a simple service list, use `depends_on: { dependency: { condition: service_healthy } }` to ensure dependencies are fully ready before starting.",
+  help: "Instead of a simple service list, use `depends_on: { dependency: { condition: service_healthy } }` to ensure dependencies are fully ready before starting. The dependency needs a `healthcheck` for that condition.",
   key: "docker-doctor/use-depends-on-condition",
   message: "Use long-form depends_on with healthcheck conditions",
 };
@@ -274,7 +330,7 @@ export const pinServiceImage: ComposeRule = {
     const built = builtImages(project);
     const merged = new Map(composeServices(project));
 
-    for (const [name, config] of composeServices(composeContent)) {
+    for (const { config, label, path } of composeContainers(composeContent)) {
       const { image } = config;
 
       // With `build:` present, `image` only names the locally built
@@ -283,13 +339,22 @@ export const pinServiceImage: ComposeRule = {
         continue;
       }
 
+      const [, service, ...step] = path;
+
+      // A step takes the service's policy unless it sets one. The other file
+      // of a pair can set the service's.
+      const policyHolder =
+        step.length > 0 && isComposeString(config.pull_policy)
+          ? config
+          : (merged.get(String(service)) ?? config);
+
       const resolved = applyFoldsAndDefaults(image);
       const ref = parseImageRef(resolved);
 
       const issue =
         resolvesToNoReference(image, resolved) ||
         ref.isVariable ||
-        runsLocalImage(merged.get(name) ?? config, resolved, built)
+        runsLocalImage(policyHolder, resolved, built)
           ? undefined
           : mutableRefIssue(ref);
 
@@ -301,8 +366,8 @@ export const pinServiceImage: ComposeRule = {
 
         const detail =
           resolved === image
-            ? `Service '${name}' image '${image}' ${problem}.`
-            : `Service '${name}' image '${image}' resolves to '${resolved}' by default, which ${problem}.`;
+            ? `Service ${label} image '${image}' ${problem}.`
+            : `Service ${label} image '${image}' resolves to '${resolved}' by default, which ${problem}.`;
 
         diagnostics.push(
           createDiagnostic(
@@ -311,7 +376,7 @@ export const pinServiceImage: ComposeRule = {
             this.defaultSeverity,
             `${detail} Every pull may fetch a different image.`,
             this.help,
-            context?.locate?.(["services", name, "image"])
+            context?.locate?.([...path, "image"])
           )
         );
       }
