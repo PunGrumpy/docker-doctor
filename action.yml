@@ -73,11 +73,21 @@ runs:
         set +e
         report_file="$RUNNER_TEMP/docker-doctor-report.json"
         stderr_file="$RUNNER_TEMP/docker-doctor-stderr.log"
-        args=( "$INPUT_DIRECTORY" --json )
+        # npm reads the .npmrc of the directory it runs in, and the workspace
+        # is the pull request's checkout, so a PR could pick the registry and
+        # with it the code that runs. npm runs from RUNNER_TEMP with a fixed
+        # registry instead, and the paths resolve against the workspace.
+        resolve_path() {
+          node -e 'process.stdout.write(require("node:path").resolve(process.argv[1], process.argv[2]))' \
+            "$GITHUB_WORKSPACE" "$1"
+        }
+        args=( "$(resolve_path "$INPUT_DIRECTORY")" --json )
         if [ -n "$INPUT_CONFIG" ]; then
-          args+=( --config "$INPUT_CONFIG" )
+          args+=( --config "$(resolve_path "$INPUT_CONFIG")" )
         fi
-        npx --yes "@docker-doctor/cli@${INPUT_VERSION}" "${args[@]}" \
+        cd "$RUNNER_TEMP" || exit 1
+        npm exec --yes --registry=https://registry.npmjs.org/ --userconfig=/dev/null \
+          --package="@docker-doctor/cli@${INPUT_VERSION}" -- docker-doctor "${args[@]}" \
           > "$report_file" 2> "$stderr_file"
         status=$?
         # Exit 1 with a report present just means error-severity findings —
