@@ -7,6 +7,7 @@ import {
 } from "../src/parsers/compose-parser";
 import type { ComposeSource } from "../src/runners/compose-runner";
 import { runComposeFiles } from "../src/runners/compose-runner";
+import { fingerprintDiagnostics } from "../src/runners/fingerprint";
 
 const COMPOSE = "compose.yaml";
 
@@ -22,6 +23,31 @@ const findingsOf = (file: string, content: string): string[] =>
   );
 
 const lines = (...rows: string[]): string => `${rows.join("\n")}\n`;
+
+// The fingerprint of the no-privileged-service finding on db, with db and its
+// neighbours written in the second document in the given order.
+const dbFingerprint = (services: string[]): string | undefined => {
+  const content = lines(
+    "services:",
+    "  app:",
+    "    image: nginx:1.27",
+    "---",
+    "services:",
+    ...services
+  );
+
+  const diagnostics = runComposeFiles([source(COMPOSE, content)]).get(COMPOSE);
+
+  const fingerprinted = fingerprintDiagnostics(diagnostics ?? [], {
+    [COMPOSE]: content,
+  });
+
+  return fingerprinted.find(
+    (d) =>
+      d.rule === "docker-doctor/no-privileged-service" &&
+      d.message.includes("db")
+  )?.fingerprint;
+};
 
 describe("a Compose file with several YAML documents", () => {
   test("merges each document over the ones before it", () => {
@@ -183,5 +209,15 @@ describe("a Compose file with several YAML documents", () => {
     expect(
       results.get("compose.override.yaml")?.map((d) => `${d.rule}:${d.line}`)
     ).toEqual(["docker-doctor/require-restart-policy:8"]);
+  });
+
+  test("a finding in a later document keeps its fingerprint when its neighbours move", () => {
+    const db = ["  db:", "    image: postgres:17", "    privileged: true"];
+    const cache = ["  cache:", "    image: redis:7", "    privileged: true"];
+
+    expect(dbFingerprint([...db, ...cache])).toBeDefined();
+    expect(dbFingerprint([...db, ...cache])).toBe(
+      dbFingerprint([...cache, ...db])
+    );
   });
 });

@@ -7,7 +7,7 @@ import {
   isScalar,
   isSeq,
   LineCounter,
-  parseDocument,
+  parseAllDocuments,
 } from "yaml";
 
 import { parseDockerfile } from "../parsers/dockerfile-parser";
@@ -83,7 +83,7 @@ const dockerfileSubjects = (content: string): SubjectAt => {
 // reordered key leaves its name alone.
 const composeSubjects = (content: string): SubjectAt => {
   const lineCounter = new LineCounter();
-  const doc = parseDocument(content, { lineCounter, merge: true });
+  const docs = parseAllDocuments(content, { lineCounter, merge: true });
   const paths = new Map<number, string>();
 
   const record = (node: ParsedNode, path: string[]): void => {
@@ -115,7 +115,9 @@ const composeSubjects = (content: string): SubjectAt => {
     }
   };
 
-  walk(doc.contents, []);
+  for (const doc of "empty" in docs ? [] : docs) {
+    walk(doc.contents, []);
+  }
 
   return (line) => paths.get(line) ?? "";
 };
