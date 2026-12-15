@@ -22,6 +22,7 @@ This file describes who and what docker-doctor trusts, so security reviews and s
 ## Existing controls
 
 - Inputs reach the Action through its own steps, not inlined into shell.
+- The CLI reads a Dockerfile or Compose file only when it resolves to a regular file inside the scanned directory. A symlink that points outside it, or at a device or a FIFO, fails the scan unread. Symlinked directories are never followed.
 
 ## Out of scope
 

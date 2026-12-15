@@ -923,6 +923,83 @@ describe("files that are not regular files", () => {
   );
 });
 
+describe("files that link outside the scanned directory", () => {
+  const OUTSIDE_LINE = "FROM outside-secret:latest";
+
+  const scanOutsideLink = async (name: string) => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "dd-outside-"));
+    const root = path.join(parent, "repo");
+
+    try {
+      fs.mkdirSync(root);
+      fs.mkdirSync(path.join(parent, "outside"));
+      fs.writeFileSync(
+        path.join(parent, "outside", "target"),
+        `${OUTSIDE_LINE}\nUSER root\n`
+      );
+      fs.symlinkSync(
+        path.join("..", "outside", "target"),
+        path.join(root, name)
+      );
+
+      const { exitCode, stderr, stdout } = await runCli([root, "--json"]);
+
+      return { exitCode, report: parseReport(stdout), stderr, stdout };
+    } finally {
+      fs.rmSync(parent, { force: true, recursive: true });
+    }
+  };
+
+  test("a Dockerfile that links outside the root is not read", async () => {
+    const { exitCode, report, stderr, stdout } =
+      await scanOutsideLink("Dockerfile");
+
+    expect(exitCode).toBe(2);
+    expect(stderr).toContain(
+      "Failed to analyze Dockerfile Dockerfile: links outside the scanned directory"
+    );
+    expect(report.failures).toEqual([
+      { file: "Dockerfile", message: "links outside the scanned directory" },
+    ]);
+    expect(report.analyzedFiles).toBe(0);
+    expect(stdout).not.toContain("outside-secret");
+  });
+
+  test("a Compose file that links outside the root is not read", async () => {
+    const { exitCode, report, stderr } = await scanOutsideLink("compose.yaml");
+
+    expect(exitCode).toBe(2);
+    expect(stderr).toContain(
+      "Failed to analyze Compose file compose.yaml: links outside the scanned directory"
+    );
+    expect(report.failures).toEqual([
+      { file: "compose.yaml", message: "links outside the scanned directory" },
+    ]);
+  });
+
+  test("a Dockerfile that links into a subdirectory of the root is still scanned", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-inside-"));
+
+    try {
+      fs.mkdirSync(path.join(root, "docker"));
+      fs.writeFileSync(
+        path.join(root, "docker", "app"),
+        'FROM node:22-alpine\nUSER node\nCMD ["node"]\n'
+      );
+      fs.symlinkSync(path.join("docker", "app"), path.join(root, "Dockerfile"));
+
+      const { exitCode, stdout } = await runCli([root, "--json"]);
+      const report = parseReport(stdout);
+
+      expect(exitCode).toBe(0);
+      expect(report.analyzedFiles).toBe(1);
+      expect(report.failures).toEqual([]);
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  });
+});
+
 describe("agent-stack fixture", () => {
   test("reports the interpolated socket mount and the provider-syntax model", async () => {
     const { exitCode, stdout } = await runCli([

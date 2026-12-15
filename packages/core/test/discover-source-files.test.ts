@@ -1,0 +1,151 @@
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { discoverProject } from "../src/project-info/discover";
+
+// chmod 000 does not stop root, and Windows has no POSIX modes.
+const canTestPermissions =
+  process.platform !== "win32" && process.getuid?.() !== 0;
+
+const withProject = async (
+  setup: (root: string) => void,
+  check: (dockerfiles: string[]) => void
+): Promise<void> => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-source-"));
+
+  try {
+    setup(root);
+    const project = await discoverProject(root);
+    check(project.dockerfiles);
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
+};
+
+const sourceCases = [
+  {
+    content: "from pathlib import Path\n\nprint(Path.cwd())\n",
+    name: "dockerfile.py",
+    title: "a Python import",
+  },
+  {
+    content: "# Build helpers\narg = 1\n",
+    name: "dockerfile.py",
+    title: "a variable named arg",
+  },
+  {
+    content: 'TEMPLATE = """\\\nFROM python:3.12\nRUN cat <<EOF\n"""\n',
+    name: "dockerfile.py",
+    title: "a Python template after a line continuation",
+  },
+  {
+    content: "package dockerfile\n\nfunc Parse() {}\n",
+    name: "dockerfile.go",
+    title: "a Go package clause",
+  },
+  {
+    content:
+      "export const template = `\nFROM node:22\nRUN cat <<EOF > /x\n`;\n",
+    name: "dockerfile.ts",
+    title: "a template string with an unclosed heredoc",
+  },
+];
+
+const dockerfileCases = [
+  {
+    content:
+      "# syntax=docker/dockerfile:1\n\n# Builds the API.\nFROM --platform=$BUILDPLATFORM golang:1.25 AS build\n",
+    name: "Dockerfile.go",
+    title: "a syntax directive and comments first",
+  },
+  {
+    content: "ARG PYTHON_VERSION=3.13\nFROM python:$PYTHON_VERSION\n",
+    name: "Dockerfile.py",
+    title: "ARG first",
+  },
+  {
+    content: "FROM eclipse-temurin:21\nCOPY app.jar /app.jar\n",
+    name: "Dockerfile.java",
+    title: "a plain FROM",
+  },
+  {
+    content: "FROM \\\n  # the runtime\n  node:22 \\\n  AS web\n",
+    name: "Dockerfile.js",
+    title: "a FROM over several lines",
+  },
+  {
+    content: "FROM node:22\nRUN cat <<EOF > /x\nnever closed\n",
+    name: "Dockerfile.ts",
+    title: "a broken heredoc after a valid FROM",
+  },
+  {
+    content: "from pathlib import Path\nRUN cat <<EOF\n",
+    name: "Dockerfile.dev",
+    title: "broken content under a name that is not a source extension",
+  },
+];
+
+describe("discoverProject with names like dockerfile.<ext>", () => {
+  test.each(sourceCases)("skips $name with $title", async (file) => {
+    await withProject(
+      (root) => {
+        fs.writeFileSync(path.join(root, file.name), file.content);
+      },
+      (dockerfiles) => {
+        expect(dockerfiles).toEqual([]);
+      }
+    );
+  });
+
+  test.each(dockerfileCases)("keeps $name with $title", async (file) => {
+    await withProject(
+      (root) => {
+        fs.writeFileSync(path.join(root, file.name), file.content);
+      },
+      (dockerfiles) => {
+        expect(dockerfiles).toEqual([file.name]);
+      }
+    );
+  });
+
+  test.skipIf(!canTestPermissions)(
+    "keeps an unreadable file so the scan reports it",
+    async () => {
+      await withProject(
+        (root) => {
+          fs.writeFileSync(path.join(root, "dockerfile.go"), "package x\n", {
+            mode: 0o000,
+          });
+        },
+        (dockerfiles) => {
+          expect(dockerfiles).toEqual(["dockerfile.go"]);
+        }
+      );
+    }
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "keeps a link so the scan can check where it points",
+    async () => {
+      const outside = fs.mkdtempSync(path.join(os.tmpdir(), "dd-outside-"));
+
+      try {
+        const target = path.join(outside, "secret.txt");
+        fs.writeFileSync(target, "not a Dockerfile\n");
+
+        await withProject(
+          (root) => {
+            fs.symlinkSync(target, path.join(root, "dockerfile.go"));
+          },
+          (dockerfiles) => {
+            expect(dockerfiles).toEqual(["dockerfile.go"]);
+          }
+        );
+      } finally {
+        fs.rmSync(outside, { force: true, recursive: true });
+      }
+    }
+  );
+});

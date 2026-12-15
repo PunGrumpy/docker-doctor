@@ -27,8 +27,12 @@ const TOKEN_WORD = /(?:^|[_-])token(?:[_-]|$)/iu;
 
 const OTHER_SECRET_KEY_PATTERNS: readonly RegExp[] = [
   new RegExp(`(?:^|[_-])(?:${CREDENTIAL_KEY_WORDS.join("|")})[_-]key$`, "iu"),
-  // No leading separator, for PGPASSWORD.
-  /password(?:[_-]|$)/iu,
+  // No leading separator, for PGPASSWORD and PGPASSWD.
+  /passw(?:or)?d(?:[_-]|$)/iu,
+  /(?:^|[_-])(?:pword|psw)(?:[_-]|$)/iu,
+  // SMTP_PASS. Only as the last word, so PASS_THROUGH and BYPASS stay out.
+  /[_-]pass$/iu,
+  /(?:^|[_-])credentials?(?:[_-]|$)/iu,
   /(?:^|[_-])secret(?:[_-]|$)/iu,
   /(?:^|[_-])api_key(?:[_-]|$)/iu,
   /(?:^|[_-])apikey(?:[_-]|$)/iu,
@@ -93,8 +97,12 @@ const SECRET_DESCRIPTOR_SUFFIX = new RegExp(
 // `MAX_SECRET_KEY`, `MAX_PASSWORD` and `MAX_BOT_TOKEN` stay secret keys.
 const TOKEN_BOUND = /^(?:max|min)[_-]tokens?(?:[_-]|$)/iu;
 
+// `NEXT_PUBLIC_API_KEY` and `VITE_PUBLIC_TOKEN` are shipped to the browser by
+// design. Docker's SecretsUsedInArgOrEnv build check skips them too.
+const PUBLIC_WORD = /(?:^|[_-])public(?:[_-]|$)/iu;
+
 export const isSecretKey = (key: string): boolean => {
-  if (SECRET_DESCRIPTOR_SUFFIX.test(key)) {
+  if (SECRET_DESCRIPTOR_SUFFIX.test(key) || PUBLIC_WORD.test(key)) {
     return false;
   }
 
@@ -124,11 +132,20 @@ const SURROUNDING_QUOTES_RE = /^(?<quote>["'])(?<inner>.*)\k<quote>$/su;
 // is not read as the default separator.
 const INTERPOLATION_DEFAULT_RE = /^\$\{[A-Za-z_]\w*:?-(?<fallback>[^}]*)\}$/u;
 
+// `GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp.json` names the file
+// that holds the credential, like a `_FILE` key does.
+const ABSOLUTE_PATH = /^\/[^\s]*$/u;
+
+const NOT_LITERAL_PATTERNS: readonly RegExp[] = [
+  SWITCH_VALUE,
+  CREDENTIAL_FREE_URL,
+  ABSOLUTE_PATH,
+];
+
 const isLiteralText = (text: string): boolean =>
   text.length > 0 &&
   !text.startsWith("$") &&
-  !SWITCH_VALUE.test(text) &&
-  !CREDENTIAL_FREE_URL.test(text);
+  !NOT_LITERAL_PATTERNS.some((pattern) => pattern.test(text));
 
 export const isLiteralSecretValue = (value: string): boolean => {
   const unquoted = SURROUNDING_QUOTES_RE.exec(value)?.groups?.inner ?? value;

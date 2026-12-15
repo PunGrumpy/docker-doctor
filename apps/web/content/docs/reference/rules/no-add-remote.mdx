@@ -6,7 +6,7 @@ description: >-
   Why ADD with an unverified URL in a Dockerfile is risky, and how ADD --checksum makes BuildKit verify the download.
 ---
 
-`ADD https://…` downloads a file straight into an image layer. It looks convenient, but nothing verifies the download, and — unlike `ADD` with a local archive — a remote archive is **not** auto-extracted, so the compressed file itself lands in the layer. This rule flags every `ADD` whose source begins with `http://`, `https://` or `git@`, the prefixes Docker reads as remote, unless the instruction sets `--checksum`. It reads the source the way BuildKit does, so a quoted URL (`ADD "https://…" /dst`) and the JSON array form (`ADD ["https://…", "/dst"]`) count too.
+`ADD https://…` downloads a file straight into an image layer. It looks convenient, but nothing verifies the download, and — unlike `ADD` with a local archive — a remote archive is **not** auto-extracted, so the compressed file itself lands in the layer. This rule flags every `ADD` whose source begins with `http://`, `https://` or `git@`, the prefixes Docker reads as remote, unless the instruction sets `--checksum` or a Git URL names its commit. It reads the source the way BuildKit does, so a quoted URL (`ADD "https://…" /dst`) and the JSON array form (`ADD ["https://…", "/dst"]`) count too.
 
 ## What the rule catches
 
@@ -39,6 +39,8 @@ FROM debian:12-slim
 RUN --mount=from=download,target=/download \
   tar -xzf /download/tool.tar.gz -C /usr/local/bin
 ```
+
+A Git source can carry the commit in its URL instead of `--checksum`. The rule accepts a full 40- or 64-character commit after `#`, as in `ADD https://github.com/dvdksn/buildme.git#eb6279e0ad8a10003718656c6867539bd9426ad8 .`, and a [`checksum` or `commit` query](https://docs.docker.com/build/concepts/context/#url-queries), as in `.git?tag=v1.0&checksum=eb6279e`. A tag, a branch or a short commit after `#` is still reported.
 
 `--checksum` does not shrink the image. The downloaded file still gets its own layer, and the `rm` in the bad example above does _not_ remove it: it deletes the file in a later layer while the `ADD` layer still carries the full archive. The good example downloads the archive in a `scratch` stage and extracts it through a mount, so only the extracted tool reaches the final image. Docker's [build best practices](https://docs.docker.com/build/building/best-practices/#add-or-copy) use the same pattern.
 

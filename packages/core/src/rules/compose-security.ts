@@ -13,6 +13,7 @@ import {
   mountsDockerSocket,
   volumeMount,
 } from "./compose-mounts";
+import { commandTokens, isMcpGateway } from "./compose-ports";
 import { composeServices, isComposeTrue } from "./compose-services";
 import { isSocketProxy, socketProxyRisk } from "./compose-socket-proxy";
 import { createDiagnostic } from "./create-diagnostic";
@@ -208,12 +209,17 @@ export const noWeakenedConfinement: ComposeRule = {
   message: "Do not weaken container confinement",
 };
 
+const MCP_GATEWAY_SOCKET_HELP =
+  "The MCP gateway starts a container for each MCP server through this socket, so a read-only socket proxy cannot serve it. Docker's static mode avoids the mount. Run each MCP server as its own Compose service and start the gateway with `--static=true`, as in Docker's compose-static example (https://github.com/docker/mcp-gateway/tree/main/examples/compose-static). Docker marks static mode as experimental.";
+
 export const noDockerSocketMount: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
     for (const [name, config] of composeServices(composeContent)) {
+      const help = isMcpGateway(config) ? MCP_GATEWAY_SOCKET_HELP : this.help;
+
       if (isComposeTrue(config.use_api_socket)) {
         diagnostics.push(
           createDiagnostic(
@@ -221,7 +227,7 @@ export const noDockerSocketMount: ComposeRule = {
             this.key,
             this.defaultSeverity,
             `Service '${name}' sets use_api_socket. Compose mounts the Docker socket into this container and copies your registry credentials into it, so anything running there can control the Docker daemon and push or pull as you.`,
-            this.help,
+            help,
             context?.locate?.(["services", name, "use_api_socket"])
           )
         );
@@ -249,7 +255,7 @@ export const noDockerSocketMount: ComposeRule = {
               proxyRisk === undefined
                 ? `Service '${name}' bind-mounts the Docker socket. Anything running in this container can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`
                 : `Service '${name}' bind-mounts the Docker socket, and its socket proxy ${proxyRisk}. The exemption for read-only socket proxies does not apply.`,
-              this.help,
+              help,
               context?.locate?.(["services", name, "volumes", index])
             )
           );
@@ -263,6 +269,74 @@ export const noDockerSocketMount: ComposeRule = {
   help: "Prefer a read-only filtering socket proxy and reach it over an internal network. The rule treats a proxy as read-only until it finds a common write path, such as POST together with CONTAINERS, EXEC, BUILD, SERVICES, PLUGINS, SWARM, AUTH or SECRETS, a wollomatic -allowPOST, -allowPUT or -allowDELETE, or a port published on every interface. That list is not complete, so turn on only the API sections the service needs. use_api_socket is the same socket plus your registry credentials, so it is not a safer option.",
   key: "docker-doctor/no-docker-socket-mount",
   message: "Do not bind-mount the Docker socket into services",
+};
+
+interface GatewayProtection {
+  effect: string;
+  flag: string;
+}
+
+// Both default to true in `docker mcp gateway run`.
+const GATEWAY_PROTECTIONS: readonly GatewayProtection[] = [
+  {
+    effect:
+      "pulls and runs Docker MCP images from the `mcp/` namespace without verifying their signatures",
+    flag: "--verify-signatures",
+  },
+  {
+    effect: "no longer scans tool-call arguments and responses for secrets",
+    flag: "--block-secrets",
+  },
+];
+
+// The values Go's strconv.ParseBool reads as false.
+const PFLAG_FALSE = new Set(["0", "f", "F", "false", "FALSE", "False"]);
+
+// The gateway parses its flags with Go's pflag, where the last occurrence
+// wins and only `--flag=value` sets a value. `--flag false` leaves the flag
+// on and passes `false` as an argument, which `gateway run` rejects.
+const disablesFlag = (tokens: readonly string[], flag: string): boolean => {
+  const last = tokens.findLast(
+    (token) => token === flag || token.startsWith(`${flag}=`)
+  );
+
+  return last !== undefined && PFLAG_FALSE.has(last.slice(flag.length + 1));
+};
+
+export const noWeakenedMcpGateway: ComposeRule = {
+  category: "Compose",
+  check(composeContent, file, context) {
+    const diagnostics: Diagnostic[] = [];
+
+    for (const [name, config] of composeServices(composeContent)) {
+      if (!isMcpGateway(config)) {
+        continue;
+      }
+
+      const tokens = commandTokens(config.command);
+
+      for (const { effect, flag } of GATEWAY_PROTECTIONS) {
+        if (disablesFlag(tokens, flag)) {
+          diagnostics.push(
+            createDiagnostic(
+              file,
+              this.key,
+              this.defaultSeverity,
+              `Service '${name}' starts the MCP gateway with ${flag} turned off, so the gateway ${effect}.`,
+              this.help,
+              context?.locate?.(["services", name, "command"])
+            )
+          );
+        }
+      }
+    }
+
+    return diagnostics;
+  },
+  defaultSeverity: "warning",
+  help: "Remove `--verify-signatures=false` and `--block-secrets=false` from `command`. Both protections are on by default. `--verify-signatures` verifies Docker MCP images from the `mcp/` namespace before the gateway pulls or runs them, and `--block-secrets` scans tool-call arguments and responses for secrets. See https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/.",
+  key: "docker-doctor/no-weakened-mcp-gateway",
+  message: "Do not turn off the MCP gateway's protections",
 };
 
 const BROAD_SCOPE_REASONS: Partial<Record<HostPathScope, string>> = {
@@ -520,6 +594,7 @@ export const composeSecurityRules = [
   noHostNamespaces,
   noWeakenedConfinement,
   noDockerSocketMount,
+  noWeakenedMcpGateway,
   noBroadBindMount,
   preferReadOnlyBindMount,
   noPlaintextSecrets,

@@ -21,6 +21,7 @@ Apply these when authoring. If you deviate, say why.
 | **Slim/alpine/distroless runtime base** (e.g. `node:22-alpine`, `python:3.12-slim`) | `prefer-slim-base` |
 | **Run as non-root** — create a user and `USER node` / `USER 1000` before `CMD` | `no-root-user`, `useradd-no-log-init` |
 | **No secrets in `ENV`/`ARG`** — pass at runtime or use `RUN --mount=type=secret` | `no-secrets-in-env` |
+| **Official BuildKit frontend and sandboxed `RUN`s** (`# syntax=docker/dockerfile:1`, no `--security=insecure` or `--network=host`) | `no-unsafe-build-features` |
 | **`COPY` not `ADD`** (except local tar auto-extract); `ADD` a remote URL only with `--checksum` | `prefer-copy-over-add`, `no-add-remote` |
 | **Cache-friendly layer order** — copy manifests + install deps _before_ copying source | `order-layers` |
 | **One `RUN` per logical step**, `&&`-chained; `apt-get update && apt-get install` in the same layer | `minimize-layers`, `combine-apt-update-install`, `avoid-run-cd` |
@@ -50,12 +51,17 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 RUN npm run build
 
+FROM node:22-alpine AS prod-deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev
+
 FROM node:22-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 LABEL org.opencontainers.image.source="https://github.com/acme/app"
 COPY --from=build /app/dist ./dist
-COPY --from=deps /app/node_modules ./node_modules
+COPY --from=prod-deps /app/node_modules ./node_modules
 USER node
 HEALTHCHECK --interval=30s --timeout=3s CMD wget -q --spider http://localhost:3000/health || exit 1
 CMD ["node", "dist/server.js"]
@@ -66,16 +72,19 @@ CMD ["node", "dist/server.js"]
 | Default | Rule |
 | --- | --- |
 | **No top-level `version:` key** (obsolete in Compose v2) | `no-version-key` |
+| **Pin service images** to a concrete tag or digest (`nginx:1.27-alpine`, never `nginx` or `nginx:latest`) | `pin-service-image` |
+| **No literal secrets in `environment` or `build.args`** (use `secrets:`, or a `${VAR}` with no literal default in `environment`) | `no-plaintext-secrets` |
 | **Resource limits** — `deploy.resources.limits` (cpus/memory) per service | `require-resource-limits` |
 | **`restart:` policy** (`unless-stopped` / `on-failure`) | `require-restart-policy` |
 | **`depends_on` with `condition: service_healthy`**, not the short list form | `use-depends-on-condition` |
 | **Narrow bind mounts** — mount `./data`, never `/`, `~`, `~/.ssh`, `../` or `/etc` | `no-broad-bind-mount` |
 | **Read-only host mounts** — `:ro` / `read_only: true` on any bind mount outside the project unless the service writes to it | `prefer-read-only-bind-mount` |
-| **No Docker socket bind mount** — a filtering socket proxy instead | `no-docker-socket-mount` |
+| **No Docker socket bind mount** — a filtering socket proxy instead, or for an MCP gateway, static mode (`--static=true`, each MCP server its own service; experimental) | `no-docker-socket-mount` |
 | **No host namespaces** — no `pid`, `ipc`, `uts`, `cgroup` or `userns_mode` set to `host`, and `shm_size` for shared memory | `no-host-namespaces` |
 | **Keep confinement** — no `SYS_ADMIN`, `SYS_MODULE`, `SYS_RAWIO` or `DAC_READ_SEARCH` in `cap_add`, no `unconfined` or `label:disable` in `security_opt`, and never `cap_add: [ALL]` | `no-weakened-confinement`, `no-privileged-service` |
 | **Models in the top-level `models:` element** — declare each with a pinned tag (`model: ai/gemma3:4B-Q4_0`, not `ai/gemma3`), and list only declared names under a service's `models:` | `pin-model-version`, `undefined-model-reference` |
-| **Loopback for unauthenticated AI services** — bind Ollama, Qdrant and Docker Model Runner to `127.0.0.1` or an internal network, and never publish an MCP gateway started with `--allow-unauthenticated` | `no-exposed-unauthenticated-service` |
+| **Loopback for unauthenticated AI services** — bind Ollama, Qdrant and Docker Model Runner to `127.0.0.1` or an internal network, and never publish an MCP gateway started with `--allow-unauthenticated`. An internal network does not make Model Runner safe. Its API has no authentication, so every container on that network can pull, load and run models. Attach only the services that call it | `no-exposed-unauthenticated-service` |
+| **Keep the MCP gateway's protections** — never set `--verify-signatures=false` or `--block-secrets=false` in its `command` | `no-weakened-mcp-gateway` |
 
 ## Verify before handing off
 

@@ -14,6 +14,7 @@ import {
   safeLabel,
   sanitizeProse,
   sanitizeText,
+  summaryMarker,
 } from "./render-github-action-comment.mjs";
 
 interface TestReport {
@@ -705,5 +706,88 @@ describe("renderFailure", () => {
 
     expect(outputs.score).toBe("");
     expect(outputs["status-state"]).toBe("success");
+  });
+});
+
+describe("one comment and one status per directory", () => {
+  test("the repository root keeps the marker and context earlier releases used", () => {
+    const { body, outputs } = render({ DOCTOR_DIRECTORY: "." }, makeReport());
+
+    expect(body.split("\n")[0]).toBe("<!-- docker-doctor:summary -->");
+    expect(outputs["status-context"]).toBe("Docker Doctor");
+  });
+
+  test("a subdirectory gets its own marker and context", () => {
+    for (const directory of ["services/api", "./services/api/"]) {
+      const { body, outputs } = render(
+        { DOCTOR_DIRECTORY: directory },
+        makeReport()
+      );
+
+      expect(body.split("\n")[0]).toBe(
+        "<!-- docker-doctor:summary:services/api -->"
+      );
+      expect(outputs["status-context"]).toBe("Docker Doctor (services/api)");
+    }
+  });
+
+  test("a failed scan of a subdirectory still uses that directory's marker", () => {
+    const ctx = readContext({ DOCTOR_DIRECTORY: "services/api" });
+    const { body, outputs } = renderFailure(ctx);
+
+    expect(body.split("\n")[0]).toBe(summaryMarker(ctx));
+    expect(outputs["status-context"]).toBe("Docker Doctor (services/api)");
+  });
+
+  test("a directory name cannot end the marker's HTML comment", () => {
+    const marker = summaryMarker(readContext({ DOCTOR_DIRECTORY: "a-->b" }));
+
+    expect(marker).toBe("<!-- docker-doctor:summary:a--%3Eb -->");
+  });
+});
+
+describe("links for an absolute directory", () => {
+  const workspace = path.join(os.tmpdir(), "repo");
+  const report = makeReport({ diagnostics: [diagnostic("warning")] });
+
+  test("a directory under the workspace links by its path from the root", () => {
+    const { body, outputs } = render(
+      {
+        DOCTOR_DIRECTORY: path.join(workspace, "services", "api"),
+        GITHUB_WORKSPACE: workspace,
+      },
+      report
+    );
+
+    expect(body).toContain(
+      "(https://github.com/o/r/blob/abcdef1234567/services/api/Dockerfile#L1)"
+    );
+    expect(body).not.toContain(workspace);
+    expect(body.split("\n")[0]).toBe(
+      "<!-- docker-doctor:summary:services/api -->"
+    );
+    expect(outputs["status-context"]).toBe("Docker Doctor (services/api)");
+  });
+
+  test("the workspace itself is the repository root", () => {
+    const { body } = render(
+      { DOCTOR_DIRECTORY: workspace, GITHUB_WORKSPACE: workspace },
+      report
+    );
+
+    expect(body).toContain("/blob/abcdef1234567/Dockerfile#L1)");
+    expect(body.split("\n")[0]).toBe("<!-- docker-doctor:summary -->");
+  });
+
+  test("a directory outside the workspace shows plain paths", () => {
+    for (const directory of [path.join(os.tmpdir(), "elsewhere"), "../other"]) {
+      const { body } = render(
+        { DOCTOR_DIRECTORY: directory, GITHUB_WORKSPACE: workspace },
+        report
+      );
+
+      expect(body).not.toContain("/blob/");
+      expect(body).toContain("`Dockerfile:1`");
+    }
   });
 });

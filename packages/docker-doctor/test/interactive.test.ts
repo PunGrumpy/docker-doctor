@@ -14,14 +14,15 @@ const TERMINAL_ROWS = 40;
 const RUN_TIMEOUT_MS = 10_000;
 const TEST_TIMEOUT_MS = 15_000;
 
-// CI skips the score animation so the output settles at once.
-const STILL_ENV = { CI: "1" };
+// Skips the score animation so the output settles at once. CI would do that
+// too, but it also turns the prompts off.
+const STILL_ENV = { NO_ANIMATION: "1" };
 
-// Each test sets the color variables it means, so the shell's own do not leak in.
-const COLOR_VARIABLES = new Set(["NO_COLOR", "FORCE_COLOR"]);
+// Each test sets the variables it means, so the shell's own do not leak in.
+const TESTED_VARIABLES = new Set(["CI", "NO_COLOR", "FORCE_COLOR"]);
 
 const BASE_ENV = Object.fromEntries(
-  Object.entries(process.env).filter(([name]) => !COLOR_VARIABLES.has(name))
+  Object.entries(process.env).filter(([name]) => !TESTED_VARIABLES.has(name))
 );
 
 const SCAN_SUMMARY =
@@ -29,22 +30,33 @@ const SCAN_SUMMARY =
 
 const WORKFLOW_PROMPT = /Add Docker Doctor to GitHub Actions\?/u;
 const HANDOFF_MENU = /Claude Code/u;
+
+const LAUNCH_PROMPT =
+  /Launch claude with --dangerously-skip-permissions in .*\? It will edit files without asking for approval\./u;
+
 const SCORE_BOX = /\/ 100/u;
 const ESCAPE = String.fromCodePoint(0x1b);
 const COLOR_SEQUENCE = new RegExp(`${ESCAPE}\\[[\\d;]*m`, "u");
 
 const decoder = new TextDecoder();
 
-// The handoff prompt after the report waits for a key press, so the CLI
-// never exits by itself. Stop it once the output the test needs has arrived.
+interface Reply {
+  keys: string;
+  when: RegExp;
+}
+
+// The handoff prompt after the report waits for a key press, so a run that
+// does not answer it never exits by itself. Stop it once the output the test
+// needs has arrived. A test that answers every prompt passes "exit" instead,
+// to let the CLI finish. The replies are sent in order, each once.
 const runOnTerminal = async (
   args: string[],
-  until: RegExp,
+  until: RegExp | "exit",
   env: Record<string, string> = {},
-  reply?: { keys: string; when: RegExp }
+  replies: Reply[] = []
 ): Promise<string> => {
   let output = "";
-  let replied = false;
+  const pending = [...replies];
   const matched = Promise.withResolvers<boolean>();
 
   const proc = Bun.spawn(["node", CLI, ...args], {
@@ -54,14 +66,20 @@ const runOnTerminal = async (
       data: (_terminal, data) => {
         output += decoder.decode(data, { stream: true });
 
-        if (reply && !replied && reply.when.test(output)) {
-          replied = true;
-          proc.terminal?.write(reply.keys);
+        const [next] = pending;
+
+        if (next !== undefined && next.when.test(output)) {
+          pending.shift();
+          proc.terminal?.write(next.keys);
         }
 
-        if (until.test(output)) {
+        if (until !== "exit" && until.test(output)) {
           matched.resolve(true);
         }
+      },
+      // Runs once the terminal has no more output, so none is lost.
+      exit: () => {
+        matched.resolve(true);
       },
       rows: TERMINAL_ROWS,
     },
@@ -158,6 +176,107 @@ describe("interactive color", () => {
   );
 });
 
+describe("prompts in CI", () => {
+  test.each(["true", "1"])(
+    "CI=%s ends by itself after the report, with no question",
+    async (ci) => {
+      let output = "";
+
+      const proc = Bun.spawn(["node", CLI, fixture("with-error")], {
+        env: { ...BASE_ENV, CI: ci },
+        terminal: {
+          cols: TERMINAL_COLUMNS,
+          data: (_terminal, data) => {
+            output += decoder.decode(data, { stream: true });
+          },
+          rows: TERMINAL_ROWS,
+        },
+      });
+
+      const exitCode = await Promise.race([
+        proc.exited,
+        Bun.sleep(RUN_TIMEOUT_MS),
+      ]);
+
+      proc.kill("SIGKILL");
+      await proc.exited;
+      proc.terminal?.close();
+
+      expect(output).not.toMatch(WORKFLOW_PROMPT);
+      expect(exitCode).toBe(1);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test.each(["", "0", "false"])(
+    "CI=%j still asks",
+    async (ci) => {
+      const output = await runOnTerminal(
+        [fixture("with-error")],
+        WORKFLOW_PROMPT,
+        { CI: ci }
+      );
+
+      expect(output).toMatch(WORKFLOW_PROMPT);
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
+// Every agent the CLI can launch, so a wrong pick never reaches a real one.
+const AGENT_COMMANDS = ["claude", "codex", "cursor-agent"];
+
+// Records its own name and its arguments, one per line, in the directory it
+// starts in.
+const FAKE_AGENT =
+  '#!/bin/sh\nprintf "%s\\n" "$(basename "$0")" "$@" > launched.txt\n';
+
+// Picks Claude Code in the menu and answers the launch question. The home
+// and the project are temporary, so no real skill directory is touched.
+const answerLaunchPrompt = async (keys: string) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-launch-"));
+
+  try {
+    const bin = path.join(temp, "bin");
+    const home = path.join(temp, "home");
+    const project = path.join(temp, "project");
+    const marker = path.join(project, "launched.txt");
+
+    for (const dir of [bin, home]) {
+      fs.mkdirSync(dir);
+    }
+
+    fs.cpSync(fixture("with-error"), project, { recursive: true });
+
+    for (const command of AGENT_COMMANDS) {
+      fs.writeFileSync(path.join(bin, command), FAKE_AGENT, { mode: 0o755 });
+    }
+
+    const output = await runOnTerminal(
+      [project],
+      "exit",
+      {
+        HOME: home,
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+      },
+      [
+        { keys: "\r", when: WORKFLOW_PROMPT },
+        { keys: "\r", when: HANDOFF_MENU },
+        { keys, when: LAUNCH_PROMPT },
+      ]
+    );
+
+    return {
+      launched: fs.existsSync(marker)
+        ? fs.readFileSync(marker, "utf-8").split("\n")
+        : null,
+      output,
+    };
+  } finally {
+    fs.rmSync(temp, { force: true, recursive: true });
+  }
+};
+
 describe("agent handoff", () => {
   test(
     "names a detected agent in the menu after the scan",
@@ -173,7 +292,7 @@ describe("agent handoff", () => {
           [fixture("with-error")],
           HANDOFF_MENU,
           { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` },
-          { keys: "\r", when: WORKFLOW_PROMPT }
+          [{ keys: "\r", when: WORKFLOW_PROMPT }]
         );
 
         expect(output).toContain("What would you like to do next?");
@@ -181,6 +300,38 @@ describe("agent handoff", () => {
       } finally {
         fs.rmSync(bin, { force: true, recursive: true });
       }
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test.each([
+    ["n", "n\r"],
+    ["Enter alone", "\r"],
+  ])(
+    "%s at the launch question prints the prompt and starts no agent",
+    async (_answer, keys) => {
+      const { launched, output } = await answerLaunchPrompt(keys);
+
+      expect(output).toMatch(LAUNCH_PROMPT);
+      expect(output).toContain("Agent prompt");
+      expect(output).toContain("Docker Doctor issues");
+      expect(launched).toBeNull();
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    "y at the launch question starts the agent with the prompt",
+    async () => {
+      const { launched, output } = await answerLaunchPrompt("y\r");
+
+      expect(output).toMatch(LAUNCH_PROMPT);
+      expect(output).not.toContain("Agent prompt");
+      expect(launched?.slice(0, 2)).toEqual([
+        "claude",
+        "--dangerously-skip-permissions",
+      ]);
+      expect(launched?.[2]).toContain("Docker Doctor issues");
     },
     TEST_TIMEOUT_MS
   );
