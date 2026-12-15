@@ -8,11 +8,12 @@ import {
   isScalar,
   isSeq,
   LineCounter,
-  parseDocument,
+  parseAllDocuments,
 } from "yaml";
 
 import { ParseError } from "../errors";
 import type { ComposeLocator, ComposeValue } from "../types/index";
+import { overlayCompose } from "./compose-overlay";
 import { isComposeValue } from "./compose-value";
 import type { AliasTargets } from "./yaml-to-js";
 import { findAliasTargets, isMergeKey, toJsValue } from "./yaml-to-js";
@@ -382,21 +383,12 @@ const scanTags = (node: Node | undefined, scan: TagScan): ComposePath[] => {
   return paths;
 };
 
-export const readComposeFile = (
-  content: string,
-  filepath: string
-): ComposeFile => {
+// One YAML document of a Compose file, read as compose-go reads it.
+const readDocument = (doc: Document, filepath: string): ComposeFile => {
   let document: unknown;
   let replacedPaths: ComposePath[];
 
   try {
-    // Compose files rely on YAML 1.1 merge keys (`<<: *anchor`); yaml's
-    // default 1.2 schema leaves `<<` as a literal key without this option.
-    const doc = parseDocument(content, {
-      customTags: COMPOSE_TAGS,
-      merge: true,
-    });
-
     const [firstError] = doc.errors;
 
     if (firstError !== undefined) {
@@ -431,15 +423,175 @@ export const readComposeFile = (
   return { document, replacedPaths };
 };
 
+// Compose files rely on YAML 1.1 merge keys (`<<: *anchor`); yaml's default
+// 1.2 schema leaves `<<` as a literal key without the merge option.
+const parseDocuments = (
+  content: string,
+  options: { customTags?: typeof COMPOSE_TAGS; lineCounter?: LineCounter }
+): Document[] => {
+  const parsed = parseAllDocuments(content, { ...options, merge: true });
+
+  return "empty" in parsed ? [] : parsed;
+};
+
+/**
+ * Reads a Compose file the way compose-go loads it. A file with several YAML
+ * documents is loaded one document at a time, each merged over the ones
+ * before it as an override file is (compose-go `loader/loader.go`
+ * `loadDocuments`), so the paths each document tags are kept for the files
+ * merged over it.
+ */
+export const readComposeFile = (
+  content: string,
+  filepath: string
+): ComposeFile => {
+  let loaded: ComposeFile = { document: null, replacedPaths: [] };
+
+  for (const doc of parseDocuments(content, { customTags: COMPOSE_TAGS })) {
+    const next = readDocument(doc, filepath);
+
+    loaded = {
+      document: overlayCompose(loaded, next),
+      replacedPaths: [...loaded.replacedPaths, ...next.replacedPaths],
+    };
+  }
+
+  return loaded;
+};
+
 export const parseCompose = (content: string, filepath: string): ComposeValue =>
   readComposeFile(content, filepath).document;
 
 const isSequenceIndex = (segment: string | number): segment is number =>
   typeof segment === "number";
 
+// A YAML document and what its aliases name.
+interface Source {
+  doc: Document;
+  targets: AliasTargets;
+}
+
+// A value one YAML document writes at a path, its aliases followed.
+interface Written extends Source {
+  node: Node;
+}
+
+const writtenAt = (node: Node, source: Source): Written | undefined => {
+  const resolved = resolveNode(node, source.targets);
+
+  return resolved === undefined ? undefined : { ...source, node: resolved };
+};
+
+const isSameKind = (left: Node, right: Node): boolean =>
+  (isMap(left) && isMap(right)) || (isSeq(left) && isSeq(right));
+
+// The values Compose merges at a path, oldest first, once `next` is merged
+// over them (compose-overlay `mergeValue`): a null keeps them, two mappings
+// or two sequences merge, and anything else replaces them.
+const mergeWritten = (values: Written[], next: Written): Written[] => {
+  if (isScalar(next.node) && next.node.value === null) {
+    return values;
+  }
+
+  const [first] = values;
+
+  return first !== undefined && isSameKind(first.node, next.node)
+    ? [...values, next]
+    : [next];
+};
+
+// The key or item a step lands on, and the values Compose merges below it.
+interface Step {
+  offset: number | null;
+  values: Written[];
+}
+
+const NOT_FOUND: Step = { offset: null, values: [] };
+
+// The key where the last document that has it writes it, and the values
+// Compose merges below it. A `!reset` or `!override` value deletes what the
+// documents before it set (compose-go `loader/reset.go:285-324`), and a
+// `!reset` value is itself dropped. A `!reset` key stays findable: the
+// runner reports a reset setting at its key.
+const stepIntoKey = (values: Written[], segment: string | number): Step => {
+  let offset: number | null = null;
+  let below: Written[] = [];
+
+  for (const value of values) {
+    const pair = isMap(value.node)
+      ? value.node.items.find(
+          (item) =>
+            isScalar(item.key) && String(item.key.value) === String(segment)
+        )
+      : undefined;
+
+    if (!pair || !isScalar(pair.key)) {
+      continue;
+    }
+
+    offset = pair.key.range?.[0] ?? null;
+
+    const child = isNode(pair.value) ? writtenAt(pair.value, value) : undefined;
+
+    const tag = child?.node.tag;
+
+    if (isMergeTag(tag)) {
+      below = [];
+    }
+
+    if (tag !== RESET_TAG && child !== undefined) {
+      below = mergeWritten(below, child);
+    }
+  }
+
+  return offset === null ? NOT_FOUND : { offset, values: below };
+};
+
+// The items of the merged sequence: every item of the first, then each item
+// of a later one that equals no item before it (compose-overlay
+// `appendWithoutDuplicates`). The parsed document has no `!reset` items, so
+// they take no index.
+const stepIntoItem = (values: Written[], index: number): Step => {
+  const items: { entry: Node; source: Source; text: string }[] = [];
+
+  for (const [position, value] of values.entries()) {
+    if (!isSeq(value.node)) {
+      return NOT_FOUND;
+    }
+
+    for (const entry of value.node.items) {
+      if (!isNode(entry) || tagOf(entry, value.targets) === RESET_TAG) {
+        continue;
+      }
+
+      const text =
+        values.length === 1 ? "" : JSON.stringify(entry.toJS(value.doc));
+
+      if (position === 0 || !items.some((item) => item.text === text)) {
+        items.push({ entry, source: value, text });
+      }
+    }
+  }
+
+  const found = items[index];
+
+  if (found === undefined) {
+    return NOT_FOUND;
+  }
+
+  const below = writtenAt(found.entry, found.source);
+
+  return {
+    offset: found.entry.range?.[0] ?? null,
+    values: below === undefined ? [] : [below],
+  };
+};
+
 /**
  * Builds a {@link ComposeLocator} over the same source text a compose object
  * was parsed from, so rules can attach line numbers to their diagnostics.
+ * In a file with several YAML documents, a path resolves where the document
+ * that gives it its merged value writes it.
  *
  * Keys pulled in via YAML merge keys (`<<: *anchor`) have no concrete node
  * at the merge site, so paths through them resolve to `undefined` and
@@ -447,52 +599,42 @@ const isSequenceIndex = (segment: string | number): segment is number =>
  */
 export const createComposeLocator = (content: string): ComposeLocator => {
   const lineCounter = new LineCounter();
-  const doc = parseDocument(content, { lineCounter, merge: true });
-  const targets = findAliasTargets(doc);
+
+  let roots: Written[] = [];
+
+  for (const doc of parseDocuments(content, { lineCounter })) {
+    const root =
+      doc.contents === null
+        ? undefined
+        : writtenAt(doc.contents, {
+            doc,
+            targets: findAliasTargets(doc),
+          });
+
+    if (root !== undefined) {
+      roots = mergeWritten(roots, root);
+    }
+  }
 
   // The offset of the last key or item on the path, or null when the path
-  // leaves the document or that node has no position.
+  // leaves the documents or that node has no position.
   const findOffset = (path: readonly (string | number)[]): number | null => {
-    let node: unknown = doc.contents;
-    let offset: number | null = null;
+    let step: Step = { offset: null, values: roots };
 
     for (const segment of path) {
-      if (isAlias(node)) {
-        node = targets.get(node);
-      }
+      const [first] = step.values;
 
-      if (isMap(node)) {
-        const pair = node.items.find(
-          (item) =>
-            isScalar(item.key) && String(item.key.value) === String(segment)
-        );
+      step =
+        first !== undefined && isSeq(first.node) && isSequenceIndex(segment)
+          ? stepIntoItem(step.values, segment)
+          : stepIntoKey(step.values, segment);
 
-        if (!pair || !isScalar(pair.key)) {
-          return null;
-        }
-
-        offset = pair.key.range?.[0] ?? null;
-        node = pair.value;
-      } else if (isSeq(node) && isSequenceIndex(segment)) {
-        // The parsed document has no `!reset` items, so they take no index.
-        // A `!reset` pair stays findable: the runner reports a reset setting
-        // at its key.
-        const item = node.items.filter(
-          (entry) => !(isNode(entry) && tagOf(entry, targets) === RESET_TAG)
-        )[segment];
-
-        if (item === undefined || item === null) {
-          return null;
-        }
-
-        offset = isNode(item) ? (item.range?.[0] ?? null) : null;
-        node = item;
-      } else {
+      if (step.offset === null) {
         return null;
       }
     }
 
-    return offset;
+    return step.offset;
   };
 
   return (path) => {
