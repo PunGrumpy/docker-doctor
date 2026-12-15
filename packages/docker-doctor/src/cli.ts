@@ -83,6 +83,21 @@ if (hasText(process.env.NO_COLOR)) {
   chalk.level = 0;
 }
 
+// Exit 2 ("scan incomplete") outranks exit 1 ("findings"): a file we could not
+// analyze, or a report we could not write, must never read as a clean pass.
+const SCAN_FAILURE_EXIT_CODE = 2;
+
+// console.log drops write errors unless stdout has a listener. EPIPE only
+// means the reader, such as `head`, has seen enough.
+process.stdout.on("error", (error: NodeJS.ErrnoException) => {
+  if (error.code === "EPIPE") {
+    return;
+  }
+
+  console.error(`Error: could not write the output: ${error.message}`);
+  process.exit(SCAN_FAILURE_EXIT_CODE);
+});
+
 interface KeypressKey {
   name?: string;
   ctrl?: boolean;
@@ -741,10 +756,6 @@ const runRulesEngine = async (
   return summarizeFileResults([...dockerfileResults, ...composeResults]);
 };
 
-// Exit 2 ("scan incomplete") outranks exit 1 ("findings"): a file we could not
-// analyze must never read as a clean pass.
-const SCAN_FAILURE_EXIT_CODE = 2;
-
 // A post-scan step that could not write its files is a failure of its own, but
 // never enough to outrank an incomplete scan.
 const POST_SCAN_FAILURE_EXIT_CODE = 1;
@@ -953,7 +964,10 @@ const writeMachineReport = (
     suppressed: scan.suppressed,
   });
 
-  console.log(JSON.stringify(report, null, 2));
+  process.stdout.write(JSON.stringify(report, null, 2));
+  // Node reports no error when only the start of a write fits on the disk.
+  // The next write does fail, so the newline goes out on its own.
+  process.stdout.write("\n");
 };
 
 // Findings match by their path from the scan root, so a report saved from
