@@ -27,8 +27,10 @@ const TOKEN_WORD = /(?:^|[_-])token(?:[_-]|$)/iu;
 
 const OTHER_SECRET_KEY_PATTERNS: readonly RegExp[] = [
   new RegExp(`(?:^|[_-])(?:${CREDENTIAL_KEY_WORDS.join("|")})[_-]key$`, "iu"),
-  // No leading separator, for PGPASSWORD.
-  /password(?:[_-]|$)/iu,
+  // No leading separator, for PGPASSWORD and PGPASSWD.
+  /passw(?:or)?d(?:[_-]|$)/iu,
+  /(?:^|[_-])(?:pword|psw)(?:[_-]|$)/iu,
+  /(?:^|[_-])credentials?(?:[_-]|$)/iu,
   /(?:^|[_-])secret(?:[_-]|$)/iu,
   /(?:^|[_-])api_key(?:[_-]|$)/iu,
   /(?:^|[_-])apikey(?:[_-]|$)/iu,

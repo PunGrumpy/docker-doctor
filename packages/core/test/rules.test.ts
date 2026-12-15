@@ -106,6 +106,8 @@ const credentialEnvCases = [
   { key: "MAX_API_KEY", value: "FAKEtoken123" },
   { key: "MAX_BOT_TOKEN", value: "FAKEtoken123" },
   { key: "MIN_IO_ROOT_PASSWORD", value: "FAKEtoken123" },
+  { key: "DB_PASSWD", value: "FAKEpasswd" },
+  { key: "GCP_CREDENTIALS", value: "FAKEcredentials" },
 ];
 
 // A URL value under a key that names no secret. A literal password in its
@@ -989,6 +991,36 @@ describe("secret key words and value shapes", () => {
   ];
 
   test.each(notSecretKeys)("%s does not name a secret", (key) => {
+    expect(isSecretKey(key)).toBe(false);
+  });
+
+  // Words Docker's SecretsUsedInArgOrEnv build check reports.
+  const buildCheckSecretKeys = [
+    "DB_PASSWD",
+    "PGPASSWD",
+    "PWORD",
+    "DB_PSW",
+    "GCP_CREDENTIALS",
+    "REGISTRY_CREDENTIAL",
+    "credentials",
+    "smtp-passwd",
+  ];
+
+  test.each(buildCheckSecretKeys)("%s names a secret", (key) => {
+    expect(isSecretKey(key)).toBe(true);
+  });
+
+  const buildCheckNonSecretKeys = [
+    "PATH",
+    "PASSWD_FILE",
+    "CREDENTIALS_FILE",
+    "MAX_TOKENS",
+    "PSWD",
+    "UPSWING",
+    "CREDENTIALING_URL",
+  ];
+
+  test.each(buildCheckNonSecretKeys)("%s does not name a secret", (key) => {
     expect(isSecretKey(key)).toBe(false);
   });
 
