@@ -173,6 +173,11 @@ const finishHeader = (state: ParserState): void => {
   closeInstruction(state);
 };
 
+// BuildKit continues a line only when the character before the trailing escape
+// is not the escape character too, so `COPY a.txt C:\\` is a finished line.
+const continuesLine = (line: string, escapeCharacter: string): boolean =>
+  line.endsWith(escapeCharacter) && line.at(-2) !== escapeCharacter;
+
 const processInstructionLine = (
   state: ParserState,
   trimmed: string,
@@ -180,7 +185,7 @@ const processInstructionLine = (
 ): void => {
   let lineContent = trimmed;
 
-  const hasContinuation = lineContent.endsWith(state.escapeCharacter);
+  const hasContinuation = continuesLine(lineContent, state.escapeCharacter);
 
   if (hasContinuation) {
     lineContent = lineContent.slice(0, -1).trim();
