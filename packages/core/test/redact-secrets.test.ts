@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { socketProxyRisk } from "../src/rules/compose-socket-proxy";
 import { allRules } from "../src/rules/index";
-import { redactSecrets } from "../src/rules/redact-secrets";
+import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
 import { holdsUrlPassword, isSecretKey } from "../src/rules/secret-keywords";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 
@@ -357,6 +357,78 @@ describe("redactSecrets", () => {
       expect(redactSecrets(rule.message)).toBe(rule.message);
       expect(redactSecrets(rule.help)).toBe(rule.help);
     }
+  });
+});
+
+describe("redactSecretLines", () => {
+  test.each([">-", "|", "|2-", ">+ # folded"])(
+    "masks the block scalar %s under a secret key and not the key after it",
+    (indicator) => {
+      const lines = [
+        "    environment:",
+        `      API_TOKEN: ${indicator}`,
+        "        FAKEtokenvalue123456",
+        "",
+        "        FAKEsecondline",
+        "      LOG_LEVEL: debug",
+      ];
+
+      expect(redactSecretLines(lines)).toEqual([
+        "    environment:",
+        "      API_TOKEN: ***",
+        "        ***",
+        "",
+        "        ***",
+        "      LOG_LEVEL: debug",
+      ]);
+    }
+  );
+
+  test("masks a block scalar under a list item", () => {
+    expect(
+      redactSecretLines(["  - DB_PASSWORD: |", "      FAKEpw", "  - next"])
+    ).toEqual(["  - DB_PASSWORD: ***", "      ***", "  - next"]);
+  });
+
+  test("leaves a block scalar under a key that is not secret", () => {
+    const lines = [
+      "    command: >-",
+      "      sh -c 'echo ready'",
+      "    image: alpine:3.20",
+    ];
+
+    expect(redactSecretLines(lines)).toEqual(lines);
+  });
+
+  test("masks the value of a secret flag on the next line of a Dockerfile", () => {
+    expect(
+      redactSecretLines([
+        "RUN login --password \\",
+        "    FAKEpass123 && true",
+        "RUN echo done",
+      ])
+    ).toEqual(["RUN login --password ***", "    *** && true", "RUN echo done"]);
+  });
+
+  test("leaves the next line after a flag that is not secret", () => {
+    const lines = ["RUN apt-get install --yes \\", "    curl"];
+
+    expect(redactSecretLines(lines)).toEqual(lines);
+  });
+
+  test("leaves a variable on the next line after a secret flag", () => {
+    const lines = ["RUN login --password \\", '    "$PASSWORD"'];
+
+    expect(redactSecretLines(lines)).toEqual([
+      "RUN login --password ***",
+      '    "$PASSWORD"',
+    ]);
+  });
+
+  test("masks each line as redactSecrets does", () => {
+    const line = `ENV NPM_TOKEN=${PLACEHOLDER}`;
+
+    expect(redactSecretLines([line])).toEqual([redactSecrets(line)]);
   });
 });
 
