@@ -262,3 +262,100 @@ export const redactSecrets = (text: string): string => {
 
   return maskProviderTokens(masked, REDACTED);
 };
+
+// A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
+// `TOKEN: |2-`. The value sits on the lines below that are indented deeper
+// than the key.
+const BLOCK_SCALAR_KEY_RE =
+  /^(?<lead>[ \t]*(?:-[ \t]+)?)(?<key>[\w.-]+):[ \t]+(?<indicator>[|>].*)$/u;
+
+const BLOCK_INDICATOR_RE = /^[|>](?:[1-9][-+]?|[-+][1-9]?)?$/u;
+
+// A flag at the end of a line continued with a backslash: `--password \`.
+// Its value is the first word of the next line.
+const CONTINUED_FLAG_RE = /(?<![\w-])(?<flag>--?[a-z][\w-]*)[ \t]+\\$/iu;
+
+const LEADING_WORD_RE =
+  /^(?<indent>[ \t]*)(?<value>"[^"]*"|'[^']*'|[^\s;&|\\]+)/u;
+
+const INDENT_RE = /^[ \t]*/u;
+
+// Where the next lines of a file hold the value of a secret named above.
+type Continuation =
+  | { kind: "block"; keyColumn: number }
+  | { kind: "nextWord" }
+  | { kind: "none" };
+
+// `|-`, `>2` or `| # note`. Split at the first blank instead of stripping
+// the comment with a pattern, which backtracks on a run of `\t#`.
+const isBlockIndicator = (text: string): boolean => {
+  const blank = text.search(/[ \t]/u);
+  const indicator = blank === -1 ? text : text.slice(0, blank);
+  const rest = blank === -1 ? "" : text.slice(blank).trimStart();
+
+  return (
+    BLOCK_INDICATOR_RE.test(indicator) && (rest === "" || rest.startsWith("#"))
+  );
+};
+
+const continuationAfter = (line: string): Continuation => {
+  const block = BLOCK_SCALAR_KEY_RE.exec(line)?.groups;
+
+  if (
+    block !== undefined &&
+    isBlockIndicator(block.indicator) &&
+    looksSecret(block.key)
+  ) {
+    return { keyColumn: block.lead.length, kind: "block" };
+  }
+
+  const flag = CONTINUED_FLAG_RE.exec(line)?.groups?.flag;
+
+  return flag !== undefined && looksSecret(flag)
+    ? { kind: "nextWord" }
+    : { kind: "none" };
+};
+
+const isInBlock = (line: string, keyColumn: number): boolean => {
+  const indent = INDENT_RE.exec(line)?.[0] ?? "";
+
+  return indent.length === line.length || indent.length > keyColumn;
+};
+
+const maskBlockLine = (line: string): string => {
+  const indent = INDENT_RE.exec(line)?.[0] ?? "";
+
+  return indent.length === line.length ? line : `${indent}${REDACTED}`;
+};
+
+const maskLeadingWord = (line: string): string =>
+  line.replace(LEADING_WORD_RE, (match, indent: string, value: string) =>
+    isLiteralSecretValue(value) ? `${indent}${REDACTED}` : match
+  );
+
+/**
+ * Masks the lines of a file like `redactSecrets`, and also a secret value
+ * that starts on a later line than its key: a YAML block scalar under a
+ * secret key, or the word after a secret flag that ends a line with `\`.
+ */
+export const redactSecretLines = (lines: readonly string[]): string[] => {
+  let continuation: Continuation = { kind: "none" };
+
+  return lines.map((line) => {
+    if (
+      continuation.kind === "block" &&
+      isInBlock(line, continuation.keyColumn)
+    ) {
+      return maskBlockLine(line);
+    }
+
+    const masked =
+      continuation.kind === "nextWord"
+        ? maskLeadingWord(redactSecrets(line))
+        : redactSecrets(line);
+
+    continuation = continuationAfter(line);
+
+    return masked;
+  });
+};
