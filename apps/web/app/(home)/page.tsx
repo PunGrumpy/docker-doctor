@@ -1,3 +1,5 @@
+import type { Metadata, ResolvingMetadata } from "next";
+
 import { ArchitectureDiagram } from "@/components/architecture-diagram";
 import { Gallery } from "@/components/home/gallery";
 import { InfoPanel } from "@/components/home/info-panel";
@@ -5,7 +7,13 @@ import { Panel } from "@/components/home/panel";
 import { ActionDemo } from "@/components/sections/action-demo";
 import { Sandboxes } from "@/components/sections/sandboxes";
 import { TerminalDemo } from "@/components/sections/terminal-demo";
+import { getPageMetadata } from "@/lib/page-metadata";
 import { url } from "@/lib/url";
+
+export const generateMetadata = async (
+  _props: PageProps<"/">,
+  parent: ResolvingMetadata
+): Promise<Metadata> => await getPageMetadata({ path: "/" }, parent);
 
 const structuredData = JSON.stringify({
   "@context": "https://schema.org",
