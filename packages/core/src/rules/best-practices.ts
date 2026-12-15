@@ -668,6 +668,9 @@ const PACKAGE_LIST_START_RE =
 
 const SHELL_SEPARATOR_RE = /[;|]|&&/u;
 
+// `>/dev/null`, `2>&1` and `&>log` end a list of packages.
+const REDIRECT_RE = /^(?:\d*|&)[<>]/u;
+
 // A word, except the lone backslash that continues a line.
 const WORD_RE = /(?!\\(?:\s|$))\S+/gu;
 
@@ -750,7 +753,7 @@ const readPackageList = (verb: string, rest: string): PackageList => {
   let isOptionValue = false;
 
   for (const { 0: word, index } of rest.matchAll(WORD_RE)) {
-    if (SHELL_SEPARATOR_RE.test(word)) {
+    if (SHELL_SEPARATOR_RE.test(word) || REDIRECT_RE.test(word)) {
       end = index;
       break;
     }
@@ -790,7 +793,11 @@ const isSorted = (names: string[]): boolean => {
 };
 
 const hasUnsortedMultilineList = (raw: string): boolean => {
-  for (const command of raw.split(UNCONTINUED_NEWLINE_RE)) {
+  const commands = raw
+    .split(UNCONTINUED_NEWLINE_RE)
+    .filter((command) => !command.trimStart().startsWith("#"));
+
+  for (const command of commands) {
     let listEnd = 0;
 
     for (const { 0: verb, index } of command.matchAll(PACKAGE_LIST_START_RE)) {

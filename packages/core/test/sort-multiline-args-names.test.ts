@@ -32,6 +32,30 @@ describe("sort-multiline-args asks only when the packages span lines", () => {
       ],
     },
     {
+      name: "a second sorted list that ends in a redirect",
+      run: [
+        `${APT} curl \\`,
+        "  && apt-get install -y \\",
+        "    gcc \\",
+        "    make 2>&1 | tee log",
+      ],
+    },
+    {
+      name: "a sorted list that ends in &>",
+      run: [`${APT} \\`, "  gcc \\", "  make &>/dev/null"],
+    },
+    {
+      name: "a commented list in a heredoc",
+      run: [
+        "RUN <<EOF",
+        "apt-get install -y curl",
+        "# apt-get install -y \\",
+        "#   make \\",
+        "#   gcc",
+        "EOF",
+      ],
+    },
+    {
       name: "a heredoc command on one line",
       run: ["RUN <<EOF", "apt-get install -y git curl", "echo \\", "ok", "EOF"],
     },
