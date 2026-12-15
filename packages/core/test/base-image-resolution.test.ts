@@ -64,8 +64,8 @@ describe("build argument defaults that grow past any image reference", () => {
   });
 
   test("one line that repeats a long default leaves the rest judged", () => {
-    const long = `ARG A=${"x".repeat(1000)}\n`;
-    const repeated = "$A".repeat(3_000_000);
+    const long = `ARG A=${"x".repeat(1_000_000)}\n`;
+    const repeated = "$A".repeat(3000);
 
     expect(
       checkPin(`${long}ARG B=${repeated}\nFROM $B\n${latest}`)
