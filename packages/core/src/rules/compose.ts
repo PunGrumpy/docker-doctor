@@ -10,7 +10,10 @@ import {
   resolvesToNoReference,
 } from "../parsers/image-ref";
 import type { ComposeRule, ComposeValue, Diagnostic } from "../types/index";
-import { applyFoldsAndDefaults } from "./compose-mounts";
+import {
+  applyFoldsAndDefaults,
+  resolveInterpolationDefaults,
+} from "./compose-mounts";
 import { composeServices, isProviderService } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
@@ -112,6 +115,14 @@ const oneShotServices = (project: ComposeValue): Set<string> => {
   return oneShot;
 };
 
+// Compose applies no policy when `restart` is empty or is a variable with no
+// default, so only a value that resolves to text counts.
+const setsRestart = (value: ComposeValue | undefined): boolean =>
+  value !== undefined &&
+  value !== null &&
+  (!isComposeString(value) ||
+    resolveInterpolationDefaults(value).trim() !== "");
+
 export const requireRestartPolicy: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -123,7 +134,7 @@ export const requireRestartPolicy: ComposeRule = {
         continue;
       }
 
-      const hasRestart = "restart" in config;
+      const hasRestart = setsRestart(config.restart);
 
       const hasDeployRestart =
         composeField(config.deploy, "restart_policy") !== undefined;
