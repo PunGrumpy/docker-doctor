@@ -4,7 +4,12 @@ import {
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
-import type { ComposeRule, ComposeValue, Diagnostic } from "../types/index";
+import type {
+  ComposeMapping,
+  ComposeRule,
+  ComposeValue,
+  Diagnostic,
+} from "../types/index";
 import type { HostPathScope } from "./compose-mounts";
 import {
   bindMountSource,
@@ -15,6 +20,7 @@ import {
 } from "./compose-mounts";
 import {
   commandTokens,
+  environmentVariables,
   gatewayArgs,
   isMcpGateway,
   pflagBool,
@@ -294,6 +300,25 @@ const GATEWAY_PROTECTIONS: readonly GatewayProtection[] = [
   },
 ];
 
+const INSECURE_REMOTE_URLS = "DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS";
+
+// The gateway turns the opt-out on for exactly "1" or any case of "true".
+// Compose passes a YAML boolean `true` in the map form as "true".
+const allowsInsecureRemoteUrls = (config: ComposeMapping): boolean => {
+  const { environment } = config;
+
+  if (
+    isComposeMapping(environment) &&
+    environment[INSECURE_REMOTE_URLS] === true
+  ) {
+    return true;
+  }
+
+  const value = environmentVariables(config).get(INSECURE_REMOTE_URLS);
+
+  return value === "1" || value?.toLowerCase() === "true";
+};
+
 export const noWeakenedMcpGateway: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -325,12 +350,25 @@ export const noWeakenedMcpGateway: ComposeRule = {
           );
         }
       }
+
+      if (allowsInsecureRemoteUrls(config)) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `Service '${name}' starts the MCP gateway with ${INSECURE_REMOTE_URLS} turned on, so the gateway lets remote MCP URLs use plain HTTP and reach loopback, private and cloud metadata addresses.`,
+            this.help,
+            context?.locate?.(["services", name, "environment"])
+          )
+        );
+      }
     }
 
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "Remove `--verify-signatures=false` and `--block-secrets=false` from `command` and `entrypoint`. Both protections are on by default. `--verify-signatures` verifies Docker MCP images from the `mcp/` namespace before the gateway pulls or runs them, and `--block-secrets` scans tool-call arguments and responses for secrets. See https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/.",
+  help: "Remove `--verify-signatures=false` and `--block-secrets=false` from `command` and `entrypoint`, and `DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS` from `environment`. Each protection is on by default. `--verify-signatures` verifies Docker MCP images from the `mcp/` namespace before the gateway pulls or runs them, `--block-secrets` scans tool-call arguments and responses for secrets, and without the variable remote MCP URLs must be public HTTPS. See https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/ and https://github.com/docker/mcp-gateway/blob/main/docs/security.md.",
   key: "docker-doctor/no-weakened-mcp-gateway",
   message: "Do not turn off the MCP gateway's protections",
 };
