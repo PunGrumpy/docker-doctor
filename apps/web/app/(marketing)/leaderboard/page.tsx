@@ -1,14 +1,23 @@
-import type { Metadata } from "next";
+import type { Metadata, ResolvingMetadata } from "next";
 
 import { Leaderboard } from "@/components/sections/leaderboard/leaderboard";
 import { PageTitle } from "@/components/shell/page-title";
 import { getLeaderboard } from "@/lib/leaderboard";
+import { getPageMetadata } from "@/lib/page-metadata";
 
-export const metadata: Metadata = {
-  description:
-    "Docker quality scores for popular open-source projects, scanned with the Docker Doctor CLI.",
-  title: "Leaderboard",
-};
+export const generateMetadata = async (
+  _props: PageProps<"/leaderboard">,
+  parent: ResolvingMetadata
+): Promise<Metadata> =>
+  await getPageMetadata(
+    {
+      description:
+        "Docker quality scores for popular open-source projects, scanned with the Docker Doctor CLI.",
+      path: "/leaderboard",
+      title: "Leaderboard",
+    },
+    parent
+  );
 
 const LeaderboardPage = async () => {
   const { doctorVersion, entries, generatedAt } = await getLeaderboard();

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// Runs the shell of action.yml's scan step against a stand-in for `npx`, so
+// Runs the shell of action.yml's scan step against a stand-in for `npm`, so
 // the tests can assert what the step prints and writes without a GitHub
 // runner.
 const ACTION_FILE = path.join(import.meta.dir, "..", "action.yml");
@@ -26,23 +26,41 @@ const scanStepScript = (): string => {
   return body.join("\n");
 };
 
-const runScanStep = async (fakeNpx: string) => {
+interface ScanInputs {
+  config?: string;
+  directory?: string;
+}
+
+const runScanStep = async (
+  fakeNpm: string,
+  { config = "", directory = "." }: ScanInputs = {}
+) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-action-"));
 
   try {
-    fs.writeFileSync(path.join(temp, "npx"), fakeNpx, { mode: 0o755 });
+    const bin = path.join(temp, "bin");
+    const runnerTemp = path.join(temp, "runner-temp");
+    const workspace = path.join(temp, "workspace");
+
+    for (const dir of [bin, runnerTemp, workspace]) {
+      fs.mkdirSync(dir);
+    }
+
+    fs.writeFileSync(path.join(bin, "npm"), fakeNpm, { mode: 0o755 });
     const outputFile = path.join(temp, "github-output");
     fs.writeFileSync(outputFile, "");
 
     const proc = Bun.spawn(["bash", "-c", scanStepScript()], {
+      cwd: workspace,
       env: {
         ...process.env,
         GITHUB_OUTPUT: outputFile,
-        INPUT_CONFIG: "",
-        INPUT_DIRECTORY: ".",
+        GITHUB_WORKSPACE: workspace,
+        INPUT_CONFIG: config,
+        INPUT_DIRECTORY: directory,
         INPUT_VERSION: "latest",
-        PATH: `${temp}${path.delimiter}${process.env.PATH ?? ""}`,
-        RUNNER_TEMP: temp,
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+        RUNNER_TEMP: runnerTemp,
       },
       stderr: "pipe",
       stdout: "pipe",
@@ -50,16 +68,26 @@ const runScanStep = async (fakeNpx: string) => {
 
     const stdout = await new Response(proc.stdout).text();
     const exitCode = await proc.exited;
+    const reportFile = path.join(runnerTemp, "docker-doctor-report.json");
 
     return {
       exitCode,
       outputs: fs.readFileSync(outputFile, "utf-8"),
+      report: fs.existsSync(reportFile)
+        ? fs.readFileSync(reportFile, "utf-8")
+        : "",
+      runnerTemp,
       stdout,
+      workspace,
     };
   } finally {
     fs.rmSync(temp, { force: true, recursive: true });
   }
 };
+
+// Echoes where it ran and what it got as the report, so a test can check
+// both.
+const RECORDING_NPM = '#!/bin/sh\nprintf "%s\\n" "$PWD" "$@"\n';
 
 // The step runs under bash, which Windows runners provide but a Windows
 // developer machine may not.
@@ -111,5 +139,37 @@ describe.skipIf(process.platform === "win32")("action.yml scan step", () => {
     const { stdout } = await runScanStep('#!/bin/sh\necho "{}"\n');
 
     expect(stdout).not.toContain("::group::");
+  });
+
+  test("runs npm outside the checkout, so its .npmrc cannot pick the registry", async () => {
+    const { report, runnerTemp, workspace } = await runScanStep(RECORDING_NPM, {
+      config: "ci/docker-doctor.config.json",
+      directory: "services/api",
+    });
+
+    const [cwd, ...args] = report.trimEnd().split("\n");
+
+    expect(cwd).toBe(runnerTemp);
+    expect(args).toEqual([
+      "exec",
+      "--yes",
+      "--registry=https://registry.npmjs.org/",
+      "--userconfig=/dev/null",
+      "--package=@docker-doctor/cli@latest",
+      "--",
+      "docker-doctor",
+      path.join(workspace, "services/api"),
+      "--json",
+      "--config",
+      path.join(workspace, "ci/docker-doctor.config.json"),
+    ]);
+  });
+
+  test("keeps an absolute directory as given", async () => {
+    const { report } = await runScanStep(RECORDING_NPM, {
+      directory: "/srv/app",
+    });
+
+    expect(report).toContain("\n/srv/app\n");
   });
 });

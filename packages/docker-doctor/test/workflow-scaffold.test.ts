@@ -107,6 +107,24 @@ describe("scaffoldActionWorkflow", () => {
     }
   });
 
+  test("a new push cancels the run still going for the same pull request", async () => {
+    const { root, read, cleanup } = makeProject({ withWorkflow: false });
+
+    try {
+      await scaffoldActionWorkflow({
+        actionRef: ACTION_REF,
+        confirmOverwrite: neverCalled,
+        rootDir: root,
+      });
+
+      expect(read()).toContain(
+        `concurrency:\n  group: docker-doctor-\${{ github.event.pull_request.number || github.ref }}\n  cancel-in-progress: true\n`
+      );
+    } finally {
+      cleanup();
+    }
+  });
+
   test("keeps an existing workflow when the overwrite is declined", async () => {
     const { root, read, cleanup } = makeProject({ withWorkflow: true });
 

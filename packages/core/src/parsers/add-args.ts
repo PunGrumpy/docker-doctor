@@ -9,8 +9,11 @@ export interface CopyArgs {
 export interface AddArgs {
   /** BuildKit verifies a download when ADD has `--checksum=`. */
   hasChecksum: boolean;
-  /** The first source, as BuildKit reads it once quotes are removed. */
-  source: string | undefined;
+  /**
+   * Every operand before the destination, as BuildKit reads it once quotes
+   * are removed. Empty when ADD has fewer than two operands.
+   */
+  sources: string[];
 }
 
 /**
@@ -36,6 +39,31 @@ export const parseAddArgs = (args: string): AddArgs => {
 
   return {
     hasChecksum: flags.some((flag) => flag.startsWith("--checksum=")),
-    source: operands.at(0),
+    sources: operands.slice(0, -1),
   };
+};
+
+// BuildKit clones `git@host:path`, and an http(s) URL only when its path ends
+// in `.git`. It fetches any other URL as a plain file.
+const GIT_REMOTE = /^(?:git@[\w.-]+:|https?:\/\/[^/]+\/.*\.git$)/u;
+
+const FULL_COMMIT = /^(?:[\da-f]{40}|[\da-f]{64})$/u;
+const HEX = /^[\da-f]+$/iu;
+
+/** Whether the URL itself names the commit that BuildKit must check out. */
+export const isPinnedGitSource = (source: string): boolean => {
+  const [url, fragment = ""] = source.split("#", 2);
+  const [remote, query = ""] = url.split("?", 2);
+
+  if (!GIT_REMOTE.test(remote)) {
+    return false;
+  }
+
+  const [ref] = fragment.split(":", 1);
+  const params = new URLSearchParams(query);
+  const checksum = params.get("checksum") ?? params.get("commit") ?? "";
+
+  // BuildKit fails the build unless the checksum is hex, and accepts a short
+  // one. So a variable here holds a commit in any build that passes.
+  return FULL_COMMIT.test(ref) || HEX.test(checksum) || checksum.includes("$");
 };

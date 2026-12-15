@@ -10,6 +10,7 @@ import path from "node:path";
 const ACTION_FILE = path.join(import.meta.dir, "..", "action.yml");
 const SCRIPT_INDENT = "          ";
 const MARKER = "<!-- docker-doctor:summary -->";
+const API_MARKER = "<!-- docker-doctor:summary:services/api -->";
 const BOT = "github-actions[bot]";
 const PER_PAGE_DEFAULT = 30;
 
@@ -156,10 +157,14 @@ const fakeGithub = (comments: Comment[], failure?: Error) => {
   return { created, github, updated };
 };
 
-const runCommentStep = async (comments: Comment[], failure?: Error) => {
+const runCommentStep = async (
+  comments: Comment[],
+  failure?: Error,
+  marker = MARKER
+) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-comment-"));
   const commentFile = path.join(temp, "docker-doctor-comment.md");
-  fs.writeFileSync(commentFile, `${MARKER}\nNew summary`);
+  fs.writeFileSync(commentFile, `${marker}\nNew summary`);
 
   const { created, github, updated } = fakeGithub(comments, failure);
   const warnings: string[] = [];
@@ -255,5 +260,32 @@ describe("action.yml comment step", () => {
     expect(updated).toEqual([]);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]).toContain("Resource not accessible by integration");
+  });
+
+  test("a subdirectory's run leaves the root's comment alone", async () => {
+    const { created, updated } = await runCommentStep(
+      [comment(1, BOT, `${MARKER}\nRoot summary`)],
+      undefined,
+      API_MARKER
+    );
+
+    expect(updated).toEqual([]);
+    expect(created.map((call) => call.body)).toEqual([
+      `${API_MARKER}\nNew summary`,
+    ]);
+  });
+
+  test("each directory updates only its own comment", async () => {
+    const { created, updated } = await runCommentStep(
+      [
+        comment(1, BOT, `${MARKER}\nRoot summary`),
+        comment(2, BOT, `${API_MARKER}\nOld summary`),
+      ],
+      undefined,
+      API_MARKER
+    );
+
+    expect(updated.map((call) => call.comment_id)).toEqual([2]);
+    expect(created).toEqual([]);
   });
 });

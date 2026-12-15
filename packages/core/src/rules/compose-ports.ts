@@ -20,6 +20,7 @@ const WILDCARD_ADDRESSES = new Set(["", "0.0.0.0", "::"]);
 const QDRANT_API_KEY = "QDRANT__SERVICE__API_KEY";
 const QDRANT_CONFIG_DIR = "/qdrant/config";
 const MCP_GATEWAY_NO_AUTH_FLAG = "--allow-unauthenticated";
+const MCP_GATEWAY_REPOSITORY = "docker/mcp-gateway";
 const WHITESPACE = /\s+/u;
 const BRACKETED_ADDRESS = /^\[(?<inner>.*)\]$/u;
 
@@ -219,7 +220,7 @@ const UNAUTHENTICATED_SERVICES: readonly UnauthenticatedService[] = [
   {
     hasAuth: (config) => !allowsUnauthenticated(config),
     product: "MCP gateway",
-    repository: "docker/mcp-gateway",
+    repository: MCP_GATEWAY_REPOSITORY,
   },
   {
     hasAuth: () => false,
@@ -228,14 +229,26 @@ const UNAUTHENTICATED_SERVICES: readonly UnauthenticatedService[] = [
   },
 ];
 
-const exposedProduct = (config: ComposeMapping): string | undefined => {
+// A service with `build:` uses `image:` only as a tag, so it names no image.
+const imageRepository = (config: ComposeMapping): string | undefined => {
   const { build, image } = config;
 
   if (build !== undefined || !isComposeString(image)) {
     return undefined;
   }
 
-  const repository = parseComposeImage(image)?.repository;
+  return parseComposeImage(image)?.repository;
+};
+
+export const isMcpGateway = (config: ComposeMapping): boolean =>
+  imageRepository(config) === MCP_GATEWAY_REPOSITORY;
+
+const exposedProduct = (config: ComposeMapping): string | undefined => {
+  const repository = imageRepository(config);
+
+  if (repository === undefined) {
+    return undefined;
+  }
 
   const row = UNAUTHENTICATED_SERVICES.find(
     (service) => service.repository === repository
