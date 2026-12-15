@@ -1719,9 +1719,9 @@ services:
     expect(dependsDiags[0].line).toBe(5);
   });
 
-  test("compose line lookup degrades gracefully through YAML merge keys", () => {
-    // `depends_on` on `web` only exists via the merge key, so there is no
-    // concrete node to point at — the diagnostic falls back to the service.
+  test("compose line lookup points through a YAML merge key at the merge key", () => {
+    // `depends_on` on `web` only exists via the merge key, so the finding
+    // points at the `<<` line in `web`.
     const source = `x-base: &base
   depends_on:
     - db
@@ -1745,7 +1745,7 @@ services:
     );
 
     expect(dependsDiags).toHaveLength(1);
-    expect(dependsDiags[0].line).toBe(5);
+    expect(dependsDiags[0].line).toBe(6);
   });
 
   test("compose rules still work without a locator", () => {

@@ -249,17 +249,17 @@ describe("Compose ignores", () => {
     );
   });
 
-  test("a finding with no line is suppressed by the file form only", () => {
+  test("a finding on a merged key is suppressed by a comment above the merge key", () => {
     const merged =
       "x-common: &common\n  privileged: true\nservices:\n  a:\n    <<: *common\n    image: redis:7\n";
 
     const without = scanCompose(merged);
 
-    const unlocated = without.diagnostics.find(
+    const located = without.diagnostics.find(
       ({ rule }) => rule === "docker-doctor/no-privileged-service"
     );
 
-    expect(unlocated?.line).toBeUndefined();
+    expect(located?.line).toBe(5);
 
     const lineForm = scanCompose(
       merged.replace(
@@ -268,15 +268,7 @@ describe("Compose ignores", () => {
       )
     );
 
-    expect(
-      rulesOf(applyIgnores(lineForm.diagnostics, lineForm.ignores).diagnostics)
-    ).toContain("docker-doctor/no-privileged-service");
-
-    const fileForm = scanCompose(
-      `# docker-doctor-ignore-file no-privileged-service\n${merged}`
-    );
-
-    const result = applyIgnores(fileForm.diagnostics, fileForm.ignores);
+    const result = applyIgnores(lineForm.diagnostics, lineForm.ignores);
 
     expect(rulesOf(result.diagnostics)).not.toContain(
       "docker-doctor/no-privileged-service"

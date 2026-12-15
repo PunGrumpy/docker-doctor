@@ -114,7 +114,7 @@ A comment that trails a line applies to that line. A comment on its own line app
 
 [`require-resource-limits`](/docs/reference/rules/require-resource-limits) and [`require-restart-policy`](/docs/reference/rules/require-restart-policy) report at the service key's line, so the comment sits on that line or on its own line above it.
 
-Findings on keys that come from a YAML merge key (`<<: *base`) have no line, so only the `-file` form can suppress them.
+A finding on a key that comes from a YAML merge key (`<<: *base`) reports at the `<<` line of the mapping that merges it, so the comment sits on that line or on its own line above it.
 
 A `#` inside a block scalar or a quoted string is text, not a comment.
 

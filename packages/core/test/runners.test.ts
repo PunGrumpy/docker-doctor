@@ -528,10 +528,10 @@ describe("runComposeFiles", () => {
       ),
     ]);
 
-    // The tag sits in the anchor, so the service that merges it stands in.
+    // The tag sits in the anchor, so the merge key that pulls it in stands in.
     expect(findingsOf(results, "compose.yaml")).toEqual([]);
     expect(findingsOf(results, "compose.override.yaml")).toEqual([
-      "docker-doctor/require-restart-policy:4",
+      "docker-doctor/require-restart-policy:5",
     ]);
   });
 
