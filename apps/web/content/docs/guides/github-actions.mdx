@@ -17,6 +17,9 @@ permissions:
   pull-requests: write
   issues: write
   statuses: write
+concurrency:
+  group: docker-doctor-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   docker-doctor:
     runs-on: ubuntu-latest
@@ -25,7 +28,7 @@ jobs:
       - uses: PunGrumpy/docker-doctor@v1
 ```
 
-That's the whole setup. The action is advisory by default — it reports findings on every pull request but never fails the check, so it won't red-X a teammate's PR on day one.
+That's the whole setup. The action is advisory by default — it reports findings on every pull request but never fails the check, so it won't red-X a teammate's PR on day one. The concurrency group cancels the scan of an older push when a new one arrives, so a stale result never lands in the comment last.
 
 ## What the comment shows
 
@@ -39,7 +42,9 @@ See a live comment on [this pull request](https://github.com/PunGrumpy/docker-do
 
 The same summary is mirrored to the workflow's job summary. GitHub limits a comment to 65,536 characters. On a repository with hundreds of Docker files, the comment lists fewer files and refers you to the job summary, which always has the full table. Add a `push` trigger (`push: branches: [main]`) alongside `pull_request` if you also want scans of your default branch visible there. Pushes never fail the check either way.
 
-On a pull request from a fork, GitHub gives the workflow a read-only token. The action then skips the comment and the commit status with a warning. The job summary and the `blocking` gate still work.
+On a pull request from a fork, GitHub gives the workflow a read-only token. The action then skips the comment and the commit status with a warning. The job summary and the `blocking` gate still run.
+
+The gate judges the pull request with the pull request's own settings. Docker Doctor reads its config from the checkout, so a pull request can add a config that turns rules off or ignores every file, and [inline ignore comments](/docs/reference/configuration#inline-ignore-comments) in its Dockerfiles apply too. To keep the rules out of the pull request's hands, set `config:` to a file such as `.github/docker-doctor.config.json`. With `config:` set, the CLI reads that file and no other. Then list that file and `.github/workflows/` in `CODEOWNERS` and require a code owner's review, because a pull request can change both. An ignore comment shows in the diff, so review it like any other change.
 
 Use `pull_request`, not `pull_request_target`. Docker Doctor loads the config file from the scanned directory, and a JavaScript or TypeScript config runs as code, so a pull request's own config runs on the runner. Under `pull_request`, a pull request from a fork gets a read-only token and no secrets. Under `pull_request_target` with a checkout of the pull request head, that code would run with the base repository's token and secrets. The action also comments and applies the `blocking` gate only on `pull_request`. A branch in the same repository runs with the permissions the workflow grants, so review a changed config file as you would any other code.
 
@@ -47,11 +52,31 @@ Use `pull_request`, not `pull_request_target`. Docker Doctor loads the config fi
 
 Every run also publishes a commit status on the scanned commit: `Docker Doctor · Score: 82/100 · 1 error · 3 warnings`, with a Details link to the run. It appears in the checks line on pull requests and on the commit itself, so a push to your default branch still gets a score even though it gets no PR comment. On pull requests the status mirrors the `blocking` gate. On pushes findings never turn it red. When a scan has no score because the files it found failed to parse, the status is `error` on pull requests and pushes alike. The same goes for a `blocking` input that is not one of its three values. Publishing needs `statuses: write`; without it the action logs a warning and moves on. Set `commit-status: false` to turn it off.
 
+## Scanning several directories
+
+Each directory gets its own comment and its own commit status, so a matrix over directories keeps one result per directory:
+
+```yaml
+jobs:
+  docker-doctor:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        directory: [services/api, services/web]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: PunGrumpy/docker-doctor@v1
+        with:
+          directory: ${{ matrix.directory }}
+```
+
+The status for `services/api` is named `Docker Doctor (services/api)`. A scan of the repository root keeps the plain `Docker Doctor` name, so a required check on that name keeps working.
+
 ## Inputs
 
 | Input | Default | Description |
 | --- | --- | --- |
-| `directory` | `.` | Directory to scan, relative to the repository root. |
+| `directory` | `.` | Directory to scan, relative to the repository root. An absolute path under `github.workspace` works too. |
 | `version` | `latest` | `@docker-doctor/cli` version to run — pin it to keep scans reproducible. |
 | `blocking` | `none` | Which severities fail the check on pull requests: `none` (advisory), `warning`, or `error`. Any other value fails the pull request check, and the comment and the commit status name it. |
 | `comment` | `true` | Post/update the sticky summary comment on pull requests. |
