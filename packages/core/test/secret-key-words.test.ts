@@ -50,3 +50,23 @@ describe("a key that ends in the word pass", () => {
     ).toBe("RUN export DB_PASS=*** && npm install");
   });
 });
+
+describe("redactSecrets on npm set", () => {
+  test.each(["npm", "pnpm"])("masks the token of %s set", (tool) => {
+    expect(
+      redactSecrets(
+        `RUN ${tool} set //registry.npmjs.org/:_authToken ${FAKE_VALUE} && npm ci`
+      )
+    ).toBe(`RUN ${tool} set //registry.npmjs.org/:_authToken *** && npm ci`);
+  });
+
+  test.each([
+    `set -e _authToken ${FAKE_VALUE}`,
+    `docker context set _authToken ${FAKE_VALUE}`,
+    `npm settings _authToken ${FAKE_VALUE}`,
+    "npm set registry https://registry.example.com/",
+    "npm set //registry.npmjs.org/:_authToken $NPM_TOKEN",
+  ])("leaves %s as written", (line) => {
+    expect(redactSecrets(line)).toBe(line);
+  });
+});
