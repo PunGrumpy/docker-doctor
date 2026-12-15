@@ -197,7 +197,7 @@ export const ArchitectureDiagram = () => {
           className="bg-card shadow-custom w-full max-w-[300px] rounded-xl p-3"
           step={2}
         >
-          <p className="text-sm">37 rules</p>
+          <p className="text-sm">38 rules</p>
           <p className="text-muted-foreground mt-0.5 text-xs">
             Security, Performance, Best Practices, Compose, Image Size
           </p>
@@ -223,7 +223,7 @@ export const ArchitectureDiagram = () => {
       </div>
 
       <figcaption className="text-muted-foreground mt-6 text-center text-xs text-balance">
-        37 rules across five categories. Any error-severity finding fails the
+        38 rules across five categories. Any error-severity finding fails the
         run; <code className="font-mono">--score</code> prints only the number.{" "}
         <Link
           className="hover:text-foreground underline decoration-1 underline-offset-[3px] transition-colors duration-150 ease-[var(--ease-out)]"

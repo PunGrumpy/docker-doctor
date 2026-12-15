@@ -33,7 +33,7 @@ Pass `--global` to install the skill once for your whole machine instead of the 
 npx @docker-doctor/cli@latest install --global --agent claude-code cursor
 ```
 
-This is also what the [Docker Sandboxes kit](/docs/guides/docker-sandboxes) uses inside sandboxes, so the mounted workspace stays clean.
+A sandbox created with the [Docker Sandboxes kit](/docs/guides/docker-sandboxes) doesn't need this command. The kit bundles the skill in its image, so the mounted workspace stays clean.
 
 ## Install as a plugin
 

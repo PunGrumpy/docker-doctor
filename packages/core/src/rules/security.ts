@@ -1,10 +1,12 @@
-import { parseAddArgs } from "../parsers/add-args";
+import { isPinnedGitSource, parseAddArgs } from "../parsers/add-args";
 import {
   collectGlobalArgDefaults,
   createStageLookup,
   isDistrolessNonroot,
   isDockerSandboxTemplate,
+  isDotnetChiseled,
   isHardenedRuntimeImage,
+  isNginxUnprivileged,
   isScratch,
   mutableRefIssue,
   parseFromArgs,
@@ -30,10 +32,16 @@ const isRootUser = (value: string): boolean => {
   return user === "root" || user === "0";
 };
 
+const NONROOT_IMAGE_FAMILIES = [
+  isHardenedRuntimeImage,
+  isDistrolessNonroot,
+  isDockerSandboxTemplate,
+  isDotnetChiseled,
+  isNginxUnprivileged,
+] as const;
+
 const defaultsToNonroot = (image: string): boolean =>
-  isHardenedRuntimeImage(image) ||
-  isDistrolessNonroot(image) ||
-  isDockerSandboxTemplate(image);
+  NONROOT_IMAGE_FAMILIES.some((isFamily) => isFamily(image));
 
 export const noRootUser: DockerfileRule = {
   anchor: "file",
@@ -42,6 +50,7 @@ export const noRootUser: DockerfileRule = {
     // A stage built FROM a previous stage inherits that stage's image
     // config, USER included; a fresh base image resets it to root.
     const stageUser = new Map<string, string>();
+    const argDefaults = collectGlobalArgDefaults(instructions);
     let currentStage: string | null = null;
     let lastUser = "root";
     let lastUserLine = 1;
@@ -49,14 +58,15 @@ export const noRootUser: DockerfileRule = {
     for (const inst of instructions) {
       if (inst.instruction === "FROM") {
         const { base, stage } = parseFromArgs(inst.args);
+        const resolved = resolveFromVariables(base ?? "", argDefaults);
 
-        // DHI runtime bases, distroless `:nonroot` tags and Docker sandbox
-        // templates default to a nonroot user. "nonroot" is a sentinel that isRootUser treats as
-        // safe until a USER overrides it.
-        const baseDefaultUser =
-          hasText(base) && defaultsToNonroot(base) ? "nonroot" : "root";
+        // "nonroot" is a sentinel that isRootUser treats as safe until a USER
+        // overrides it.
+        const baseDefaultUser = defaultsToNonroot(resolved)
+          ? "nonroot"
+          : "root";
 
-        lastUser = stageUser.get(base?.toLowerCase() ?? "") ?? baseDefaultUser;
+        lastUser = stageUser.get(resolved.toLowerCase()) ?? baseDefaultUser;
         lastUserLine = inst.line;
         currentStage = stage?.toLowerCase() ?? null;
 
@@ -245,15 +255,20 @@ export const noAddRemote: DockerfileRule = {
 
     for (const inst of instructions) {
       if (inst.instruction === "ADD") {
-        const { hasChecksum: isVerified, source: src } = parseAddArgs(
-          inst.args
+        const { hasChecksum: isVerified, sources } = parseAddArgs(
+          inst.heredocHeader ?? inst.args
         );
 
-        if (!hasText(src) || isVerified) {
-          continue;
-        }
+        const src = isVerified
+          ? undefined
+          : sources.find(
+              (source) =>
+                REMOTE_ADD_PREFIXES.some((prefix) =>
+                  source.startsWith(prefix)
+                ) && !isPinnedGitSource(source)
+            );
 
-        if (REMOTE_ADD_PREFIXES.some((prefix) => src.startsWith(prefix))) {
+        if (src !== undefined) {
           diagnostics.push(
             createDiagnostic(
               file,
@@ -367,6 +382,14 @@ export const noUnsafeBuildFeatures: DockerfileRule = {
   key: "docker-doctor/no-unsafe-build-features",
   message: "Avoid untrusted BuildKit frontends and insecure RUN flags",
 };
+
+// The rules that judge one instruction by its own text. They also check
+// each ONBUILD trigger, which the image stores and every child build runs.
+export const onbuildTriggerRules: ReadonlySet<DockerfileRule> = new Set([
+  noSecretsInEnv,
+  noAddRemote,
+  noUnsafeBuildFeatures,
+]);
 
 export const securityRules = [
   noRootUser,

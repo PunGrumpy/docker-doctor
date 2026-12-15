@@ -106,6 +106,8 @@ const credentialEnvCases = [
   { key: "MAX_API_KEY", value: "FAKEtoken123" },
   { key: "MAX_BOT_TOKEN", value: "FAKEtoken123" },
   { key: "MIN_IO_ROOT_PASSWORD", value: "FAKEtoken123" },
+  { key: "DB_PASSWD", value: "FAKEpasswd" },
+  { key: "GCP_CREDENTIALS", value: "FAKEcredentials" },
 ];
 
 // A URL value under a key that names no secret. A literal password in its
@@ -600,6 +602,15 @@ describe("Security Rules", () => {
     }
   );
 
+  test("no-secrets-in-env: a credential key that names a file is not a secret", () => {
+    const dockerfile = parseDockerfile(`
+      ENV GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp.json
+      ARG DB_PASSWD=/run/secrets/db
+    `);
+
+    expect(noSecretsInEnv.check(dockerfile, "Dockerfile")).toHaveLength(0);
+  });
+
   test("no-secrets-in-env: ARG and the space form skip descriptors too", () => {
     const dockerfile = parseDockerfile(`
       ARG TOKEN_TTL_SECONDS=3600
@@ -771,8 +782,24 @@ describe("Security Rules", () => {
     {
       args: "file.txt git@github.com:moby/buildkit.git /src/",
       copy: 0,
-      remote: 0,
+      remote: 1,
     },
+    {
+      args: "./local.txt https://example.com/tool.tgz /opt/",
+      copy: 0,
+      remote: 1,
+    },
+    {
+      args: '["./local.txt", "https://example.com/tool.tgz", "/opt/"]',
+      copy: 0,
+      remote: 1,
+    },
+    {
+      args: "https://example.com/a https://example.com/b /opt/",
+      copy: 0,
+      remote: 1,
+    },
+    { args: "https://example.com/tool.tgz", copy: 0, remote: 0 },
     { args: "file.txt archive.tar.zst /opt/", copy: 0, remote: 0 },
     { args: "a.txt b.txt /opt/", copy: 1, remote: 0 },
     { args: "[]", copy: 0, remote: 0 },
@@ -815,6 +842,18 @@ describe("Security Rules", () => {
       expect(Math.min(...timings)).toBeLessThan(50);
     }
   );
+
+  test("no-add-remote: names the first remote source of many", () => {
+    const instructions = parseDockerfile(
+      "ADD ./local.txt https://example.com/a.tgz https://example.com/b.tgz /opt/"
+    );
+
+    expect(
+      noAddRemote.check(instructions, "Dockerfile").map((d) => d.message)
+    ).toEqual([
+      "ADD instruction downloads 'https://example.com/a.tgz' without --checksum, so nothing verifies its content.",
+    ]);
+  });
 
   test("no-add-remote: remote URL with --chown flag", () => {
     const remoteAddWithChown = parseDockerfile(`
@@ -990,6 +1029,64 @@ describe("secret key words and value shapes", () => {
 
   test.each(notSecretKeys)("%s does not name a secret", (key) => {
     expect(isSecretKey(key)).toBe(false);
+  });
+
+  // Words Docker's SecretsUsedInArgOrEnv build check reports.
+  const buildCheckSecretKeys = [
+    "DB_PASSWD",
+    "PGPASSWD",
+    "PWORD",
+    "DB_PSW",
+    "GCP_CREDENTIALS",
+    "REGISTRY_CREDENTIAL",
+    "credentials",
+    "smtp-passwd",
+  ];
+
+  test.each(buildCheckSecretKeys)("%s names a secret", (key) => {
+    expect(isSecretKey(key)).toBe(true);
+  });
+
+  const buildCheckNonSecretKeys = [
+    "PATH",
+    "PASSWD_FILE",
+    "CREDENTIALS_FILE",
+    "MAX_TOKENS",
+    "PSWD",
+    "UPSWING",
+    "CREDENTIALING_URL",
+  ];
+
+  test.each(buildCheckNonSecretKeys)("%s does not name a secret", (key) => {
+    expect(isSecretKey(key)).toBe(false);
+  });
+
+  // Frameworks ship a PUBLIC_ variable to the browser by design.
+  const publicKeys = [
+    "NEXT_PUBLIC_API_KEY",
+    "PUBLIC_TOKEN",
+    "VITE_PUBLIC_KEY",
+    "PUBLIC_AUTH_SECRET",
+    "stripe-public-token",
+  ];
+
+  test.each(publicKeys)("%s is public, not a secret", (key) => {
+    expect(isSecretKey(key)).toBe(false);
+  });
+
+  test("public must be a whole word", () => {
+    expect(isSecretKey("PUBLICATION_TOKEN")).toBe(true);
+    expect(isSecretKey("REPUBLIC_API_KEY")).toBe(true);
+  });
+
+  test("ENV reports the passwd key and not the public one", () => {
+    const diagnostics = noSecretsInEnv.check(
+      parseDockerfile("ENV DB_PASSWD=FAKEpasswd NEXT_PUBLIC_API_KEY=pk_FAKE"),
+      "Dockerfile"
+    );
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0].message).toContain("'DB_PASSWD'");
   });
 
   const providerTokens = [
@@ -4858,6 +4955,42 @@ describe("Best Practices Rules", () => {
     `,
       expectedRules: [],
       name: "an interior comment containing a pipe does not trigger",
+    },
+    {
+      dockerfile: "RUN <<EOF\ncurl -s https://x.sh | sh\nEOF\n",
+      expectedRules: ["docker-doctor/use-pipefail"],
+      name: "a pipe in a shell heredoc body is reported",
+    },
+    {
+      dockerfile: "RUN <<EOF\n#!/bin/bash\ncurl -s https://x.sh | sh\nEOF\n",
+      expectedRules: ["docker-doctor/use-pipefail"],
+      name: "a pipe in a heredoc with a bash shebang is reported",
+    },
+    {
+      dockerfile: "RUN <<EOF\n#!/usr/bin/env python3\nprint(1 | 2)\nEOF\n",
+      expectedRules: [],
+      name: "a heredoc with a python shebang is not shell",
+    },
+    {
+      dockerfile: "RUN <<EOF\n#!/usr/bin/node\nconsole.log(1 | 2)\nEOF\n",
+      expectedRules: [],
+      name: "a heredoc with a node shebang is not shell",
+    },
+    {
+      dockerfile: "RUN python3 <<EOF\nprint(1 | 2)\nEOF\n",
+      expectedRules: [],
+      name: "a heredoc fed to python3 is not shell",
+    },
+    {
+      dockerfile:
+        "RUN --mount=type=cache,target=/root/.cache perl <<EOF\nprint 1 | 2;\nEOF\n",
+      expectedRules: [],
+      name: "a heredoc fed to perl after RUN flags is not shell",
+    },
+    {
+      dockerfile: "RUN python3 <<EOF | tee /tmp/log\nprint(1)\nEOF\n",
+      expectedRules: ["docker-doctor/use-pipefail"],
+      name: "a pipe in the header of a python heredoc is reported",
     },
   ];
 
