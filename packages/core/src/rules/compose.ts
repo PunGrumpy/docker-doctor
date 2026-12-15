@@ -270,7 +270,9 @@ export const pinServiceImage: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
-    const built = builtImages(context?.project ?? composeContent);
+    const project = context?.project ?? composeContent;
+    const built = builtImages(project);
+    const merged = new Map(composeServices(project));
 
     for (const [name, config] of composeServices(composeContent)) {
       const { image } = config;
@@ -287,7 +289,7 @@ export const pinServiceImage: ComposeRule = {
       const issue =
         resolvesToNoReference(image, resolved) ||
         ref.isVariable ||
-        runsLocalImage(config, resolved, built)
+        runsLocalImage(merged.get(name) ?? config, resolved, built)
           ? undefined
           : mutableRefIssue(ref);
 

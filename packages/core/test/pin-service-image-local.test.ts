@@ -129,6 +129,47 @@ describe("pin-service-image and an image another service builds", () => {
   );
 });
 
+const workerPolicy = (value: string) =>
+  `  worker:\n    pull_policy: ${value}\n`;
+
+const reportingFiles = (base: string, override: string) => {
+  const findings = runComposeFiles([
+    composeSource("compose.yaml", base),
+    composeSource("compose.override.yaml", override),
+  ]);
+
+  return [...findings].flatMap(([file, diagnostics]) =>
+    diagnostics.flatMap(({ rule }) =>
+      rule === pinServiceImage.key ? [file] : []
+    )
+  );
+};
+
+describe("pin-service-image and a pull_policy in the other file", () => {
+  const BUILT = "  web:\n    build: .\n    image: myapp\n";
+  const IMAGE = "  worker:\n    image: myapp\n";
+
+  test("reports an image the override pulls over the build", () => {
+    expect(reportingFiles(`${BUILT}${IMAGE}`, workerPolicy("always"))).toEqual([
+      "compose.yaml",
+    ]);
+    expect(reportingFiles(`${BUILT}${workerPolicy("always")}`, IMAGE)).toEqual([
+      "compose.override.yaml",
+    ]);
+  });
+
+  test("lets the override replace never", () => {
+    expect(
+      reportingFiles(`${IMAGE}    pull_policy: never\n`, workerPolicy("always"))
+    ).toEqual(["compose.yaml"]);
+  });
+
+  test("skips an image that the other file says never to pull", () => {
+    expect(reportingFiles(IMAGE, workerPolicy("never"))).toEqual([]);
+    expect(reportingFiles(workerPolicy("never"), IMAGE)).toEqual([]);
+  });
+});
+
 describe("pin-service-image and pull_policy", () => {
   test.each(["never", `\${POLICY:-never}`])("skips %s", (policy) => {
     expect(withPolicy(policy)).toHaveLength(0);
