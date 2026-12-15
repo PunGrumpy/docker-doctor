@@ -79,11 +79,12 @@ CMD ["node", "dist/server.js"]
 | **`depends_on` with `condition: service_healthy`**, not the short list form | `use-depends-on-condition` |
 | **Narrow bind mounts** — mount `./data`, never `/`, `~`, `~/.ssh`, `../` or `/etc` | `no-broad-bind-mount` |
 | **Read-only host mounts** — `:ro` / `read_only: true` on any bind mount outside the project unless the service writes to it | `prefer-read-only-bind-mount` |
-| **No Docker socket bind mount** — a filtering socket proxy instead | `no-docker-socket-mount` |
+| **No Docker socket bind mount** — a filtering socket proxy instead, or for an MCP gateway, static mode (`--static=true`, each MCP server its own service; experimental) | `no-docker-socket-mount` |
 | **No host namespaces** — no `pid`, `ipc`, `uts`, `cgroup` or `userns_mode` set to `host`, and `shm_size` for shared memory | `no-host-namespaces` |
 | **Keep confinement** — no `SYS_ADMIN`, `SYS_MODULE`, `SYS_RAWIO` or `DAC_READ_SEARCH` in `cap_add`, no `unconfined` or `label:disable` in `security_opt`, and never `cap_add: [ALL]` | `no-weakened-confinement`, `no-privileged-service` |
 | **Models in the top-level `models:` element** — declare each with a pinned tag (`model: ai/gemma3:4B-Q4_0`, not `ai/gemma3`), and list only declared names under a service's `models:` | `pin-model-version`, `undefined-model-reference` |
-| **Loopback for unauthenticated AI services** — bind Ollama, Qdrant and Docker Model Runner to `127.0.0.1` or an internal network, and never publish an MCP gateway started with `--allow-unauthenticated` | `no-exposed-unauthenticated-service` |
+| **Loopback for unauthenticated AI services** — bind Ollama, Qdrant and Docker Model Runner to `127.0.0.1` or an internal network, and never publish an MCP gateway started with `--allow-unauthenticated`. An internal network does not make Model Runner safe. Its API has no authentication, so every container on that network can pull, load and run models. Attach only the services that call it | `no-exposed-unauthenticated-service` |
+| **Keep the MCP gateway's protections** — never set `--verify-signatures=false` or `--block-secrets=false` in its `command` | `no-weakened-mcp-gateway` |
 
 ## Verify before handing off
 
