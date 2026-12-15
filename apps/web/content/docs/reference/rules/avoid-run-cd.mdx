@@ -31,11 +31,20 @@ Scanning this file reports:
 
 Use the WORKDIR instruction instead of `cd` inside RUN to establish directory context.
 
-```dockerfile title="Dockerfile — WORKDIR persists for every instruction after it"
+```dockerfile title="Dockerfile — WORKDIR persists for the rest of its stage"
+FROM node:22-slim AS build
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci
+COPY . .
+RUN npm run build
+
 FROM node:22-slim
 WORKDIR /app
-RUN npm ci
-RUN npm run build
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
+COPY --from=build /app/dist ./dist
+CMD ["node", "dist/server.js"]
 ```
 
 A `cd` can be legitimate _within_ one compound command when you need a temporary directory change mid-pipeline (`RUN tar xzf src.tar.gz && cd src && make install && cd .. && rm -rf src`). The rule's target is `cd` standing in for `WORKDIR` — directory context that the next instruction depends on.

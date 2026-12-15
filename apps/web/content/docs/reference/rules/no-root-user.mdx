@@ -36,8 +36,9 @@ Add a non-root user (e.g., `USER node` or `USER 1000`) to improve security.
 ```dockerfile title="Dockerfile — drops to a non-root user"
 FROM node:22-slim
 WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev
 COPY . .
-RUN npm ci
 USER node
 CMD ["node", "server.js"]
 ```
