@@ -242,3 +242,139 @@ describe("a Compose file with several YAML documents", () => {
     );
   });
 });
+
+// A service with a pinned image, a restart policy and a memory limit, so
+// only the findings a test is about remain.
+const settled = (name: string, image: string) => [
+  `  ${name}:`,
+  `    image: ${image}`,
+  "    restart: unless-stopped",
+  "    mem_limit: 256m",
+];
+
+// A file whose second document mounts a volume over the first one's.
+const mounting = (first: string, second: string) =>
+  lines(
+    "services:",
+    ...settled("app", "nginx:1.27"),
+    "    volumes:",
+    `      - ${first}`,
+    "---",
+    "services:",
+    "  app:",
+    "    volumes:",
+    `      - ${second}`
+  );
+
+describe("the documents of one file merge as Compose merges them", () => {
+  test("an environment list in a later document keeps the keys an earlier mapping set", () => {
+    const content = lines(
+      "services:",
+      ...settled("app", "nginx:1.27"),
+      "    environment:",
+      "      LOG_LEVEL: info",
+      "      API_TOKEN: sk-live-abcdef1234567890abcdef",
+      "---",
+      "services:",
+      "  app:",
+      "    environment:",
+      "      - LOG_LEVEL=debug"
+    );
+
+    expect(readComposeFile(content, COMPOSE).document).toMatchObject({
+      services: {
+        app: {
+          environment: {
+            API_TOKEN: "sk-live-abcdef1234567890abcdef",
+            LOG_LEVEL: "debug",
+          },
+        },
+      },
+    });
+    expect(findingsOf(COMPOSE, content)).toEqual(["no-plaintext-secrets:8"]);
+  });
+
+  test("a secret a later document replaces is still reported where it is written", () => {
+    const content = lines(
+      "services:",
+      ...settled("app", "nginx:1.27"),
+      "    environment:",
+      "      - API_TOKEN=sk-live-abcdef1234567890abcdef",
+      "---",
+      "services:",
+      "  app:",
+      "    environment:",
+      `      - API_TOKEN=\${API_TOKEN}`
+    );
+
+    expect(findingsOf(COMPOSE, content)).toEqual(["no-plaintext-secrets:7"]);
+  });
+
+  test("a command in a later document replaces the earlier one", () => {
+    const content = lines(
+      "services:",
+      ...settled("gateway", "docker/mcp-gateway:v2"),
+      "    command:",
+      "      - --transport=sse",
+      "      - --allow-unauthenticated",
+      "    ports:",
+      '      - "8811:8811"',
+      "---",
+      "services:",
+      "  gateway:",
+      "    command:",
+      "      - --transport=sse"
+    );
+
+    expect(readComposeFile(content, COMPOSE).document).toMatchObject({
+      services: { gateway: { command: ["--transport=sse"] } },
+    });
+    expect(findingsOf(COMPOSE, content)).toEqual([]);
+  });
+
+  test("a volume in a later document replaces the one at the same target", () => {
+    const socket = "/var/run/docker.sock:/var/run/docker.sock";
+    const other = "./fake.sock:/var/run/docker.sock";
+
+    expect(findingsOf(COMPOSE, mounting(socket, other))).toEqual([]);
+    expect(findingsOf(COMPOSE, mounting(other, socket))).toEqual([
+      "no-docker-socket-mount:12",
+    ]);
+  });
+
+  test("two short depends_on lists stay one shorthand list", () => {
+    const content = lines(
+      "services:",
+      ...settled("app", "nginx:1.27"),
+      "    depends_on:",
+      "      - db",
+      ...settled("db", "postgres:17"),
+      "---",
+      "services:",
+      "  app:",
+      "    depends_on:",
+      "      - cache",
+      ...settled("cache", "redis:7")
+    );
+
+    expect(readComposeFile(content, COMPOSE).document).toMatchObject({
+      services: { app: { depends_on: ["db", "cache"] } },
+    });
+    expect(findingsOf(COMPOSE, content)).toEqual([
+      "use-depends-on-condition:15",
+    ]);
+  });
+
+  test.each([
+    ["an empty document", "---"],
+    ["a comment-only document", "---\n# nothing here"],
+    ["a scalar document", "---\nhello"],
+    ["a list document", "---\n- a"],
+  ])("refuses %s, as Compose does", (_, tail) => {
+    const content = `${lines("services:", ...settled("app", "nginx:1.27"))}${tail}\n`;
+
+    expect(() => readComposeFile(content, COMPOSE)).toThrow(
+      /YAML document 2 of 2 is not a mapping/u
+    );
+  });
+});

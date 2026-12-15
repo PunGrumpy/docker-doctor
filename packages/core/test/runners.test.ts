@@ -428,6 +428,16 @@ describe("runComposeFiles", () => {
           memory: 256M
 `;
 
+  // The healthy base and an override that each mount one volume.
+  const mounting = (base: string, override: string) =>
+    runComposeFiles([
+      source("compose.yaml", `${healthyBase}    volumes:\n      - ${base}\n`),
+      source(
+        "compose.override.yaml",
+        `services:\n  web:\n    volumes:\n      - ${override}\n`
+      ),
+    ]);
+
   test("an override that only adds settings draws no findings", () => {
     const results = runComposeFiles([
       source("compose.yaml", healthyBase),
@@ -773,6 +783,47 @@ services:
     expect(findingsOf(results, "compose.override.yaml")).toEqual([
       "docker-doctor/no-host-namespaces:3",
     ]);
+  });
+
+  test("an override mount at the target of a base mount replaces it, and the file that wrote it reports it", () => {
+    const socket = "/var/run/docker.sock:/var/run/docker.sock";
+    const other = "./fake.sock:/var/run/docker.sock";
+
+    const replaced = mounting(socket, other);
+
+    expect(findingsOf(replaced, "compose.yaml")).toEqual([]);
+    expect(findingsOf(replaced, "compose.override.yaml")).toEqual([]);
+
+    const replacing = mounting(other, socket);
+
+    expect(findingsOf(replacing, "compose.yaml")).toEqual([]);
+    expect(findingsOf(replacing, "compose.override.yaml")).toEqual([
+      "docker-doctor/no-docker-socket-mount:4",
+    ]);
+  });
+
+  test("an override command replaces the base command", () => {
+    const results = runComposeFiles([
+      source(
+        "compose.yaml",
+        `services:
+  gateway:
+    image: docker/mcp-gateway:v2
+    restart: unless-stopped
+    mem_limit: 256m
+    command: ["--transport=sse", "--allow-unauthenticated"]
+    ports:
+      - "8811:8811"
+`
+      ),
+      source(
+        "compose.override.yaml",
+        'services:\n  gateway:\n    command: ["--transport=sse"]\n'
+      ),
+    ]);
+
+    expect(findingsOf(results, "compose.yaml")).toEqual([]);
+    expect(findingsOf(results, "compose.override.yaml")).toEqual([]);
   });
 
   test("the configured severity applies to findings on the merged service", () => {

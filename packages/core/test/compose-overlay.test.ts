@@ -264,3 +264,167 @@ services:
     });
   });
 });
+
+describe("overlayCompose merges a service as compose-go's override.Merge does", () => {
+  test("merges KEY=VALUE lists and mappings by key, in either form", () => {
+    const merged = overlay(
+      `services:
+  web:
+    environment:
+      LOG_LEVEL: info
+      TOKEN: abc
+      DEBUG: "1"
+    labels:
+      - team=core
+`,
+      `services:
+  web:
+    environment:
+      - LOG_LEVEL=debug
+      - DEBUG
+    labels:
+      tier: web
+`
+    );
+
+    expect(merged).toEqual({
+      services: {
+        web: {
+          environment: { DEBUG: null, LOG_LEVEL: "debug", TOKEN: "abc" },
+          labels: { team: "core", tier: "web" },
+        },
+      },
+    });
+  });
+
+  test("replaces command, entrypoint and the healthcheck test", () => {
+    const merged = overlay(
+      `services:
+  web:
+    command: ["serve", "--insecure"]
+    entrypoint: ["/bin/sh", "-c"]
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost"]
+      interval: 10s
+`,
+      `services:
+  web:
+    command: ["serve"]
+    entrypoint: ["/entry"]
+    healthcheck:
+      test: ["CMD", "true"]
+`
+    );
+
+    expect(merged).toEqual({
+      services: {
+        web: {
+          command: ["serve"],
+          entrypoint: ["/entry"],
+          healthcheck: { interval: "10s", test: ["CMD", "true"] },
+        },
+      },
+    });
+  });
+
+  test("keeps one volume per target and one entry per port, the override's in the base's place", () => {
+    const merged = overlay(
+      `services:
+  web:
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - data:/data
+    ports:
+      - "80:80"
+`,
+      `services:
+  web:
+    volumes:
+      - type: bind
+        source: ./fake.sock
+        target: /var/run/docker.sock
+      - ./logs:/logs
+    ports:
+      - "80:80"
+      - "443:443"
+`
+    );
+
+    expect(merged).toEqual({
+      services: {
+        web: {
+          ports: ["80:80", "443:443"],
+          volumes: [
+            {
+              source: "./fake.sock",
+              target: "/var/run/docker.sock",
+              type: "bind",
+            },
+            "data:/data",
+            "./logs:/logs",
+          ],
+        },
+      },
+    });
+  });
+
+  test("merges depends_on as a mapping unless both sides are lists", () => {
+    const merged = overlay(
+      `services:
+  web:
+    depends_on: [db]
+  api:
+    depends_on: [db]
+`,
+      `services:
+  web:
+    depends_on:
+      cache:
+        condition: service_healthy
+  api:
+    depends_on: [cache]
+`
+    );
+
+    expect(merged).toEqual({
+      services: {
+        api: { depends_on: ["db", "cache"] },
+        web: {
+          depends_on: {
+            cache: { condition: "service_healthy" },
+            db: { condition: "service_started", required: true },
+          },
+        },
+      },
+    });
+  });
+
+  test("reads a string build as its context, and replaces logging that names another driver", () => {
+    const merged = overlay(
+      `services:
+  web:
+    build: ./web
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+`,
+      `services:
+  web:
+    build:
+      dockerfile: Dockerfile.dev
+    logging:
+      driver: syslog
+`
+    );
+
+    expect(merged).toEqual({
+      services: {
+        web: {
+          build: { context: "./web", dockerfile: "Dockerfile.dev" },
+          logging: { driver: "syslog" },
+        },
+      },
+    });
+  });
+});

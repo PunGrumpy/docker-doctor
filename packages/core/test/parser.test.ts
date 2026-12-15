@@ -510,10 +510,13 @@ services:
     image: app:1.0
 `;
 
+    const document = {
+      services: { web: { deploy: { replicas: 1 }, image: "app:1.0" } },
+    };
+
     expect(readComposeFile(content, "compose.override.yaml")).toEqual({
-      document: {
-        services: { web: { deploy: { replicas: 1 }, image: "app:1.0" } },
-      },
+      document,
+      documents: [document],
       replacedPaths: [
         ["services", "web", "restart"],
         ["services", "web", "deploy"],
