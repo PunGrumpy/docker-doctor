@@ -4,7 +4,10 @@ import {
   createComposeLocator,
   parseCompose,
 } from "../src/parsers/compose-parser";
-import { noWeakenedMcpGateway } from "../src/rules/compose-security";
+import {
+  noDockerSocketMount,
+  noWeakenedMcpGateway,
+} from "../src/rules/compose-security";
 
 const FILE = "compose.yaml";
 
@@ -12,6 +15,11 @@ const check = (source: string) =>
   noWeakenedMcpGateway.check(parseCompose(source, FILE), FILE, {
     locate: createComposeLocator(source),
   });
+
+const socketHelp = (source: string) =>
+  noDockerSocketMount
+    .check(parseCompose(source, FILE), FILE)
+    .map(({ help }) => help);
 
 const gatewayWith = (command: string, image = "docker/mcp-gateway:v0.43.1") =>
   `services:
@@ -87,5 +95,38 @@ describe("no-weakened-mcp-gateway", () => {
     command: --verify-signatures=false
 `)
     ).toHaveLength(0);
+  });
+});
+
+describe("no-docker-socket-mount on the MCP gateway", () => {
+  test("points a gateway with the socket at static mode", () => {
+    const helps = socketHelp(`services:
+  gateway:
+    image: docker/mcp-gateway:v0.43.1
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+  api-socket:
+    image: docker/mcp-gateway:v0.43.1
+    use_api_socket: true
+`);
+
+    expect(helps).toHaveLength(2);
+
+    for (const help of helps) {
+      expect(help).toContain("read-only socket proxy cannot serve it");
+      expect(help).toContain("--static=true");
+      expect(help).toContain("experimental");
+    }
+  });
+
+  test("keeps the socket proxy advice for any other service", () => {
+    expect(
+      socketHelp(`services:
+  agent:
+    image: my-agent:1.2.0
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+`)
+    ).toEqual([noDockerSocketMount.help]);
   });
 });

@@ -209,12 +209,17 @@ export const noWeakenedConfinement: ComposeRule = {
   message: "Do not weaken container confinement",
 };
 
+const MCP_GATEWAY_SOCKET_HELP =
+  "The MCP gateway starts a container for each MCP server through this socket, so a read-only socket proxy cannot serve it. Docker's static mode avoids the mount. Run each MCP server as its own Compose service and start the gateway with `--static=true`, as in Docker's compose-static example (https://github.com/docker/mcp-gateway/tree/main/examples/compose-static). Docker marks static mode as experimental.";
+
 export const noDockerSocketMount: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
     for (const [name, config] of composeServices(composeContent)) {
+      const help = isMcpGateway(config) ? MCP_GATEWAY_SOCKET_HELP : this.help;
+
       if (isComposeTrue(config.use_api_socket)) {
         diagnostics.push(
           createDiagnostic(
@@ -222,7 +227,7 @@ export const noDockerSocketMount: ComposeRule = {
             this.key,
             this.defaultSeverity,
             `Service '${name}' sets use_api_socket. Compose mounts the Docker socket into this container and copies your registry credentials into it, so anything running there can control the Docker daemon and push or pull as you.`,
-            this.help,
+            help,
             context?.locate?.(["services", name, "use_api_socket"])
           )
         );
@@ -250,7 +255,7 @@ export const noDockerSocketMount: ComposeRule = {
               proxyRisk === undefined
                 ? `Service '${name}' bind-mounts the Docker socket. Anything running in this container can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`
                 : `Service '${name}' bind-mounts the Docker socket, and its socket proxy ${proxyRisk}. The exemption for read-only socket proxies does not apply.`,
-              this.help,
+              help,
               context?.locate?.(["services", name, "volumes", index])
             )
           );
