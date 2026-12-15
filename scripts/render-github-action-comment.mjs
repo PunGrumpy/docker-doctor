@@ -72,8 +72,33 @@ const normalizeDirectory = (directory) => {
   return normalized.length > 1 ? normalized.replace(/\/$/u, "") : normalized;
 };
 
+// The directory input may be absolute, such as
+// `${{ github.workspace }}/services/api`. Links and the comment marker need
+// its path from the repository root. A directory outside the checkout has
+// no page on GitHub, so its files are not linked.
+/** @type {(directory: string, workspace: string) => { inRepository: boolean; scanDirectory: string }} */
+const locateDirectory = (directory, workspace) => {
+  const fromRoot = path.relative(workspace, path.resolve(workspace, directory));
+
+  const outside =
+    fromRoot === ".." ||
+    fromRoot.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(fromRoot);
+
+  return {
+    inRepository: !outside,
+    scanDirectory: normalizeDirectory(outside ? directory : fromRoot),
+  };
+};
+
 export const readContext = (env = process.env) => {
-  const scanDirectory = normalizeDirectory(env.DOCTOR_DIRECTORY ?? "");
+  const workspace = env.GITHUB_WORKSPACE ?? "";
+
+  const { inRepository, scanDirectory } = locateDirectory(
+    env.DOCTOR_DIRECTORY ?? "",
+    workspace === "" ? process.cwd() : workspace
+  );
+
   const blockingInput = (env.DOCTOR_BLOCKING ?? "").trim();
 
   return {
@@ -82,6 +107,7 @@ export const readContext = (env = process.env) => {
     exitStatus: env.DOCTOR_EXIT_STATUS ?? "",
     githubOutput: env.GITHUB_OUTPUT ?? "",
     headSha: env.DOCTOR_HEAD_SHA ?? "",
+    inRepository,
     isPullRequest: env.GITHUB_EVENT_NAME === "pull_request",
     reportFile: env.DOCTOR_REPORT_FILE ?? "",
     repository: env.GITHUB_REPOSITORY ?? "",
@@ -384,20 +410,23 @@ const shortMessage = (message) => {
   return `${firstSentence.slice(0, MAX_MESSAGE_LENGTH)}…`;
 };
 
-/** @type {(ctx: ActionContext, file: string, line?: number) => string} */
-const blobUrl = (ctx, file, line) => {
+/** @type {(ctx: ActionContext, label: string, file: string, line?: number) => string} */
+const fileLink = (ctx, label, file, line) => {
+  const code = `\`${sanitizeText(label)}\``;
+
+  if (!ctx.inRepository) {
+    return code;
+  }
+
   const joined = path.posix
-    .join(
-      ctx.scanDirectory.split(path.sep).join("/"),
-      file.split(path.sep).join("/")
-    )
+    .join(ctx.scanDirectory, file.split(path.sep).join("/"))
     .replace(/^(?:\.\/)+/u, "");
 
   // The CLI omits the line for findings about the whole file.
   const hasLine = Boolean(line);
   const fragment = hasLine ? `#L${line}` : "";
 
-  return `${ctx.serverUrl}/${ctx.repository}/blob/${ctx.headSha}/${encodeUrlPath(joined)}${fragment}`;
+  return `[${code}](${ctx.serverUrl}/${ctx.repository}/blob/${ctx.headSha}/${encodeUrlPath(joined)}${fragment})`;
 };
 
 // GitHub-flavored markdown renders <relative-time> natively ("3 hours ago",
@@ -456,7 +485,7 @@ const countSummary = (diagnostics) => {
  * ) => { markdown: string; worst: number }}
  */
 const fileRow = (ctx, { diagnostics, failureMessage, file, updated }) => {
-  const link = `[\`${sanitizeText(file)}\`](${blobUrl(ctx, file)})`;
+  const link = fileLink(ctx, file, file);
 
   // A file the CLI could not parse has no diagnostics, which would otherwise
   // make it look clean.
@@ -565,7 +594,7 @@ const findingLine = (ctx, diagnostic) => {
 
   const rule = diagnostic.rule.replace(/^docker-doctor\//u, "");
 
-  return `- ${ICON_BY_SEVERITY[diagnostic.severity] ?? "•"} [\`${sanitizeText(location)}\`](${blobUrl(ctx, diagnostic.file, diagnostic.line)}) ${sanitizeProse(shortMessage(diagnostic.message))} \`${sanitizeText(rule)}\``;
+  return `- ${ICON_BY_SEVERITY[diagnostic.severity] ?? "•"} ${fileLink(ctx, location, diagnostic.file, diagnostic.line)} ${sanitizeProse(shortMessage(diagnostic.message))} \`${sanitizeText(rule)}\``;
 };
 
 /** @type {(ctx: ActionContext, report: Report, hasErrors: boolean) => string[]} */
