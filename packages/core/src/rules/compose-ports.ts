@@ -190,12 +190,47 @@ export const commandTokens = (command: ComposeValue | undefined): string[] => {
     : [];
 };
 
-const allowsUnauthenticated = (config: ComposeMapping): boolean =>
-  commandTokens(config.command).some(
-    (token) =>
-      token === MCP_GATEWAY_NO_AUTH_FLAG ||
-      token === `${MCP_GATEWAY_NO_AUTH_FLAG}=true`
+// Compose runs `entrypoint` followed by `command`.
+export const gatewayArgs = (config: ComposeMapping): string[] => [
+  ...commandTokens(config.entrypoint),
+  ...commandTokens(config.command),
+];
+
+// The values Go's strconv.ParseBool accepts.
+const PFLAG_TRUE = new Set(["1", "t", "T", "true", "TRUE", "True"]);
+const PFLAG_FALSE = new Set(["0", "f", "F", "false", "FALSE", "False"]);
+
+// The gateway parses its flags with Go's pflag, where the last occurrence
+// wins and only `--flag=value` sets a value. `--flag false` leaves the flag
+// on and passes `false` as an argument, which `gateway run` rejects. A value
+// ParseBool rejects stops the gateway, so it reads as unset.
+export const pflagBool = (
+  tokens: readonly string[],
+  flag: string
+): boolean | undefined => {
+  const last = tokens.findLast(
+    (token) => token === flag || token.startsWith(`${flag}=`)
   );
+
+  if (last === undefined) {
+    return undefined;
+  }
+
+  if (last === flag) {
+    return true;
+  }
+
+  const value = last.slice(flag.length + 1);
+
+  if (PFLAG_TRUE.has(value)) {
+    return true;
+  }
+
+  return PFLAG_FALSE.has(value) ? false : undefined;
+};
+
+const allowsUnauthenticated = (config: ComposeMapping): boolean =>
+  pflagBool(gatewayArgs(config), MCP_GATEWAY_NO_AUTH_FLAG) === true;
 
 interface UnauthenticatedService {
   hasAuth: (config: ComposeMapping) => boolean;
