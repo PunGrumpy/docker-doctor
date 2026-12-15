@@ -245,7 +245,9 @@ export const noAddRemote: DockerfileRule = {
 
     for (const inst of instructions) {
       if (inst.instruction === "ADD") {
-        const { hasChecksum: isVerified, sources } = parseAddArgs(inst.args);
+        const { hasChecksum: isVerified, sources } = parseAddArgs(
+          inst.heredocHeader ?? inst.args
+        );
 
         const src = isVerified
           ? undefined

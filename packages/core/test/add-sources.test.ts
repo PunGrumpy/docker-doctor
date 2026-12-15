@@ -79,3 +79,17 @@ describe("no-add-remote with a Git source pinned in its URL", () => {
     expect(reports("no-add-remote", args)).toBe(true);
   });
 });
+
+describe("no-add-remote with a heredoc source", () => {
+  const body = "curl it\nhttps://example.com/tool /opt/\nEOF";
+
+  test("ignores a URL in the heredoc body", () => {
+    expect(reports("no-add-remote", `<<EOF /x\n${body}`)).toBe(false);
+  });
+
+  test("reports a URL next to the heredoc", () => {
+    expect(
+      reports("no-add-remote", `<<EOF https://example.com/tool /opt/\n${body}`)
+    ).toBe(true);
+  });
+});
