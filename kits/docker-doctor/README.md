@@ -4,11 +4,13 @@ Static analysis for Dockerfiles and Docker Compose files, preinstalled in your s
 
 ## Usage
 
-Kit releases from 0.2.0 on need Docker Sandboxes (`sbx`) 0.51 or later. Pull it from Docker Hub, which `sbx` trusts by default. The tag is required, because `sbx` does not default to `:latest`:
+Kit releases from 0.2.0 on need Docker Sandboxes (`sbx`) 0.51 or later. Pull it from Docker Hub, which `sbx` trusts by default, and name a version tag:
 
 ```console
-$ sbx run --kit docker.io/pungrumpy/docker-doctor-kit:latest claude
+$ sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.2.3 claude
 ```
+
+Each kit release ships one exact, pinned CLI version, so a version tag keeps your sandboxes reproducible. The `latest` tag follows the newest release, which can need a later `sbx`. Docker's [kit docs](https://docs.docker.com/ai/sandboxes/customize/use-kits/) recommend a version tag, or a digest to pin the exact content.
 
 On `sbx` older than 0.51, use `0.1.14`, the last kit in the v2 format:
 
@@ -18,10 +20,10 @@ $ sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.1.14 claude
 
 From 0.51 on, the built-in agents such as `claude` are v3 kits, and `sbx` refuses to combine them with v1 or v2 kits ([release notes](https://github.com/docker/sbx-releases/releases/tag/v0.51.0)). So `0.1.14` works only on older releases, and the current kit works only on 0.51 and later.
 
-From this repository (source of truth):
+From this repository (source of truth), with `ref` set to a commit so the kit does not change under you:
 
 ```console
-$ sbx run --kit "git+https://github.com/PunGrumpy/docker-doctor.git#dir=kits/docker-doctor" claude
+$ sbx run --kit "git+https://github.com/PunGrumpy/docker-doctor.git#ref=<COMMIT>&dir=kits/docker-doctor" claude
 ```
 
 Or from a local checkout:

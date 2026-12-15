@@ -1,6 +1,8 @@
 import { parseCopyArgs } from "../parsers/add-args";
+import { runCommandWords } from "../parsers/run-commands";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
+import { isDefaultYarnInstall } from "../parsers/yarn-args";
 import type {
   Diagnostic,
   DockerfileInstruction,
@@ -17,6 +19,7 @@ const BUILD_SCRIPTS = [
 
 const COPY_ALL_SOURCES = new Set([".", "", "*", "src"]);
 
+// Matched anywhere in a command, so `sh -c "npm ci"` counts.
 const INSTALL_COMMANDS = [
   "npm install",
   "npm ci",
@@ -26,6 +29,13 @@ const INSTALL_COMMANDS = [
   "cargo fetch",
 ];
 
+// Matched only as the first words of a command. As plain text, `npm i` is
+// part of `npm init`.
+const LEADING_INSTALL_RE =
+  /^(?:pip3 install|npm i|go mod download|bundle install)(?: |$)/u;
+
+const LEADING_INSTALLERS = ["pip3", "npm", "yarn", "go", "bundle"];
+
 const PIP_INSTALL_RE = /pip install(?<pipArgs>.*)/isu;
 const NO_DEPS_FLAGS = new Set(["--no-deps", "--no-dependencies"]);
 const SHELL_SEPARATOR_RE = /&&|\|\||[;|]/gu;
@@ -33,11 +43,13 @@ const WHITESPACE_RE = /\s+/u;
 const QUOTE_RE = /["']/gu;
 const LEADING_DOT_SLASH_RE = /^\.\//u;
 
-// The manifests and lockfiles that INSTALL_COMMANDS read. `pnpm install` is
+// The manifests and lockfiles that the install commands read. `pnpm install` is
 // among those commands because it contains `npm install`.
 const DEPENDENCY_MANIFESTS = new Set([
   "Cargo.lock",
   "Cargo.toml",
+  "Gemfile",
+  "Gemfile.lock",
   "bun.lock",
   "bun.lockb",
   "npm-shrinkwrap.json",
@@ -48,7 +60,10 @@ const DEPENDENCY_MANIFESTS = new Set([
   "yarn.lock",
 ]);
 
-const MANIFEST_PATTERN_RE = /^(?:package.*\.json|requirements.*\.txt)$/u;
+// `go.` is what is left of `go.*` without its star.
+const MANIFEST_PATTERN_RE =
+  /^(?:package.*\.json|requirements.*\.txt|go\.(?:mod|sum|work(?:\.sum)?)?)$/u;
+
 const TRAILING_STAR_RE = /\*$/u;
 
 // Whether the last segment of a path names a manifest or lockfile. A trailing
@@ -82,6 +97,10 @@ const shellCommands = (args: string): string[] => {
   return commands;
 };
 
+const startsWithInstall = (words: string[]): boolean =>
+  (words[0] === "yarn" && isDefaultYarnInstall(words.slice(1))) ||
+  LEADING_INSTALL_RE.test(words.join(" "));
+
 const matchedInstallCommands = (command: string): string[] => {
   const lowered = command.toLowerCase();
 
@@ -106,6 +125,11 @@ const pipInstallWords = (command: string): string[] | undefined => {
   return pipArgs.split(WHITESPACE_RE).filter(Boolean);
 };
 
+const pip3InstallWords = ([command, verb, ...pipArgs]: string[]):
+  | string[]
+  | undefined =>
+  command === "pip3" && verb === "install" ? pipArgs : undefined;
+
 const pipTargets = (words: string[]): string[] =>
   words.flatMap((word) =>
     word.startsWith("-") ? [] : [word.replace(QUOTE_RE, "")]
@@ -117,11 +141,9 @@ const pipTargets = (words: string[]): string[] =>
 // with `--no-deps`. Any other target (a package, a URL, `-r file`) is a
 // download that can move.
 const installsOnlyTheProject = (
-  command: string,
+  words: string[] | undefined,
   dependenciesInstalled: boolean
 ): boolean => {
-  const words = pipInstallWords(command);
-
   if (words === undefined) {
     return false;
   }
@@ -140,9 +162,7 @@ const installsOnlyTheProject = (
 };
 
 // `pip install --upgrade pip` and the like install no project dependency.
-const installsOnlyPipTooling = (command: string): boolean => {
-  const words = pipInstallWords(command);
-
+const installsOnlyPipTooling = (words: string[] | undefined): boolean => {
   if (words === undefined) {
     return false;
   }
@@ -159,11 +179,15 @@ const installsOnlyPipTooling = (command: string): boolean => {
 // Whether the RUN is a pip install of something other than pip's own tooling.
 // Only that fills the cached layer a later `pip install .` reuses: an upgrade
 // of pip installs no dependency, and `npm ci` caches nothing for Python.
-const installsPipDependencies = (args: string): boolean =>
-  shellCommands(args).some(
+const installsPipDependencies = (inst: DockerfileInstruction): boolean =>
+  shellCommands(inst.args).some(
     (command) =>
-      PIP_INSTALL_RE.test(command) && !installsOnlyPipTooling(command)
-  );
+      PIP_INSTALL_RE.test(command) &&
+      !installsOnlyPipTooling(pipInstallWords(command))
+  ) ||
+  runCommandWords(inst, ["pip3"])
+    .map(pip3InstallWords)
+    .some((words) => words !== undefined && !installsOnlyPipTooling(words));
 
 const contextSources = (inst: DockerfileInstruction): string[] => {
   const { flags, operands } = parseCopyArgs(inst.heredocHeader ?? inst.args);
@@ -191,12 +215,19 @@ const copiesAllSource = (inst: DockerfileInstruction): boolean =>
 // Whether the RUN downloads packages that the copy before it makes the build
 // fetch again.
 const refetchesPackages = (
-  args: string,
+  inst: DockerfileInstruction,
   dependenciesInstalled: boolean
 ): boolean =>
-  shellCommands(args)
-    .filter((command) => matchedInstallCommands(command).length > 0)
-    .some((command) => !installsOnlyTheProject(command, dependenciesInstalled));
+  shellCommands(inst.args).some(
+    (command) =>
+      matchedInstallCommands(command).length > 0 &&
+      !installsOnlyTheProject(pipInstallWords(command), dependenciesInstalled)
+  ) ||
+  runCommandWords(inst, LEADING_INSTALLERS).some(
+    (words) =>
+      startsWithInstall(words) &&
+      !installsOnlyTheProject(pip3InstallWords(words), dependenciesInstalled)
+  );
 
 // `make` only where a command can start, so `apk add make` (installing the
 // tool) is not a build step while `cd src && make` is.
@@ -205,9 +236,12 @@ const BUILD_TOOL_COMMAND_RE =
 
 // A build script or a build tool command, whose toolchain a single-stage
 // image would ship.
-const runsBuild = (args: string): boolean =>
-  BUILD_SCRIPTS.some((script) => args.includes(script)) ||
-  BUILD_TOOL_COMMAND_RE.test(maskQuotedText(stripRunFlags(args)));
+const runsBuild = (inst: DockerfileInstruction): boolean =>
+  BUILD_SCRIPTS.some((script) => inst.args.includes(script)) ||
+  BUILD_TOOL_COMMAND_RE.test(maskQuotedText(stripRunFlags(inst.args))) ||
+  runCommandWords(inst, ["go"]).some(
+    ([command, verb]) => command === "go" && verb === "build"
+  );
 
 export const useMultiStage: DockerfileRule = {
   anchor: "file",
@@ -219,7 +253,7 @@ export const useMultiStage: DockerfileRule = {
 
     if (fromCount === 1) {
       const hasBuildSteps = instructions.some(
-        (inst) => inst.instruction === "RUN" && runsBuild(inst.args)
+        (inst) => inst.instruction === "RUN" && runsBuild(inst)
       );
 
       if (hasBuildSteps) {
@@ -268,8 +302,8 @@ export const orderLayers: DockerfileRule = {
 
       if (inst.instruction === "RUN") {
         if (copyAllLine === -1) {
-          installedBeforeCopy ||= installsPipDependencies(inst.args);
-        } else if (refetchesPackages(inst.args, installedBeforeCopy)) {
+          installedBeforeCopy ||= installsPipDependencies(inst);
+        } else if (refetchesPackages(inst, installedBeforeCopy)) {
           diagnostics.push(
             createDiagnostic(
               file,

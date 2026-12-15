@@ -11,6 +11,7 @@ import {
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellCommands, splitShellWords } from "../parsers/shell-words";
+import { isDefaultYarnInstall } from "../parsers/yarn-args";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -415,20 +416,104 @@ const cacheMountTargets = (args: string): string[] => {
   return targets;
 };
 
+const TRAILING_SLASHES_RE = /(?<!\/)\/+$/u;
+
+const isSameOrAbove = (path: string, dir: string): boolean => {
+  const parent = path.replace(TRAILING_SLASHES_RE, "");
+
+  return dir === parent || dir.startsWith(`${parent}/`);
+};
+
 // A recursive `rm` and its operands, which end at the next shell separator.
 // `rm -rf`, `rm -fr`, `rm -r`, `rm -Rf` and `rm --recursive --force` all
 // count.
 const RECURSIVE_RM_RE =
   /\brm\s+(?:--?[A-Za-z][A-Za-z-]*\s+)*?(?:-[A-QS-Za-qs-z]*[rR][A-Za-z]*|--recursive)\s[^;&|]*/gu;
 
-// `rm -rf /tmp/* <dir>/*` removes <dir> as much as `rm -rf <dir>/*` does.
+const TRAILING_GLOB_RE = /\/\*$/u;
+
+const BRACE_LIST_RE = /^(?<head>[^{}]*)\{(?<list>[^{}]*)\}(?<tail>[^{}]*)$/u;
+
+// Longer words are left alone, so that a hostile list stays cheap.
+const MAX_BRACE_WORD_LENGTH = 256;
+
+// `/var/cache/{dnf,yum}` is two operands in bash, the /bin/sh of the images
+// that have dnf. The dash of Debian does not expand it.
+const expandBraces = (word: string): string[] => {
+  const groups =
+    word.length > MAX_BRACE_WORD_LENGTH
+      ? undefined
+      : BRACE_LIST_RE.exec(word)?.groups;
+
+  return groups === undefined
+    ? [word]
+    : groups.list
+        .split(",")
+        .map((item) => `${groups.head}${item}${groups.tail}`);
+};
+
+const keepWord = (word: string): string[] => [word];
+
+// The operands are read from one command, because the lines of a heredoc are
+// commands of their own: the `cd /` after an `rm -rf /tmp/x` removes nothing.
+const removesParent = (
+  command: string,
+  dir: string,
+  expand: (word: string) => string[]
+): boolean => {
+  const masked = maskQuotedText(command);
+  const [removal] = masked.matchAll(RECURSIVE_RM_RE);
+
+  if (removal === undefined) {
+    return false;
+  }
+
+  // The shell takes a quoted `*` or `{` literally.
+  const operands = command
+    .replaceAll(/[*{]/gu, (char, index: number) =>
+      masked[index] === char ? char : "_"
+    )
+    .slice(removal.index);
+
+  return splitShellWords(operands)
+    .flatMap(expand)
+    .some(
+      (word) =>
+        word.startsWith("/") &&
+        (word.startsWith(dir) ||
+          isSameOrAbove(word.replace(TRAILING_GLOB_RE, ""), dir))
+    );
+};
+
+// Splitting a script into commands cuts at the parentheses of `$(uname -m)`.
+const SUBSTITUTION_RE = /\$\([^()\n]*\)/gu;
+
+// `rm -rf /tmp/* <dir>/*` removes <dir> as much as `rm -rf <dir>/*` does, and
+// so does removing a directory above it, or everything in one.
 // The match runs on the text with quoted spans blanked, so
 // `echo "rm -rf <dir>"` is not a cleanup. The operands are read from the
 // original text, so `rm -rf "<dir>"/*` still is.
-const removesRecursively = (args: string, dir: string): boolean =>
-  [...maskQuotedText(args).matchAll(RECURSIVE_RM_RE)].some((match) =>
-    args.slice(match.index, match.index + match[0].length).includes(dir)
+const removesRecursively = (
+  script: string,
+  dir: string,
+  expand = keepWord
+): boolean =>
+  [...maskQuotedText(script).matchAll(RECURSIVE_RM_RE)].some((match) =>
+    script.slice(match.index, match.index + match[0].length).includes(dir)
+  ) ||
+  splitShellCommands(script.replace(SUBSTITUTION_RE, "$")).some((command) =>
+    removesParent(command, dir, expand)
   );
+
+const CONTINUATION_RE = /\\\r?\n/gu;
+
+// `args` joins the lines of a heredoc, and `raw` keeps them apart.
+const runScript = ({
+  args,
+  heredocHeader,
+  raw,
+}: DockerfileInstruction): string =>
+  heredocHeader === undefined ? args : raw.replace(CONTINUATION_RE, " ");
 
 // `apk add --no-cache`, with the option as a whole word in the same command.
 // `pip install --no-cache-dir` in a later command does not count.
@@ -467,8 +552,6 @@ const apkAddHasNoCache = (masked: string): boolean =>
 const APT_LISTS_DIR = "/var/lib/apt/lists";
 const APK_CACHE_DIRS = ["/var/cache/apk", "/etc/apk/cache"];
 
-const TRAILING_SLASHES_RE = /(?<!\/)\/+$/u;
-
 const hasCacheMountFor = (args: string, cacheDirs: string[]): boolean =>
   cacheMountTargets(args).some((target) =>
     cacheDirs.some((dir) => target === dir || target.startsWith(`${dir}/`))
@@ -476,11 +559,67 @@ const hasCacheMountFor = (args: string, cacheDirs: string[]): boolean =>
 
 // True when a cache mount sits on `dir` or on a directory above it.
 const hasCacheMountOver = (args: string, dir: string): boolean =>
-  cacheMountTargets(args).some((target) => {
-    const mount = target.replace(TRAILING_SLASHES_RE, "");
+  cacheMountTargets(args).some((target) => isSameOrAbove(target, dir));
 
-    return dir === mount || dir.startsWith(`${mount}/`);
-  });
+// yum is dnf on current systems, and microdnf and dnf5 share its subcommands.
+// Known limitation, as for apt-get: an option value written as a separate word
+// before `install` (`--installroot /mnt`) breaks the match.
+const DNF_INSTALL_RE =
+  /(?<![\w-])(?<manager>dnf5?|microdnf|yum)(?:\s+-[^\s;&|]*)*\s+install(?![\w-])/gu;
+
+const DNF_COMMAND_RE = /(?<![\w-])(?:dnf5?|microdnf|yum)(?=\s)/u;
+const CLEAN_ALL_RE = /\sclean(?:\s+-\S+)*\s+all(?![\w-])/u;
+
+// dnf, yum, and the dnf5 of current Fedora.
+const DNF_CACHE_DIRS = [
+  "/var/cache/dnf",
+  "/var/cache/yum",
+  "/var/cache/libdnf5",
+];
+
+// Looks for `clean all` anywhere after the manager's name, so the
+// `yum --installroot /mnt clean all` of a ubi-micro build counts.
+const commandCleansDnf = (command: string): boolean => {
+  const manager = DNF_COMMAND_RE.exec(command);
+
+  return manager !== null && CLEAN_ALL_RE.test(command.slice(manager.index));
+};
+
+const BLANKED_QUOTE_RE = /"\s*"|'\s*'/gu;
+const DNF_SEPARATOR_RE = /[;&|\n]/u;
+
+// The manager behind the last install of a RUN when nothing after that install
+// removes the cache. A cleanup before it does not count, as the install fills
+// the cache again.
+const dnfLeavingCache = (inst: DockerfileInstruction): string | undefined => {
+  const script = runScript(inst);
+
+  // A blanked quoted span is filled again, so that an option such as
+  // `--setopt='tsflags=nodocs'` stays one word.
+  const masked = maskQuotedText(script).replace(BLANKED_QUOTE_RE, (span) =>
+    "x".repeat(span.length)
+  );
+
+  const install = [...masked.matchAll(DNF_INSTALL_RE)].at(-1);
+
+  if (!install) {
+    return undefined;
+  }
+
+  const end = install.index + install[0].length;
+
+  const rest = script.slice(end);
+
+  const cleaned =
+    masked.slice(end).split(DNF_SEPARATOR_RE).some(commandCleansDnf) ||
+    DNF_CACHE_DIRS.some(
+      (dir) =>
+        removesRecursively(rest, dir, expandBraces) ||
+        hasCacheMountOver(inst.args, dir)
+    );
+
+  return cleaned ? undefined : install.groups?.manager;
+};
 
 // A fragment with no FROM has no stage to discard, so all its RUNs count.
 const shippedRuns = (
@@ -500,11 +639,12 @@ export const cleanPackageCache: DockerfileRule = {
 
     for (const inst of shippedRuns(instructions)) {
       const { args } = inst;
+      const script = runScript(inst);
       const maskedArgs = maskQuotedText(args);
 
       if (
         hasAptGetInstall(args) &&
-        !removesRecursively(args, APT_LISTS_DIR) &&
+        !removesRecursively(script, APT_LISTS_DIR) &&
         !hasCacheMountOver(args, APT_LISTS_DIR)
       ) {
         diagnostics.push(
@@ -522,7 +662,7 @@ export const cleanPackageCache: DockerfileRule = {
       if (
         APK_ADD_RE.test(maskedArgs) &&
         !apkAddHasNoCache(maskedArgs) &&
-        !removesRecursively(args, "/var/cache/apk") &&
+        !removesRecursively(script, "/var/cache/apk") &&
         !hasCacheMountFor(args, APK_CACHE_DIRS)
       ) {
         diagnostics.push(
@@ -536,12 +676,27 @@ export const cleanPackageCache: DockerfileRule = {
           )
         );
       }
+
+      const dnf = dnfLeavingCache(inst);
+
+      if (dnf !== undefined) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `Running '${dnf} install' without '${dnf} clean all' afterwards. This keeps package metadata, and any cached packages, inside the image layer.`,
+            this.help,
+            inst.line
+          )
+        );
+      }
     }
 
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "For apt-get, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf/yum, run `yum clean all`.",
+  help: "For apt-get, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf, append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same for yum and microdnf.",
   key: "docker-doctor/clean-package-cache",
   message: "Clean up package manager cache in the same RUN layer",
 };
@@ -556,23 +711,13 @@ const NODE_PACKAGE_MANAGERS = new Set(["npm", "yarn", "pnpm", "bun"]);
 const MANAGERS_HONORING_NODE_ENV = new Set(["npm", "yarn"]);
 const INSTALL_VERBS = new Set(["install", "ci", "i"]);
 
-// `yarn --version` and friends print something instead of installing.
-const YARN_INFO_FLAGS = new Set(["--version", "-v", "--help", "-h"]);
-
 // A bare `yarn`, with or without flags, is Yarn's default `yarn install`.
 const withYarnDefaultVerb = (command: string[]): string[] => {
-  const [manager, first, ...rest] = command;
+  const [manager, ...args] = command;
 
-  if (manager !== "yarn") {
-    return command;
-  }
-
-  const bare =
-    first === undefined ||
-    (first.startsWith("-") &&
-      ![first, ...rest].some((arg) => YARN_INFO_FLAGS.has(arg)));
-
-  return bare ? [manager, "install", ...command.slice(1)] : command;
+  return manager === "yarn" && isDefaultYarnInstall(args)
+    ? [manager, "install", ...args]
+    : command;
 };
 
 // Flags that mean the install leaves devDependencies out of the image.

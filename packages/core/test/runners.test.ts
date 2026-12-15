@@ -409,6 +409,13 @@ const findingsOf = (
 ): string[] =>
   (results.get(file) ?? []).map((d) => `${d.rule}:${d.line ?? "-"}`);
 
+const ollamaBase = (extra: string): string => `services:
+  ollama:
+    image: ollama/ollama:0.5.1
+    restart: unless-stopped
+    mem_limit: 8g
+${extra}`;
+
 describe("runComposeFiles", () => {
   const healthyBase = `services:
   web:
@@ -528,10 +535,10 @@ describe("runComposeFiles", () => {
       ),
     ]);
 
-    // The tag sits in the anchor, so the service that merges it stands in.
+    // The tag sits in the anchor, so the merge key that pulls it in stands in.
     expect(findingsOf(results, "compose.yaml")).toEqual([]);
     expect(findingsOf(results, "compose.override.yaml")).toEqual([
-      "docker-doctor/require-restart-policy:4",
+      "docker-doctor/require-restart-policy:5",
     ]);
   });
 
@@ -678,6 +685,94 @@ services:
 
     expect(findingsOf(results, "compose.yaml")).toEqual([]);
     expect(findingsOf(results, "compose.override.yaml")).toEqual([]);
+  });
+
+  test("exposure and privilege the override takes away draw no findings", () => {
+    const results = runComposeFiles([
+      source(
+        "compose.yaml",
+        ollamaBase('    privileged: true\n    ports: ["11434:11434"]\n')
+      ),
+      source(
+        "compose.override.yaml",
+        `services:
+  ollama:
+    privileged: !reset null
+    ports: !override ["127.0.0.1:11434:11434"]
+`
+      ),
+    ]);
+
+    expect(findingsOf(results, "compose.yaml")).toEqual([]);
+    expect(findingsOf(results, "compose.override.yaml")).toEqual([]);
+  });
+
+  test("a port the override publishes for the base's image is reported on the override", () => {
+    const results = runComposeFiles([
+      source("compose.yaml", ollamaBase("")),
+      source(
+        "compose.override.yaml",
+        'services:\n  ollama:\n    ports:\n      - "11434:11434"\n'
+      ),
+    ]);
+
+    expect(findingsOf(results, "compose.yaml")).toEqual([]);
+    expect(findingsOf(results, "compose.override.yaml")).toEqual([
+      "docker-doctor/no-exposed-unauthenticated-service:4",
+    ]);
+  });
+
+  test.each([
+    ["privileged: true", "docker-doctor/no-privileged-service"],
+    ["use_api_socket: true", "docker-doctor/no-docker-socket-mount"],
+    ["ipc: host", "docker-doctor/no-host-namespaces"],
+  ])(
+    "'%s' the override adds is reported once, on the override",
+    (setting, rule) => {
+      const results = runComposeFiles([
+        source("compose.yaml", healthyBase),
+        source("compose.override.yaml", `services:\n  web:\n    ${setting}\n`),
+      ]);
+
+      expect(findingsOf(results, "compose.yaml")).toEqual([]);
+      expect(findingsOf(results, "compose.override.yaml")).toEqual([
+        `${rule}:3`,
+      ]);
+    }
+  );
+
+  test("a risky base entry stays on the base when the override appends to the list", () => {
+    const results = runComposeFiles([
+      source("compose.yaml", `${healthyBase}    cap_add:\n      - SYS_ADMIN\n`),
+      source(
+        "compose.override.yaml",
+        "services:\n  web:\n    cap_add:\n      - SYS_MODULE\n"
+      ),
+    ]);
+
+    expect(findingsOf(results, "compose.yaml")).toEqual([
+      "docker-doctor/no-weakened-confinement:11",
+    ]);
+    expect(findingsOf(results, "compose.override.yaml")).toEqual([
+      "docker-doctor/no-weakened-confinement:4",
+    ]);
+  });
+
+  test("a socket mount the base sets stays on the base under an override that does not touch it", () => {
+    const results = runComposeFiles([
+      source(
+        "compose.yaml",
+        `${healthyBase}    volumes:\n      - /var/run/docker.sock:/var/run/docker.sock\n`
+      ),
+      source("compose.override.yaml", "services:\n  web:\n    pid: host\n"),
+    ]);
+
+    expect(findingsOf(results, "compose.yaml")).toEqual([
+      "docker-doctor/no-docker-socket-mount:11",
+    ]);
+    expect(findingsOf(results, "compose.override.yaml")).toEqual([
+      "docker-doctor/no-host-namespaces:3",
+    ]);
   });
 
   test("the configured severity applies to findings on the merged service", () => {
