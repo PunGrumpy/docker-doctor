@@ -132,7 +132,7 @@ const joinDriveLetter = (parts: string[]): string[] => {
 
 export interface VolumeMount {
   source: string | undefined;
-  target: string | undefined;
+  target?: string;
   /** `:ro` in the short syntax, `read_only: true` in the long syntax. */
   readOnly: boolean;
   /** Long-syntax `type`; the short syntax leaves it out. */
@@ -223,6 +223,45 @@ export const bindMountSource = (mount: VolumeMount): string | undefined => {
   }
 
   return resolved;
+};
+
+/** The named volume an entry mounts, with interpolation defaults applied. */
+export const mountedVolumeName = (mount: VolumeMount): string | undefined =>
+  mount.source !== undefined &&
+  (mount.type === undefined || mount.type === "volume")
+    ? applyFoldsAndDefaults(mount.source)
+    : undefined;
+
+const BIND_OPTIONS = new Set(["bind", "rbind"]);
+
+/**
+ * The bind mount a top-level volume stands for: the `local` driver passes
+ * `device` and `o` to mount(2), so `o: bind` mounts a host path. Undefined
+ * for any other volume.
+ */
+export const volumeBindMount = (
+  volume: ComposeValue | undefined
+): VolumeMount | undefined => {
+  const driver = composeField(volume, "driver");
+  const driverOpts = composeField(volume, "driver_opts");
+  const options = composeField(driverOpts, "o");
+
+  if (
+    (isComposeString(driver) && applyFoldsAndDefaults(driver) !== "local") ||
+    !isComposeString(options)
+  ) {
+    return undefined;
+  }
+
+  const mode = resolveInterpolationDefaults(options);
+
+  return mode.split(",").some((option) => BIND_OPTIONS.has(option))
+    ? {
+        readOnly: shortSyntaxReadOnly(mode),
+        source: stringOrUndefined(composeField(driverOpts, "device")),
+        type: "bind",
+      }
+    : undefined;
 };
 
 // Windows pipe names are case insensitive, unlike a Linux socket path, so

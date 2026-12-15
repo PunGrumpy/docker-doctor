@@ -14,7 +14,7 @@ Linux gives each container its own view of process IDs, shared memory, the hostn
 - **`cgroup: host`** shows the container the host's whole cgroup tree instead of its own.
 - **`userns_mode: host`** turns off user namespace remapping for the container, so root in the container is root on the host.
 
-`pid: service:db` and `ipc: service:db` share a namespace with another service, not with the host, and the rule does not report them. `network_mode: host` is not reported here because it is common and often correct.
+`pid: service:db` and `ipc: service:db` share a namespace with another service, not with the host, and the rule does not report them. `network_mode: host` is not reported here because it is common and often correct. The rule checks each `pre_start` step the same way, because a step runs in a container of its own.
 
 ## What the rule catches
 

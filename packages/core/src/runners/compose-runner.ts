@@ -1,8 +1,4 @@
-import {
-  isDeepEqual,
-  overlayCompose,
-  pairComposeFiles,
-} from "../parsers/compose-overlay";
+import { overlayCompose, pairComposeFiles } from "../parsers/compose-overlay";
 import type { ComposeFile, ComposePath } from "../parsers/compose-parser";
 import { composeField, isComposeSequence } from "../parsers/compose-value";
 import {
@@ -14,12 +10,17 @@ import {
 import { undefinedModelReference } from "../rules/compose-models";
 import { noExposedUnauthenticatedService } from "../rules/compose-ports";
 import {
+  noBroadBindMount,
   noDockerSocketMount,
   noHostNamespaces,
   noPrivilegedService,
   noWeakenedConfinement,
 } from "../rules/compose-security";
-import { composeServices, extendsChain } from "../rules/compose-services";
+import {
+  composeServices,
+  extendsChain,
+  resolveExtends,
+} from "../rules/compose-services";
 import { allComposeRules } from "../rules/index";
 import type {
   ComposeLocator,
@@ -99,40 +100,101 @@ const valueAt = (
   return node;
 };
 
-// A setting a service inherits through `extends` is written on the service
-// it extends, so its line is found there. The nearest service in the chain
-// that writes the setting answers for it.
-const locateWriters = (
-  locate: ComposeLocator | undefined,
-  document: ComposeValue
-): ComposeLocator | undefined => {
-  if (locate === undefined) {
-    return undefined;
+type LocatorPath = Parameters<ComposeLocator>[0];
+
+interface ListSource {
+  list: number;
+  position: number;
+}
+
+// The list that holds the entry at `position` of the lists merged in order,
+// and the entry's position there. Compose keeps every entry of the first
+// list and appends those of a later one that are not there yet.
+const listSource = (
+  lists: readonly (ComposeValue | undefined)[],
+  position: number
+): ListSource | undefined => {
+  const held = new Set<string>();
+  let isFirst = true;
+  let remaining = position;
+
+  for (const [list, entries] of lists.entries()) {
+    if (!isComposeSequence(entries)) {
+      continue;
+    }
+
+    for (const [index, entry] of entries.entries()) {
+      const text = JSON.stringify(entry);
+
+      if (!isFirst && held.has(text)) {
+        continue;
+      }
+
+      if (remaining === 0) {
+        return { list, position: index };
+      }
+
+      held.add(text);
+      remaining -= 1;
+    }
+
+    isFirst = false;
+  }
+
+  return undefined;
+};
+
+// A setting a service inherits through `extends` is written on a service it
+// extends. This maps the setting's path on the merged service to its path on
+// the service of `document` that writes it.
+const writtenPath = (
+  document: ComposeValue,
+  path: LocatorPath
+): LocatorPath => {
+  const [root, name, ...setting] = path;
+
+  if (root !== "services" || name === undefined || setting.length === 0) {
+    return path;
   }
 
   const services = composeField(document, "services");
+  const chain = extendsChain(document, String(name));
+  const listEnd = setting.findIndex(Number.isInteger);
 
-  return (path) => {
-    const [root, name, ...setting] = path;
+  const keys = (listEnd === -1 ? setting : setting.slice(0, listEnd)).map(
+    String
+  );
 
-    if (root !== "services" || name === undefined || setting.length === 0) {
-      return locate(path);
-    }
+  const written = chain.map((service) =>
+    valueAt(composeField(services, service), keys)
+  );
 
-    // Up to the first sequence index: the items of a merged sequence keep
-    // their index only on the service that writes them alone.
-    const index = setting.findIndex(Number.isInteger);
-    const keys = (index === -1 ? setting : setting.slice(0, index)).map(String);
-
-    const writer = extendsChain(document, String(name)).find(
-      (service) => valueAt(composeField(services, service), keys) !== undefined
+  if (listEnd === -1) {
+    const writer = written.findIndex(
+      (value) => value !== undefined && value !== null
     );
 
-    return locate(
-      writer === undefined ? path : ["services", writer, ...setting]
-    );
-  };
+    return ["services", chain[writer] ?? name, ...setting];
+  }
+
+  const source = listSource(written.toReversed(), Number(setting[listEnd]));
+
+  return source === undefined
+    ? path
+    : [
+        "services",
+        chain.toReversed()[source.list] ?? name,
+        ...keys,
+        source.position,
+        ...setting.slice(listEnd + 1),
+      ];
 };
+
+const locateWriters = (
+  locate: ComposeLocator | undefined,
+  document: ComposeValue
+): ComposeLocator | undefined =>
+  locate && ((path) => locate(writtenPath(document, path)));
 
 export const runComposeRules = (
   composeContent: ComposeValue,
@@ -192,6 +254,7 @@ const PROJECT_LOOKUP_RULES: ReadonlySet<ComposeRule> = new Set([
 // and the override can take a risky value away. So these judge the merged
 // service, and the file that last set the value reports it.
 const MERGED_SERVICE_RULES: ReadonlySet<ComposeRule> = new Set([
+  noBroadBindMount,
   noDockerSocketMount,
   noExposedUnauthenticatedService,
   noHostNamespaces,
@@ -208,7 +271,7 @@ export interface ComposeSource {
 
 const ownInput = ({ compose, locate }: ComposeSource): RuleInput => ({
   content: compose.document,
-  locate,
+  locate: locateWriters(locate, compose.document),
 });
 
 const servicesNamed = (
@@ -274,8 +337,6 @@ const removedByOverride = (
   return removed;
 };
 
-type LocatorPath = Parameters<ComposeLocator>[0];
-
 // A path reached through a merge key has no node of its own, so the nearest
 // enclosing node the file writes stands in.
 const locateNearest = (
@@ -327,8 +388,7 @@ interface ValueSource {
 const sourceOf = (
   path: LocatorPath,
   base: ComposeFile,
-  override: ComposeFile,
-  project: ComposeValue
+  override: ComposeFile
 ): ValueSource => {
   const listEnd = path.findIndex((segment) => Number.isInteger(segment));
 
@@ -342,30 +402,25 @@ const sourceOf = (
   }
 
   const listPath = path.slice(0, listEnd).map(String);
-  const position = Number(path[listEnd]);
 
   const cleared = override.replacedPaths.some((tagged) =>
     isPrefix(tagged, listPath)
   );
 
-  const baseList = cleared ? undefined : valueAt(base.document, listPath);
+  const source = listSource(
+    [
+      cleared ? undefined : valueAt(base.document, listPath),
+      valueAt(override.document, listPath),
+    ],
+    Number(path[listEnd])
+  );
 
-  if (isComposeSequence(baseList) && position < baseList.length) {
-    return { path, side: "base" };
-  }
-
-  const merged = valueAt(project, listPath);
-  const own = valueAt(override.document, listPath);
-  const entry = isComposeSequence(merged) ? merged[position] : undefined;
-
-  const ownPosition = isComposeSequence(own)
-    ? own.findIndex((item) => entry !== undefined && isDeepEqual(item, entry))
-    : -1;
-
-  return {
-    path: [...listPath, ownPosition, ...path.slice(listEnd + 1)],
-    side: "override",
-  };
+  return source === undefined
+    ? { path, side: "override" }
+    : {
+        path: [...listPath, source.position, ...path.slice(listEnd + 1)],
+        side: source.list === 0 ? "base" : "override",
+      };
 };
 
 // One file's locator for a rule that judges the merged project: the line
@@ -406,6 +461,11 @@ const inputsFor =
       : ownInput(source);
   };
 
+const withExtendsResolved = (compose: ComposeFile): ComposeFile => ({
+  ...compose,
+  document: resolveExtends(compose.document),
+});
+
 // What each rule reads for the base and the override of one pair. The base
 // answers for a missing setting of a service it defines, at the service's
 // line, because that is where a user adds one. When the override took the
@@ -417,7 +477,11 @@ const pairInputs = (
   base: ComposeSource,
   override: ComposeSource
 ): [InputFor, InputFor] => {
-  const project = overlayCompose(base.compose, override.compose);
+  // Compose resolves `extends` in each file before it merges the two, so a
+  // service does not inherit what the override sets on its parent.
+  const resolvedBase = withExtendsResolved(base.compose);
+  const resolvedOverride = withExtendsResolved(override.compose);
+  const project = overlayCompose(resolvedBase, resolvedOverride);
 
   const inBase = new Set<string>(
     composeServices(base.compose.document).map(([name]) => name)
@@ -447,8 +511,12 @@ const pairInputs = (
     });
   }
 
-  const owner = (path: LocatorPath) =>
-    sourceOf(path, base.compose, override.compose, project);
+  const owner = (path: LocatorPath): ValueSource => {
+    const source = sourceOf(path, resolvedBase, resolvedOverride);
+    const { compose } = source.side === "base" ? base : override;
+
+    return { ...source, path: writtenPath(compose.document, source.path) };
+  };
 
   for (const rule of MERGED_SERVICE_RULES) {
     baseInputs.set(rule, {
@@ -505,15 +573,10 @@ export const runComposeFiles = (
   settings: RuleSettings = {},
   onWarning?: (message: string) => void
 ): Map<string, Diagnostic[]> => {
-  const located = sources.map((source) => ({
-    ...source,
-    locate: locateWriters(source.locate, source.compose.document),
-  }));
-
-  const paired = pairedInputs(located, onWarning);
+  const paired = pairedInputs(sources, onWarning);
   const results = new Map<string, Diagnostic[]>();
 
-  for (const source of located) {
+  for (const source of sources) {
     const own = ownInput(source);
 
     results.set(
