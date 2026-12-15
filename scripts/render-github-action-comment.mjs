@@ -153,7 +153,8 @@ export const sanitizeText = (value) => escapeMarkdown(stripInvisible(value));
 // backslash escapes do not stop it. GitHub's markdown API confirmed this.
 // So a message word that could become one is shown as inline code. Inside
 // code only a backtick still needs replacing. A table cell also splits on a
-// pipe, and the backslash that stops it is shown anywhere else.
+// pipe inside code, and the backslash that stops it is shown anywhere else,
+// so only cell text escapes it.
 const WORD_SPLIT_RE = /(?<space>\s+)/u;
 const LINKABLE_WORD_RE = /[@#]|:\/\/|www\.|\bgh-\d/iu;
 
@@ -161,16 +162,20 @@ const LINKABLE_WORD_RE = /[@#]|:\/\/|www\.|\bgh-\d/iu;
 const codeSpan = (text) => `\`${text.replaceAll("`", "'")}\``;
 
 /** @type {(word: string) => string} */
-const inlineCode = (word) => codeSpan(word.replaceAll("|", "\\|"));
+const cellCodeSpan = (word) => codeSpan(word.replaceAll("|", "\\|"));
 
-/** @type {(value: unknown) => string} */
-export const sanitizeProse = (value) =>
+/** @type {(toCode: (word: string) => string) => (value: unknown) => string} */
+const proseWith = (toCode) => (value) =>
   stripInvisible(value)
     .split(WORD_SPLIT_RE)
     .map((part) =>
-      LINKABLE_WORD_RE.test(part) ? inlineCode(part) : escapeMarkdown(part)
+      LINKABLE_WORD_RE.test(part) ? toCode(part) : escapeMarkdown(part)
     )
     .join("");
+
+export const sanitizeProse = proseWith(codeSpan);
+
+const sanitizeCellProse = proseWith(cellCodeSpan);
 
 // Each path segment is percent-encoded, so `#`, `?` and `%` in a file name
 // stay part of the path instead of starting a fragment or a query.
@@ -497,7 +502,7 @@ const fileRow = (ctx, { diagnostics, failureMessage, file, updated }) => {
   // make it look clean.
   if (failureMessage !== undefined) {
     return {
-      markdown: `| ${link} | ${UNANALYZED_STATUS} | ${sanitizeProse(shortMessage(failureMessage))} | ${updated} |`,
+      markdown: `| ${link} | ${UNANALYZED_STATUS} | ${sanitizeCellProse(shortMessage(failureMessage))} | ${updated} |`,
       worst: UNANALYZED_RANK,
     };
   }
