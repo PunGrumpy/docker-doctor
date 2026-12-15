@@ -5,6 +5,7 @@ import {
   isComposeMapping,
   isComposeString,
 } from "../parsers/compose-value";
+import { splitVolumeSpec } from "../parsers/volume-spec";
 import { hasText } from "../text";
 import type { ComposeValue } from "../types/index";
 import { isComposeTrue } from "./compose-services";
@@ -84,52 +85,6 @@ export const resolveInterpolationDefaults = (value: string): string =>
 // sources are bind mounts.
 export const PATH_LIKE = /^(?:[/.~]|[A-Za-z]:)/u;
 
-// `[SOURCE:]TARGET[:MODE]`, where a `${VAR:-default}` source has its own colon.
-const splitShortSyntax = (spec: string): string[] => {
-  const parts: string[] = [];
-  let depth = 0;
-  let current = "";
-
-  for (const char of spec) {
-    if (char === "{") {
-      depth += 1;
-    } else if (char === "}") {
-      depth = Math.max(0, depth - 1);
-    }
-
-    if (char === ":" && depth === 0) {
-      parts.push(current);
-      current = "";
-      continue;
-    }
-
-    current += char;
-  }
-
-  parts.push(current);
-
-  return parts;
-};
-
-// Windows drive-letter paths also carry a colon; `C:\data:/data` splits into
-// `C`, `\data`, `/data`, so re-join a lone drive letter with what follows.
-const DRIVE_LETTER = /^[A-Za-z]$/u;
-
-const joinDriveLetter = (parts: string[]): string[] => {
-  const [first, second, ...rest] = parts;
-
-  if (
-    first !== undefined &&
-    second !== undefined &&
-    DRIVE_LETTER.test(first) &&
-    /^[\\/]/u.test(second)
-  ) {
-    return [`${first}:${second}`, ...rest];
-  }
-
-  return parts;
-};
-
 export interface VolumeMount {
   source: string | undefined;
   target?: string;
@@ -165,7 +120,7 @@ export const volumeMount = (
   volume: ComposeValue | undefined
 ): VolumeMount | undefined => {
   if (isComposeString(volume)) {
-    const [source, target, mode] = joinDriveLetter(splitShortSyntax(volume));
+    const [source, target, mode] = splitVolumeSpec(volume);
 
     // A lone path is an anonymous volume at that target, not a bind mount.
     if (target === undefined) {
