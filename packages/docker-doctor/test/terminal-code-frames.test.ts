@@ -108,4 +108,66 @@ describe("verbose code frames", () => {
     expect(output).not.toContain(cookieValue);
     expect(output).not.toContain(password);
   });
+
+  test.each([
+    {
+      content: [
+        "services:",
+        "  app:",
+        "    environment:",
+        "      API_TOKEN: >-",
+        "        FAKEtokenvalue123456",
+        "      LOG_LEVEL: debug",
+      ].join("\n"),
+      file: "compose.yaml",
+      line: 4,
+      secret: "FAKEtokenvalue123456",
+    },
+    {
+      content: [
+        "FROM alpine:3.20",
+        "RUN login --password \\",
+        "    FAKEpass123 && true",
+      ].join("\n"),
+      file: "Dockerfile",
+      line: 2,
+      secret: "FAKEpass123",
+    },
+  ])(
+    "a code frame masks a secret that continues onto the next line in $file",
+    async ({ content, file, line, secret }) => {
+      const printed: string[] = [];
+
+      const log = spyOn(console, "log").mockImplementation((text?: string) => {
+        printed.push(text ?? "");
+      });
+
+      try {
+        await formatTerminal(
+          [
+            {
+              file,
+              help: "Move the value out of the file.",
+              line,
+              message: "Potential secret.",
+              rule: "docker-doctor/no-plaintext-secrets",
+              severity: "warning",
+            },
+          ],
+          SCORE,
+          "Needs work",
+          { composeFiles: ["compose.yaml"], dockerfiles: ["Dockerfile"] },
+          true,
+          { [file]: content }
+        );
+      } finally {
+        log.mockRestore();
+      }
+
+      const output = printed.join("\n");
+
+      expect(output).toContain("***");
+      expect(output).not.toContain(secret);
+    }
+  );
 });
