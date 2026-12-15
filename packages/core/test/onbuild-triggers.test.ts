@@ -22,7 +22,7 @@ describe("ONBUILD triggers", () => {
   test("reports a literal secret in an ONBUILD ENV", () => {
     expect(
       rulesOnLine(
-        "FROM alpine:3.20\nONBUILD ENV API_TOKEN=s3cr3t-value-123\nUSER app",
+        "FROM alpine:3.20\nONBUILD ENV API_TOKEN=FAKEtoken\nUSER app",
         2
       )
     ).toEqual(["docker-doctor/no-secrets-in-env"]);
@@ -30,7 +30,7 @@ describe("ONBUILD triggers", () => {
 
   test("reports a literal secret in an ONBUILD ARG", () => {
     expect(
-      rulesOnLine("FROM alpine:3.20\nonbuild arg API_KEY=abc123\nUSER app", 2)
+      rulesOnLine("FROM alpine:3.20\nonbuild arg API_KEY=FAKEkey\nUSER app", 2)
     ).toEqual(["docker-doctor/no-secrets-in-env"]);
   });
 
