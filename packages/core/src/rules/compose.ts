@@ -19,6 +19,7 @@ import { applyFoldsAndDefaults } from "./compose-mounts";
 import {
   composeContainers,
   composeServices,
+  isComposeTrue,
   isProviderService,
 } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
@@ -195,6 +196,52 @@ const namesOrdinaryService = (
   );
 };
 
+// The service sets no healthcheck, or turns the image's HEALTHCHECK off with
+// `disable: true` or `test: ["NONE"]`. A service that `extends` another may
+// inherit one, so it is left out.
+const definesNoHealthcheck = (config: ComposeValue): boolean => {
+  if (composeField(config, "extends") !== undefined) {
+    return false;
+  }
+
+  const healthcheck = composeField(config, "healthcheck");
+
+  if (!isComposeMapping(healthcheck)) {
+    return true;
+  }
+
+  const { test } = healthcheck;
+
+  return (
+    isComposeTrue(healthcheck.disable) ||
+    (isComposeSequence(test) && test[0] === "NONE")
+  );
+};
+
+// `docker compose up` stops with "container <name> has no healthcheck
+// configured" when `service_healthy` waits on such a dependency.
+const dependenciesWithoutHealthcheck = (
+  dependsOn: readonly ComposeValue[],
+  project: ComposeValue
+): string[] => {
+  const services = new Map(composeServices(project));
+
+  return dependsOn.filter((dependency): dependency is string => {
+    const config = isComposeString(dependency)
+      ? services.get(dependency)
+      : undefined;
+
+    return (
+      config !== undefined &&
+      !isProviderService(config) &&
+      definesNoHealthcheck(config)
+    );
+  });
+};
+
+const withoutHealthcheckHelp = (dependencies: readonly string[]): string =>
+  `No \`healthcheck\` is set on \`${dependencies.join("`, `")}\`. Unless the image sets a \`HEALTHCHECK\`, \`condition: service_healthy\` stops \`docker compose up\` with an error. Add a \`healthcheck\` first, then use \`condition: service_healthy\`. A one-shot job that exits fits \`condition: service_completed_successfully\`, and \`condition: service_started\` waits only for the container to start, as the list does now.`;
+
 export const useDependsOnCondition: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -206,13 +253,18 @@ export const useDependsOnCondition: ComposeRule = {
         isComposeSequence(config.depends_on) &&
         namesOrdinaryService(config.depends_on, project)
       ) {
+        const missing = dependenciesWithoutHealthcheck(
+          config.depends_on,
+          project
+        );
+
         diagnostics.push(
           createDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
             `Service '${name}' uses shorthand depends_on list. This only checks if containers are started, not if they are ready/healthy.`,
-            this.help,
+            missing.length > 0 ? withoutHealthcheckHelp(missing) : this.help,
             context?.locate?.(["services", name, "depends_on"]) ??
               context?.locate?.(["services", name])
           )
@@ -223,7 +275,7 @@ export const useDependsOnCondition: ComposeRule = {
     return diagnostics;
   },
   defaultSeverity: "info",
-  help: "Instead of a simple service list, use `depends_on: { dependency: { condition: service_healthy } }` to ensure dependencies are fully ready before starting.",
+  help: "Instead of a simple service list, use `depends_on: { dependency: { condition: service_healthy } }` to ensure dependencies are fully ready before starting. The dependency needs a `healthcheck` for that condition.",
   key: "docker-doctor/use-depends-on-condition",
   message: "Use long-form depends_on with healthcheck conditions",
 };

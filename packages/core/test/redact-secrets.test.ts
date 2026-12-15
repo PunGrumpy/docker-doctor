@@ -425,6 +425,29 @@ describe("redactSecretLines", () => {
     ]);
   });
 
+  test("masks a config set value on a line joined to its key", () => {
+    expect(
+      redactSecretLines([
+        "RUN npm config set \\",
+        "    _authToken FAKEtokenvalue123456 && npm install",
+        "RUN echo done",
+      ])
+    ).toEqual([
+      "RUN npm config set \\",
+      "    _authToken *** && npm install",
+      "RUN echo done",
+    ]);
+  });
+
+  test("masks a config set value on the line after its key", () => {
+    expect(
+      redactSecretLines([
+        "RUN npm config set _authToken \\",
+        "    FAKEtokenvalue123456",
+      ])
+    ).toEqual(["RUN npm config set _authToken \\", "    ***"]);
+  });
+
   test("masks each line as redactSecrets does", () => {
     const line = `ENV NPM_TOKEN=${PLACEHOLDER}`;
 
@@ -616,6 +639,18 @@ const adversarialInputs = [
   {
     name: "config without set",
     text: "config ".repeat(ADVERSARIAL_LENGTH / 7),
+  },
+  {
+    name: "line continuations between config and set",
+    text: `config${" \\\n".repeat(ADVERSARIAL_LENGTH / 3)}set token a`,
+  },
+  {
+    name: "line continuations after config set",
+    text: `config set${" \\\n".repeat(ADVERSARIAL_LENGTH / 3)}token a`,
+  },
+  {
+    name: "repeated config set leads with a key and --",
+    text: "config set token -- ".repeat(ADVERSARIAL_LENGTH / 20),
   },
 ];
 
