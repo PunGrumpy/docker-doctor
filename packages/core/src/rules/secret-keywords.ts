@@ -1,3 +1,5 @@
+import { applyInterpolationDefaults } from "./compose-mounts";
+
 // A bare `_KEY` suffix would also catch PRIMARY_KEY and PUBLIC_KEY, so only
 // the words that name a credential count.
 const CREDENTIAL_KEY_WORDS = [
@@ -130,7 +132,7 @@ const SURROUNDING_QUOTES_RE = /^(?<quote>["'])(?<inner>.*)\k<quote>$/su;
 // literal default is a secret kept in the file. The name is a variable name
 // and nothing else, so the `-` in `${VAR?must-be-set}` or `${VAR+other-word}`
 // is not read as the default separator.
-const INTERPOLATION_DEFAULT_RE = /^\$\{[A-Za-z_]\w*:?-(?<fallback>[^}]*)\}$/u;
+const INTERPOLATION_DEFAULT_RE = /^\$\{[A-Za-z_]\w*:?-(?<fallback>.*)\}$/su;
 
 // `GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp.json` names the file
 // that holds the credential, like a `_FILE` key does.
@@ -145,7 +147,17 @@ const isLiteralText = (text: string): boolean =>
 const withoutQuotesAndDefault = (value: string): string => {
   const unquoted = SURROUNDING_QUOTES_RE.exec(value)?.groups?.inner ?? value;
 
-  return INTERPOLATION_DEFAULT_RE.exec(unquoted)?.groups?.fallback ?? unquoted;
+  const fallback = INTERPOLATION_DEFAULT_RE.exec(unquoted)?.groups?.fallback;
+
+  if (fallback === undefined) {
+    return unquoted;
+  }
+
+  const resolved = applyInterpolationDefaults(fallback);
+
+  // A `}` that is left closes a variable with no default, or the value is
+  // `${A:-x}${B:-y}` and not one interpolation.
+  return resolved.includes("}") ? unquoted : resolved;
 };
 
 /**

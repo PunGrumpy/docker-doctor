@@ -74,7 +74,7 @@ describe("applyFoldsAndDefaults", () => {
   test("resolveInterpolationDefaults drops what has no default", () => {
     expect(resolveInterpolationDefaults(`\${A:-x}/\${B}/$C`)).toBe("x//");
     expect(resolveInterpolationDefaults(`\${A:-x`)).toBe(`\${A:-x`);
-    expect(resolveInterpolationDefaults(`\${A:-\${B:-c}}`)).toBe("");
+    expect(resolveInterpolationDefaults(`\${A:-\${B:-c}}`)).toBe("c");
   });
 });
 

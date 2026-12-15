@@ -10,13 +10,30 @@ import type { ComposeValue } from "../types/index";
 import { isComposeTrue } from "./compose-services";
 
 // `${VAR:-default}` resolves to its default; `${VAR}`, `$VAR` and the
-// `?error` forms resolve to nothing. The body of a `${...}` never holds
+// `?error` forms resolve to nothing. The body matched here never holds
 // another `${`: `(?:[^}$]|\$(?!\{))*` stops at the nearest `}`, and a start
 // with no `}` before the next `${` fails after scanning only that far. A body
 // that could run across `${` would rescan to the end of the value from every
-// start.
+// start. So one pass resolves only the innermost defaults, in linear time.
 const INTERPOLATION_WITH_DEFAULT =
-  /\$\{[^}:?$-]+:?-(?<fallback>(?:[^}$]|\$(?!\{))*)\}/gu;
+  /\$\{[A-Za-z_]\w*:?-(?<fallback>(?:[^}$]|\$(?!\{))*)\}/gu;
+
+// Compose nests defaults, as in `${A:-${B:-x}}`. Each pass resolves one more
+// level, and a fixed number of passes keeps the whole read linear.
+const NESTED_DEFAULT_PASSES = 4;
+
+export const applyInterpolationDefaults = (value: string): string => {
+  let resolved = value;
+
+  for (let pass = 0; pass < NESTED_DEFAULT_PASSES; pass += 1) {
+    resolved = resolved.replace(
+      INTERPOLATION_WITH_DEFAULT,
+      (_match, fallback: string) => fallback
+    );
+  }
+
+  return resolved;
+};
 
 const INTERPOLATION_WITHOUT_DEFAULT =
   /\$\{(?:[^}$]|\$(?!\{))*\}|\$[A-Za-z_]\w*/gu;
@@ -32,13 +49,9 @@ const PWD_INTERPOLATION = /\$\{PWD\}|\$PWD(?!\w)/gu;
 const LEADING_INTERPOLATION_RE = /^\$(?:\{[^}]*\}|[A-Za-z_]\w*)/u;
 
 export const applyFoldsAndDefaults = (value: string): string =>
-  value
-    .replace(HOME_INTERPOLATION, "~")
-    .replace(PWD_INTERPOLATION, ".")
-    .replace(
-      INTERPOLATION_WITH_DEFAULT,
-      (_match, fallback: string) => fallback
-    );
+  applyInterpolationDefaults(
+    value.replace(HOME_INTERPOLATION, "~").replace(PWD_INTERPOLATION, ".")
+  );
 
 export const resolveInterpolationDefaults = (value: string): string =>
   applyFoldsAndDefaults(value).replace(INTERPOLATION_WITHOUT_DEFAULT, "");
