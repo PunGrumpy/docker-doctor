@@ -107,7 +107,7 @@ describe("a value inherited in a base and override pair", () => {
     ]);
   });
 
-  test("is reported on the override that sets it on the parent", () => {
+  test("does not reach a child of the base from the override's parent", () => {
     expect(
       findings({
         "compose.override.yaml": `services:
@@ -129,8 +129,24 @@ describe("a value inherited in a base and override pair", () => {
     ).toEqual([
       ["compose.override.yaml", 3, "base"],
       ["compose.override.yaml", 5, "base"],
-      ["compose.override.yaml", 3, "web"],
-      ["compose.override.yaml", 5, "web"],
     ]);
+  });
+
+  test("stays on a child when the override resets it on the parent", () => {
+    expect(
+      findings({
+        "compose.override.yaml": `services:
+  base:
+    cap_add: !reset []
+`,
+        "compose.yaml": `services:
+  base:
+    cap_add:
+      - ALL
+  web:
+    extends: base
+`,
+      })
+    ).toEqual([["compose.yaml", 4, "web"]]);
   });
 });

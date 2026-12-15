@@ -16,7 +16,11 @@ import {
   noPrivilegedService,
   noWeakenedConfinement,
 } from "../rules/compose-security";
-import { composeServices, extendsChain } from "../rules/compose-services";
+import {
+  composeServices,
+  extendsChain,
+  resolveExtends,
+} from "../rules/compose-services";
 import { allComposeRules } from "../rules/index";
 import type {
   ComposeLocator,
@@ -457,6 +461,11 @@ const inputsFor =
       : ownInput(source);
   };
 
+const withExtendsResolved = (compose: ComposeFile): ComposeFile => ({
+  ...compose,
+  document: resolveExtends(compose.document),
+});
+
 // What each rule reads for the base and the override of one pair. The base
 // answers for a missing setting of a service it defines, at the service's
 // line, because that is where a user adds one. When the override took the
@@ -468,7 +477,11 @@ const pairInputs = (
   base: ComposeSource,
   override: ComposeSource
 ): [InputFor, InputFor] => {
-  const project = overlayCompose(base.compose, override.compose);
+  // Compose resolves `extends` in each file before it merges the two, so a
+  // service does not inherit what the override sets on its parent.
+  const resolvedBase = withExtendsResolved(base.compose);
+  const resolvedOverride = withExtendsResolved(override.compose);
+  const project = overlayCompose(resolvedBase, resolvedOverride);
 
   const inBase = new Set<string>(
     composeServices(base.compose.document).map(([name]) => name)
@@ -498,8 +511,12 @@ const pairInputs = (
     });
   }
 
-  const owner = (path: LocatorPath) =>
-    sourceOf(writtenPath(project, path), base.compose, override.compose);
+  const owner = (path: LocatorPath): ValueSource => {
+    const source = sourceOf(path, resolvedBase, resolvedOverride);
+    const { compose } = source.side === "base" ? base : override;
+
+    return { ...source, path: writtenPath(compose.document, source.path) };
+  };
 
   for (const rule of MERGED_SERVICE_RULES) {
     baseInputs.set(rule, {

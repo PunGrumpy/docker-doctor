@@ -145,6 +145,15 @@ export const composeServices = (
   });
 };
 
+/** The document with every service merged over the one it extends. */
+export const resolveExtends = (composeContent: ComposeValue): ComposeValue =>
+  isComposeMapping(composeContent) && isComposeMapping(composeContent.services)
+    ? {
+        ...composeContent,
+        services: Object.fromEntries(composeServices(composeContent)),
+      }
+    : composeContent;
+
 /** A part of a Compose document whose settings the security rules judge. */
 export interface ComposeUnit {
   config: ComposeMapping;
