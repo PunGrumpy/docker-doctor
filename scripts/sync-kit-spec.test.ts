@@ -2,10 +2,16 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 
-import { syncKitDescriptor } from "./sync-kit-spec";
+import { syncKitDescriptor, syncKitDocs } from "./sync-kit-spec";
 
 const ROOT = path.join(import.meta.dir, "..");
 const DESCRIPTOR = path.join(ROOT, "kits/docker-doctor/docker-doctor.yaml");
+const KIT_README = path.join(ROOT, "kits/docker-doctor/README.md");
+
+const SANDBOXES_GUIDE = path.join(
+  ROOT,
+  "apps/web/content/docs/guides/docker-sandboxes.mdx"
+);
 
 const changedLines = (before: string, after: string): string[] => {
   const old = before.split("\n");
@@ -56,7 +62,33 @@ describe("syncKitDescriptor", () => {
   });
 });
 
-test("the committed kit descriptor matches kits/docker-doctor/package.json", () => {
+describe("syncKitDocs", () => {
+  test("moves the install example to the new version in the real docs", () => {
+    for (const doc of [KIT_README, SANDBOXES_GUIDE]) {
+      const before = fs.readFileSync(doc, "utf-8");
+      const changed = changedLines(before, syncKitDocs(before, "9.9.9"));
+
+      expect(changed).toHaveLength(1);
+      expect(changed[0]).toContain("docker-doctor-kit:9.9.9 claude");
+    }
+  });
+
+  test("keeps the last v2 kit and the latest tag", () => {
+    const source = [
+      "sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.2.3 claude",
+      "sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.1.14 claude",
+      "-t docker.io/pungrumpy/docker-doctor-kit:latest",
+    ].join("\n");
+
+    expect(syncKitDocs(source, "0.2.4").split("\n")).toEqual([
+      "sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.2.4 claude",
+      "sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.1.14 claude",
+      "-t docker.io/pungrumpy/docker-doctor-kit:latest",
+    ]);
+  });
+});
+
+test("the committed kit descriptor and docs match kits/docker-doctor/package.json", () => {
   const result = Bun.spawnSync(
     ["bun", path.join(ROOT, "scripts/sync-kit-spec.ts"), "--check"],
     { cwd: ROOT }
