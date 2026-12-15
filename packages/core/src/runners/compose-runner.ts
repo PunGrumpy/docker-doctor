@@ -7,7 +7,7 @@ import {
   useDependsOnCondition,
 } from "../rules/compose";
 import { undefinedModelReference } from "../rules/compose-models";
-import { composeServices } from "../rules/compose-services";
+import { composeServices, extendsChain } from "../rules/compose-services";
 import { allComposeRules } from "../rules/index";
 import type {
   ComposeLocator,
@@ -66,6 +66,54 @@ const applyRules = (
   return diagnostics;
 };
 
+const valueAt = (
+  value: ComposeValue | undefined,
+  path: ComposePath
+): ComposeValue | undefined => {
+  let node = value;
+
+  for (const key of path) {
+    node = composeField(node, key);
+  }
+
+  return node;
+};
+
+// A setting a service inherits through `extends` is written on the service
+// it extends, so its line is found there. The nearest service in the chain
+// that writes the setting answers for it.
+const locateWriters = (
+  locate: ComposeLocator | undefined,
+  document: ComposeValue
+): ComposeLocator | undefined => {
+  if (locate === undefined) {
+    return undefined;
+  }
+
+  const services = composeField(document, "services");
+
+  return (path) => {
+    const [root, name, ...setting] = path;
+
+    if (root !== "services" || name === undefined || setting.length === 0) {
+      return locate(path);
+    }
+
+    // Up to the first sequence index: the items of a merged sequence keep
+    // their index only on the service that writes them alone.
+    const index = setting.findIndex(Number.isInteger);
+    const keys = (index === -1 ? setting : setting.slice(0, index)).map(String);
+
+    const writer = extendsChain(document, String(name)).find(
+      (service) => valueAt(composeField(services, service), keys) !== undefined
+    );
+
+    return locate(
+      writer === undefined ? path : ["services", writer, ...setting]
+    );
+  };
+};
+
 export const runComposeRules = (
   composeContent: ComposeValue,
   file: string,
@@ -79,7 +127,12 @@ export const runComposeRules = (
     return [];
   }
 
-  return applyRules(file, () => ({ content: composeContent, locate }), {
+  const input = {
+    content: composeContent,
+    locate: locateWriters(locate, composeContent),
+  };
+
+  return applyRules(file, () => input, {
     categoriesConfig,
     rulesConfig,
   });
@@ -133,19 +186,6 @@ const servicesNamed = (
     composeServices(project).filter(([name]) => keep(name))
   ),
 });
-
-const valueAt = (
-  value: ComposeValue | undefined,
-  path: ComposePath
-): ComposeValue | undefined => {
-  let node = value;
-
-  for (const key of path) {
-    node = composeField(node, key);
-  }
-
-  return node;
-};
 
 const isPrefix = (prefix: ComposePath, path: ComposePath): boolean =>
   prefix.length <= path.length &&
@@ -332,10 +372,15 @@ export const runComposeFiles = (
   settings: RuleSettings = {},
   onWarning?: (message: string) => void
 ): Map<string, Diagnostic[]> => {
-  const paired = pairedInputs(sources, onWarning);
+  const located = sources.map((source) => ({
+    ...source,
+    locate: locateWriters(source.locate, source.compose.document),
+  }));
+
+  const paired = pairedInputs(located, onWarning);
   const results = new Map<string, Diagnostic[]>();
 
-  for (const source of sources) {
+  for (const source of located) {
     const own = ownInput(source);
 
     results.set(
