@@ -602,6 +602,15 @@ describe("Security Rules", () => {
     }
   );
 
+  test("no-secrets-in-env: a credential key that names a file is not a secret", () => {
+    const dockerfile = parseDockerfile(`
+      ENV GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp.json
+      ARG DB_PASSWD=/run/secrets/db
+    `);
+
+    expect(noSecretsInEnv.check(dockerfile, "Dockerfile")).toHaveLength(0);
+  });
+
   test("no-secrets-in-env: ARG and the space form skip descriptors too", () => {
     const dockerfile = parseDockerfile(`
       ARG TOKEN_TTL_SECONDS=3600

@@ -130,11 +130,20 @@ const SURROUNDING_QUOTES_RE = /^(?<quote>["'])(?<inner>.*)\k<quote>$/su;
 // is not read as the default separator.
 const INTERPOLATION_DEFAULT_RE = /^\$\{[A-Za-z_]\w*:?-(?<fallback>[^}]*)\}$/u;
 
+// `GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp.json` names the file
+// that holds the credential, like a `_FILE` key does.
+const ABSOLUTE_PATH = /^\/[^\s]*$/u;
+
+const NOT_LITERAL_PATTERNS: readonly RegExp[] = [
+  SWITCH_VALUE,
+  CREDENTIAL_FREE_URL,
+  ABSOLUTE_PATH,
+];
+
 const isLiteralText = (text: string): boolean =>
   text.length > 0 &&
   !text.startsWith("$") &&
-  !SWITCH_VALUE.test(text) &&
-  !CREDENTIAL_FREE_URL.test(text);
+  !NOT_LITERAL_PATTERNS.some((pattern) => pattern.test(text));
 
 export const isLiteralSecretValue = (value: string): boolean => {
   const unquoted = SURROUNDING_QUOTES_RE.exec(value)?.groups?.inner ?? value;
