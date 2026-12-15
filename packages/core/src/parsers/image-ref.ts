@@ -155,34 +155,6 @@ export const parseFromArgs = (args: string): FromArgs => {
   };
 };
 
-/**
- * The defaults of the build arguments declared before the first FROM, the
- * only ones a FROM line can use. An ARG without a default is left out.
- */
-export const collectGlobalArgDefaults = (
-  instructions: DockerfileInstruction[]
-): Map<string, string> => {
-  const defaults = new Map<string, string>();
-
-  for (const inst of instructions) {
-    if (inst.instruction === "FROM") {
-      break;
-    }
-
-    if (inst.instruction === "ARG") {
-      for (const word of splitShellWords(inst.args)) {
-        const equalsIndex = word.indexOf("=");
-
-        if (equalsIndex > 0) {
-          defaults.set(word.slice(0, equalsIndex), word.slice(equalsIndex + 1));
-        }
-      }
-    }
-  }
-
-  return defaults;
-};
-
 // The word stops at the next `$`, so a line of unclosed `${` is not scanned
 // to its end from every start.
 const FROM_VARIABLE_RE =
@@ -244,6 +216,39 @@ export const resolveFromVariables = (
       return operator === undefined ? match : (word ?? "");
     }
   );
+
+/**
+ * The defaults of the build arguments declared before the first FROM, the
+ * only ones a FROM line can use. An ARG without a default is left out. As in
+ * a build, a default sees only the ARGs above it, so a reference to itself or
+ * to a later ARG stays as written and nothing can loop.
+ */
+export const collectGlobalArgDefaults = (
+  instructions: DockerfileInstruction[]
+): Map<string, string> => {
+  const defaults = new Map<string, string>();
+
+  for (const inst of instructions) {
+    if (inst.instruction === "FROM") {
+      break;
+    }
+
+    if (inst.instruction === "ARG") {
+      for (const word of splitShellWords(inst.args)) {
+        const equalsIndex = word.indexOf("=");
+
+        if (equalsIndex > 0) {
+          defaults.set(
+            word.slice(0, equalsIndex),
+            resolveFromVariables(word.slice(equalsIndex + 1), defaults)
+          );
+        }
+      }
+    }
+  }
+
+  return defaults;
+};
 
 /**
  * True when applying defaults left nothing to judge: no text at all, or an
