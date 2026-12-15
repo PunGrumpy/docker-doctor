@@ -43,6 +43,18 @@ export const topLevelModels = (
   return isComposeMapping(models) ? models : {};
 };
 
+// Files a top-level `include:` lists add their models to the project, and the
+// scan does not load them, so any name may be declared there.
+const includesOtherFiles = (project: ComposeValue): boolean => {
+  if (!isComposeMapping(project)) {
+    return false;
+  }
+
+  const { include } = project;
+
+  return isComposeSequence(include) && include.length > 0;
+};
+
 export const undefinedModelReference: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -50,9 +62,13 @@ export const undefinedModelReference: ComposeRule = {
 
     // With an override, a model the base declares can be referenced from
     // the override and the other way round.
-    const defined = new Set(
-      Object.keys(topLevelModels(context?.project ?? composeContent))
-    );
+    const project = context?.project ?? composeContent;
+
+    if (includesOtherFiles(project)) {
+      return diagnostics;
+    }
+
+    const defined = new Set(Object.keys(topLevelModels(project)));
 
     const flag = (
       serviceName: string,
