@@ -664,7 +664,7 @@ export const avoidRunCd: DockerfileRule = {
 };
 
 const PACKAGE_LIST_START_RE =
-  /\b(?:apt-get(?:\s+-\S+)*\s+install|apk\s+add|yum\s+install|dnf\s+install)\b/u;
+  /\b(?:apt-get(?:\s+-\S+)*\s+install|apk\s+add|yum\s+install|dnf\s+install)\b/gu;
 
 const SHELL_SEPARATOR_RE = /[;|]|&&/u;
 
@@ -673,7 +673,11 @@ const WORD_RE = /(?!\\(?:\s|$))\S+/gu;
 
 // A version needs quotes around it when it starts with `<` or `>`, which the
 // shell would read as a redirect: `apk add 'nodejs>18'`.
-const PACKAGE_NAME_RE = /^["']?(?<name>[^=<>~"']*)/u;
+const VERSION_START_RE = /[=<>~]/u;
+
+// `php"$VERSION"-cli` quotes a part of the name, and the backslash of
+// `curl\` continues the line.
+const NAME_SYNTAX_RE = /["'\\]/gu;
 
 // A newline with no backslash before it. In a heredoc body it ends the
 // command. A `\`-continued RUN has none.
@@ -730,32 +734,24 @@ const valueOptionsFor = (command: string): Set<string> => {
 interface PackageList {
   names: string[];
   spansLines: boolean;
+  /** Where the list ends, counted from the install verb. */
+  end: number;
 }
 
-// The words after the install verb up to the next shell separator or
-// command-ending newline, minus options, their values and continuation
-// backslashes. Everything past that point belongs to another command, so it
-// is not part of the list.
-const readPackageList = (raw: string): PackageList => {
+// The words after the install verb up to the next shell separator, minus
+// options, their values and continuation backslashes. Everything past that
+// point belongs to another command, so it is not part of the list.
+const readPackageList = (verb: string, rest: string): PackageList => {
   const names: string[] = [];
-  const start = PACKAGE_LIST_START_RE.exec(raw);
-
-  if (!start) {
-    return { names, spansLines: false };
-  }
-
-  const valueOptions = valueOptionsFor(start[0]);
-
-  const [command] = raw
-    .slice(start.index + start[0].length)
-    .split(UNCONTINUED_NEWLINE_RE);
-
+  const valueOptions = valueOptionsFor(verb);
   let firstIndex = 0;
   let lastIndex = 0;
+  let end = rest.length;
   let isOptionValue = false;
 
-  for (const { 0: word, index } of command.matchAll(WORD_RE)) {
+  for (const { 0: word, index } of rest.matchAll(WORD_RE)) {
     if (SHELL_SEPARATOR_RE.test(word)) {
+      end = index;
       break;
     }
 
@@ -769,14 +765,51 @@ const readPackageList = (raw: string): PackageList => {
       }
 
       lastIndex = index;
-      names.push(PACKAGE_NAME_RE.exec(word)?.groups?.name ?? word);
+
+      const [name] = word
+        .replaceAll(NAME_SYNTAX_RE, "")
+        .split(VERSION_START_RE, 1);
+
+      names.push(name);
     }
   }
 
   return {
+    end,
     names,
-    spansLines: command.slice(firstIndex, lastIndex).includes("\n"),
+    spansLines: rest.slice(firstIndex, lastIndex).includes("\n"),
   };
+};
+
+// The default comparator orders by code unit, so the verdict does not depend
+// on the machine's locale.
+const isSorted = (names: string[]): boolean => {
+  const sorted = names.toSorted();
+
+  return names.every((name, index) => name === sorted[index]);
+};
+
+const hasUnsortedMultilineList = (raw: string): boolean => {
+  for (const command of raw.split(UNCONTINUED_NEWLINE_RE)) {
+    let listEnd = 0;
+
+    for (const { 0: verb, index } of command.matchAll(PACKAGE_LIST_START_RE)) {
+      // An install verb among the words of a list is read once, which keeps
+      // the scan linear.
+      if (index >= listEnd) {
+        const start = index + verb.length;
+        const list = readPackageList(verb, command.slice(start));
+
+        if (list.spansLines && !isSorted(list.names)) {
+          return true;
+        }
+
+        listEnd = start + list.end;
+      }
+    }
+  }
+
+  return false;
 };
 
 export const sortMultilineArgs: DockerfileRule = {
@@ -794,28 +827,17 @@ export const sortMultilineArgs: DockerfileRule = {
           raw.includes("yum install") ||
           raw.includes("dnf install");
 
-        if (isPackageInstall) {
-          const { names, spansLines } = readPackageList(raw);
-
-          if (spansLines) {
-            // The default comparator orders by code unit, so the verdict does
-            // not depend on the machine's locale.
-            const sorted = names.toSorted();
-            const isSorted = names.every((val, idx) => val === sorted[idx]);
-
-            if (!isSorted) {
-              diagnostics.push(
-                createDiagnostic(
-                  file,
-                  this.key,
-                  this.defaultSeverity,
-                  "Multi-line package arguments are not sorted alphanumerically. Keeping them sorted makes maintenance easier and prevents duplicates.",
-                  this.help,
-                  inst.line
-                )
-              );
-            }
-          }
+        if (isPackageInstall && hasUnsortedMultilineList(raw)) {
+          diagnostics.push(
+            createDiagnostic(
+              file,
+              this.key,
+              this.defaultSeverity,
+              "Multi-line package arguments are not sorted alphanumerically. Keeping them sorted makes maintenance easier and prevents duplicates.",
+              this.help,
+              inst.line
+            )
+          );
         }
       }
     }

@@ -23,6 +23,15 @@ describe("sort-multiline-args asks only when the packages span lines", () => {
       run: [`${APT} \\`, "  git curl \\", CLEANUP],
     },
     {
+      name: "a second list that is sorted",
+      run: [
+        `${APT} gnupg curl \\`,
+        "  && apt-get install -y \\",
+        "    build-essential \\",
+        "    nodejs",
+      ],
+    },
+    {
       name: "a heredoc command on one line",
       run: ["RUN <<EOF", "apt-get install -y git curl", "echo \\", "ok", "EOF"],
     },
@@ -34,6 +43,26 @@ describe("sort-multiline-args asks only when the packages span lines", () => {
     {
       name: "a list that starts on the install line",
       run: [`${APT} git \\`, "  curl \\", CLEANUP],
+    },
+    {
+      name: "a second list in the same RUN",
+      run: [
+        `${APT} gnupg curl \\`,
+        "  && curl -fsSL https://example.com/setup | bash - \\",
+        "  && apt-get install -y \\",
+        "    nodejs \\",
+        "    build-essential",
+      ],
+    },
+    {
+      name: "a list in a later heredoc command",
+      run: [
+        "RUN <<EOF",
+        "apt-get install -y curl",
+        "apt-get install -y tmux \\",
+        "  git",
+        "EOF",
+      ],
     },
     {
       name: "a list that wraps after two packages",
@@ -64,12 +93,29 @@ describe("sort-multiline-args compares package names without versions", () => {
       command: "apt-get install -y",
       packages: ["python3-pip=23.*", "python3=3.11.*"],
     },
+    {
+      command: "apt-get install -y",
+      packages: [`php"\${PHP}"-fpm`, `php"\${PHP}"-cli`],
+    },
     { command: "apk add", packages: ["npm", "nodejs~20"] },
     { command: "apk add", packages: ["npm", "nodejs>18"] },
     { command: "apk add", packages: ["npm", "'nodejs>18'"] },
   ])("$command $packages is reported", ({ command, packages }) => {
     expect(reports([`RUN ${command} \\`, packages.join(" \\\n")])).toBe(true);
   });
+});
+
+test("a backslash with no space before it is not part of a name", () => {
+  expect(reports([`${APT} \\`, "  python3\\", "  python3-pip"])).toBe(false);
+});
+
+test("sort-multiline-args reads 200,000 characters of installs in linear time", () => {
+  const start = performance.now();
+
+  reports([`RUN ${"apt-get install \\\n".repeat(11_000)}curl`]);
+  reports([`RUN ${"apk add b;".repeat(20_000)}`]);
+
+  expect(performance.now() - start).toBeLessThan(1000);
 });
 
 test("sort-multiline-args reads a 200,000 character list in linear time", () => {
