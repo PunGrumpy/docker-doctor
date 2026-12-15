@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { ParseError } from "../src/errors";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 
 const parse = (lines: string[]) => parseDockerfile(`${lines.join("\n")}\n`);
@@ -199,5 +200,30 @@ describe("the escape parser directive", () => {
       { args: "microsoft/nanoserver", instruction: "FROM", line: 2 },
       { args: "echo a && echo b", instruction: "RUN", line: 3 },
     ]);
+  });
+
+  test.each([
+    [
+      "a value other than a backslash or a backtick",
+      ["# escape=^", "FROM alpine:3.20"],
+      'Invalid escape directive on line 1: "^" is not a backslash or a backtick',
+    ],
+    [
+      "a second escape directive",
+      ["# escape=`", "# escape=\\", "FROM alpine:3.20"],
+      "Repeated escape directive on line 2",
+    ],
+    [
+      "a second escape directive with the same value",
+      ["# escape=`", "# escape=`", "FROM alpine:3.20"],
+      "Repeated escape directive on line 2",
+    ],
+  ])("rejects %s, as BuildKit does", (_name, lines, message) => {
+    const content = `${lines.join("\n")}\n`;
+
+    expect(() => parseDockerfile(content, "svc/Dockerfile")).toThrow(
+      ParseError
+    );
+    expect(() => parseDockerfile(content, "svc/Dockerfile")).toThrow(message);
   });
 });
