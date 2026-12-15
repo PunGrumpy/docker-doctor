@@ -3,7 +3,7 @@
 # Do not edit by hand — run `bun run docs:rules` to regenerate.
 title: clean-package-cache
 description: >-
-  apt, apk and yum caches bloat Docker images unless removed in the same RUN layer. The cleanup pattern for each package manager.
+  apt, apk, dnf and yum caches bloat Docker images unless removed in the same RUN layer. The cleanup pattern for each package manager.
 ---
 
 Package managers keep an index and download cache after installing — tens to hundreds of megabytes that a container image will never use. And because Docker layers are append-only, deleting the cache in a _later_ instruction removes nothing: the bytes are already committed. This rule flags package installs whose `RUN` doesn't clean the cache in the same layer. A stage that the final image does not build on is not reported, because its layers are thrown away.
@@ -28,7 +28,7 @@ This is the most common avoidable image bloat, and the layer mechanics make the 
 
 ## How to fix it
 
-For apt-get, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf/yum, run `yum clean all`.
+For apt-get, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf, append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same for yum and microdnf.
 
 ```dockerfile title="Dockerfile — layer committed already clean"
 FROM debian:12-slim
@@ -41,7 +41,7 @@ The pattern per package manager:
 
 - With **apt-get**, append `&& rm -rf /var/lib/apt/lists/*`, or put the lists in a BuildKit cache mount (`RUN --mount=type=cache,target=/var/lib/apt …`). A cache mount on `/var/cache/apt` alone leaves the lists in the layer.
 - **apk** — use `apk add --no-cache <pkg>` (no cleanup step needed)
-- **dnf / yum** — append `&& dnf clean all` / `&& yum clean all`
+- **dnf / yum / microdnf** — append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same. `dnf clean packages` alone leaves the metadata in the layer.
 - **pip** — use `pip install --no-cache-dir <pkg>`
 - **npm** — prefer `npm ci`, which is cache-friendly; add `&& npm cache clean --force` after plain `npm install`
 

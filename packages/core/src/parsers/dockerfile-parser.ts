@@ -230,7 +230,7 @@ export const parseDockerfile = (
   content: string,
   file = "Dockerfile"
 ): DockerfileInstruction[] => {
-  const state = createParserState(getEscapeCharacter(content));
+  const state = createParserState(getEscapeCharacter(content, file));
   const lines = content.split(/\r?\n/u);
 
   for (const [i, rawLine] of lines.entries()) {

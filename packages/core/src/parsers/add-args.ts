@@ -7,7 +7,7 @@ export interface CopyArgs {
 }
 
 export interface AddArgs {
-  /** BuildKit verifies a download when ADD has `--checksum=`. */
+  /** BuildKit verifies a download when ADD has a non-empty `--checksum=`. */
   hasChecksum: boolean;
   /**
    * Every operand before the destination, as BuildKit reads it once quotes
@@ -38,7 +38,9 @@ export const parseAddArgs = (args: string): AddArgs => {
   const { flags, operands } = parseCopyArgs(args);
 
   return {
-    hasChecksum: flags.some((flag) => flag.startsWith("--checksum=")),
+    hasChecksum: flags.some(
+      (flag) => flag.startsWith("--checksum=") && flag !== "--checksum="
+    ),
     sources: operands.slice(0, -1),
   };
 };
