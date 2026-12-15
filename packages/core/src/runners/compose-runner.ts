@@ -1,4 +1,8 @@
-import { overlayCompose, pairComposeFiles } from "../parsers/compose-overlay";
+import {
+  mergeEntries,
+  overlayCompose,
+  pairComposeFiles,
+} from "../parsers/compose-overlay";
 import type { ComposeFile, ComposePath } from "../parsers/compose-parser";
 import { composeField, isComposeSequence } from "../parsers/compose-value";
 import {
@@ -46,7 +50,7 @@ interface RuleInput {
   project?: ComposeValue;
 }
 
-type InputFor = (rule: ComposeRule) => RuleInput;
+type InputFor = (rule: ComposeRule) => readonly RuleInput[];
 
 // A line no file has. A rule that judges the merged project finds every
 // risky value in it, and a file's locator answers this for a value the other
@@ -67,11 +71,12 @@ const applyRules = (
       continue;
     }
 
-    const { content, locate, project } = inputFor(rule);
-
-    const ruleDiagnostics = rule
-      .check(content, file, { locate, project })
-      .filter((diag) => diag.line !== ELSEWHERE);
+    const ruleDiagnostics = inputFor(rule).flatMap(
+      ({ content, locate, project }) =>
+        rule
+          .check(content, file, { locate, project })
+          .filter((diag) => diag.line !== ELSEWHERE)
+    );
 
     for (const diag of ruleDiagnostics) {
       diag.category = rule.category;
@@ -107,42 +112,26 @@ interface ListSource {
   position: number;
 }
 
-// The list that holds the entry at `position` of the lists merged in order,
-// and the entry's position there. Compose keeps every entry of the first
-// list and appends those of a later one that are not there yet.
+interface ListEntry extends ListSource {
+  value: ComposeValue;
+}
+
+// The list that holds the entry at `position` of the lists merged in order
+// at `path`, and the entry's position there.
 const listSource = (
   lists: readonly (ComposeValue | undefined)[],
+  path: LocatorPath,
   position: number
-): ListSource | undefined => {
-  const held = new Set<string>();
-  let isFirst = true;
-  let remaining = position;
-
-  for (const [list, entries] of lists.entries()) {
-    if (!isComposeSequence(entries)) {
-      continue;
-    }
-
-    for (const [index, entry] of entries.entries()) {
-      const text = JSON.stringify(entry);
-
-      if (!isFirst && held.has(text)) {
-        continue;
-      }
-
-      if (remaining === 0) {
-        return { list, position: index };
-      }
-
-      held.add(text);
-      remaining -= 1;
-    }
-
-    isFirst = false;
-  }
-
-  return undefined;
-};
+): ListSource | undefined =>
+  mergeEntries(
+    lists.flatMap((entries, list): ListEntry[][] =>
+      isComposeSequence(entries)
+        ? [entries.map((value, index) => ({ list, position: index, value }))]
+        : []
+    ),
+    (entry) => entry.value,
+    path
+  )[position];
 
 // A setting a service inherits through `extends` is written on a service it
 // extends. This maps the setting's path on the merged service to its path on
@@ -177,7 +166,11 @@ const writtenPath = (
     return ["services", chain[writer] ?? name, ...setting];
   }
 
-  const source = listSource(written.toReversed(), Number(setting[listEnd]));
+  const source = listSource(
+    written.toReversed(),
+    ["services", name, ...keys],
+    Number(setting[listEnd])
+  );
 
   return source === undefined
     ? path
@@ -214,7 +207,7 @@ export const runComposeRules = (
     locate: locateWriters(locate, composeContent),
   };
 
-  return applyRules(file, () => input, {
+  return applyRules(file, () => [input], {
     categoriesConfig,
     rulesConfig,
   });
@@ -273,6 +266,36 @@ const ownInput = ({ compose, locate }: ComposeSource): RuleInput => ({
   content: compose.document,
   locate: locateWriters(locate, compose.document),
 });
+
+// The rules that judge the project, as Compose merges it.
+const PROJECT_RULES: ReadonlySet<ComposeRule> = new Set([
+  ...EFFECTIVE_SERVICE_RULES.keys(),
+  ...PROJECT_LOOKUP_RULES,
+  ...MERGED_SERVICE_RULES,
+]);
+
+// Every other rule judges what a file writes. In a file of several YAML
+// documents it reads each document alone, as it reads each file of a pair,
+// so a value a later document replaces is still reported where it is
+// written.
+const documentInputs = (source: ComposeSource): RuleInput[] => {
+  const { compose, locate } = source;
+
+  return compose.documents.length < 2
+    ? [ownInput(source)]
+    : compose.documents.map((content, index) => ({
+        content,
+        locate: locateWriters(
+          locate && ((path) => locate(path, index)),
+          content
+        ),
+      }));
+};
+
+const ownInputs =
+  (source: ComposeSource): InputFor =>
+  (rule) =>
+    PROJECT_RULES.has(rule) ? [ownInput(source)] : documentInputs(source);
 
 const servicesNamed = (
   project: ComposeValue,
@@ -412,6 +435,7 @@ const sourceOf = (
       cleared ? undefined : valueAt(base.document, listPath),
       valueAt(override.document, listPath),
     ],
+    listPath,
     Number(path[listEnd])
   );
 
@@ -453,12 +477,12 @@ const inputsFor =
     const input = merged.get(rule);
 
     if (input !== undefined) {
-      return input;
+      return [input];
     }
 
     return PROJECT_LOOKUP_RULES.has(rule)
-      ? { ...ownInput(source), project }
-      : ownInput(source);
+      ? [{ ...ownInput(source), project }]
+      : documentInputs(source);
   };
 
 const withExtendsResolved = (compose: ComposeFile): ComposeFile => ({
@@ -577,14 +601,12 @@ export const runComposeFiles = (
   const results = new Map<string, Diagnostic[]>();
 
   for (const source of sources) {
-    const own = ownInput(source);
-
     results.set(
       source.file,
       isAnalyzableCompose(source.compose.document)
         ? applyRules(
             source.file,
-            paired.get(source.file) ?? (() => own),
+            paired.get(source.file) ?? ownInputs(source),
             settings
           )
         : []

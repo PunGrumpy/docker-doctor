@@ -3,10 +3,12 @@ import nodePath from "node:path";
 import type { ComposeMapping, ComposeValue } from "../types/index";
 import type { ComposeFile, ComposePath } from "./compose-parser";
 import {
+  composeField,
   isComposeMapping,
   isComposeSequence,
   isComposeString,
 } from "./compose-value";
+import { splitVolumeSpec } from "./volume-spec";
 
 const { posix } = nodePath;
 
@@ -96,24 +98,299 @@ export const pairComposeFiles = (
   return overlays;
 };
 
-const isDeepEqual = (left: ComposeValue, right: ComposeValue): boolean =>
-  JSON.stringify(left) === JSON.stringify(right);
+// What makes two entries of a merged list the same entry
+// (`override/uncity.go:31-176`).
+type EntryKey = (entry: ComposeValue) => string;
 
-// `override/merge.go:202-210`: override entries are appended unless an
-// identical entry is already there.
-const appendWithoutDuplicates = (
-  base: readonly ComposeValue[],
-  override: readonly ComposeValue[]
-): ComposeValue[] => {
-  const merged = [...base];
+const textOf: EntryKey = (entry) => JSON.stringify(entry);
 
-  for (const entry of override) {
-    if (!merged.some((existing) => isDeepEqual(existing, entry))) {
+// A string is keyed by itself.
+const scalarKey: EntryKey = (entry) =>
+  isComposeString(entry) ? entry : textOf(entry);
+
+const stringField = (entry: ComposeValue, key: string): string | undefined => {
+  const value = isComposeMapping(entry) ? entry[key] : undefined;
+
+  return isComposeString(value) ? value : undefined;
+};
+
+// `KEY=VALUE` is keyed by `KEY`.
+const keyValueKey: EntryKey = (entry) =>
+  isComposeString(entry) ? (entry.split("=", 1)[0] ?? entry) : textOf(entry);
+
+// A volume is keyed by its target. A lone short-syntax path is an anonymous
+// volume at that target.
+const volumeKey: EntryKey = (entry) => {
+  if (isComposeString(entry)) {
+    const [source, target] = splitVolumeSpec(entry);
+
+    return target ?? source ?? entry;
+  }
+
+  return stringField(entry, "target") ?? textOf(entry);
+};
+
+const portKey: EntryKey = (entry) => {
+  if (!isComposeMapping(entry)) {
+    return scalarKey(entry);
+  }
+
+  const { host_ip: host, protocol, published, target } = entry;
+
+  return textOf([
+    host ?? "0.0.0.0",
+    published ?? null,
+    target ?? null,
+    protocol ?? "tcp",
+  ]);
+};
+
+const mountKey =
+  (directory: string): EntryKey =>
+  (entry) =>
+    isComposeString(entry)
+      ? `${directory}/${entry}`
+      : (stringField(entry, "target") ??
+        `${directory}/${stringField(entry, "source") ?? ""}`);
+
+const deviceKey: EntryKey = (entry) => {
+  if (!isComposeString(entry)) {
+    return stringField(entry, "target") ?? textOf(entry);
+  }
+
+  const [host, container] = entry.split(":");
+
+  return container ?? host ?? entry;
+};
+
+const pathKey: EntryKey = (entry) =>
+  stringField(entry, "path") ?? scalarKey(entry);
+
+// What a fold knows of the list it returned: how many of its entries have
+// each text, and where the entry for each key is.
+interface FoldIndex {
+  entryKey?: EntryKey;
+  positions: ReadonlyMap<string, number>;
+  read: unknown;
+  texts: ReadonlyMap<string, number>;
+}
+
+const foldIndexes = new WeakMap<readonly unknown[], FoldIndex>();
+
+const identity = (entry: ComposeValue): ComposeValue => entry;
+
+// Lists merged in order (`override/merge.go:202-210`): each list after the
+// first appends the entries that are not already there. Where Compose keeps
+// one entry per key (`override/uncity.go:93-109`), an entry whose key is
+// already there replaces that entry in place, and the first list's own
+// entries collapse the same way once a second list merges over it. An entry
+// a list replaces still counts as there until that list has merged, as
+// Compose compares a list's entries with the merged list before it collapses
+// keys. One pass over every entry, so many documents merge in linear time.
+const foldEntries = <Entry>(
+  lists: readonly (readonly Entry[])[],
+  read: (entry: Entry) => ComposeValue,
+  entryKey?: EntryKey
+): Entry[] => {
+  const [first = [], ...rest] = lists;
+
+  if (rest.length === 0) {
+    return [...first];
+  }
+
+  // A list an earlier fold returned is merged over without reading it again.
+  const cached = foldIndexes.get(first);
+
+  const known =
+    cached?.read === read && cached.entryKey === entryKey ? cached : undefined;
+
+  const merged: Entry[] = known === undefined ? [] : [...first];
+  const texts = new Map<string, number>(known?.texts);
+  const positions = new Map<string, number>(known?.positions);
+  let replaced: string[] = [];
+
+  const add = (entry: Entry, compared: boolean) => {
+    const value = read(entry);
+    const text = textOf(value);
+
+    if (compared && texts.has(text)) {
+      return;
+    }
+
+    texts.set(text, (texts.get(text) ?? 0) + 1);
+
+    const key = entryKey?.(value);
+    const position = key === undefined ? undefined : positions.get(key);
+    const previous = position === undefined ? undefined : merged[position];
+
+    if (position === undefined || previous === undefined) {
+      if (key !== undefined) {
+        positions.set(key, merged.length);
+      }
+
       merged.push(entry);
+
+      return;
+    }
+
+    replaced.push(textOf(read(previous)));
+    merged[position] = entry;
+  };
+
+  if (known === undefined) {
+    for (const entry of first) {
+      add(entry, false);
     }
   }
 
+  for (const list of rest) {
+    for (const entry of list) {
+      add(entry, true);
+    }
+
+    for (const text of replaced) {
+      const count = (texts.get(text) ?? 1) - 1;
+
+      if (count === 0) {
+        texts.delete(text);
+      } else {
+        texts.set(text, count);
+      }
+    }
+
+    replaced = [];
+  }
+
+  foldIndexes.set(merged, { entryKey, positions, read, texts });
+
   return merged;
+};
+
+/**
+ * How Compose merges two values at a path when not as plain mappings and
+ * lists (`override/merge.go:42-76`):
+ *
+ * - `keyValue`: `KEY=VALUE` lists and mappings, merged by key. Compose reads
+ *   the result as a mapping (`transform/canonical.go`), the form kept here.
+ * - `mapping`: lists of names and mappings, merged as mappings, each name
+ *   taking `entryDefault`. Two lists of names stay one list of names.
+ * - `sequence`: a string, a list or a mapping, merged as lists.
+ * - `replace`: the override replaces the base.
+ * - `build`: a string is the build context.
+ * - `logging`: the override replaces the base when it names another driver.
+ */
+type MergeKind =
+  | "keyValue"
+  | "mapping"
+  | "sequence"
+  | "replace"
+  | "build"
+  | "logging";
+
+/**
+ * The merge Compose applies at a path, and the key that makes two entries of
+ * the merged list one entry (`override/uncity.go:31-68`).
+ */
+export interface MergeRule {
+  merge?: MergeKind;
+  entryDefault?: ComposeValue;
+  entryKey?: EntryKey;
+}
+
+const KEY_VALUE: MergeRule = { merge: "keyValue" };
+const REPLACE: MergeRule = { merge: "replace" };
+
+const sequenceOf = (entryKey?: EntryKey): MergeRule => ({
+  entryKey,
+  merge: "sequence",
+});
+
+const CONTAINER_RULES: [string, MergeRule][] = [
+  ["annotations", KEY_VALUE],
+  ["build", { merge: "build" }],
+  ["build.additional_contexts", KEY_VALUE],
+  ["build.args", KEY_VALUE],
+  ["build.extra_hosts", sequenceOf()],
+  ["build.labels", KEY_VALUE],
+  ["build.tags", { entryKey: keyValueKey }],
+  ["cap_add", { entryKey: keyValueKey }],
+  ["cap_drop", { entryKey: keyValueKey }],
+  ["command", REPLACE],
+  ["configs", { entryKey: mountKey("") }],
+  [
+    "depends_on",
+    {
+      entryDefault: { condition: "service_started", required: true },
+      merge: "mapping",
+    },
+  ],
+  ["devices", { entryKey: deviceKey }],
+  ["dns", sequenceOf(keyValueKey)],
+  ["dns_opt", sequenceOf(keyValueKey)],
+  ["dns_search", sequenceOf(keyValueKey)],
+  ["entrypoint", REPLACE],
+  ["env_file", sequenceOf(pathKey)],
+  ["environment", KEY_VALUE],
+  ["expose", { entryKey: scalarKey }],
+  ["extra_hosts", sequenceOf()],
+  ["healthcheck.test", REPLACE],
+  ["label_file", sequenceOf()],
+  ["labels", KEY_VALUE],
+  ["logging", { merge: "logging" }],
+  ["models", { merge: "mapping" }],
+  ["networks", { merge: "mapping" }],
+  ["networks.*.aliases", { entryKey: keyValueKey }],
+  ["networks.*.link_local_ips", { entryKey: keyValueKey }],
+  ["ports", { entryKey: portKey }],
+  ["profiles", { entryKey: keyValueKey }],
+  ["secrets", { entryKey: mountKey("/run/secrets") }],
+  ["sysctls", KEY_VALUE],
+  ["tmpfs", sequenceOf(keyValueKey)],
+  ["volumes", { entryKey: volumeKey }],
+];
+
+const MERGE_RULES: [string[], MergeRule][] = [
+  ...["services", "jobs"].flatMap((root) =>
+    CONTAINER_RULES.map(([attribute, rule]): [string[], MergeRule] => [
+      [root, "*", ...attribute.split(".")],
+      rule,
+    ])
+  ),
+  [["services", "*", "deploy", "labels"], KEY_VALUE],
+  [["services", "*", "links"], { entryKey: keyValueKey }],
+  ...["networks", "volumes", "secrets", "configs"].map(
+    (root): [string[], MergeRule] => [[root, "*", "labels"], KEY_VALUE]
+  ),
+];
+
+/** The rule Compose merges the values at `path` by, if not the plain one. */
+export const mergeRuleAt = (
+  path: readonly (string | number)[]
+): MergeRule | undefined =>
+  MERGE_RULES.find(
+    ([pattern]) =>
+      pattern.length === path.length &&
+      pattern.every(
+        (part, index) => part === "*" || part === String(path[index])
+      )
+  )?.[1];
+
+/**
+ * The entries of lists merged in order at `path`, as Compose merges them.
+ * `read` gives the value of an entry that carries more than its value.
+ */
+export const mergeEntries = <Entry>(
+  lists: readonly (readonly Entry[])[],
+  read: (entry: Entry) => ComposeValue,
+  path: readonly (string | number)[]
+): Entry[] => {
+  const rule = mergeRuleAt(path);
+
+  if (rule?.merge === "replace") {
+    return [...(lists.at(-1) ?? [])];
+  }
+
+  return foldEntries(lists, read, rule?.entryKey);
 };
 
 // `override/merge.go:320-342`: the short list form becomes a mapping, each
@@ -135,25 +412,99 @@ const toMapping = (
   );
 };
 
-// The special cases of `override/merge.go:42-76` that the effective-service
-// rules read, as the default each entry of the short list form takes. Both
-// merge as mappings (`merge.go:161-170`). Every other path merges by the
-// generic rule, which only approximates compose-go for `environment`,
-// `labels`, `volumes` and the like. A base mount that the override replaces
-// at the same target stays in the merged list.
-const MAPPING_ATTRIBUTES = new Map<string, ComposeValue>([
-  ["depends_on", { condition: "service_started", required: true }],
-  ["models", null],
-]);
+const formatValue = (value: ComposeValue): string =>
+  isComposeMapping(value) || isComposeSequence(value)
+    ? textOf(value)
+    : String(value);
 
-// The entry default when the path is a service attribute Compose merges as
-// a mapping, else undefined.
-const mappingEntryDefault = (path: ComposePath): ComposeValue | undefined => {
-  const [root, , attribute, ...rest] = path;
+// `override/merge.go:223-252`: a mapping becomes sorted `KEY=VALUE` entries.
+const toSequence = (value: ComposeValue): readonly ComposeValue[] => {
+  if (isComposeSequence(value)) {
+    return value;
+  }
 
-  return root === "services" && attribute !== undefined && rest.length === 0
-    ? MAPPING_ATTRIBUTES.get(attribute)
-    : undefined;
+  if (!isComposeMapping(value)) {
+    return value === null ? [] : [value];
+  }
+
+  return Object.entries(value)
+    .flatMap(([key, entry]) => {
+      if (entry === null || entry === undefined) {
+        return [key];
+      }
+
+      return (isComposeSequence(entry) ? entry : [entry]).map(
+        (item) => `${key}=${formatValue(item)}`
+      );
+    })
+    .toSorted();
+};
+
+// The `KEY`, value pairs of a `KEY=VALUE` list or a mapping. A bare `KEY`
+// has a null value.
+const keyValues = (
+  value: ComposeValue
+): [string, ComposeValue | undefined][] => {
+  if (isComposeMapping(value)) {
+    return Object.entries(value);
+  }
+
+  return toSequence(value).flatMap((entry): [string, ComposeValue][] => {
+    if (!isComposeString(entry)) {
+      return [];
+    }
+
+    const separator = entry.indexOf("=");
+
+    return separator === -1
+      ? [[entry, null]]
+      : [[entry.slice(0, separator), entry.slice(separator + 1)]];
+  });
+};
+
+const toBuild = (value: ComposeValue): ComposeValue =>
+  isComposeString(value) ? { context: value } : value;
+
+type Forms =
+  | { merged: ComposeValue }
+  | { base: ComposeValue; override: ComposeValue };
+
+// For each merge, the two values in the form Compose merges them in, or the
+// merged value when the merge settles it.
+const FORMS: Record<
+  MergeKind,
+  (base: ComposeValue, override: ComposeValue, rule: MergeRule) => Forms
+> = {
+  build: (base, override) => ({
+    base: toBuild(base),
+    override: toBuild(override),
+  }),
+  // The last value for a key wins, at the place of the first.
+  keyValue: (base, override) => ({
+    merged: Object.fromEntries([...keyValues(base), ...keyValues(override)]),
+  }),
+  logging: (base, override) => {
+    const driver = composeField(override, "driver");
+    const baseDriver = composeField(base, "driver");
+
+    return driver === undefined ||
+      baseDriver === undefined ||
+      driver === baseDriver
+      ? { base, override }
+      : { merged: override };
+  },
+  mapping: (base, override, { entryDefault = null }) =>
+    isComposeSequence(base) && isComposeSequence(override)
+      ? { base, override }
+      : {
+          base: toMapping(base, entryDefault),
+          override: toMapping(override, entryDefault),
+        },
+  replace: (_, override) => ({ merged: override }),
+  sequence: (base, override) => ({
+    base: toSequence(base),
+    override: toSequence(override),
+  }),
 };
 
 // `override/merge.go:79-125`
@@ -162,20 +513,27 @@ const mergeValue = (
   override: ComposeValue,
   path: ComposePath
 ): ComposeValue => {
-  const entryDefault = mappingEntryDefault(path);
-
-  const left =
-    entryDefault === undefined ? base : toMapping(base ?? {}, entryDefault);
-
-  const right =
-    entryDefault === undefined
-      ? override
-      : toMapping(override ?? {}, entryDefault);
-
   // A null override keeps the base value. Only `!reset` removes it.
-  if (right === null) {
-    return left;
+  if (override === null) {
+    return base;
   }
+
+  if (base === null) {
+    return override;
+  }
+
+  const rule = mergeRuleAt(path);
+
+  const forms =
+    rule?.merge === undefined
+      ? { base, override }
+      : FORMS[rule.merge](base, override, rule);
+
+  if ("merged" in forms) {
+    return forms.merged;
+  }
+
+  const { base: left, override: right } = forms;
 
   if (isComposeMapping(left) && isComposeMapping(right)) {
     const merged = new Map(Object.entries(left));
@@ -197,7 +555,7 @@ const mergeValue = (
   }
 
   if (isComposeSequence(left) && isComposeSequence(right)) {
-    return appendWithoutDuplicates(left, right);
+    return foldEntries([left, right], identity, rule?.entryKey);
   }
 
   return right;
@@ -241,8 +599,8 @@ const withoutPath = (value: ComposeValue, path: ComposePath): ComposeValue => {
  * override merges over it (compose-go `loader/loader.go:623` and `:637`).
  */
 export const overlayCompose = (
-  base: ComposeFile,
-  override: ComposeFile
+  base: Pick<ComposeFile, "document">,
+  override: Pick<ComposeFile, "document" | "replacedPaths">
 ): ComposeValue => {
   let cleared = base.document;
 

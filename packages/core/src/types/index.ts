@@ -122,10 +122,14 @@ export interface ComposeMapping {
 /**
  * Maps a path of YAML keys/indices (e.g. `["services", "web"]`) to the
  * 1-based line where that key is defined, or `undefined` when the path does
- * not resolve to a concrete node in the source document.
+ * not resolve to a concrete node in the source document. In a file of
+ * several YAML documents, `document` is the 0-based index of the one
+ * document to look in; without it, the path is looked up in the documents
+ * merged as Compose merges them.
  */
 export type ComposeLocator = (
-  path: readonly (string | number)[]
+  path: readonly (string | number)[],
+  document?: number
 ) => number | undefined;
 
 export interface ComposeRule extends RuleDefinition {
