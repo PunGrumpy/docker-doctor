@@ -1,4 +1,4 @@
-import type { Document, Node, Pair, YAMLMap, YAMLSeq } from "yaml";
+import type { Document, Node, Pair, Scalar, YAMLMap, YAMLSeq } from "yaml";
 import {
   isAlias,
   isCollection,
@@ -437,13 +437,102 @@ export const parseCompose = (content: string, filepath: string): ComposeValue =>
 const isSequenceIndex = (segment: string | number): segment is number =>
   typeof segment === "number";
 
+// The mappings a merge key's value names, in the order yaml merges them.
+const mergedMappings = (value: Node, targets: AliasTargets): YAMLMap[] => {
+  const source = resolveNode(value, targets);
+  const items = isSeq(source) ? source.items : [source];
+
+  return items.flatMap((item) => {
+    const mapping = isNode(item) ? resolveNode(item, targets) : undefined;
+
+    return isMap(mapping) ? [mapping] : [];
+  });
+};
+
+// The key node and value that set a key, looked up as yaml merges: the
+// mapping's own keys first, then each merged mapping in order. `merge` is
+// the mapping's own merge key when the key came through one.
+const findKey = (
+  map: YAMLMap,
+  key: string,
+  targets: AliasTargets
+): { key: Scalar; merge: Scalar | null; value: Node | null } | null => {
+  for (const pair of map.items) {
+    if (
+      !isMergeKey(pair.key) &&
+      isScalar(pair.key) &&
+      String(pair.key.value) === key
+    ) {
+      return {
+        key: pair.key,
+        merge: null,
+        value: isNode(pair.value) ? pair.value : null,
+      };
+    }
+  }
+
+  for (const { key: mergeKey, value } of map.items) {
+    if (!isMergeKey(mergeKey) || !isNode(value)) {
+      continue;
+    }
+
+    for (const mapping of mergedMappings(value, targets)) {
+      const found = findKey(mapping, key, targets);
+
+      if (found !== null) {
+        return { ...found, merge: mergeKey };
+      }
+    }
+  }
+
+  return null;
+};
+
+// The key or item one path segment below a node, with the offset a
+// finding there points at, or null when the node has no such child.
+const findChild = (
+  parent: Node | null,
+  segment: string | number,
+  targets: AliasTargets
+): { merged: boolean; offset: number | null; value: Node | null } | null => {
+  const node = resolveNode(parent ?? undefined, targets);
+
+  if (isMap(node)) {
+    const found = findKey(node, String(segment), targets);
+
+    return (
+      found && {
+        merged: found.merge !== null,
+        offset: (found.merge ?? found.key).range?.[0] ?? null,
+        value: found.value,
+      }
+    );
+  }
+
+  if (isSeq(node) && isSequenceIndex(segment)) {
+    // The parsed document has no `!reset` items, so they take no index.
+    // A `!reset` pair stays findable: the runner reports a reset setting
+    // at its key.
+    const item = node.items.filter(
+      (entry) => !(isNode(entry) && tagOf(entry, targets) === RESET_TAG)
+    )[segment];
+
+    return isNode(item)
+      ? { merged: false, offset: item.range?.[0] ?? null, value: item }
+      : null;
+  }
+
+  return null;
+};
+
 /**
  * Builds a {@link ComposeLocator} over the same source text a compose object
  * was parsed from, so rules can attach line numbers to their diagnostics.
  *
- * Keys pulled in via YAML merge keys (`<<: *anchor`) have no concrete node
- * at the merge site, so paths through them resolve to `undefined` and
- * callers fall back to an unnumbered diagnostic.
+ * A key pulled in via a YAML merge key (`<<: *anchor`) resolves to the line
+ * of that merge key, as does any path that continues inside it, so the
+ * finding lands in the service that merges it and a line ignore there
+ * covers it.
  */
 export const createComposeLocator = (content: string): ComposeLocator => {
   const lineCounter = new LineCounter();
@@ -451,45 +540,25 @@ export const createComposeLocator = (content: string): ComposeLocator => {
   const targets = findAliasTargets(doc);
 
   // The offset of the last key or item on the path, or null when the path
-  // leaves the document or that node has no position.
+  // leaves the document or that node has no position. Past a merge key the
+  // offset stays at that merge key.
   const findOffset = (path: readonly (string | number)[]): number | null => {
-    let node: unknown = doc.contents;
+    let node: Node | null = doc.contents;
     let offset: number | null = null;
+    let merged = false;
 
     for (const segment of path) {
-      if (isAlias(node)) {
-        node = targets.get(node);
-      }
+      const child = findChild(node, segment, targets);
 
-      if (isMap(node)) {
-        const pair = node.items.find(
-          (item) =>
-            isScalar(item.key) && String(item.key.value) === String(segment)
-        );
-
-        if (!pair || !isScalar(pair.key)) {
-          return null;
-        }
-
-        offset = pair.key.range?.[0] ?? null;
-        node = pair.value;
-      } else if (isSeq(node) && isSequenceIndex(segment)) {
-        // The parsed document has no `!reset` items, so they take no index.
-        // A `!reset` pair stays findable: the runner reports a reset setting
-        // at its key.
-        const item = node.items.filter(
-          (entry) => !(isNode(entry) && tagOf(entry, targets) === RESET_TAG)
-        )[segment];
-
-        if (item === undefined || item === null) {
-          return null;
-        }
-
-        offset = isNode(item) ? (item.range?.[0] ?? null) : null;
-        node = item;
-      } else {
+      if (child === null) {
         return null;
       }
+
+      if (!merged) {
+        ({ merged, offset } = child);
+      }
+
+      node = child.value;
     }
 
     return offset;

@@ -160,17 +160,30 @@ const withoutQuotesAndDefault = (value: string): string => {
   return resolved.includes("}") ? unquoted : resolved;
 };
 
+// Compose reads `$$` as one literal `$`, so `$$FAKE123` holds the text
+// `$FAKE123` and names no variable. A Dockerfile gives `$$` no such meaning.
+const ESCAPED_DOLLARS_RE = /^(?:\$\$)+/u;
+
+const withoutEscapedDollars = (text: string): string =>
+  text.slice(ESCAPED_DOLLARS_RE.exec(text)?.[0].length ?? 0);
+
 /**
  * Whether a value under a secret key must not be printed. An absolute path
- * counts, because a base64 key can start with `/` and look like one.
+ * counts, because a base64 key can start with `/` and look like one. A
+ * literal behind Compose's `$$` counts in every kind of file, since masking
+ * more than a rule flags is harmless.
  */
 export const isMaskedSecretValue = (value: string): boolean =>
-  isLiteralText(withoutQuotesAndDefault(value));
+  isLiteralText(withoutEscapedDollars(withoutQuotesAndDefault(value)));
 
 /** Whether the secrets rules report a value under a secret key. */
 export const isLiteralSecretValue = (value: string): boolean =>
-  isMaskedSecretValue(value) &&
+  isLiteralText(withoutQuotesAndDefault(value)) &&
   !ABSOLUTE_PATH.test(withoutQuotesAndDefault(value));
+
+/** Like {@link isLiteralSecretValue}, for a Compose value, which reads `$$`. */
+export const isLiteralComposeSecretValue = (value: string): boolean =>
+  isLiteralSecretValue(withoutEscapedDollars(withoutQuotesAndDefault(value)));
 
 // The userinfo of any `scheme://user:password@host` URL. A bare token can
 // sit in the user part (`https://<token>@github.com`), so the redactor masks
