@@ -667,7 +667,13 @@ const PACKAGE_LIST_START_RE =
   /\b(?:apt-get(?:\s+-\S+)*\s+install|apk\s+add|yum\s+install|dnf\s+install)\b/u;
 
 const SHELL_SEPARATOR_RE = /[;|]|&&/u;
-const WHITESPACE_RE = /\s+/u;
+
+// A word, except the lone backslash that continues a line.
+const WORD_RE = /(?!\\(?:\s|$))\S+/gu;
+
+// A version needs quotes around it when it starts with `<` or `>`, which the
+// shell would read as a redirect: `apk add 'nodejs>18'`.
+const PACKAGE_NAME_RE = /^["']?(?<name>[^=<>~"']*)/u;
 
 // A newline with no backslash before it. In a heredoc body it ends the
 // command. A `\`-continued RUN has none.
@@ -721,50 +727,56 @@ const valueOptionsFor = (command: string): Set<string> => {
   return NO_VALUE_OPTIONS;
 };
 
+interface PackageList {
+  names: string[];
+  spansLines: boolean;
+}
+
 // The words after the install verb up to the next shell separator or
 // command-ending newline, minus options, their values and continuation
 // backslashes. Everything past that point belongs to another command, so it
 // is not part of the list.
-const collectPackageList = (raw: string): string[] => {
+const readPackageList = (raw: string): PackageList => {
+  const names: string[] = [];
   const start = PACKAGE_LIST_START_RE.exec(raw);
 
   if (!start) {
-    return [];
+    return { names, spansLines: false };
   }
 
   const valueOptions = valueOptionsFor(start[0]);
-  const packages: string[] = [];
 
   const [command] = raw
     .slice(start.index + start[0].length)
     .split(UNCONTINUED_NEWLINE_RE);
 
-  const tokens = command.split(WHITESPACE_RE);
-
-  const separatorIndex = tokens.findIndex((token) =>
-    SHELL_SEPARATOR_RE.test(token)
-  );
-
-  const words =
-    separatorIndex === -1 ? tokens : tokens.slice(0, separatorIndex);
-
+  let firstIndex = 0;
+  let lastIndex = 0;
   let isOptionValue = false;
 
-  for (const token of words) {
-    if (token === "" || token === "\\") {
-      continue;
+  for (const { 0: word, index } of command.matchAll(WORD_RE)) {
+    if (SHELL_SEPARATOR_RE.test(word)) {
+      break;
     }
 
     if (isOptionValue) {
       isOptionValue = false;
-    } else if (token.startsWith("-")) {
-      isOptionValue = valueOptions.has(token);
+    } else if (word.startsWith("-")) {
+      isOptionValue = valueOptions.has(word);
     } else {
-      packages.push(token);
+      if (names.length === 0) {
+        firstIndex = index;
+      }
+
+      lastIndex = index;
+      names.push(PACKAGE_NAME_RE.exec(word)?.groups?.name ?? word);
     }
   }
 
-  return packages;
+  return {
+    names,
+    spansLines: command.slice(firstIndex, lastIndex).includes("\n"),
+  };
 };
 
 export const sortMultilineArgs: DockerfileRule = {
@@ -782,16 +794,14 @@ export const sortMultilineArgs: DockerfileRule = {
           raw.includes("yum install") ||
           raw.includes("dnf install");
 
-        const hasContinuation = raw.includes("\\\n") || raw.includes("\\\r\n");
+        if (isPackageInstall) {
+          const { names, spansLines } = readPackageList(raw);
 
-        if (isPackageInstall && hasContinuation) {
-          const packages = collectPackageList(raw);
-
-          if (packages.length > 1) {
+          if (spansLines) {
             // The default comparator orders by code unit, so the verdict does
             // not depend on the machine's locale.
-            const sorted = packages.toSorted();
-            const isSorted = packages.every((val, idx) => val === sorted[idx]);
+            const sorted = names.toSorted();
+            const isSorted = names.every((val, idx) => val === sorted[idx]);
 
             if (!isSorted) {
               diagnostics.push(
