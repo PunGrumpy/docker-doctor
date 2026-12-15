@@ -67,7 +67,7 @@ services:
     image: rabbitmq:4-alpine
 `);
 
-    expect(help).toStartWith("No `healthcheck` is set on `cache`, `queue`,");
+    expect(help).toStartWith("No `healthcheck` is set on `cache`, `queue`.");
   });
 
   test("a healthcheck inherited through extends in the same file counts", () => {

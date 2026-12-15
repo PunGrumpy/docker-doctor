@@ -217,7 +217,7 @@ const dependenciesWithoutHealthcheck = (
 };
 
 const withoutHealthcheckHelp = (dependencies: readonly string[]): string =>
-  `No \`healthcheck\` is set on \`${dependencies.join("`, `")}\`, and \`condition: service_healthy\` on a container without one stops \`docker compose up\` with an error. Add a \`healthcheck\` first, then use \`condition: service_healthy\`. A one-shot job that exits fits \`condition: service_completed_successfully\`, and \`condition: service_started\` keeps the start-only order the list gives today.`;
+  `No \`healthcheck\` is set on \`${dependencies.join("`, `")}\`. Unless the image sets a \`HEALTHCHECK\`, \`condition: service_healthy\` stops \`docker compose up\` with an error. Add a \`healthcheck\` first, then use \`condition: service_healthy\`. A one-shot job that exits fits \`condition: service_completed_successfully\`, and \`condition: service_started\` waits only for the container to start, as the list does now.`;
 
 export const useDependsOnCondition: ComposeRule = {
   category: "Compose",
