@@ -3,19 +3,20 @@
 # Do not edit by hand — run `bun run docs:rules` to regenerate.
 title: no-weakened-mcp-gateway
 description: >-
-  Running the Docker MCP gateway with --verify-signatures=false or --block-secrets=false turns off its image signature check and its secret scanning. What each flag protects and how to keep them on.
+  Running the Docker MCP gateway with --verify-signatures=false, --block-secrets=false or DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS=1 turns off its image signature check, its secret scanning or its remote URL check. What each protects and how to keep them on.
 ---
 
-The Docker MCP gateway sits between an MCP client and the MCP servers it runs. `docker mcp gateway run` turns on two protections by default, and a Compose `command:` can turn either off. This rule reports a service that runs the `docker/mcp-gateway` image and sets one of them to false:
+The Docker MCP gateway sits between an MCP client and the MCP servers it runs. `docker mcp gateway run` turns on three protections by default. A Compose `command:` or `entrypoint:` can turn off the first two, and `environment:` the third. This rule reports a service that runs the `docker/mcp-gateway` image and turns one of them off:
 
 - **`--verify-signatures`** verifies Docker MCP images from the Docker Hub `mcp/` namespace before the gateway pulls or runs them, and requires those images to be referenced by digest.
 - **`--block-secrets`** scans tool-call arguments and text responses for secret-like values before and after each tool call.
+- **Remote URL checks** require remote MCP URLs and other untrusted fetches to be public HTTPS, and reject loopback, private, link-local and cloud metadata addresses. `DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS` set to `1` or `true`, in any case, turns them off.
 
 The gateway reads its flags with Go's pflag, so the rule reads them the same way. `--block-secrets=false`, `=0`, `=f` and `=False` all turn the flag off, and the last occurrence of a flag wins. `--block-secrets false` with a space does not turn it off. pflag treats `false` as an argument, and `gateway run` refuses to start. The rule matches the image name and skips a service with `build:`, since its `image:` value is only a tag.
 
 ## What the rule catches
 
-```yaml title="compose.yaml — the gateway with both protections off"
+```yaml title="compose.yaml — the gateway with every protection off"
 services:
   gateway:
     image: docker/mcp-gateway:v0.43.1
@@ -24,6 +25,8 @@ services:
       - --servers=fetch
       - --verify-signatures=false
       - --block-secrets=false
+    environment:
+      - DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS=1
 ```
 
 Scanning this file reports:
@@ -35,11 +38,11 @@ Scanning this file reports:
 
 ## Why it matters
 
-Docker's [security model for the gateway](https://github.com/docker/mcp-gateway/blob/main/docs/security.md) assumes the code inside an MCP server may be malicious. Signature verification is how the gateway knows an `mcp/` image is the one Docker built and reviewed, and not a look-alike pushed under a tag. Secret blocking is how it keeps a tool from receiving your tokens in its arguments or echoing them back into the model's context. The same document calls `--verify-signatures=false` an explicit opt-out. Once a file sets it, an unverified image is the configuration working as written, not a gateway bug.
+Docker's [security model for the gateway](https://github.com/docker/mcp-gateway/blob/main/docs/security.md) assumes the code inside an MCP server may be malicious. Signature verification is how the gateway knows an `mcp/` image is the one Docker built and reviewed, and not a look-alike pushed under a tag. Secret blocking is how it keeps a tool from receiving your tokens in its arguments or echoing them back into the model's context. The same document calls `--verify-signatures=false` an explicit opt-out, and `DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS=1` a development and test opt-out that lets a remote URL reach the host's network and cloud metadata endpoints. Once a file sets either, what follows is the configuration working as written, not a gateway bug.
 
 ## How to fix it
 
-Remove `--verify-signatures=false` and `--block-secrets=false` from `command` and `entrypoint`. Both protections are on by default. `--verify-signatures` verifies Docker MCP images from the `mcp/` namespace before the gateway pulls or runs them, and `--block-secrets` scans tool-call arguments and responses for secrets. See https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/.
+Remove `--verify-signatures=false` and `--block-secrets=false` from `command` and `entrypoint`, and `DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS` from `environment`. Each protection is on by default. `--verify-signatures` verifies Docker MCP images from the `mcp/` namespace before the gateway pulls or runs them, `--block-secrets` scans tool-call arguments and responses for secrets, and without the variable remote MCP URLs must be public HTTPS. See https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/ and https://github.com/docker/mcp-gateway/blob/main/docs/security.md.
 
 ```yaml title="compose.yaml — the gateway on its defaults"
 services:
@@ -52,7 +55,9 @@ services:
 
 Remove the `=false` flags and let the defaults apply. If an image fails verification, reference it by digest, as the `mcp/` images require, instead of turning the check off. If `--block-secrets` blocks a value that is not a secret, change the tool's input rather than the gateway.
 
-The rule reads `command` only. It does not read flags passed through `entrypoint` or an environment variable. See the [`gateway run` reference](https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/) for every flag and its default.
+If the gateway must reach a local or HTTP MCP server during development, set `DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS` in a development-only override file, not in the Compose file you deploy.
+
+The rule reads flags from `entrypoint` and `command`, in the order Compose passes them, and the variable from `environment`. It does not read a variable set by `env_file` or passed through from the host. See the [`gateway run` reference](https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/) for every flag and its default.
 
 ## Rule details
 
