@@ -6,7 +6,7 @@ description: >-
   apt, apk and yum caches bloat Docker images unless removed in the same RUN layer. The cleanup pattern for each package manager.
 ---
 
-Package managers keep an index and download cache after installing — tens to hundreds of megabytes that a container image will never use. And because Docker layers are append-only, deleting the cache in a _later_ instruction removes nothing: the bytes are already committed. This rule flags package installs whose `RUN` doesn't clean the cache in the same layer.
+Package managers keep an index and download cache after installing — tens to hundreds of megabytes that a container image will never use. And because Docker layers are append-only, deleting the cache in a _later_ instruction removes nothing: the bytes are already committed. This rule flags package installs whose `RUN` doesn't clean the cache in the same layer. A stage that the final image does not build on is not reported, because its layers are thrown away.
 
 ## What the rule catches
 
