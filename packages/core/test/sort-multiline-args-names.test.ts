@@ -89,6 +89,16 @@ describe("sort-multiline-args asks only when the packages span lines", () => {
       ],
     },
     {
+      name: "a list after a comment that ends in a backslash",
+      run: [
+        "RUN <<EOF",
+        "# tools \\",
+        "apt-get install -y git \\",
+        "  curl",
+        "EOF",
+      ],
+    },
+    {
       name: "a list that wraps after two packages",
       run: [`${APT} \\`, "  git curl \\", "  tmux \\", CLEANUP],
     },
@@ -138,6 +148,7 @@ test("sort-multiline-args reads 200,000 characters of installs in linear time", 
 
   reports([`RUN ${"apt-get install \\\n".repeat(11_000)}curl`]);
   reports([`RUN ${"apk add b;".repeat(20_000)}`]);
+  reports([`${APT} curl && printf x ${"--apt-get ".repeat(20_000)}`]);
 
   expect(performance.now() - start).toBeLessThan(1000);
 });

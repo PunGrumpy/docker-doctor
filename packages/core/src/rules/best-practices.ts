@@ -664,7 +664,7 @@ export const avoidRunCd: DockerfileRule = {
 };
 
 const PACKAGE_LIST_START_RE =
-  /\b(?:apt-get(?:\s+-\S+)*\s+install|apk\s+add|yum\s+install|dnf\s+install)\b/gu;
+  /(?<![\w-])(?:(?:apt-get|yum|dnf)(?:\s+-\S+)*\s+install|apk\s+add)\b/gu;
 
 const SHELL_SEPARATOR_RE = /[;|]|&&/u;
 
@@ -685,6 +685,9 @@ const NAME_SYNTAX_RE = /["'\\]/gu;
 // A newline with no backslash before it. In a heredoc body it ends the
 // command. A `\`-continued RUN has none.
 const UNCONTINUED_NEWLINE_RE = /\r\n(?<!\\[ \t]*\r\n)|\n(?<!\\[ \t]*\n)/u;
+
+// A backslash at the end of a shell comment does not continue it.
+const COMMENT_LINE_RE = /^[ \t]*#.*$/gmu;
 
 // Options whose value is the next word, as listed in apt-get(8), apk(8) and
 // apk-add(8). `apk add --virtual .build-deps gcc` names a group, not a
@@ -794,8 +797,8 @@ const isSorted = (names: string[]): boolean => {
 
 const hasUnsortedMultilineList = (raw: string): boolean => {
   const commands = raw
-    .split(UNCONTINUED_NEWLINE_RE)
-    .filter((command) => !command.trimStart().startsWith("#"));
+    .replaceAll(COMMENT_LINE_RE, "")
+    .split(UNCONTINUED_NEWLINE_RE);
 
   for (const command of commands) {
     let listEnd = 0;
