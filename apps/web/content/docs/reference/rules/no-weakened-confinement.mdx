@@ -13,7 +13,7 @@ Docker starts a container with a short list of Linux capabilities, a seccomp fil
 
 `SYS_ADMIN` covers mounts and a large part of the kernel's interface. `SYS_MODULE` loads code into the host kernel. `SYS_RAWIO` reaches raw I/O ports and memory. `DAC_READ_SEARCH` bypasses file read checks, and with it a container can open host files by handle. `cap_add: [ALL]` is reported by [no-privileged-service](/docs/reference/rules/no-privileged-service) as an error.
 
-`NET_ADMIN`, `NET_RAW` and `SYS_PTRACE` are not reported, because VPN clients and monitoring tools need them.
+`NET_ADMIN`, `NET_RAW` and `SYS_PTRACE` are not reported, because VPN clients and monitoring tools need them. The rule checks each `pre_start` step the same way, because a step runs in a container of its own.
 
 ## What the rule catches
 
