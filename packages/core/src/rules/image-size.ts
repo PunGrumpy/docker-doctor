@@ -216,6 +216,7 @@ const applyNodeEnv = (
 
 const collectStages = (instructions: DockerfileInstruction[]): BuildStage[] => {
   const stages: BuildStage[] = [];
+  const argDefaults = collectGlobalArgDefaults(instructions);
   // Where each name was first declared. A later stage with the same name
   // does not take it over.
   const firstIndexByName = new Map<string, number>();
@@ -229,7 +230,11 @@ const collectStages = (instructions: DockerfileInstruction[]): BuildStage[] => {
 
     if (inst.instruction === "FROM") {
       const { base, stage } = parseFromArgs(inst.args);
-      const baseKey = base?.toLowerCase() ?? "";
+
+      const baseKey = resolveFromVariables(
+        base ?? "",
+        argDefaults
+      ).toLowerCase();
 
       const parent = firstIndexByName.get(baseKey) ?? -1;
       const name = stage?.toLowerCase() ?? null;
