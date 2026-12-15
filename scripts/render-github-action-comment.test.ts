@@ -538,6 +538,102 @@ describe("untrusted report fields", () => {
   });
 });
 
+// Returns the message part of the one finding line in the comment.
+const shownFinding = (message: string): string | undefined => {
+  const { body } = render(
+    {},
+    makeReport({ diagnostics: [{ ...diagnostic("warning"), message }] })
+  );
+
+  return /^- .*?#L1\) (?<shown>.*) `no-root-user`$/mu.exec(body)?.groups?.shown;
+};
+
+describe("the first sentence of a message", () => {
+  const ORDER_LAYERS_TAIL = "This invalidates the cache on any code changes.";
+
+  test.each([
+    [
+      "ADD instruction used for regular files: '. /app'.",
+      "COPY is simpler and less prone to magic side effects.",
+    ],
+    [
+      "ADD instruction used for regular files: '. Makefile /app'.",
+      "COPY is simpler and less prone to magic side effects.",
+    ],
+    [
+      `ADD instruction used for regular files: './src/. "$APP_HOME"/'.`,
+      "COPY is simpler and less prone to magic side effects.",
+    ],
+    [
+      "Running package installation command 'cp -r . /build && npm install' after copying application files (at line 2).",
+      ORDER_LAYERS_TAIL,
+    ],
+    [
+      "Running package installation command 'cp . Makefile /x' after copying application files (at line 2).",
+      ORDER_LAYERS_TAIL,
+    ],
+    [
+      `Running package installation command '. "$HOME/.env" && npm install' after copying application files (at line 2).`,
+      ORDER_LAYERS_TAIL,
+    ],
+    [
+      'Unterminated heredoc: delimiter "EOF" (opened on line 2) never closed.',
+      "BuildKit rejects this Dockerfile too.",
+    ],
+    ["The frontend is not trusted.", "'FROM' is next."],
+  ])("a finding shows %p and nothing after it", (first, second) => {
+    expect(shownFinding(`${first} ${second}`)).toBe(first);
+  });
+
+  test("an unanalyzed file shows its whole first sentence", () => {
+    const first = "Cannot read 'COPY . /app' in this file.";
+
+    const { body } = render(
+      {},
+      makeReport({
+        failures: [
+          HEREDOC_FAILURE,
+          { file: "api/Dockerfile", message: `${first} Check the syntax.` },
+        ],
+        project: {
+          composeFiles: [],
+          dockerfiles: ["Dockerfile", "api/Dockerfile"],
+        },
+      })
+    );
+
+    expect(body).toContain("(opened on line 2) never closed.");
+    expect(body).not.toContain("BuildKit rejects");
+    expect(body).toContain(first);
+    expect(body).not.toContain("Check the syntax");
+  });
+
+  test.each(["No trailing period", "Pin nginx:1.27 to a digest."])(
+    "the single sentence %p is unchanged",
+    (message) => {
+      expect(shownFinding(message)).toBe(message);
+    }
+  );
+
+  test("a first sentence over the limit is cut with an ellipsis", () => {
+    expect(shownFinding(`${"a".repeat(200)}. Next sentence.`)).toBe(
+      `${"a".repeat(180)}…`
+    );
+  });
+
+  test.each([
+    ["spaces", `a.${" ".repeat(200_000)}`],
+    ["periods", ".".repeat(200_000)],
+    ["quoted periods", "'. ".repeat(66_667)],
+  ])("a 200,000 character run of %s renders in linear time", (_, message) => {
+    const start = performance.now();
+
+    shownFinding(message);
+
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+});
+
 describe("comment size", () => {
   // GitHub rejects an issue comment longer than this.
   const GITHUB_COMMENT_LIMIT = 65_536;
