@@ -154,6 +154,22 @@ export const isLiteralSecretValue = (value: string): boolean => {
   return isLiteralText(fallback ?? unquoted);
 };
 
+const ESCAPED_DOLLARS_RE = /^(?:\$\$)+/u;
+
+/**
+ * Like {@link isLiteralSecretValue}, for a Compose value. Compose reads `$$`
+ * as one literal `$`, so `$$FAKE123` holds the text `$FAKE123` and names no
+ * variable. A Dockerfile gives `$$` no such meaning.
+ */
+export const isLiteralComposeSecretValue = (value: string): boolean => {
+  const unquoted = SURROUNDING_QUOTES_RE.exec(value)?.groups?.inner ?? value;
+  const escaped = ESCAPED_DOLLARS_RE.exec(unquoted)?.[0];
+
+  return escaped === undefined
+    ? isLiteralSecretValue(value)
+    : isLiteralText(unquoted.slice(escaped.length));
+};
+
 // The userinfo of any `scheme://user:password@host` URL. A bare token can
 // sit in the user part (`https://<token>@github.com`), so the redactor masks
 // a user name even without a password. URL parsers split at the last `@`
