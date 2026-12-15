@@ -8,6 +8,8 @@ const check = (...lines: string[]) =>
 
 const run = (command: string) => check("FROM fedora:43", `RUN ${command}`);
 
+const LONG_BRACE_LIST = `/${"a".repeat(62)}{${"a,".repeat(64)}}${"b".repeat(60)} `;
+
 describe("clean-package-cache on dnf, yum and microdnf", () => {
   test.each([
     ["dnf install -y httpd", "dnf"],
@@ -23,6 +25,7 @@ describe("clean-package-cache on dnf, yum and microdnf", () => {
     ["dnf install -y a && dnf clean all && yum install -y b", "yum"],
     ["dnf install -y httpd && rm -rf /var/cache/apk", "dnf"],
     ["dnf install -y httpd && rm -rf /var/cache/{apt,apk}", "dnf"],
+    ["dnf install -y httpd && rm -rf '/var/cache/{dnf,yum}'", "dnf"],
     ["dnf --setopt='tsflags=nodocs' install -y httpd", "dnf"],
     ['yum --enablerepo="epel" install -y httpd', "yum"],
     ["<<EOF\ndnf install -y httpd\nrm -rf /tmp/build\ncd /\nEOF", "dnf"],
@@ -47,7 +50,14 @@ describe("clean-package-cache on dnf, yum and microdnf", () => {
     "yum install -y httpd && dnf clean all",
     "dnf install -y httpd && rm -rf /var/cache/{dnf,yum}",
     "dnf install -y httpd && rm -rf /var/{cache,log}/*",
+    "dnf install -y httpd && rm -rf /var/cache/{dnf,yum}*",
+    "dnf install -y httpd && rm -rf /var/cache/{dnf*,yum*}",
     "(dnf install -y httpd && rm -rf /var/cache/*)",
+    "(dnf install -y httpd && rm -rf /var/{log,cache}/*)",
+    "dnf install -y httpd && rm -rf /var/{log,cache}; true",
+    'dnf install -y httpd && echo "use {a,b}" && rm -rf /var/cache/dnf',
+    "dnf install -y httpd && rm -rf /tmp/$(uname -m) /var/cache/*",
+    "<<EOF\ndnf install -y httpd\ndnf \\\n  clean all\nEOF",
     "dnf install -y a && dnf install -y b && dnf clean all",
     "(dnf install -y httpd && dnf clean all)",
     "yum install --installroot /mnt -y bash; yum --installroot /mnt clean all",
@@ -101,6 +111,7 @@ describe("clean-package-cache on dnf, yum and microdnf", () => {
     ["cleanups", `dnf install dnf ${"clean --x ".repeat(20_000)}`],
     ["braces", `dnf install ${"{a,".repeat(66_000)}`],
     ["brace lists", `dnf install ${"/a/{b,c} ".repeat(22_000)}`],
+    ["long brace lists", `dnf install rm -rf ${LONG_BRACE_LIST.repeat(770)}`],
     ["quotes", `dnf ${"-'x' ".repeat(40_000)}`],
     ["spaces", `dnf install dnf clean${" ".repeat(200_000)}x`],
   ])("checks a 200,000 character line of %s in linear time", (_, command) => {

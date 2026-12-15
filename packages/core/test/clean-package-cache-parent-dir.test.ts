@@ -23,6 +23,7 @@ describe("clean-package-cache on a removed parent directory", () => {
     `${APT_INSTALL} && rm -rf /var/lib/apt/lists/*`,
     `(${APT_INSTALL} && rm -rf /var/lib/apt/*)`,
     `<<EOF\n${APT_INSTALL}\nrm -rf /var/lib/apt/*\nEOF`,
+    `${APT_INSTALL} && rm -rf /tmp/$(uname -m) /var/lib/apt/*`,
     "apk add curl && rm -rf /var/cache/*",
     "dnf install -y httpd && rm -rf /var/cache/*",
   ])("accepts a removal that takes the cache with it: %s", (command) => {
@@ -35,6 +36,7 @@ describe("clean-package-cache on a removed parent directory", () => {
     `${APT_INSTALL} && rm -rf /var/cache/apt/*`,
     `${APT_INSTALL} && rm -f /var/lib/apt/*`,
     `${APT_INSTALL} && rm -rf ""`,
+    `${APT_INSTALL} && rm -rf '/var/lib/apt/*'`,
     `${APT_INSTALL} && rm -rf /var/lib/{apt,x}`,
     `<<EOF\n${APT_INSTALL}\nrm -rf /tmp/build\ncd /\nEOF`,
     "<<EOF\napk add curl\nrm -rf /tmp/build\nchown app /var\nEOF",

@@ -431,38 +431,88 @@ const RECURSIVE_RM_RE =
 
 const TRAILING_GLOB_RE = /\/\*$/u;
 
+const BRACE_LIST_RE = /^(?<head>[^{}]*)\{(?<list>[^{}]*)\}(?<tail>[^{}]*)$/u;
+
+// Longer words are left alone, so that a hostile list stays cheap.
+const MAX_BRACE_WORD_LENGTH = 256;
+
+// `/var/cache/{dnf,yum}` is two operands in bash, the /bin/sh of the images
+// that have dnf. The dash of Debian does not expand it.
+const expandBraces = (word: string): string[] => {
+  const groups =
+    word.length > MAX_BRACE_WORD_LENGTH
+      ? undefined
+      : BRACE_LIST_RE.exec(word)?.groups;
+
+  return groups === undefined
+    ? [word]
+    : groups.list
+        .split(",")
+        .map((item) => `${groups.head}${item}${groups.tail}`);
+};
+
+const keepWord = (word: string): string[] => [word];
+
 // The operands are read from one command, because the lines of a heredoc are
 // commands of their own: the `cd /` after an `rm -rf /tmp/x` removes nothing.
-const removesParent = (command: string, dir: string): boolean => {
-  const [removal] = maskQuotedText(command).matchAll(RECURSIVE_RM_RE);
+const removesParent = (
+  command: string,
+  dir: string,
+  expand: (word: string) => string[]
+): boolean => {
+  const masked = maskQuotedText(command);
+  const [removal] = masked.matchAll(RECURSIVE_RM_RE);
 
-  return (
-    removal !== undefined &&
-    splitShellWords(command.slice(removal.index)).some(
+  if (removal === undefined) {
+    return false;
+  }
+
+  // The shell takes a quoted `*` or `{` literally.
+  const operands = command
+    .replaceAll(/[*{]/gu, (char, index: number) =>
+      masked[index] === char ? char : "_"
+    )
+    .slice(removal.index);
+
+  return splitShellWords(operands)
+    .flatMap(expand)
+    .some(
       (word) =>
         word.startsWith("/") &&
-        isSameOrAbove(word.replace(TRAILING_GLOB_RE, ""), dir)
-    )
-  );
+        (word.startsWith(dir) ||
+          isSameOrAbove(word.replace(TRAILING_GLOB_RE, ""), dir))
+    );
 };
+
+// Splitting a script into commands cuts at the parentheses of `$(uname -m)`.
+const SUBSTITUTION_RE = /\$\([^()\n]*\)/gu;
 
 // `rm -rf /tmp/* <dir>/*` removes <dir> as much as `rm -rf <dir>/*` does, and
 // so does removing a directory above it, or everything in one.
 // The match runs on the text with quoted spans blanked, so
 // `echo "rm -rf <dir>"` is not a cleanup. The operands are read from the
 // original text, so `rm -rf "<dir>"/*` still is.
-const removesRecursively = (script: string, dir: string): boolean =>
+const removesRecursively = (
+  script: string,
+  dir: string,
+  expand = keepWord
+): boolean =>
   [...maskQuotedText(script).matchAll(RECURSIVE_RM_RE)].some((match) =>
     script.slice(match.index, match.index + match[0].length).includes(dir)
   ) ||
-  splitShellCommands(script).some((command) => removesParent(command, dir));
+  splitShellCommands(script.replace(SUBSTITUTION_RE, "$")).some((command) =>
+    removesParent(command, dir, expand)
+  );
+
+const CONTINUATION_RE = /\\\r?\n/gu;
 
 // `args` joins the lines of a heredoc, and `raw` keeps them apart.
 const runScript = ({
   args,
   heredocHeader,
   raw,
-}: DockerfileInstruction): string => (heredocHeader === undefined ? args : raw);
+}: DockerfileInstruction): string =>
+  heredocHeader === undefined ? args : raw.replace(CONTINUATION_RE, " ");
 
 // `apk add --no-cache`, with the option as a whole word in the same command.
 // `pip install --no-cache-dir` in a later command does not count.
@@ -537,20 +587,6 @@ const commandCleansDnf = (command: string): boolean => {
 const BLANKED_QUOTE_RE = /"\s*"|'\s*'/gu;
 const DNF_SEPARATOR_RE = /[;&|\n]/u;
 
-// A word with one brace list. The lengths are bounded to keep the scan linear.
-const BRACE_LIST_RE =
-  /(?<head>[^\s{}]{0,64})\{(?<list>[^\s{}]{1,128})\}(?<tail>[^\s{}]{0,64})/gu;
-
-// `/var/cache/{dnf,yum}` is two operands: /bin/sh is bash on the images that
-// have dnf. The dash of Debian does not expand it.
-const expandBraces = (script: string): string =>
-  script.replace(BRACE_LIST_RE, (_, head, list, tail) =>
-    String(list)
-      .split(",")
-      .map((item) => `${head}${item}${tail}`)
-      .join(" ")
-  );
-
 // The manager behind the last install of a RUN when nothing after that install
 // removes the cache. A cleanup before it does not count, as the install fills
 // the cache again.
@@ -571,13 +607,14 @@ const dnfLeavingCache = (inst: DockerfileInstruction): string | undefined => {
 
   const end = install.index + install[0].length;
 
-  const rest = expandBraces(script.slice(end));
+  const rest = script.slice(end);
 
   const cleaned =
     masked.slice(end).split(DNF_SEPARATOR_RE).some(commandCleansDnf) ||
     DNF_CACHE_DIRS.some(
       (dir) =>
-        removesRecursively(rest, dir) || hasCacheMountOver(inst.args, dir)
+        removesRecursively(rest, dir, expandBraces) ||
+        hasCacheMountOver(inst.args, dir)
     );
 
   return cleaned ? undefined : install.groups?.manager;
