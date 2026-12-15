@@ -145,12 +145,31 @@ export const composeServices = (
   });
 };
 
-/** The document with every service merged over the one it extends. */
+// A parent that is still named after resolving is not in this file, such as
+// one from an `include`. An empty `file` keeps the service marked as extending
+// something unread, without matching a service that another file adds later.
+const detachParent = (config: ComposeMapping): ComposeMapping => {
+  const service = extendedName(config);
+
+  return service === undefined
+    ? config
+    : { ...config, extends: { file: "", service } };
+};
+
+/**
+ * The document with every service merged over the one it extends, ready to be
+ * merged with another file without its services extending that file's.
+ */
 export const resolveExtends = (composeContent: ComposeValue): ComposeValue =>
   isComposeMapping(composeContent) && isComposeMapping(composeContent.services)
     ? {
         ...composeContent,
-        services: Object.fromEntries(composeServices(composeContent)),
+        services: Object.fromEntries(
+          composeServices(composeContent).map(([name, config]) => [
+            name,
+            detachParent(config),
+          ])
+        ),
       }
     : composeContent;
 

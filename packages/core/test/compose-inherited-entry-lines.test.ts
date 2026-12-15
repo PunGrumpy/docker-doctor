@@ -149,4 +149,21 @@ describe("a value inherited in a base and override pair", () => {
       })
     ).toEqual([["compose.yaml", 4, "web"]]);
   });
+
+  test("does not reach a service whose parent comes from an include", () => {
+    expect(
+      findings({
+        "compose.override.yaml": `services:
+  app:
+    privileged: true
+`,
+        "compose.yaml": `include:
+  - common.yaml
+services:
+  web:
+    extends: app
+`,
+      })
+    ).toEqual([["compose.override.yaml", 3, "app"]]);
+  });
 });
