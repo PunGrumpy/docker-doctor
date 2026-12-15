@@ -96,7 +96,7 @@ export const pairComposeFiles = (
   return overlays;
 };
 
-const isDeepEqual = (left: ComposeValue, right: ComposeValue): boolean =>
+export const isDeepEqual = (left: ComposeValue, right: ComposeValue): boolean =>
   JSON.stringify(left) === JSON.stringify(right);
 
 // `override/merge.go:202-210`: override entries are appended unless an
@@ -201,6 +201,20 @@ const mergeValue = (
   }
 
   return right;
+};
+
+/**
+ * A service merged over the service it extends. Compose merges the two by
+ * the rules it merges an override with (compose-go `override/extends.go`).
+ */
+export const extendService = (
+  parent: ComposeMapping,
+  child: ComposeMapping,
+  name: string
+): ComposeMapping => {
+  const merged = mergeValue(parent, child, ["services", name]);
+
+  return isComposeMapping(merged) ? merged : child;
 };
 
 // `loader/reset.go:285-324`: the value at a tagged path is deleted from the

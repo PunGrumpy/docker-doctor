@@ -1,10 +1,11 @@
-import type { Metadata } from "next";
+import type { Metadata, ResolvingMetadata } from "next";
 import { notFound } from "next/navigation";
 
 import { DocsMobileToc } from "@/components/docs/mobile-toc";
 import { DocsToc } from "@/components/docs/toc";
 import { getMDXComponents } from "@/components/mdx";
 import { PageTitle } from "@/components/shell/page-title";
+import { getPageMetadata } from "@/lib/page-metadata";
 import { getPageImageUrl, source } from "@/lib/source";
 
 interface DocPageProps {
@@ -13,9 +14,10 @@ interface DocPageProps {
 
 export const generateStaticParams = () => source.generateParams();
 
-export const generateMetadata = async ({
-  params,
-}: DocPageProps): Promise<Metadata> => {
+export const generateMetadata = async (
+  { params }: DocPageProps,
+  parent: ResolvingMetadata
+): Promise<Metadata> => {
   const { slug } = await params;
   const page = source.getPage(slug);
 
@@ -23,15 +25,15 @@ export const generateMetadata = async ({
     notFound();
   }
 
-  return {
-    description: page.data.description,
-    openGraph: {
+  return await getPageMetadata(
+    {
       description: page.data.description,
       images: [getPageImageUrl(page).url],
+      path: page.url,
       title: page.data.title,
     },
-    title: page.data.title,
-  };
+    parent
+  );
 };
 
 const Page = async ({ params }: DocPageProps) => {

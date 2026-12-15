@@ -54,7 +54,7 @@ const NOT_FOLLOWED =
 // service after its override merges in.
 const OVERRIDE_PAIRING_NOTE = `${OVERRIDE_PAIRING} this rule judges each service after the override merges over the base, the way \`docker compose\` does without \`-f\`. A setting in either file counts. When the base sets one and the override takes it away with \`!reset\` or \`!override\`, the finding lands on the override at that tag, because only the override can give it back. Any other finding lands on the base at the service's line, because that is where you add the setting. A service that only the override defines is reported on the override. ${NOT_FOLLOWED}`;
 
-const MODEL_PAIRING_NOTE = `${OVERRIDE_PAIRING} a model that either file declares satisfies a reference in the other, the way \`docker compose\` resolves them without \`-f\`. A finding lands in the file that writes the reference, at its line. ${NOT_FOLLOWED}`;
+const MODEL_PAIRING_NOTE = `${OVERRIDE_PAIRING} a model that either file declares satisfies a reference in the other, the way \`docker compose\` resolves them without \`-f\`. A finding lands in the file that writes the reference, at its line. ${NOT_FOLLOWED} When the project has a top-level \`include\`, the rule reports nothing, because an included file may declare the model.`;
 
 export const rulePageContent: RulePages = {
   "docker-doctor/absolute-workdir": {
@@ -106,9 +106,9 @@ export const rulePageContent: RulePages = {
     description:
       "cd in a Dockerfile RUN doesn't persist to the next instruction. Use WORKDIR to change directories in Docker builds.",
     good: {
-      code: "FROM node:22-slim\nWORKDIR /app\nRUN npm ci\nRUN npm run build",
+      code: 'FROM node:22-slim AS build\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci\nCOPY . .\nRUN npm run build\n\nFROM node:22-slim\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci --omit=dev\nCOPY --from=build /app/dist ./dist\nCMD ["node", "dist/server.js"]',
       lang: "dockerfile",
-      title: "Dockerfile — WORKDIR persists for every instruction after it",
+      title: "Dockerfile — WORKDIR persists for the rest of its stage",
     },
     intro:
       'Every `RUN` starts a fresh shell, so `RUN cd /app` changes directory for that one instruction and is forgotten by the next line — the most common "why is my file not where I put it" surprise in Dockerfile debugging. This rule flags `cd` used inside `RUN` to establish directory context.',
@@ -333,7 +333,7 @@ export const rulePageContent: RulePages = {
     description:
       "Docker containers run as root by default. How to add a non-root USER to your Dockerfile and why it matters for container security.",
     good: {
-      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN npm ci\nUSER node\nCMD ["node", "server.js"]',
+      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci --omit=dev\nCOPY . .\nUSER node\nCMD ["node", "server.js"]',
       lang: "dockerfile",
       title: "Dockerfile — drops to a non-root user",
     },
@@ -357,7 +357,7 @@ export const rulePageContent: RulePages = {
     description:
       "ENV and ARG values are baked into Docker image layers and readable with docker history. Where to put API keys and passwords instead.",
     good: {
-      code: "FROM node:22-slim\n# Needed at build time? Use a BuildKit secret mount — never a layer:\nRUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci",
+      code: "FROM node:22-slim\n# Needed at build time? Use a BuildKit secret mount — never a layer:\nRUN --mount=type=secret,id=npmrc,target=/root/.npmrc npm ci --omit=dev",
       lang: "dockerfile",
       title: "Dockerfile — secret only exists during one RUN",
     },
@@ -467,7 +467,7 @@ export const rulePageContent: RulePages = {
     description:
       "npm install reruns on every Docker build? Fix Dockerfile layer order so dependency installs cache until the lockfile actually changes.",
     good: {
-      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci\nCOPY . .\nCMD ["node", "server.js"]',
+      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci --omit=dev\nCOPY . .\nCMD ["node", "server.js"]',
       lang: "dockerfile",
       title: "Dockerfile — npm ci caches until the lockfile changes",
     },
@@ -611,7 +611,7 @@ export const rulePageContent: RulePages = {
     description:
       "Docker HEALTHCHECK examples and why containers without one report as running even when the app inside is dead.",
     good: {
-      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY . .\nRUN npm ci\nHEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \\\n  CMD curl -f http://localhost:3000/health || exit 1\nCMD ["node", "server.js"]',
+      code: 'FROM node:22-slim\nWORKDIR /app\nCOPY package.json package-lock.json ./\nRUN npm ci --omit=dev\nCOPY . .\nUSER node\nHEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \\\n  CMD ["node", "-e", "fetch(\'http://localhost:3000/health\').then((res) => process.exit(res.ok ? 0 : 1))"]\nCMD ["node", "server.js"]',
       lang: "dockerfile",
       title: "Dockerfile — Docker probes the app itself",
     },

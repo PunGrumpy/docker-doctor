@@ -18,7 +18,7 @@ Apply these when authoring. If you deviate, say why.
 | --- | --- |
 | **Multi-stage build** — a `build`/`deps` stage separate from the slim runtime stage | `use-multi-stage`, `avoid-dev-dependencies` |
 | **Pin the base image** to a concrete tag (never `latest`, never bare) — prefer digest for reproducibility | `pin-image-version` |
-| **Slim/alpine/distroless runtime base** (e.g. `node:22-alpine`, `python:3.12-slim`) | `prefer-slim-base` |
+| **Slim/alpine/distroless runtime base** (e.g. `node:22-alpine`, `python:3.12-slim`), or a Docker Hardened Image (see below) | `prefer-slim-base` |
 | **Run as non-root** — create a user and `USER node` / `USER 1000` before `CMD` | `no-root-user`, `useradd-no-log-init` |
 | **No secrets in `ENV`/`ARG`** — pass at runtime or use `RUN --mount=type=secret` | `no-secrets-in-env` |
 | **Official BuildKit frontend and sandboxed `RUN`s** (`# syntax=docker/dockerfile:1`, no `--security=insecure` or `--network=host`) | `no-unsafe-build-features` |
@@ -66,6 +66,10 @@ USER node
 HEALTHCHECK --interval=30s --timeout=3s CMD wget -q --spider http://localhost:3000/health || exit 1
 CMD ["node", "dist/server.js"]
 ```
+
+### Docker Hardened Images
+
+[Docker Hardened Images](https://docs.docker.com/dhi/) (`dhi.io/<image>:<tag>`) are an option for both kinds of stage. Docker documents two variants. A `-dev` tag, such as `dhi.io/node:24-dev`, has a shell, a package manager and a root user, so use it for build stages. The runtime variant has none of those, so use it for the final stage. It runs as non-root by default, so it needs no `USER`. With no shell, the final stage cannot run a shell-form `CMD` or the `wget` health check above, so keep `CMD` in exec form and point `HEALTHCHECK` at a binary the image has. Pulling from `dhi.io` needs `docker login dhi.io`. docker-doctor treats every `dhi.io` image as minimal, and a runtime variant as non-root.
 
 ## Compose defaults (each maps to a Compose rule)
 
