@@ -865,6 +865,15 @@ interface OutputOptions {
   verbose?: boolean;
 }
 
+// CI=0 and CI=false are how a person turns the variable off.
+const CI_OFF_VALUES = new Set(["", "0", "false"]);
+
+// A CI runner can allocate a terminal, but nobody is there to answer.
+const canAskQuestions = (): boolean =>
+  process.stdout.isTTY &&
+  process.stdin.isTTY &&
+  CI_OFF_VALUES.has(process.env.CI ?? "");
+
 const writeTerminalReport = async (
   scan: ScanOutcome,
   { label, score }: { label: string; score: number },
@@ -896,7 +905,7 @@ const writeTerminalReport = async (
 
   let wizardOk = true;
 
-  if (process.stdout.isTTY && process.stdin.isTTY) {
+  if (canAskQuestions()) {
     wizardOk = await runInteractiveWizard({
       diagnostics,
       ignoredConfig,
