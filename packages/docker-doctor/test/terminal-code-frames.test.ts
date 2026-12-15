@@ -133,6 +133,16 @@ describe("verbose code frames", () => {
       line: 2,
       secret: "FAKEpass123",
     },
+    {
+      content: [
+        "FROM node:20-alpine",
+        "RUN npm config set \\",
+        "    _authToken FAKEtokenvalue123456 && npm install",
+      ].join("\n"),
+      file: "Dockerfile",
+      line: 2,
+      secret: "FAKEtokenvalue123456",
+    },
   ])(
     "a code frame masks a secret that continues onto the next line in $file",
     async ({ content, file, line, secret }) => {
