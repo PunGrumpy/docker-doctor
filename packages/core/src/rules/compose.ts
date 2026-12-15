@@ -212,10 +212,45 @@ export const useDependsOnCondition: ComposeRule = {
   message: "Use long-form depends_on with healthcheck conditions",
 };
 
+// `myapp` and `myapp:latest` name the same image.
+const imageKey = (resolved: string): string =>
+  resolved.replace(/:latest$/u, "");
+
+const builtImages = (project: ComposeValue): Set<string> => {
+  const built = new Set<string>();
+
+  for (const [, config] of composeServices(project)) {
+    if ("build" in config && isComposeString(config.image)) {
+      built.add(imageKey(applyFoldsAndDefaults(config.image)));
+    }
+  }
+
+  return built;
+};
+
+// The policies that go to the registry even when the image is on the host.
+const REPULLING_POLICY = /^(?:always|daily|weekly|every_)/u;
+
+const runsLocalImage = (
+  pullPolicy: ComposeValue | undefined,
+  resolvedImage: string,
+  built: ReadonlySet<string>
+): boolean => {
+  const policy = isComposeString(pullPolicy)
+    ? applyFoldsAndDefaults(pullPolicy)
+    : "";
+
+  return (
+    policy === "never" ||
+    (built.has(imageKey(resolvedImage)) && !REPULLING_POLICY.test(policy))
+  );
+};
+
 export const pinServiceImage: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
+    const built = builtImages(context?.project ?? composeContent);
 
     for (const [name, config] of composeServices(composeContent)) {
       const { image } = config;
@@ -230,7 +265,9 @@ export const pinServiceImage: ComposeRule = {
       const ref = parseImageRef(resolved);
 
       const issue =
-        resolvesToNoReference(image, resolved) || ref.isVariable
+        resolvesToNoReference(image, resolved) ||
+        ref.isVariable ||
+        runsLocalImage(config.pull_policy, resolved, built)
           ? undefined
           : mutableRefIssue(ref);
 
