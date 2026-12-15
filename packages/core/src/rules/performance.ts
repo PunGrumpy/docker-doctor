@@ -257,9 +257,12 @@ const BUILD_TOOL_COMMAND_RE =
 
 // A build script or a build tool command, whose toolchain a single-stage
 // image would ship.
-const runsBuild = (args: string): boolean =>
-  BUILD_SCRIPTS.some((script) => args.includes(script)) ||
-  BUILD_TOOL_COMMAND_RE.test(maskQuotedText(stripRunFlags(args)));
+const runsBuild = (inst: DockerfileInstruction): boolean =>
+  BUILD_SCRIPTS.some((script) => inst.args.includes(script)) ||
+  BUILD_TOOL_COMMAND_RE.test(maskQuotedText(stripRunFlags(inst.args))) ||
+  runCommandWords(inst).some(
+    ([command, verb]) => command === "go" && verb === "build"
+  );
 
 export const useMultiStage: DockerfileRule = {
   anchor: "file",
@@ -271,7 +274,7 @@ export const useMultiStage: DockerfileRule = {
 
     if (fromCount === 1) {
       const hasBuildSteps = instructions.some(
-        (inst) => inst.instruction === "RUN" && runsBuild(inst.args)
+        (inst) => inst.instruction === "RUN" && runsBuild(inst)
       );
 
       if (hasBuildSteps) {
