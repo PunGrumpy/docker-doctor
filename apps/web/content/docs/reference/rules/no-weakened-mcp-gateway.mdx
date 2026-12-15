@@ -39,7 +39,7 @@ Docker's [security model for the gateway](https://github.com/docker/mcp-gateway/
 
 ## How to fix it
 
-Remove `--verify-signatures=false` and `--block-secrets=false` from `command`. Both protections are on by default. `--verify-signatures` verifies Docker MCP images from the `mcp/` namespace before the gateway pulls or runs them, and `--block-secrets` scans tool-call arguments and responses for secrets. See https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/.
+Remove `--verify-signatures=false` and `--block-secrets=false` from `command` and `entrypoint`. Both protections are on by default. `--verify-signatures` verifies Docker MCP images from the `mcp/` namespace before the gateway pulls or runs them, and `--block-secrets` scans tool-call arguments and responses for secrets. See https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/.
 
 ```yaml title="compose.yaml — the gateway on its defaults"
 services:

@@ -1,4 +1,4 @@
-import { applyInterpolationDefaults } from "./compose-mounts";
+import { applyNestedDefaults } from "./compose-mounts";
 
 // A bare `_KEY` suffix would also catch PRIMARY_KEY and PUBLIC_KEY, so only
 // the words that name a credential count.
@@ -153,7 +153,7 @@ const withoutQuotesAndDefault = (value: string): string => {
     return unquoted;
   }
 
-  const resolved = applyInterpolationDefaults(fallback);
+  const resolved = applyNestedDefaults(fallback);
 
   // A `}` that is left closes a variable with no default, or the value is
   // `${A:-x}${B:-y}` and not one interpolation.

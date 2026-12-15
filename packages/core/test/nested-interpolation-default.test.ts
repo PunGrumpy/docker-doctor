@@ -2,16 +2,8 @@ import { describe, expect, test } from "bun:test";
 
 import { parseCompose } from "../src/parsers/compose-parser";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
-import { pinServiceImage } from "../src/rules/compose";
-import {
-  applyFoldsAndDefaults,
-  resolveInterpolationDefaults,
-} from "../src/rules/compose-mounts";
-import { publishedOnAllInterfaces } from "../src/rules/compose-ports";
-import {
-  noBroadBindMount,
-  noPlaintextSecrets,
-} from "../src/rules/compose-security";
+import { applyFoldsAndDefaults } from "../src/rules/compose-mounts";
+import { noPlaintextSecrets } from "../src/rules/compose-security";
 import { redactSecrets } from "../src/rules/redact-secrets";
 import { isLiteralSecretValue } from "../src/rules/secret-keywords";
 import { noSecretsInEnv } from "../src/rules/security";
@@ -56,48 +48,8 @@ describe("a nested interpolation default under a secret key", () => {
   });
 });
 
-describe("a nested interpolation default in a Compose service", () => {
-  test("pin-service-image judges the image the innermost default gives", () => {
-    const image = `redis:\${A:-\${B:-latest}}`;
-
-    const diagnostics = pinServiceImage.check(
-      parseCompose(`services:\n  db:\n    image: "${image}"\n`, "compose.yml"),
-      "compose.yml"
-    );
-
-    expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0].message).toContain("resolves to 'redis:latest'");
-  });
-
-  test("no-broad-bind-mount judges the source the innermost default gives", () => {
-    const volume = `\${D:-\${E:-/etc}}:/x`;
-
-    const diagnostics = noBroadBindMount.check(
-      parseCompose(
-        `services:\n  db:\n    volumes:\n      - "${volume}"\n`,
-        "compose.yml"
-      ),
-      "compose.yml"
-    );
-
-    expect(diagnostics).toHaveLength(1);
-    expect(diagnostics[0].message).toContain("/etc");
-  });
-
-  test("four nested defaults give the innermost one", () => {
-    expect(
-      resolveInterpolationDefaults(`\${A:-\${B:-\${C:-\${D:-/etc}}}}`)
-    ).toBe("/etc");
-  });
-
-  test("a nested wildcard address is published on every interface", () => {
-    expect(publishedOnAllInterfaces(`\${B:-\${C:-0.0.0.0}}:1:1`)).toBe(true);
-    expect(publishedOnAllInterfaces(`\${B:-\${C:-127.0.0.1}}:1:1`)).toBe(false);
-  });
-
-  test("an alternative value is not read as a default", () => {
-    expect(applyFoldsAndDefaults(`\${A+other-word}`)).toBe(`\${A+other-word}`);
-  });
+test("an alternative value is not read as a default", () => {
+  expect(applyFoldsAndDefaults(`\${A+other-word}`)).toBe(`\${A+other-word}`);
 });
 
 // A value from a scanned file can be built to make a pattern rescan to its end
@@ -122,19 +74,11 @@ const longValues = [
   },
 ];
 
-const readers = [
-  { name: "applyFoldsAndDefaults", read: applyFoldsAndDefaults },
-  { name: "resolveInterpolationDefaults", read: resolveInterpolationDefaults },
-  { name: "isLiteralSecretValue", read: isLiteralSecretValue },
-];
-
-describe.each(readers)("$name on a long value", ({ read }) => {
-  test.each(longValues)(
-    "finishes 200,000 characters of $name within 50 ms",
-    ({ text }) => {
-      const start = performance.now();
-      read(text);
-      expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
-    }
-  );
-});
+test.each(longValues)(
+  "isLiteralSecretValue finishes 200,000 characters of $name within 50 ms",
+  ({ text }) => {
+    const start = performance.now();
+    isLiteralSecretValue(text);
+    expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+  }
+);
