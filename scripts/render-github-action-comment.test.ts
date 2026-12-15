@@ -484,7 +484,32 @@ describe("untrusted report fields", () => {
         "ping @octocat and @org/team about #12, o/r#3 and GH-4 at https://x.test/a|b or www.x.test"
       )
     ).toBe(
-      "ping `@octocat` and `@org/team` about `#12,` `o/r#3` and `GH-4` at `https://x.test/a\\|b` or `www.x.test`"
+      "ping `@octocat` and `@org/team` about `#12,` `o/r#3` and `GH-4` at `https://x.test/a|b` or `www.x.test`"
+    );
+  });
+
+  test("a pipe in a code span is escaped in a table cell and shown as written in a finding", () => {
+    const message = "Downloads https://e.com/a|b.tgz now.";
+
+    const { body } = render(
+      {},
+      makeReport({
+        diagnostics: [{ ...diagnostic("warning"), message }],
+        failures: [{ file: "compose.yaml", message }],
+        project: {
+          composeFiles: ["compose.yaml"],
+          dockerfiles: ["Dockerfile"],
+        },
+      })
+    );
+
+    const lines = body.split("\n");
+
+    expect(
+      lines.find((line) => line.startsWith("| [`compose.yaml`]"))
+    ).toContain("Downloads `https://e.com/a\\|b.tgz` now.");
+    expect(lines.find((line) => line.startsWith("- "))).toContain(
+      "Downloads `https://e.com/a|b.tgz` now."
     );
   });
 
