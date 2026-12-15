@@ -16,7 +16,11 @@ import type {
   Diagnostic,
 } from "../types/index";
 import { applyFoldsAndDefaults } from "./compose-mounts";
-import { composeServices, isProviderService } from "./compose-services";
+import {
+  composeContainers,
+  composeServices,
+  isProviderService,
+} from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
 export const noVersionKey: ComposeRule = {
@@ -274,7 +278,7 @@ export const pinServiceImage: ComposeRule = {
     const built = builtImages(project);
     const merged = new Map(composeServices(project));
 
-    for (const [name, config] of composeServices(composeContent)) {
+    for (const { config, label, path } of composeContainers(composeContent)) {
       const { image } = config;
 
       // With `build:` present, `image` only names the locally built
@@ -283,13 +287,22 @@ export const pinServiceImage: ComposeRule = {
         continue;
       }
 
+      const [, service, ...step] = path;
+
+      // A step takes the service's policy unless it sets one. The other file
+      // of a pair can set the service's.
+      const policyHolder =
+        step.length > 0 && isComposeString(config.pull_policy)
+          ? config
+          : (merged.get(String(service)) ?? config);
+
       const resolved = applyFoldsAndDefaults(image);
       const ref = parseImageRef(resolved);
 
       const issue =
         resolvesToNoReference(image, resolved) ||
         ref.isVariable ||
-        runsLocalImage(merged.get(name) ?? config, resolved, built)
+        runsLocalImage(policyHolder, resolved, built)
           ? undefined
           : mutableRefIssue(ref);
 
@@ -301,8 +314,8 @@ export const pinServiceImage: ComposeRule = {
 
         const detail =
           resolved === image
-            ? `Service '${name}' image '${image}' ${problem}.`
-            : `Service '${name}' image '${image}' resolves to '${resolved}' by default, which ${problem}.`;
+            ? `Service ${label} image '${image}' ${problem}.`
+            : `Service ${label} image '${image}' resolves to '${resolved}' by default, which ${problem}.`;
 
         diagnostics.push(
           createDiagnostic(
@@ -311,7 +324,7 @@ export const pinServiceImage: ComposeRule = {
             this.defaultSeverity,
             `${detail} Every pull may fetch a different image.`,
             this.help,
-            context?.locate?.(["services", name, "image"])
+            context?.locate?.([...path, "image"])
           )
         );
       }
