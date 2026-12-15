@@ -9,6 +9,7 @@ import {
 import { undefinedModelReference } from "../rules/compose-models";
 import { noExposedUnauthenticatedService } from "../rules/compose-ports";
 import {
+  noBroadBindMount,
   noDockerSocketMount,
   noHostNamespaces,
   noPrivilegedService,
@@ -247,6 +248,7 @@ const PROJECT_LOOKUP_RULES: ReadonlySet<ComposeRule> = new Set([
 // and the override can take a risky value away. So these judge the merged
 // service, and the file that last set the value reports it.
 const MERGED_SERVICE_RULES: ReadonlySet<ComposeRule> = new Set([
+  noBroadBindMount,
   noDockerSocketMount,
   noExposedUnauthenticatedService,
   noHostNamespaces,

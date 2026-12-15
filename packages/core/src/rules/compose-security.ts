@@ -1,16 +1,24 @@
 import {
+  composeField,
   isComposeMapping,
   isComposeNumber,
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
-import type { ComposeRule, ComposeValue, Diagnostic } from "../types/index";
-import type { HostPathScope } from "./compose-mounts";
+import type {
+  ComposeMapping,
+  ComposeRule,
+  ComposeValue,
+  Diagnostic,
+} from "../types/index";
+import type { HostPathScope, VolumeMount } from "./compose-mounts";
 import {
   bindMountSource,
   classifyHostPath,
   isReadOnlyExemptHostPath,
+  mountedVolumeName,
   mountsDockerSocket,
+  volumeBindMount,
   volumeMount,
 } from "./compose-mounts";
 import {
@@ -371,10 +379,8 @@ interface BroadMount {
 
 // The host path a bind mount exposes and why that is too broad, or null for
 // a narrow mount, the Docker socket or anything that is not a bind mount.
-const broadBindMount = (volume: ComposeValue): BroadMount | null => {
-  const mount = volumeMount(volume);
-
-  if (!mount || mountsDockerSocket(mount)) {
+const broadBindMount = (mount: VolumeMount): BroadMount | null => {
+  if (mountsDockerSocket(mount)) {
     return null;
   }
 
@@ -387,6 +393,44 @@ const broadBindMount = (volume: ComposeValue): BroadMount | null => {
   const reason = BROAD_SCOPE_REASONS[classifyHostPath(source)];
 
   return reason === undefined ? null : { reason, source };
+};
+
+const containerMounts = ({ volumes }: ComposeMapping): VolumeMount[] =>
+  isComposeSequence(volumes)
+    ? volumes.flatMap((volume) => volumeMount(volume) ?? [])
+    : [];
+
+// The top-level volumes that some container mounts and that bind a broad
+// host path, by name.
+const broadVolumes = (
+  composeContent: ComposeValue
+): Map<string, BroadMount> => {
+  const volumes = composeField(composeContent, "volumes");
+  const broad = new Map<string, BroadMount>();
+
+  const mounts = composeContainers(composeContent).flatMap(({ config }) =>
+    containerMounts(config)
+  );
+
+  for (const mount of mounts) {
+    const name = mountedVolumeName(mount);
+
+    if (name === undefined) {
+      continue;
+    }
+
+    const bind = volumeBindMount(composeField(volumes, name));
+
+    const found =
+      bind &&
+      broadBindMount({ ...bind, readOnly: bind.readOnly || mount.readOnly });
+
+    if (found) {
+      broad.set(name, found);
+    }
+  }
+
+  return broad;
 };
 
 // The host path of a writable bind mount outside the project, or null.
@@ -417,9 +461,10 @@ export const noBroadBindMount: ComposeRule = {
       }
 
       for (const [index, volume] of volumes.entries()) {
-        const broad = broadBindMount(volume);
+        const mount = volumeMount(volume);
+        const broad = mount && broadBindMount(mount);
 
-        if (broad !== null) {
+        if (broad) {
           diagnostics.push(
             createDiagnostic(
               file,
@@ -434,10 +479,23 @@ export const noBroadBindMount: ComposeRule = {
       }
     }
 
+    for (const [name, { reason, source }] of broadVolumes(composeContent)) {
+      diagnostics.push(
+        createDiagnostic(
+          file,
+          this.key,
+          this.defaultSeverity,
+          `Volume '${name}' bind-mounts '${source}', ${reason}. Everything under it is readable by each container that mounts the volume, and a writable mount is the foothold for VM-escape bugs.`,
+          this.help,
+          context?.locate?.(["volumes", name, "driver_opts", "device"])
+        )
+      );
+    }
+
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "Mount the narrowest directory the service actually reads (`./data`, not `~` or `/`), and add `:ro` unless the service must write to it. Host paths the service only needs at build time belong in the image instead.",
+  help: "Mount the narrowest directory the service actually reads (`./data`, not `~` or `/`), and add `:ro` unless the service must write to it. For a named volume, narrow its `driver_opts.device`. Host paths the service only needs at build time belong in the image instead.",
   key: "docker-doctor/no-broad-bind-mount",
   message: "Do not bind-mount broad host directories into services",
 };
