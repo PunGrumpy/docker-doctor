@@ -108,6 +108,25 @@ describe("pin-service-image and an image another service builds", () => {
       )
     ).toEqual([]);
   });
+
+  test.each([
+    ["compose.yaml", "compose.override.yaml"],
+    ["compose.override.yaml", "compose.yaml"],
+  ])(
+    "skips a service with its build in %s and its image in %s",
+    (builder, user) => {
+      const findings = runComposeFiles([
+        composeSource(builder, "  web:\n    build: .\n"),
+        composeSource(user, "  web:\n    image: myapp\n"),
+      ]);
+
+      expect(
+        (findings.get(user) ?? []).filter(
+          ({ rule }) => rule === pinServiceImage.key
+        )
+      ).toEqual([]);
+    }
+  );
 });
 
 describe("pin-service-image and pull_policy", () => {

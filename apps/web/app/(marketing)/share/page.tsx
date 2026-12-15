@@ -1,8 +1,9 @@
-import type { Metadata } from "next";
+import type { Metadata, ResolvingMetadata } from "next";
 import type { ReactNode } from "react";
 
 import { Card } from "@/components/sections/share/card";
 import { PageTitle } from "@/components/shell/page-title";
+import { getPageMetadata } from "@/lib/page-metadata";
 import { getScoreData, parseCountQuery, parseScoreQuery } from "@/lib/score";
 import { url as baseUrl } from "@/lib/url";
 
@@ -16,9 +17,10 @@ interface SharePageProps {
   readonly searchParams: Promise<SearchParams>;
 }
 
-export const generateMetadata = async ({
-  searchParams,
-}: SharePageProps): Promise<Metadata> => {
+export const generateMetadata = async (
+  { searchParams }: SharePageProps,
+  parent: ResolvingMetadata
+): Promise<Metadata> => {
   const params = await searchParams;
   const scoreVal = parseScoreQuery(params.s ?? null);
   const { label } = getScoreData(scoreVal);
@@ -29,22 +31,15 @@ export const generateMetadata = async ({
   const description = `This project scored ${scoreVal}/100 on Docker Doctor static analysis. Issues found: ${errors} errors, ${warnings} warnings.`;
   const ogImage = `${baseUrl}/share/og?s=${scoreVal}&e=${errors}&w=${warnings}`;
 
-  return {
-    description,
-    openGraph: {
+  return await getPageMetadata(
+    {
       description,
       images: [{ height: 630, url: ogImage, width: 1200 }],
-      title,
-      type: "website",
-    },
-    title,
-    twitter: {
-      card: "summary_large_image",
-      description,
-      images: [ogImage],
+      path: "/share",
       title,
     },
-  };
+    parent
+  );
 };
 
 const SharePage = async ({

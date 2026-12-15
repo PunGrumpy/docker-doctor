@@ -123,6 +123,13 @@ const JOB_MODES: ReadonlySet<ComposeValue | undefined> = new Set([
   "replicated-job",
 ]);
 
+// Compose applies no policy when `restart` is empty or defaults to nothing.
+// A variable with no default is set where the project runs, so it counts.
+const setsRestart = (value: ComposeValue | undefined): boolean =>
+  value !== undefined &&
+  value !== null &&
+  (!isComposeString(value) || applyFoldsAndDefaults(value).trim() !== "");
+
 export const requireRestartPolicy: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -138,7 +145,7 @@ export const requireRestartPolicy: ComposeRule = {
         continue;
       }
 
-      const hasRestart = "restart" in config;
+      const hasRestart = setsRestart(config.restart);
 
       const hasDeployRestart =
         composeField(config.deploy, "restart_policy") !== undefined;

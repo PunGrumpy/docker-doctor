@@ -13,9 +13,6 @@ const description =
   "Let coding agents diagnose and fix issues with your Docker containers and infrastructure.";
 
 export const metadata: Metadata = {
-  alternates: {
-    canonical: "/",
-  },
   description,
   metadataBase: new URL(url),
   openGraph: {
@@ -24,7 +21,6 @@ export const metadata: Metadata = {
     siteName: title,
     title,
     type: "website",
-    url: new URL("/opengraph-image.png", url).toString(),
   },
   title: {
     default: `${title} › Infrastructure Diagnostics`,

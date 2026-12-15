@@ -1,6 +1,10 @@
-import { overlayCompose, pairComposeFiles } from "../parsers/compose-overlay";
+import {
+  isDeepEqual,
+  overlayCompose,
+  pairComposeFiles,
+} from "../parsers/compose-overlay";
 import type { ComposeFile, ComposePath } from "../parsers/compose-parser";
-import { composeField } from "../parsers/compose-value";
+import { composeField, isComposeSequence } from "../parsers/compose-value";
 import {
   pinServiceImage,
   requireResourceLimits,
@@ -8,7 +12,14 @@ import {
   useDependsOnCondition,
 } from "../rules/compose";
 import { undefinedModelReference } from "../rules/compose-models";
-import { composeServices } from "../rules/compose-services";
+import { noExposedUnauthenticatedService } from "../rules/compose-ports";
+import {
+  noDockerSocketMount,
+  noHostNamespaces,
+  noPrivilegedService,
+  noWeakenedConfinement,
+} from "../rules/compose-security";
+import { composeServices, extendsChain } from "../rules/compose-services";
 import { allComposeRules } from "../rules/index";
 import type {
   ComposeLocator,
@@ -36,6 +47,11 @@ interface RuleInput {
 
 type InputFor = (rule: ComposeRule) => RuleInput;
 
+// A line no file has. A rule that judges the merged project finds every
+// risky value in it, and a file's locator answers this for a value the other
+// file of the pair set, so the finding is reported once, by that other file.
+const ELSEWHERE = -1;
+
 const applyRules = (
   file: string,
   inputFor: InputFor,
@@ -51,7 +67,10 @@ const applyRules = (
     }
 
     const { content, locate, project } = inputFor(rule);
-    const ruleDiagnostics = rule.check(content, file, { locate, project });
+
+    const ruleDiagnostics = rule
+      .check(content, file, { locate, project })
+      .filter((diag) => diag.line !== ELSEWHERE);
 
     for (const diag of ruleDiagnostics) {
       diag.category = rule.category;
@@ -67,6 +86,54 @@ const applyRules = (
   return diagnostics;
 };
 
+const valueAt = (
+  value: ComposeValue | undefined,
+  path: ComposePath
+): ComposeValue | undefined => {
+  let node = value;
+
+  for (const key of path) {
+    node = composeField(node, key);
+  }
+
+  return node;
+};
+
+// A setting a service inherits through `extends` is written on the service
+// it extends, so its line is found there. The nearest service in the chain
+// that writes the setting answers for it.
+const locateWriters = (
+  locate: ComposeLocator | undefined,
+  document: ComposeValue
+): ComposeLocator | undefined => {
+  if (locate === undefined) {
+    return undefined;
+  }
+
+  const services = composeField(document, "services");
+
+  return (path) => {
+    const [root, name, ...setting] = path;
+
+    if (root !== "services" || name === undefined || setting.length === 0) {
+      return locate(path);
+    }
+
+    // Up to the first sequence index: the items of a merged sequence keep
+    // their index only on the service that writes them alone.
+    const index = setting.findIndex(Number.isInteger);
+    const keys = (index === -1 ? setting : setting.slice(0, index)).map(String);
+
+    const writer = extendsChain(document, String(name)).find(
+      (service) => valueAt(composeField(services, service), keys) !== undefined
+    );
+
+    return locate(
+      writer === undefined ? path : ["services", writer, ...setting]
+    );
+  };
+};
+
 export const runComposeRules = (
   composeContent: ComposeValue,
   file: string,
@@ -80,7 +147,12 @@ export const runComposeRules = (
     return [];
   }
 
-  return applyRules(file, () => ({ content: composeContent, locate }), {
+  const input = {
+    content: composeContent,
+    locate: locateWriters(locate, composeContent),
+  };
+
+  return applyRules(file, () => input, {
     categoriesConfig,
     rulesConfig,
   });
@@ -115,6 +187,18 @@ const PROJECT_LOOKUP_RULES: ReadonlySet<ComposeRule> = new Set([
   useDependsOnCondition,
 ]);
 
+// The rules that report a risky value a service sets. A risk can need
+// values from both files, such as the base's image and the override's port,
+// and the override can take a risky value away. So these judge the merged
+// service, and the file that last set the value reports it.
+const MERGED_SERVICE_RULES: ReadonlySet<ComposeRule> = new Set([
+  noDockerSocketMount,
+  noExposedUnauthenticatedService,
+  noHostNamespaces,
+  noPrivilegedService,
+  noWeakenedConfinement,
+]);
+
 /** One parsed Compose file of a scan. */
 export interface ComposeSource {
   file: string;
@@ -135,19 +219,6 @@ const servicesNamed = (
     composeServices(project).filter(([name]) => keep(name))
   ),
 });
-
-const valueAt = (
-  value: ComposeValue | undefined,
-  path: ComposePath
-): ComposeValue | undefined => {
-  let node = value;
-
-  for (const key of path) {
-    node = composeField(node, key);
-  }
-
-  return node;
-};
 
 const isPrefix = (prefix: ComposePath, path: ComposePath): boolean =>
   prefix.length <= path.length &&
@@ -203,9 +274,20 @@ const removedByOverride = (
   return removed;
 };
 
+type LocatorPath = Parameters<ComposeLocator>[0];
+
+// A path reached through a merge key has no node of its own, so the nearest
+// enclosing node the file writes stands in.
+const locateNearest = (
+  locate: ComposeLocator,
+  path: LocatorPath
+): number | undefined =>
+  path
+    .map((_, index) => locate(path.slice(0, path.length - index)))
+    .find((line) => line !== undefined);
+
 // The override's locator, with each service whose setting it removed placed
-// at the tag that removed it. A tag reached through a merge key has no node
-// at the service, so the nearest enclosing node the file writes stands in.
+// at the tag that removed it.
 const locateRemovals = (
   locate: ComposeLocator | undefined,
   removed: ReadonlyMap<string, ComposePath>
@@ -226,11 +308,85 @@ const locateRemovals = (
       return locate(path);
     }
 
-    return removal
-      .map((_, index) => locate(removal.slice(0, removal.length - index)))
-      .find((line) => line !== undefined);
+    return locateNearest(locate, removal);
   };
 };
+
+type Side = "base" | "override";
+
+interface ValueSource {
+  path: LocatorPath;
+  side: Side;
+}
+
+// The file that last set the merged project's value at `path`, and the
+// path of that value in the file. A list keeps the base's entries first,
+// unless a `!reset` or `!override` cleared them, and appends the override's
+// entries it does not already hold. Any other value comes from the override
+// when the override sets it, as a null there keeps the base value.
+const sourceOf = (
+  path: LocatorPath,
+  base: ComposeFile,
+  override: ComposeFile,
+  project: ComposeValue
+): ValueSource => {
+  const listEnd = path.findIndex((segment) => Number.isInteger(segment));
+
+  if (listEnd === -1) {
+    const value = valueAt(override.document, path.map(String));
+
+    return {
+      path,
+      side: value === undefined || value === null ? "base" : "override",
+    };
+  }
+
+  const listPath = path.slice(0, listEnd).map(String);
+  const position = Number(path[listEnd]);
+
+  const cleared = override.replacedPaths.some((tagged) =>
+    isPrefix(tagged, listPath)
+  );
+
+  const baseList = cleared ? undefined : valueAt(base.document, listPath);
+
+  if (isComposeSequence(baseList) && position < baseList.length) {
+    return { path, side: "base" };
+  }
+
+  const merged = valueAt(project, listPath);
+  const own = valueAt(override.document, listPath);
+  const entry = isComposeSequence(merged) ? merged[position] : undefined;
+
+  const ownPosition = isComposeSequence(own)
+    ? own.findIndex((item) => entry !== undefined && isDeepEqual(item, entry))
+    : -1;
+
+  return {
+    path: [...listPath, ownPosition, ...path.slice(listEnd + 1)],
+    side: "override",
+  };
+};
+
+// One file's locator for a rule that judges the merged project: the line
+// of each value this file set, and ELSEWHERE for the rest.
+const locateOwnValues =
+  (
+    side: Side,
+    locate: ComposeLocator | undefined,
+    owner: (path: LocatorPath) => ValueSource
+  ): ComposeLocator =>
+  (path) => {
+    const source = owner(path);
+
+    if (source.side !== side) {
+      return ELSEWHERE;
+    }
+
+    return locate === undefined
+      ? undefined
+      : locateNearest(locate, source.path);
+  };
 
 const inputsFor =
   (
@@ -255,7 +411,8 @@ const inputsFor =
 // line, because that is where a user adds one. When the override took the
 // setting away with `!reset` or `!override`, the override answers for it, at
 // that tag, because only the override can give it back. The override also
-// answers for the services only it defines.
+// answers for the services only it defines. A risky value is reported by
+// the file that last set it.
 const pairInputs = (
   base: ComposeSource,
   override: ComposeSource
@@ -287,6 +444,20 @@ const pairInputs = (
       content: servicesNamed(project, (name) => !onBase(name)),
       locate: locateRemovals(override.locate, removed),
       project,
+    });
+  }
+
+  const owner = (path: LocatorPath) =>
+    sourceOf(path, base.compose, override.compose, project);
+
+  for (const rule of MERGED_SERVICE_RULES) {
+    baseInputs.set(rule, {
+      content: project,
+      locate: locateOwnValues("base", base.locate, owner),
+    });
+    overrideInputs.set(rule, {
+      content: project,
+      locate: locateOwnValues("override", override.locate, owner),
     });
   }
 
@@ -325,19 +496,24 @@ const pairedInputs = (
 /**
  * Runs the Compose rules over every Compose file of a scan and returns each
  * file's findings. A base file and the override Compose loads with it are
- * judged together by the rules that report a missing setting, so those
- * rules see the service Compose runs. A file whose content is not
- * analyzable gets no findings.
+ * judged together by the rules that report a missing setting or a risky
+ * value, so those rules see the service Compose runs. A file whose content
+ * is not analyzable gets no findings.
  */
 export const runComposeFiles = (
   sources: readonly ComposeSource[],
   settings: RuleSettings = {},
   onWarning?: (message: string) => void
 ): Map<string, Diagnostic[]> => {
-  const paired = pairedInputs(sources, onWarning);
+  const located = sources.map((source) => ({
+    ...source,
+    locate: locateWriters(source.locate, source.compose.document),
+  }));
+
+  const paired = pairedInputs(located, onWarning);
   const results = new Map<string, Diagnostic[]>();
 
-  for (const source of sources) {
+  for (const source of located) {
     const own = ownInput(source);
 
     results.set(

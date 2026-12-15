@@ -6,7 +6,7 @@ description: >-
   Why ADD with an unverified URL in a Dockerfile is risky, and how ADD --checksum makes BuildKit verify the download.
 ---
 
-`ADD https://…` downloads a file straight into an image layer. It looks convenient, but nothing verifies the download, and — unlike `ADD` with a local archive — a remote archive is **not** auto-extracted, so the compressed file itself lands in the layer. This rule flags every `ADD` whose source begins with `http://`, `https://` or `git@`, the prefixes Docker reads as remote, unless the instruction sets `--checksum` or a Git URL names its commit. It reads the source the way BuildKit does, so a quoted URL (`ADD "https://…" /dst`) and the JSON array form (`ADD ["https://…", "/dst"]`) count too.
+`ADD https://…` downloads a file straight into an image layer. It looks convenient, but nothing verifies the download, and — unlike `ADD` with a local archive — a remote archive is **not** auto-extracted, so the compressed file itself lands in the layer. This rule flags every `ADD` whose source begins with `http://`, `https://` or `git@`, the prefixes Docker reads as remote, unless the instruction sets a non-empty `--checksum` or a Git URL names its commit. It reads the source the way BuildKit does, so a quoted URL (`ADD "https://…" /dst`) and the JSON array form (`ADD ["https://…", "/dst"]`) count too. A source written as a build argument (`ADD $URL /dst`) is judged on the default of an `ARG` the stage declares, or one it brings in from before the first `FROM` with a bare `ARG URL`.
 
 ## What the rule catches
 

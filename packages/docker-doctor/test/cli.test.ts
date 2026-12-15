@@ -2323,7 +2323,7 @@ describe("inline ignore comments", () => {
   );
 
   test(
-    "a finding with no line takes the file form",
+    "the file form covers a finding pulled in by a merge key",
     async () => {
       await withoutIgnoreComments("ignore-file-merge-key", async (root) => {
         const before = await scanJson(root);
@@ -2332,8 +2332,7 @@ describe("inline ignore comments", () => {
           ({ rule }) => rule === PRIVILEGED
         );
 
-        expect(finding).toBeDefined();
-        expect(finding?.line).toBeUndefined();
+        expect(finding?.line).toBe(5);
         expect(before.exitCode).toBe(1);
       });
 
@@ -2341,7 +2340,7 @@ describe("inline ignore comments", () => {
 
       expect(rulesIn(after.report.diagnostics)).not.toContain(PRIVILEGED);
       expect(rulesIn(after.report.suppressed)).toEqual([PRIVILEGED]);
-      expect(after.report.suppressed[0]?.line).toBeUndefined();
+      expect(after.report.suppressed[0]?.line).toBe(6);
       expect(after.exitCode).toBe(0);
     },
     IGNORE_TEST_TIMEOUT_MS

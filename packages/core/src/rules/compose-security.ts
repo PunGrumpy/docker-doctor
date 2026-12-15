@@ -13,14 +13,19 @@ import {
   mountsDockerSocket,
   volumeMount,
 } from "./compose-mounts";
-import { commandTokens, isMcpGateway } from "./compose-ports";
+import {
+  commandTokens,
+  gatewayArgs,
+  isMcpGateway,
+  pflagBool,
+} from "./compose-ports";
 import { composeServices, isComposeTrue } from "./compose-services";
 import { isSocketProxy, socketProxyRisk } from "./compose-socket-proxy";
 import { createDiagnostic } from "./create-diagnostic";
 import {
   containsProviderToken,
   holdsUrlPassword,
-  isLiteralSecretValue,
+  isLiteralComposeSecretValue,
   isSecretKey,
 } from "./secret-keywords";
 
@@ -266,7 +271,7 @@ export const noDockerSocketMount: ComposeRule = {
     return diagnostics;
   },
   defaultSeverity: "error",
-  help: "Prefer a read-only filtering socket proxy and reach it over an internal network. The rule treats a proxy as read-only until it finds a common write path, such as POST together with CONTAINERS, EXEC, BUILD, SERVICES, PLUGINS, SWARM, AUTH or SECRETS, a wollomatic -allowPOST, -allowPUT or -allowDELETE, or a port published on every interface. That list is not complete, so turn on only the API sections the service needs. use_api_socket is the same socket plus your registry credentials, so it is not a safer option.",
+  help: "Prefer a read-only filtering socket proxy and reach it over an internal network. The rule treats a proxy as read-only until it finds a common write path, such as POST together with CONTAINERS, EXEC, BUILD, SERVICES, PLUGINS, SWARM, AUTH or SECRETS, a wollomatic -allowPOST, -allowPUT or -allowDELETE, a port published on every interface, or host networking. That list is not complete, so turn on only the API sections the service needs. use_api_socket is the same socket plus your registry credentials, so it is not a safer option.",
   key: "docker-doctor/no-docker-socket-mount",
   message: "Do not bind-mount the Docker socket into services",
 };
@@ -289,20 +294,6 @@ const GATEWAY_PROTECTIONS: readonly GatewayProtection[] = [
   },
 ];
 
-// The values Go's strconv.ParseBool reads as false.
-const PFLAG_FALSE = new Set(["0", "f", "F", "false", "FALSE", "False"]);
-
-// The gateway parses its flags with Go's pflag, where the last occurrence
-// wins and only `--flag=value` sets a value. `--flag false` leaves the flag
-// on and passes `false` as an argument, which `gateway run` rejects.
-const disablesFlag = (tokens: readonly string[], flag: string): boolean => {
-  const last = tokens.findLast(
-    (token) => token === flag || token.startsWith(`${flag}=`)
-  );
-
-  return last !== undefined && PFLAG_FALSE.has(last.slice(flag.length + 1));
-};
-
 export const noWeakenedMcpGateway: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -313,10 +304,15 @@ export const noWeakenedMcpGateway: ComposeRule = {
         continue;
       }
 
-      const tokens = commandTokens(config.command);
+      const tokens = gatewayArgs(config);
 
       for (const { effect, flag } of GATEWAY_PROTECTIONS) {
-        if (disablesFlag(tokens, flag)) {
+        if (pflagBool(tokens, flag) === false) {
+          const key =
+            pflagBool(commandTokens(config.command), flag) === undefined
+              ? "entrypoint"
+              : "command";
+
           diagnostics.push(
             createDiagnostic(
               file,
@@ -324,7 +320,7 @@ export const noWeakenedMcpGateway: ComposeRule = {
               this.defaultSeverity,
               `Service '${name}' starts the MCP gateway with ${flag} turned off, so the gateway ${effect}.`,
               this.help,
-              context?.locate?.(["services", name, "command"])
+              context?.locate?.(["services", name, key])
             )
           );
         }
@@ -334,7 +330,7 @@ export const noWeakenedMcpGateway: ComposeRule = {
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "Remove `--verify-signatures=false` and `--block-secrets=false` from `command`. Both protections are on by default. `--verify-signatures` verifies Docker MCP images from the `mcp/` namespace before the gateway pulls or runs them, and `--block-secrets` scans tool-call arguments and responses for secrets. See https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/.",
+  help: "Remove `--verify-signatures=false` and `--block-secrets=false` from `command` and `entrypoint`. Both protections are on by default. `--verify-signatures` verifies Docker MCP images from the `mcp/` namespace before the gateway pulls or runs them, and `--block-secrets` scans tool-call arguments and responses for secrets. See https://docs.docker.com/reference/cli/docker/mcp/gateway/gateway_run/.",
   key: "docker-doctor/no-weakened-mcp-gateway",
   message: "Do not turn off the MCP gateway's protections",
 };
@@ -482,7 +478,7 @@ const literalValue = (value: ComposeValue | undefined): string | undefined => {
 const isSecretAssignment = (key: string, value: string): boolean =>
   containsProviderToken(value) ||
   holdsUrlPassword(key, value) ||
-  (isSecretKey(key) && isLiteralSecretValue(value));
+  (isSecretKey(key) && isLiteralComposeSecretValue(value));
 
 // The key of a "KEY=value" list entry whose value is a literal secret, or
 // null. A bare "KEY" passes the host value through and holds no literal.

@@ -69,6 +69,39 @@ describe("no-weakened-mcp-gateway", () => {
     expect(check(gatewayWith(command))).toHaveLength(0);
   });
 
+  test("reports a protection turned off in entrypoint, at the entrypoint", () => {
+    const diags = check(`services:
+  gateway:
+    image: docker/mcp-gateway:v0.43.1
+    entrypoint: ["/docker-mcp", "gateway", "run", "--block-secrets=false"]
+    command: --transport=streaming
+`);
+
+    expect(diags).toHaveLength(1);
+    expect(diags[0].line).toBe(4);
+  });
+
+  test("splits an entrypoint string like a command", () => {
+    expect(
+      check(`services:
+  gateway:
+    image: docker/mcp-gateway:v0.43.1
+    entrypoint: /docker-mcp gateway run --verify-signatures=0
+`)
+    ).toHaveLength(1);
+  });
+
+  test("lets command override entrypoint, since Compose runs entrypoint then command", () => {
+    expect(
+      check(`services:
+  gateway:
+    image: docker/mcp-gateway:v0.43.1
+    entrypoint: /docker-mcp gateway run --block-secrets=false
+    command: --block-secrets=true
+`)
+    ).toHaveLength(0);
+  });
+
   test("reports the gateway image from another registry", () => {
     expect(
       check(
