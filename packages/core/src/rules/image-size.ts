@@ -431,24 +431,38 @@ const RECURSIVE_RM_RE =
 
 const TRAILING_GLOB_RE = /\/\*$/u;
 
+// The operands are read from one command, because the lines of a heredoc are
+// commands of their own: the `cd /` after an `rm -rf /tmp/x` removes nothing.
+const removesParent = (command: string, dir: string): boolean => {
+  const [removal] = maskQuotedText(command).matchAll(RECURSIVE_RM_RE);
+
+  return (
+    removal !== undefined &&
+    splitShellWords(command.slice(removal.index)).some(
+      (word) =>
+        word.startsWith("/") &&
+        isSameOrAbove(word.replace(TRAILING_GLOB_RE, ""), dir)
+    )
+  );
+};
+
 // `rm -rf /tmp/* <dir>/*` removes <dir> as much as `rm -rf <dir>/*` does, and
 // so does removing a directory above it, or everything in one.
 // The match runs on the text with quoted spans blanked, so
 // `echo "rm -rf <dir>"` is not a cleanup. The operands are read from the
 // original text, so `rm -rf "<dir>"/*` still is.
-const removesRecursively = (args: string, dir: string): boolean =>
-  [...maskQuotedText(args).matchAll(RECURSIVE_RM_RE)].some((match) => {
-    const command = args.slice(match.index, match.index + match[0].length);
+const removesRecursively = (script: string, dir: string): boolean =>
+  [...maskQuotedText(script).matchAll(RECURSIVE_RM_RE)].some((match) =>
+    script.slice(match.index, match.index + match[0].length).includes(dir)
+  ) ||
+  splitShellCommands(script).some((command) => removesParent(command, dir));
 
-    return (
-      command.includes(dir) ||
-      splitShellWords(command).some(
-        (word) =>
-          word.startsWith("/") &&
-          isSameOrAbove(word.replace(TRAILING_GLOB_RE, ""), dir)
-      )
-    );
-  });
+// `args` joins the lines of a heredoc, and `raw` keeps them apart.
+const runScript = ({
+  args,
+  heredocHeader,
+  raw,
+}: DockerfileInstruction): string => (heredocHeader === undefined ? args : raw);
 
 // `apk add --no-cache`, with the option as a whole word in the same command.
 // `pip install --no-cache-dir` in a later command does not count.
@@ -520,10 +534,35 @@ const commandCleansDnf = (command: string): boolean => {
   return manager !== null && CLEAN_ALL_RE.test(command.slice(manager.index));
 };
 
+const BLANKED_QUOTE_RE = /"\s*"|'\s*'/gu;
+const DNF_SEPARATOR_RE = /[;&|\n]/u;
+
+// A word with one brace list. The lengths are bounded to keep the scan linear.
+const BRACE_LIST_RE =
+  /(?<head>[^\s{}]{0,64})\{(?<list>[^\s{}]{1,128})\}(?<tail>[^\s{}]{0,64})/gu;
+
+// `/var/cache/{dnf,yum}` is two operands: /bin/sh is bash on the images that
+// have dnf. The dash of Debian does not expand it.
+const expandBraces = (script: string): string =>
+  script.replace(BRACE_LIST_RE, (_, head, list, tail) =>
+    String(list)
+      .split(",")
+      .map((item) => `${head}${item}${tail}`)
+      .join(" ")
+  );
+
 // The manager behind the last install of a RUN when nothing after that install
 // removes the cache. A cleanup before it does not count, as the install fills
 // the cache again.
-const dnfLeavingCache = (args: string, masked: string): string | undefined => {
+const dnfLeavingCache = (inst: DockerfileInstruction): string | undefined => {
+  const script = runScript(inst);
+
+  // A blanked quoted span is filled again, so that an option such as
+  // `--setopt='tsflags=nodocs'` stays one word.
+  const masked = maskQuotedText(script).replace(BLANKED_QUOTE_RE, (span) =>
+    "x".repeat(span.length)
+  );
+
   const install = [...masked.matchAll(DNF_INSTALL_RE)].at(-1);
 
   if (!install) {
@@ -532,11 +571,13 @@ const dnfLeavingCache = (args: string, masked: string): string | undefined => {
 
   const end = install.index + install[0].length;
 
+  const rest = expandBraces(script.slice(end));
+
   const cleaned =
-    masked.slice(end).split(COMMAND_SEPARATOR_RE).some(commandCleansDnf) ||
+    masked.slice(end).split(DNF_SEPARATOR_RE).some(commandCleansDnf) ||
     DNF_CACHE_DIRS.some(
       (dir) =>
-        removesRecursively(args.slice(end), dir) || hasCacheMountOver(args, dir)
+        removesRecursively(rest, dir) || hasCacheMountOver(inst.args, dir)
     );
 
   return cleaned ? undefined : install.groups?.manager;
@@ -560,11 +601,12 @@ export const cleanPackageCache: DockerfileRule = {
 
     for (const inst of shippedRuns(instructions)) {
       const { args } = inst;
+      const script = runScript(inst);
       const maskedArgs = maskQuotedText(args);
 
       if (
         hasAptGetInstall(args) &&
-        !removesRecursively(args, APT_LISTS_DIR) &&
+        !removesRecursively(script, APT_LISTS_DIR) &&
         !hasCacheMountOver(args, APT_LISTS_DIR)
       ) {
         diagnostics.push(
@@ -582,7 +624,7 @@ export const cleanPackageCache: DockerfileRule = {
       if (
         APK_ADD_RE.test(maskedArgs) &&
         !apkAddHasNoCache(maskedArgs) &&
-        !removesRecursively(args, "/var/cache/apk") &&
+        !removesRecursively(script, "/var/cache/apk") &&
         !hasCacheMountFor(args, APK_CACHE_DIRS)
       ) {
         diagnostics.push(
@@ -597,7 +639,7 @@ export const cleanPackageCache: DockerfileRule = {
         );
       }
 
-      const dnf = dnfLeavingCache(args, maskedArgs);
+      const dnf = dnfLeavingCache(inst);
 
       if (dnf !== undefined) {
         diagnostics.push(
@@ -605,7 +647,7 @@ export const cleanPackageCache: DockerfileRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `Running '${dnf} install' without '${dnf} clean all' afterwards. This keeps package metadata and downloads inside the image layer.`,
+            `Running '${dnf} install' without '${dnf} clean all' afterwards. This keeps package metadata, and any cached packages, inside the image layer.`,
             this.help,
             inst.line
           )

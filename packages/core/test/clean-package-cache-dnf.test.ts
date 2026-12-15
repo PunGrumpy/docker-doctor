@@ -22,6 +22,10 @@ describe("clean-package-cache on dnf, yum and microdnf", () => {
     ["rm -rf /var/cache/dnf && dnf install -y httpd", "dnf"],
     ["dnf install -y a && dnf clean all && yum install -y b", "yum"],
     ["dnf install -y httpd && rm -rf /var/cache/apk", "dnf"],
+    ["dnf install -y httpd && rm -rf /var/cache/{apt,apk}", "dnf"],
+    ["dnf --setopt='tsflags=nodocs' install -y httpd", "dnf"],
+    ['yum --enablerepo="epel" install -y httpd', "yum"],
+    ["<<EOF\ndnf install -y httpd\nrm -rf /tmp/build\ncd /\nEOF", "dnf"],
     ["--mount=type=cache,target=/var/cache/apt dnf install -y x", "dnf"],
   ])("reports once and names the command: %s", (command, manager) => {
     expect(
@@ -29,7 +33,7 @@ describe("clean-package-cache on dnf, yum and microdnf", () => {
     ).toEqual([
       {
         line: 2,
-        message: `Running '${manager} install' without '${manager} clean all' afterwards. This keeps package metadata and downloads inside the image layer.`,
+        message: `Running '${manager} install' without '${manager} clean all' afterwards. This keeps package metadata, and any cached packages, inside the image layer.`,
       },
     ]);
   });
@@ -39,7 +43,11 @@ describe("clean-package-cache on dnf, yum and microdnf", () => {
     "yum install -y httpd && yum clean all",
     "microdnf install -y httpd && microdnf clean all",
     "dnf install -y httpd && dnf -y clean all",
+    "dnf install -y httpd && dnf clean -y all",
     "yum install -y httpd && dnf clean all",
+    "dnf install -y httpd && rm -rf /var/cache/{dnf,yum}",
+    "dnf install -y httpd && rm -rf /var/{cache,log}/*",
+    "(dnf install -y httpd && rm -rf /var/cache/*)",
     "dnf install -y a && dnf install -y b && dnf clean all",
     "(dnf install -y httpd && dnf clean all)",
     "yum install --installroot /mnt -y bash; yum --installroot /mnt clean all",
@@ -91,6 +99,9 @@ describe("clean-package-cache on dnf, yum and microdnf", () => {
     ["options", `dnf ${"--x ".repeat(50_000)}`],
     ["commands", `dnf install ${"dnf ".repeat(50_000)}`],
     ["cleanups", `dnf install dnf ${"clean --x ".repeat(20_000)}`],
+    ["braces", `dnf install ${"{a,".repeat(66_000)}`],
+    ["brace lists", `dnf install ${"/a/{b,c} ".repeat(22_000)}`],
+    ["quotes", `dnf ${"-'x' ".repeat(40_000)}`],
     ["spaces", `dnf install dnf clean${" ".repeat(200_000)}x`],
   ])("checks a 200,000 character line of %s in linear time", (_, command) => {
     const start = performance.now();
