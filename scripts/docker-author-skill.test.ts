@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
 import {
+  allRules,
   isAnalyzableDockerfile,
   parseDockerfile,
   parseDockerfileDirectives,
@@ -33,6 +34,14 @@ const stageInstructions = (name: string): DockerfileInstruction[] => {
     return current === name;
   });
 };
+
+test("the docker-author skill names every rule", () => {
+  const missing = allRules
+    .map(({ key }) => key.slice("docker-doctor/".length))
+    .filter((name) => !skill.includes(`\`${name}\``));
+
+  expect(missing).toEqual([]);
+});
 
 test("the docker-author template has no finding", () => {
   expect(isAnalyzableDockerfile(instructions)).toBe(true);
