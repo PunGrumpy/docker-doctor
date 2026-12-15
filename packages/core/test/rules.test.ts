@@ -782,8 +782,24 @@ describe("Security Rules", () => {
     {
       args: "file.txt git@github.com:moby/buildkit.git /src/",
       copy: 0,
-      remote: 0,
+      remote: 1,
     },
+    {
+      args: "./local.txt https://example.com/tool.tgz /opt/",
+      copy: 0,
+      remote: 1,
+    },
+    {
+      args: '["./local.txt", "https://example.com/tool.tgz", "/opt/"]',
+      copy: 0,
+      remote: 1,
+    },
+    {
+      args: "https://example.com/a https://example.com/b /opt/",
+      copy: 0,
+      remote: 1,
+    },
+    { args: "https://example.com/tool.tgz", copy: 0, remote: 0 },
     { args: "file.txt archive.tar.zst /opt/", copy: 0, remote: 0 },
     { args: "a.txt b.txt /opt/", copy: 1, remote: 0 },
     { args: "[]", copy: 0, remote: 0 },
@@ -826,6 +842,18 @@ describe("Security Rules", () => {
       expect(Math.min(...timings)).toBeLessThan(50);
     }
   );
+
+  test("no-add-remote: names the first remote source of many", () => {
+    const instructions = parseDockerfile(
+      "ADD ./local.txt https://example.com/a.tgz https://example.com/b.tgz /opt/"
+    );
+
+    expect(
+      noAddRemote.check(instructions, "Dockerfile").map((d) => d.message)
+    ).toEqual([
+      "ADD instruction downloads 'https://example.com/a.tgz' without --checksum, so nothing verifies its content.",
+    ]);
+  });
 
   test("no-add-remote: remote URL with --chown flag", () => {
     const remoteAddWithChown = parseDockerfile(`
