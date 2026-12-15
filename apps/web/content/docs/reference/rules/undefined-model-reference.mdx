@@ -53,6 +53,8 @@ The binding is how connection details reach your app: Compose starts the declare
 
 Compose runs a base file merged with its override. When a directory holds a base file (`compose.yaml`, `compose.yml`, `docker-compose.yml` or `docker-compose.yaml`) and an override (`compose.override.yml`, `compose.override.yaml`, `docker-compose.override.yml` or `docker-compose.override.yaml`), a model that either file declares satisfies a reference in the other, the way `docker compose` resolves them without `-f`. A finding lands in the file that writes the reference, at its line. Files passed with `-f`, `extends` and `include` are not followed.
 
+A top-level `include:` adds the models its files declare to the project, and the scan does not read those files. When the project has a non-empty `include`, any reference may resolve there, so the rule reports nothing.
+
 ## Rule details
 
 - **Rule key** — `docker-doctor/undefined-model-reference`

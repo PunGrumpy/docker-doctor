@@ -706,6 +706,7 @@ export const rulePageContent: RulePages = {
     notes: [
       "The binding is how connection details reach your app: Compose starts the declared model via Model Runner and injects its URL and identifier into the service's environment, using either the default variables or the names you chose with `endpoint_var`/`model_var`. That's also why this error can surface confusingly late: the symptom is an agent failing to reach its endpoint at startup, several layers away from the one-word mismatch in the compose file. The rule intentionally has no opinion in the other direction; a declared model that no service references yet is fine.",
       MODEL_PAIRING_NOTE,
+      "A top-level `include:` adds the models its files declare to the project, and the scan does not read those files. When the project has a non-empty `include`, any reference may resolve there, so the rule reports nothing.",
     ].join("\n\n"),
     why: "This is a hard error caught cheap. The mismatch is invisible to a YAML syntax check, because both sections are individually valid. At runtime it appears as environment variables that were never injected, which reads like an app bug, not a compose bug. A linter comparing the two name sets finds it before anything is pulled or started, which is exactly the class of cross-reference mistake static analysis exists for.",
   },
