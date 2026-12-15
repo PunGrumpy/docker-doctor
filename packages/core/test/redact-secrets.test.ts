@@ -652,6 +652,14 @@ const adversarialInputs = [
     name: "repeated config set leads with a key and --",
     text: "config set token -- ".repeat(ADVERSARIAL_LENGTH / 20),
   },
+  {
+    name: "a backslash and a run of blanks",
+    text: `config set token \\${" \t".repeat(ADVERSARIAL_LENGTH / 2)}a`,
+  },
+  {
+    name: "line continuations with trailing blanks after config set",
+    text: `config set${" \\ \t\n".repeat(ADVERSARIAL_LENGTH / 5)}token a`,
+  },
 ];
 
 describe("redactSecrets on a long adversarial line", () => {
