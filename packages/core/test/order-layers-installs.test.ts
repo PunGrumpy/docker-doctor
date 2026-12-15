@@ -30,6 +30,8 @@ describe("order-layers: install commands after COPY . .", () => {
     "<<EOF\nset -e\nnpm i\nEOF",
     "<<EOF\npip3 install -r requirements.txt\nEOF",
     "<<EOF\n# don't reinstall\nnpm i\nEOF",
+    "bash -e <<'EOF'\nset -x\nnpm i\nEOF",
+    "cd app; /bin/sh <<EOF\ngo mod download\nEOF",
     "if [ -f yarn.lock ]; then yarn --frozen-lockfile; fi",
     "if [ -f go.mod ]; then go mod download; fi",
     "{ go mod download; }",

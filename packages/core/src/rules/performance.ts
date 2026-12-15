@@ -60,7 +60,10 @@ const DEPENDENCY_MANIFESTS = new Set([
   "yarn.lock",
 ]);
 
-const MANIFEST_PATTERN_RE = /^(?:package.*\.json|requirements.*\.txt|go\..*)$/u;
+// `go.` is what is left of `go.*` without its star.
+const MANIFEST_PATTERN_RE =
+  /^(?:package.*\.json|requirements.*\.txt|go\.(?:mod|sum|work(?:\.sum)?)?)$/u;
+
 const TRAILING_STAR_RE = /\*$/u;
 
 // Whether the last segment of a path names a manifest or lockfile. A trailing

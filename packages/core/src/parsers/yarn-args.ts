@@ -5,7 +5,9 @@ const INFO_FLAGS = new Set(["--version", "-v", "--help", "-h"]);
 const VALUE_FLAGS = new Set([
   "--cache-folder",
   "--cwd",
+  "--global-folder",
   "--https-proxy",
+  "--link-folder",
   "--modules-folder",
   "--mutex",
   "--network-concurrency",

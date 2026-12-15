@@ -165,22 +165,33 @@ const namedCommands = (script: string, names: string[]): string[][] =>
     names.some((name) => command.includes(name)) ? [commandWords(command)] : []
   );
 
-// `RUN <<EOF`: the shell runs the heredoc body as its script. The parser joins
-// the body lines with spaces into `args`, which hides the line breaks, so the
-// body is read from `raw`, where each line stands as written.
-const HEREDOC_SCRIPT_RE =
-  /^<<-?(?<quote>['"]?)(?<delimiter>[^\s'"<>;&|()]+)\k<quote>(?:\s|$)/u;
+// A heredoc opener, but not the `<<<` of a here-string.
+const HEREDOC_RE =
+  /(?<!<)<<-?(?<quote>['"]?)(?<delimiter>[^\s'"<>;&|()]+)\k<quote>/u;
 
 const COMMENT_LINE_RE = /^\s*#/u;
 
+// The script of a RUN whose heredoc a shell reads: `RUN <<EOF`, or
+// `RUN bash -e <<EOF`. The parser joins the body lines with spaces into
+// `args`, which hides the line breaks, so the body is read from `raw`, where
+// each line stands as written. The header line stays in front of the body.
 const heredocScript = (inst: DockerfileInstruction): string | null => {
-  const delimiter = HEREDOC_SCRIPT_RE.exec(stripRunFlags(inst.args))?.groups
-    ?.delimiter;
+  const header = stripRunFlags(inst.heredocHeader ?? "");
+  const heredoc = HEREDOC_RE.exec(header);
 
-  if (delimiter === undefined) {
+  if (heredoc === null) {
     return null;
   }
 
+  const [reader] = commandWords(
+    splitShellCommands(header.slice(0, heredoc.index)).at(-1) ?? ""
+  );
+
+  if (reader !== undefined && !SHELL_NAME_RE.test(reader)) {
+    return null;
+  }
+
+  const delimiter = heredoc.groups?.delimiter;
   const lines = inst.raw.split("\n");
   const opener = lines.findIndex((line) => line.includes("<<"));
 
@@ -189,10 +200,11 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   );
 
   // An apostrophe in a comment would read as an open quote.
-  return lines
+  const body = lines
     .slice(opener + 1, closer === -1 ? undefined : closer)
-    .filter((line) => !COMMENT_LINE_RE.test(line))
-    .join("\n");
+    .filter((line) => !COMMENT_LINE_RE.test(line));
+
+  return [header, ...body].join("\n");
 };
 
 /**
