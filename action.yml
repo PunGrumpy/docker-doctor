@@ -73,11 +73,21 @@ runs:
         set +e
         report_file="$RUNNER_TEMP/docker-doctor-report.json"
         stderr_file="$RUNNER_TEMP/docker-doctor-stderr.log"
-        args=( "$INPUT_DIRECTORY" --json )
+        # npm reads the .npmrc of the directory it runs in, and the workspace
+        # is the pull request's checkout, so a PR could pick the registry and
+        # with it the code that runs. npm runs from RUNNER_TEMP with a fixed
+        # registry instead, and the paths resolve against the workspace.
+        resolve_path() {
+          node -e 'process.stdout.write(require("node:path").resolve(process.argv[1], process.argv[2]))' \
+            "$GITHUB_WORKSPACE" "$1"
+        }
+        args=( "$(resolve_path "$INPUT_DIRECTORY")" --json )
         if [ -n "$INPUT_CONFIG" ]; then
-          args+=( --config "$INPUT_CONFIG" )
+          args+=( --config "$(resolve_path "$INPUT_CONFIG")" )
         fi
-        npx --yes "@docker-doctor/cli@${INPUT_VERSION}" "${args[@]}" \
+        cd "$RUNNER_TEMP" || exit 1
+        npm exec --yes --registry=https://registry.npmjs.org/ --userconfig=/dev/null \
+          --package="@docker-doctor/cli@${INPUT_VERSION}" -- docker-doctor "${args[@]}" \
           > "$report_file" 2> "$stderr_file"
         status=$?
         # Exit 1 with a report present just means error-severity findings —
@@ -123,11 +133,15 @@ runs:
       with:
         script: |
           const fs = require("node:fs");
-          const marker = "<!-- docker-doctor:summary -->";
           // Anyone can post a comment that starts with the marker, so only a
           // comment written with the workflow token counts as this action's.
           const author = "github-actions[bot]";
           const body = fs.readFileSync(process.env.DOCTOR_COMMENT_FILE, "utf8");
+          // The renderer starts the body with the marker of the scanned
+          // directory. Only an exact first line counts, so the root's comment
+          // and a subdirectory's never match each other.
+          const firstLine = (text) => text.split(/\r?\n/u, 1)[0];
+          const marker = firstLine(body);
           try {
             const comments = await github.paginate(github.rest.issues.listComments, {
               ...context.repo,
@@ -135,7 +149,7 @@ runs:
               per_page: 100,
             });
             const previous = comments.find(
-              (c) => c.user?.login === author && c.body?.startsWith(marker)
+              (c) => c.user?.login === author && firstLine(c.body ?? "") === marker
             );
             if (previous) {
               await github.rest.issues.updateComment({
@@ -164,6 +178,7 @@ runs:
       env:
         DOCTOR_STATUS_STATE: ${{ steps.render.outputs.status-state }}
         DOCTOR_STATUS_DESCRIPTION: ${{ steps.render.outputs.status-description }}
+        DOCTOR_STATUS_CONTEXT: ${{ steps.render.outputs.status-context }}
         # On a PR, `github.sha` is the synthetic merge commit; the status must
         # land on the head commit. `github.sha` covers pushes.
         DOCTOR_STATUS_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -181,7 +196,7 @@ runs:
               ...context.repo,
               sha: process.env.DOCTOR_STATUS_SHA,
               state: process.env.DOCTOR_STATUS_STATE || fallbackState,
-              context: "Docker Doctor",
+              context: process.env.DOCTOR_STATUS_CONTEXT || "Docker Doctor",
               description: description.slice(0, 140),
               target_url: process.env.DOCTOR_RUN_URL,
             });
