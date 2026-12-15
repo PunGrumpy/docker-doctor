@@ -4,6 +4,7 @@ import path from "node:path";
 
 import type { ProjectInfo } from "../types/index";
 import { createIgnoreMatcher, normalizeIgnorePattern } from "./ignore";
+import { isProgramSource } from "./source-file";
 
 // Directories that never contain a user's own Dockerfiles: VCS metadata,
 // installed dependencies, caches and build output. `build/`, `out/`,
@@ -193,7 +194,7 @@ export const discoverProject = async (
     if (base.endsWith(".dockerignore")) {
       dockerignores.push(relative);
     } else {
-      if (isDockerfileName(base)) {
+      if (isDockerfileName(base) && !isProgramSource(file)) {
         dockerfiles.push(relative);
       }
 
