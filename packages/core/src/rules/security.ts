@@ -42,6 +42,7 @@ export const noRootUser: DockerfileRule = {
     // A stage built FROM a previous stage inherits that stage's image
     // config, USER included; a fresh base image resets it to root.
     const stageUser = new Map<string, string>();
+    const argDefaults = collectGlobalArgDefaults(instructions);
     let currentStage: string | null = null;
     let lastUser = "root";
     let lastUserLine = 1;
@@ -49,14 +50,15 @@ export const noRootUser: DockerfileRule = {
     for (const inst of instructions) {
       if (inst.instruction === "FROM") {
         const { base, stage } = parseFromArgs(inst.args);
+        const resolved = resolveFromVariables(base ?? "", argDefaults);
 
-        // DHI runtime bases, distroless `:nonroot` tags and Docker sandbox
-        // templates default to a nonroot user. "nonroot" is a sentinel that isRootUser treats as
-        // safe until a USER overrides it.
-        const baseDefaultUser =
-          hasText(base) && defaultsToNonroot(base) ? "nonroot" : "root";
+        // "nonroot" is a sentinel that isRootUser treats as safe until a USER
+        // overrides it.
+        const baseDefaultUser = defaultsToNonroot(resolved)
+          ? "nonroot"
+          : "root";
 
-        lastUser = stageUser.get(base?.toLowerCase() ?? "") ?? baseDefaultUser;
+        lastUser = stageUser.get(resolved.toLowerCase()) ?? baseDefaultUser;
         lastUserLine = inst.line;
         currentStage = stage?.toLowerCase() ?? null;
 
