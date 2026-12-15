@@ -3716,6 +3716,35 @@ describe("Compose Ports Rules", () => {
       expected: 1,
     },
     { command: "command: --allow-unauthenticated=false", expected: 0 },
+    { command: "command: --allow-unauthenticated=1", expected: 1 },
+    { command: "command: --allow-unauthenticated=True", expected: 1 },
+    // Go's strconv.ParseBool rejects `yes`, so the gateway does not start.
+    { command: "command: --allow-unauthenticated=yes", expected: 0 },
+    // pflag keeps the last occurrence.
+    {
+      command:
+        'command: ["--allow-unauthenticated", "--allow-unauthenticated=false"]',
+      expected: 0,
+    },
+    {
+      command:
+        'command: ["--allow-unauthenticated=false", "--allow-unauthenticated"]',
+      expected: 1,
+    },
+    {
+      command:
+        'entrypoint: ["/docker-mcp", "gateway", "run", "--allow-unauthenticated"]',
+      expected: 1,
+    },
+    {
+      command: "entrypoint: /docker-mcp gateway run --allow-unauthenticated",
+      expected: 1,
+    },
+    {
+      command:
+        "entrypoint: /docker-mcp gateway run --allow-unauthenticated\n    command: --allow-unauthenticated=false",
+      expected: 0,
+    },
   ];
 
   for (const { command, expected } of gatewayCases) {
