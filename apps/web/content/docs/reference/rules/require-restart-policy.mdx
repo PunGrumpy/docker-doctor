@@ -29,7 +29,7 @@ Crashes are normal operation: OOM kills, unhandled exceptions, dropped database 
 
 ## How to fix it
 
-Define `restart: always` or `restart: unless-stopped` (or `deploy.restart_policy`) so services restart on crashes or host reboot. A one-shot job that another service waits on with `condition: service_completed_successfully` is exempt.
+Define `restart: always` or `restart: unless-stopped` (or `deploy.restart_policy`) so services restart on crashes or host reboot. A one-shot job that another service waits on with `condition: service_completed_successfully`, or a Swarm job (`deploy.mode: replicated-job` or `global-job`), is exempt.
 
 ```yaml title="compose.yaml — restarts on crash and after reboot"
 services:
@@ -41,6 +41,8 @@ services:
 `on-failure[:max-retries]` restarts only on non-zero exits, useful for one-shot jobs that should retry a bounded number of times. Restart policies handle a _dead_ process; they can't see a process that's alive but broken — pair them with a [HEALTHCHECK](/docs/reference/rules/require-healthcheck) so unhealthy states are visible too. Docker restarts with exponential backoff, so a crash-looping service won't peg the host.
 
 A service that another service names under `depends_on` with `condition: service_completed_successfully` is a one-shot job, such as a database migration or a bucket setup. The rule skips it, because `restart: always` would run the job again every time it finishes. Give such a job `restart: on-failure` if it should retry, or nothing. A service under `profiles:` is optional, not one-shot, so it is still checked.
+
+A service with `deploy.mode: replicated-job` or `deploy.mode: global-job` is a Swarm job, [designed to complete and exit with code 0](https://docs.docker.com/reference/compose-file/deploy/#mode), so the rule skips it too. The `replicated` and `global` modes keep their tasks running and are still checked.
 
 A service with a `provider:` mapping is skipped. Compose hands it to a provider instead of running it as a container, so a restart policy has nothing to restart.
 

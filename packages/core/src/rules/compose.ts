@@ -112,6 +112,12 @@ const oneShotServices = (project: ComposeValue): Set<string> => {
   return oneShot;
 };
 
+// Swarm runs these to completion instead of keeping their tasks up.
+const JOB_MODES: ReadonlySet<ComposeValue | undefined> = new Set([
+  "global-job",
+  "replicated-job",
+]);
+
 export const requireRestartPolicy: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -119,7 +125,11 @@ export const requireRestartPolicy: ComposeRule = {
     const oneShot = oneShotServices(context?.project ?? composeContent);
 
     for (const [name, config] of composeServices(composeContent)) {
-      if (oneShot.has(name) || isProviderService(config)) {
+      if (
+        oneShot.has(name) ||
+        isProviderService(config) ||
+        JOB_MODES.has(composeField(config.deploy, "mode"))
+      ) {
         continue;
       }
 
@@ -145,7 +155,7 @@ export const requireRestartPolicy: ComposeRule = {
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "Define `restart: always` or `restart: unless-stopped` (or `deploy.restart_policy`) so services restart on crashes or host reboot. A one-shot job that another service waits on with `condition: service_completed_successfully` is exempt.",
+  help: "Define `restart: always` or `restart: unless-stopped` (or `deploy.restart_policy`) so services restart on crashes or host reboot. A one-shot job that another service waits on with `condition: service_completed_successfully`, or a Swarm job (`deploy.mode: replicated-job` or `global-job`), is exempt.",
   key: "docker-doctor/require-restart-policy",
   message: "Set restart policy for services",
 };
