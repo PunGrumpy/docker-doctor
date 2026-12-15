@@ -28,7 +28,7 @@ Silent partial failure is the worst kind in a build: the image ships and the pro
 
 ## How to fix it
 
-Prepend `set -o pipefail &&` to pipe commands, use exec form with a shell that supports it (e.g., `RUN ["/bin/bash", "-c", "set -o pipefail && ..."]`), or set `SHELL ["/bin/bash", "-o", "pipefail", "-c"]` at the top of the stage.
+Choose a shell that supports `pipefail`: use the exec form (`RUN ["/bin/bash", "-c", "set -o pipefail && ..."]`), or set `SHELL ["/bin/bash", "-o", "pipefail", "-c"]` at the top of the stage. `set -o pipefail &&` alone works where `/bin/sh` supports the option, such as on Alpine, but not on every Debian-based image.
 
 ```dockerfile title="Dockerfile — any failure in the pipe fails the build"
 FROM debian:12-slim
@@ -36,7 +36,7 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN curl -fsSL https://example.com/install.sh | sh
 ```
 
-`pipefail` is a bash/ash feature, and Debian-family images run `RUN` under `/bin/sh` (dash), which doesn't support it — hence the `SHELL` instruction in the fix. On Alpine, BusyBox ash supports it, so `RUN set -o pipefail && curl … | sh` works per-line without changing `SHELL`. Setting `SHELL` once at the top covers every subsequent `RUN` in the stage.
+`pipefail` is a bash/ash feature, and Debian-family images run `RUN` under `/bin/sh` (dash), which supports it only in newer releases and not in Debian 12 — hence the `SHELL` instruction in the fix. On Alpine, BusyBox ash supports it, so `RUN set -o pipefail && curl … | sh` works per-line without changing `SHELL`. Setting `SHELL` once at the top covers every subsequent `RUN` in the stage.
 
 The rule does not report a shell-form `RUN` while the stage's `SHELL` is `cmd`, `powershell` or `pwsh`, because those shells have no `pipefail` option. A later `SHELL` that names a POSIX shell, or a fresh `FROM` of a base image, brings the check back.
 

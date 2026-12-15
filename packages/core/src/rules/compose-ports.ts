@@ -15,7 +15,9 @@ import { applyFoldsAndDefaults, volumeMount } from "./compose-mounts";
 import { composeServices } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
-const WILDCARD_ADDRESSES = new Set(["", "0.0.0.0", "::"]);
+// Every spelling of the unspecified address: nothing, `0.0.0.0`, `::`, `::0`
+// and the IPv4-mapped `::ffff:0.0.0.0`.
+const WILDCARD_ADDRESS = /^(?:::ffff:)?[0.:]*$/iu;
 
 const QDRANT_API_KEY = "QDRANT__SERVICE__API_KEY";
 const QDRANT_CONFIG_DIR = "/qdrant/config";
@@ -59,10 +61,12 @@ const bindsAllInterfaces = (address: string): boolean => {
     return false;
   }
 
-  return WILDCARD_ADDRESSES.has(resolved.replace(BRACKETED_ADDRESS, "$1"));
+  return WILDCARD_ADDRESS.test(resolved.replace(BRACKETED_ADDRESS, "$1"));
 };
 
-const HOST_IP_PART_COUNT = 3;
+// The host and container ports are the last two parts. Docker reads every
+// part before them as the host IP, so an unbracketed `::1` is still loopback.
+const PORT_PART_COUNT = 2;
 
 export const publishedOnAllInterfaces = (entry: ComposeValue): boolean => {
   if (isComposeNumber(entry)) {
@@ -72,7 +76,10 @@ export const publishedOnAllInterfaces = (entry: ComposeValue): boolean => {
   if (isComposeString(entry)) {
     const parts = splitOnTopLevelColons(entry);
 
-    return parts.length < HOST_IP_PART_COUNT || bindsAllInterfaces(parts[0]);
+    return (
+      parts.length <= PORT_PART_COUNT ||
+      bindsAllInterfaces(parts.slice(0, -PORT_PART_COUNT).join(":"))
+    );
   }
 
   if (isComposeMapping(entry)) {
@@ -190,12 +197,47 @@ export const commandTokens = (command: ComposeValue | undefined): string[] => {
     : [];
 };
 
-const allowsUnauthenticated = (config: ComposeMapping): boolean =>
-  commandTokens(config.command).some(
-    (token) =>
-      token === MCP_GATEWAY_NO_AUTH_FLAG ||
-      token === `${MCP_GATEWAY_NO_AUTH_FLAG}=true`
+// Compose runs `entrypoint` followed by `command`.
+export const gatewayArgs = (config: ComposeMapping): string[] => [
+  ...commandTokens(config.entrypoint),
+  ...commandTokens(config.command),
+];
+
+// The values Go's strconv.ParseBool accepts.
+const PFLAG_TRUE = new Set(["1", "t", "T", "true", "TRUE", "True"]);
+const PFLAG_FALSE = new Set(["0", "f", "F", "false", "FALSE", "False"]);
+
+// The gateway parses its flags with Go's pflag, where the last occurrence
+// wins and only `--flag=value` sets a value. `--flag false` leaves the flag
+// on and passes `false` as an argument, which `gateway run` rejects. A value
+// ParseBool rejects stops the gateway, so it reads as unset.
+export const pflagBool = (
+  tokens: readonly string[],
+  flag: string
+): boolean | undefined => {
+  const last = tokens.findLast(
+    (token) => token === flag || token.startsWith(`${flag}=`)
   );
+
+  if (last === undefined) {
+    return undefined;
+  }
+
+  if (last === flag) {
+    return true;
+  }
+
+  const value = last.slice(flag.length + 1);
+
+  if (PFLAG_TRUE.has(value)) {
+    return true;
+  }
+
+  return PFLAG_FALSE.has(value) ? false : undefined;
+};
+
+const allowsUnauthenticated = (config: ComposeMapping): boolean =>
+  pflagBool(gatewayArgs(config), MCP_GATEWAY_NO_AUTH_FLAG) === true;
 
 interface UnauthenticatedService {
   hasAuth: (config: ComposeMapping) => boolean;
@@ -257,7 +299,7 @@ const exposedProduct = (config: ComposeMapping): string | undefined => {
   return row && !row.hasAuth(config) ? row.product : undefined;
 };
 
-const isHostNetwork = (config: ComposeMapping): boolean =>
+export const isHostNetwork = (config: ComposeMapping): boolean =>
   isComposeString(config.network_mode) &&
   config.network_mode.trim().toLowerCase() === "host";
 

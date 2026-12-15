@@ -6,9 +6,10 @@ import {
   parseFromArgs,
   resolveFromVariables,
 } from "../parsers/image-ref";
+import { runCommandWords } from "../parsers/run-commands";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
-import { splitShellCommands, splitShellWords } from "../parsers/shell-words";
+import { splitShellWords } from "../parsers/shell-words";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -583,7 +584,7 @@ export const usePipefail: DockerfileRule = {
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: 'Prepend `set -o pipefail &&` to pipe commands, use exec form with a shell that supports it (e.g., `RUN ["/bin/bash", "-c", "set -o pipefail && ..."]`), or set `SHELL ["/bin/bash", "-o", "pipefail", "-c"]` at the top of the stage.',
+  help: 'Choose a shell that supports `pipefail`: use the exec form (`RUN ["/bin/bash", "-c", "set -o pipefail && ..."]`), or set `SHELL ["/bin/bash", "-o", "pipefail", "-c"]` at the top of the stage. `set -o pipefail &&` alone works where `/bin/sh` supports the option, such as on Alpine, but not on every Debian-based image.',
   key: "docker-doctor/use-pipefail",
   message: "Use pipefail to catch pipeline command failures",
 };
@@ -664,14 +665,30 @@ export const avoidRunCd: DockerfileRule = {
 };
 
 const PACKAGE_LIST_START_RE =
-  /\b(?:apt-get(?:\s+-\S+)*\s+install|apk\s+add|yum\s+install|dnf\s+install)\b/u;
+  /(?<![\w-])(?:(?:apt-get|yum|dnf)(?:\s+-\S+)*\s+install|apk\s+add)\b/gu;
 
 const SHELL_SEPARATOR_RE = /[;|]|&&/u;
-const WHITESPACE_RE = /\s+/u;
+
+// `>/dev/null`, `2>&1` and `&>log` end a list of packages.
+const REDIRECT_RE = /^(?:\d*|&)[<>]/u;
+
+// A word, except the lone backslash that continues a line.
+const WORD_RE = /(?!\\(?:\s|$))\S+/gu;
+
+// A version needs quotes around it when it starts with `<` or `>`, which the
+// shell would read as a redirect: `apk add 'nodejs>18'`.
+const VERSION_START_RE = /[=<>~]/u;
+
+// `php"$VERSION"-cli` quotes a part of the name, and the backslash of
+// `curl\` continues the line.
+const NAME_SYNTAX_RE = /["'\\]/gu;
 
 // A newline with no backslash before it. In a heredoc body it ends the
 // command. A `\`-continued RUN has none.
 const UNCONTINUED_NEWLINE_RE = /\r\n(?<!\\[ \t]*\r\n)|\n(?<!\\[ \t]*\n)/u;
+
+// A backslash at the end of a shell comment does not continue it.
+const COMMENT_LINE_RE = /^[ \t]*#.*$/gmu;
 
 // Options whose value is the next word, as listed in apt-get(8), apk(8) and
 // apk-add(8). `apk add --virtual .build-deps gcc` names a group, not a
@@ -721,50 +738,89 @@ const valueOptionsFor = (command: string): Set<string> => {
   return NO_VALUE_OPTIONS;
 };
 
-// The words after the install verb up to the next shell separator or
-// command-ending newline, minus options, their values and continuation
-// backslashes. Everything past that point belongs to another command, so it
-// is not part of the list.
-const collectPackageList = (raw: string): string[] => {
-  const start = PACKAGE_LIST_START_RE.exec(raw);
+interface PackageList {
+  names: string[];
+  spansLines: boolean;
+  /** Where the list ends, counted from the install verb. */
+  end: number;
+}
 
-  if (!start) {
-    return [];
-  }
-
-  const valueOptions = valueOptionsFor(start[0]);
-  const packages: string[] = [];
-
-  const [command] = raw
-    .slice(start.index + start[0].length)
-    .split(UNCONTINUED_NEWLINE_RE);
-
-  const tokens = command.split(WHITESPACE_RE);
-
-  const separatorIndex = tokens.findIndex((token) =>
-    SHELL_SEPARATOR_RE.test(token)
-  );
-
-  const words =
-    separatorIndex === -1 ? tokens : tokens.slice(0, separatorIndex);
-
+// The words after the install verb up to the next shell separator, minus
+// options, their values and continuation backslashes. Everything past that
+// point belongs to another command, so it is not part of the list.
+const readPackageList = (verb: string, rest: string): PackageList => {
+  const names: string[] = [];
+  const valueOptions = valueOptionsFor(verb);
+  let firstIndex = 0;
+  let lastIndex = 0;
+  let end = rest.length;
   let isOptionValue = false;
 
-  for (const token of words) {
-    if (token === "" || token === "\\") {
-      continue;
+  for (const { 0: word, index } of rest.matchAll(WORD_RE)) {
+    if (SHELL_SEPARATOR_RE.test(word) || REDIRECT_RE.test(word)) {
+      end = index;
+      break;
     }
 
     if (isOptionValue) {
       isOptionValue = false;
-    } else if (token.startsWith("-")) {
-      isOptionValue = valueOptions.has(token);
+    } else if (word.startsWith("-")) {
+      isOptionValue = valueOptions.has(word);
     } else {
-      packages.push(token);
+      if (names.length === 0) {
+        firstIndex = index;
+      }
+
+      lastIndex = index;
+
+      const [name] = word
+        .replaceAll(NAME_SYNTAX_RE, "")
+        .split(VERSION_START_RE, 1);
+
+      names.push(name);
     }
   }
 
-  return packages;
+  return {
+    end,
+    names,
+    spansLines: rest.slice(firstIndex, lastIndex).includes("\n"),
+  };
+};
+
+// The default comparator orders by code unit, so the verdict does not depend
+// on the machine's locale.
+const isSorted = (names: string[]): boolean => {
+  const sorted = names.toSorted();
+
+  return names.every((name, index) => name === sorted[index]);
+};
+
+const hasUnsortedMultilineList = (raw: string): boolean => {
+  const commands = raw
+    .replaceAll(COMMENT_LINE_RE, "")
+    .split(UNCONTINUED_NEWLINE_RE);
+
+  for (const command of commands) {
+    let listEnd = 0;
+
+    for (const { 0: verb, index } of command.matchAll(PACKAGE_LIST_START_RE)) {
+      // An install verb among the words of a list is read once, which keeps
+      // the scan linear.
+      if (index >= listEnd) {
+        const start = index + verb.length;
+        const list = readPackageList(verb, command.slice(start));
+
+        if (list.spansLines && !isSorted(list.names)) {
+          return true;
+        }
+
+        listEnd = start + list.end;
+      }
+    }
+  }
+
+  return false;
 };
 
 export const sortMultilineArgs: DockerfileRule = {
@@ -782,30 +838,17 @@ export const sortMultilineArgs: DockerfileRule = {
           raw.includes("yum install") ||
           raw.includes("dnf install");
 
-        const hasContinuation = raw.includes("\\\n") || raw.includes("\\\r\n");
-
-        if (isPackageInstall && hasContinuation) {
-          const packages = collectPackageList(raw);
-
-          if (packages.length > 1) {
-            // The default comparator orders by code unit, so the verdict does
-            // not depend on the machine's locale.
-            const sorted = packages.toSorted();
-            const isSorted = packages.every((val, idx) => val === sorted[idx]);
-
-            if (!isSorted) {
-              diagnostics.push(
-                createDiagnostic(
-                  file,
-                  this.key,
-                  this.defaultSeverity,
-                  "Multi-line package arguments are not sorted alphanumerically. Keeping them sorted makes maintenance easier and prevents duplicates.",
-                  this.help,
-                  inst.line
-                )
-              );
-            }
-          }
+        if (isPackageInstall && hasUnsortedMultilineList(raw)) {
+          diagnostics.push(
+            createDiagnostic(
+              file,
+              this.key,
+              this.defaultSeverity,
+              "Multi-line package arguments are not sorted alphanumerically. Keeping them sorted makes maintenance easier and prevents duplicates.",
+              this.help,
+              inst.line
+            )
+          );
         }
       }
     }
@@ -820,9 +863,6 @@ export const sortMultilineArgs: DockerfileRule = {
 
 const USERADD_COMMAND_RE = /^(?:.*\/)?useradd$/u;
 const SHORT_OPTION_CLUSTER_RE = /^-[^-]/u;
-const ENV_ASSIGNMENT_WORD_RE = /^[A-Za-z_]\w*=/u;
-const SHELL_COMMAND_FLAG_RE = /^-\w*c$/u;
-const SHELL_NAME_RE = /(?:^|\/)(?:ba|da|a|z|k)?sh$/u;
 
 // hadolint's DL3046 reads a UID of six or more digits as large. Docker's own
 // guidance names no cut-off, only "large UIDs". A smaller UID such as 65532
@@ -896,236 +936,12 @@ const readUseraddOptions = (words: string[]): UseraddOptions => {
   return options;
 };
 
-// Words that open a command without being the command. In POSIX grammar the
-// word after one of them is in command position.
-const SHELL_KEYWORDS = new Set([
-  "!",
-  "{",
-  "do",
-  "elif",
-  "else",
-  "if",
-  "then",
-  "until",
-  "while",
-]);
-
-// Commands that run the command in their next non-option word, with the
-// options that take a value as their own next word. A short option written
-// with its value attached (`-n1`, `-I{}`) needs no entry.
-const COMMAND_WRAPPERS = new Map<string, ReadonlySet<string>>([
-  ["command", new Set<string>()],
-  ["env", new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"])],
-  ["exec", new Set(["-a"])],
-  ["nice", new Set(["-n", "--adjustment"])],
-  [
-    "sudo",
-    new Set([
-      "-C",
-      "-D",
-      "-g",
-      "-h",
-      "-p",
-      "-R",
-      "-r",
-      "-t",
-      "-T",
-      "-U",
-      "-u",
-      "-c",
-      "--chdir",
-      "--chroot",
-      "--close-from",
-      "--command-timeout",
-      "--group",
-      "--host",
-      "--login-class",
-      "--other-user",
-      "--prompt",
-      "--role",
-      "--type",
-      "--user",
-    ]),
-  ],
-  ["time", new Set(["-f", "--format", "-o", "--output"])],
-  [
-    "xargs",
-    new Set([
-      "-a",
-      "-d",
-      "-E",
-      "-I",
-      "-L",
-      "-n",
-      "-P",
-      "-s",
-      "--arg-file",
-      "--delimiter",
-      "--max-args",
-      "--max-chars",
-      "--max-procs",
-    ]),
-  ],
-]);
-
-// `command -v useradd` and `command -V useradd` look the name up and run
-// nothing.
-const COMMAND_LOOKUP_OPTION_RE = /^-[^-]*[vV]/u;
-
-const baseName = (word: string): string =>
-  word.slice(word.lastIndexOf("/") + 1);
-
-// How many words the option at `word` takes: itself, plus the next word when
-// the option wants a separate value.
-const optionWordCount = (
-  word: string,
-  valueOptions: ReadonlySet<string>
-): number => {
-  if (word.startsWith("--")) {
-    return !word.includes("=") && valueOptions.has(word) ? 2 : 1;
-  }
-
-  for (let index = 1; index < word.length; index += 1) {
-    if (valueOptions.has(`-${word[index]}`)) {
-      return index === word.length - 1 ? 2 : 1;
-    }
-  }
-
-  return 1;
-};
-
-// The index of the first word after the wrapper's options, or the word count
-// when the wrapper runs nothing.
-const skipWrapperOptions = (
-  words: string[],
-  start: number,
-  wrapper: string
-): number => {
-  const valueOptions = COMMAND_WRAPPERS.get(wrapper) ?? new Set<string>();
-  let index = start;
-
-  while (index < words.length) {
-    const word = words[index];
-
-    if (word === "--") {
-      return index + 1;
-    }
-
-    if (!word.startsWith("-") || word === "-") {
-      break;
-    }
-
-    if (wrapper === "command" && COMMAND_LOOKUP_OPTION_RE.test(word)) {
-      return words.length;
-    }
-
-    index += optionWordCount(word, valueOptions);
-  }
-
-  return index;
-};
-
-// The words of `command` from the one that names the command it runs.
-// Leading `NAME=value` assignments, a shell keyword such as `then` or `!`,
-// and a wrapper such as `sudo -E` or `env NAME=value` come before it.
-const commandWords = (command: string): string[] => {
-  const words = splitShellWords(command);
-  let index = 0;
-
-  while (index < words.length) {
-    const word = words[index];
-    const wrapper = baseName(word);
-
-    if (ENV_ASSIGNMENT_WORD_RE.test(word) || SHELL_KEYWORDS.has(word)) {
-      index += 1;
-    } else if (COMMAND_WRAPPERS.has(wrapper)) {
-      index = skipWrapperOptions(words, index + 1, wrapper);
-    } else {
-      break;
-    }
-  }
-
-  return words.slice(index);
-};
-
-// Only a command that names useradd can be one, so the rest skip word
-// splitting.
-const useraddCandidates = (script: string): string[][] => {
-  const candidates: string[][] = [];
-
-  for (const command of splitShellCommands(script)) {
-    if (command.includes("useradd")) {
-      candidates.push(commandWords(command));
-    }
-  }
-
-  return candidates;
-};
-
-// `RUN <<EOF`: the shell runs the heredoc body as its script. The parser joins
-// the body lines with spaces into `args`, which hides the line breaks, so the
-// body is read from `raw`, where each line stands as written.
-const HEREDOC_SCRIPT_RE =
-  /^<<-?(?<quote>['"]?)(?<delimiter>[^\s'"<>;&|()]+)\k<quote>(?:\s|$)/u;
-
-const heredocScript = (inst: DockerfileInstruction): string | null => {
-  const delimiter = HEREDOC_SCRIPT_RE.exec(stripRunFlags(inst.args))?.groups
-    ?.delimiter;
-
-  if (delimiter === undefined) {
-    return null;
-  }
-
-  const lines = inst.raw.split("\n");
-  const opener = lines.findIndex((line) => line.includes("<<"));
-
-  const closer = lines.findIndex(
-    (line, index) => index > opener && line.trim() === delimiter
-  );
-
-  return lines.slice(opener + 1, closer === -1 ? undefined : closer).join("\n");
-};
-
-// The simple commands of one RUN. Exec form is its own argv, and a shell
-// started with -c runs the script in its next argument.
-const runCommandWords = (inst: DockerfileInstruction): string[][] => {
-  const script = heredocScript(inst);
-
-  if (script !== null) {
-    return useraddCandidates(script);
-  }
-
-  const argv = parseExecForm(inst.args);
-
-  if (argv === null) {
-    return useraddCandidates(stripRunFlags(inst.args));
-  }
-
-  const [shell, ...rest] = argv;
-
-  // Options such as `-o pipefail` or `-e` can come before `-c`. Only a real
-  // shell reads the next word as a script, so `useradd -c comment` stays argv.
-  if (shell !== undefined && SHELL_NAME_RE.test(shell)) {
-    const flagIndex = rest.findIndex((word) =>
-      SHELL_COMMAND_FLAG_RE.test(word)
-    );
-
-    const commandScript = flagIndex === -1 ? undefined : rest[flagIndex + 1];
-
-    if (commandScript !== undefined && commandScript !== "") {
-      return useraddCandidates(commandScript);
-    }
-  }
-
-  return [argv];
-};
-
 // True when a `useradd` in this RUN sets a large UID without `-l`. The flag
 // must belong to the same command as `useradd`, so `useradd app && ls -l`
 // has none.
 const useraddWritesLoginLogs = (inst: DockerfileInstruction): boolean =>
   inst.args.includes("useradd") &&
-  runCommandWords(inst).some(([command, ...words]) => {
+  runCommandWords(inst, ["useradd"]).some(([command, ...words]) => {
     if (command === undefined || !USERADD_COMMAND_RE.test(command)) {
       return false;
     }

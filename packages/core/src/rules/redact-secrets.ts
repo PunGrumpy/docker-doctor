@@ -1,5 +1,5 @@
 import {
-  isLiteralSecretValue,
+  isMaskedSecretValue,
   isSecretKey,
   maskProviderTokens,
   URL_USERINFO_RE,
@@ -23,10 +23,15 @@ const SPACED_FLAG_RE =
 // value right after a secret key is masked wherever the pair sits, so
 // `--location project _authToken <value>` masks the value without knowing
 // which flags take a value. A key is neither a flag nor a `key=value`
-// assignment, a value is not a flag, and a quoted value is one word.
+// assignment, a value is not a flag, and a quoted value is one word. A `--`
+// that ends the options may sit between the key and the value.
 const CONFIG_SET_LEAD_RE = /(?<!\w)(?:config|p?npm)\s+set\s/gu;
 const CONFIG_SET_WORD_RE = /[ \t]*(?<word>"[^"]*"|'[^']*'|[^\s;&|]+)/uy;
 const CONFIG_SET_WORD_LIMIT = 8;
+const END_OF_OPTIONS = "--";
+
+// The shell joins the lines around a backslash before a newline.
+const LINE_CONTINUATION_RE = /\\\r?\n/gu;
 
 // A `scheme://host/path?query` URL up to whitespace, a quote, `#`, `;`, `|`,
 // `<`, `>` or `&&`. Parentheses belong to the URL (`pkg(v1).tar.gz?token=`),
@@ -92,7 +97,7 @@ const isSecretField = (name: string, sep: string): boolean =>
 // The credential of `Bearer <token>` is its last word, so `Bearer $TOKEN`
 // stays visible.
 const isLiteralCredential = (value: string): boolean =>
-  isLiteralSecretValue(value.trim().split(WHITESPACE_RE).at(-1) ?? value);
+  isMaskedSecretValue(value.trim().split(WHITESPACE_RE).at(-1) ?? value);
 
 // A cookie header holds `name=value` pairs, so it is only free of a literal
 // when the whole value is one variable reference such as `$SESSION`. Any pair
@@ -102,7 +107,7 @@ const COOKIE_PAIR_RE = /[\s;]/u;
 const isLiteralCookie = (value: string): boolean => {
   const trimmed = value.trim();
 
-  return COOKIE_PAIR_RE.test(trimmed) || isLiteralSecretValue(trimmed);
+  return COOKIE_PAIR_RE.test(trimmed) || isMaskedSecretValue(trimmed);
 };
 
 const maskQuery = (url: string): string => {
@@ -120,7 +125,7 @@ const maskEnvSpaceForm = (
   sep: string,
   value: string
 ): string =>
-  looksSecret(key) && isLiteralSecretValue(value.trimEnd())
+  looksSecret(key) && isMaskedSecretValue(value.trimEnd())
     ? `${lead}${key}${sep}${REDACTED}`
     : match;
 
@@ -177,7 +182,7 @@ const isConfigSetKey = (word: string): boolean =>
   !(word.startsWith("-") || word.includes("=")) && looksSecret(word);
 
 const isConfigSetValue = (word: string): boolean =>
-  !word.startsWith("-") && isLiteralSecretValue(word);
+  !word.startsWith("-") && isMaskedSecretValue(word);
 
 // Each lead reads a bounded number of words, and a quoted word ends at the
 // next quote of its kind, so the whole pass stays linear in the text.
@@ -199,20 +204,27 @@ const findConfigSetValues = (text: string, from: number): Span[] => {
       spans.push({ end, start: end - word.length });
     }
 
-    afterKey = isConfigSetKey(word);
+    afterKey = isConfigSetKey(word) || (afterKey && word === END_OF_OPTIONS);
   }
 
   return spans;
 };
 
+// The words are read from a copy with each line continuation turned into
+// spaces of the same length, so a span found there masks the same
+// characters in the text.
 const maskConfigSet = (text: string): string => {
+  const joined = text.replaceAll(LINE_CONTINUATION_RE, (gap) =>
+    " ".repeat(gap.length)
+  );
+
   const parts: string[] = [];
   let copied = 0;
 
-  for (const lead of text.matchAll(CONFIG_SET_LEAD_RE)) {
+  for (const lead of joined.matchAll(CONFIG_SET_LEAD_RE)) {
     const from = lead.index + lead[0].length;
 
-    for (const span of findConfigSetValues(text, from)) {
+    for (const span of findConfigSetValues(joined, from)) {
       if (span.start >= copied) {
         parts.push(text.slice(copied, span.start), REDACTED);
         copied = span.end;
@@ -228,7 +240,8 @@ const maskConfigSet = (text: string): string => {
 /**
  * Masks credentials in text quoted from a scanned file before it becomes
  * part of a diagnostic. Detection stays with the secrets rules. This only
- * keeps a value they would flag out of messages, reports and PR comments.
+ * keeps a value they would flag, or an absolute path under a secret key, out
+ * of messages, reports and PR comments.
  */
 export const redactSecrets = (text: string): string => {
   const flagsMasked = text
@@ -244,14 +257,14 @@ export const redactSecrets = (text: string): string => {
     )
     .replaceAll(HEADER_RE, maskField)
     .replaceAll(ASSIGNMENT_RE, (match, key: string, value: string) =>
-      looksSecret(key) && isLiteralSecretValue(value)
+      looksSecret(key) && isMaskedSecretValue(value)
         ? `${key}=${REDACTED}`
         : match
     )
     .replaceAll(
       SPACED_FLAG_RE,
       (match, flag: string, gap: string, value: string) =>
-        looksSecret(flag) && isLiteralSecretValue(value)
+        looksSecret(flag) && isMaskedSecretValue(value)
           ? `${flag}${gap}${REDACTED}`
           : match
     );
@@ -330,18 +343,49 @@ const maskBlockLine = (line: string): string => {
 
 const maskLeadingWord = (line: string): string =>
   line.replace(LEADING_WORD_RE, (match, indent: string, value: string) =>
-    isLiteralSecretValue(value) ? `${indent}${REDACTED}` : match
+    isMaskedSecretValue(value) ? `${indent}${REDACTED}` : match
   );
+
+// A trailing backslash joins a line to the next, and `redactSecrets` reads a
+// `config set` key and its value across that join, so each run of joined
+// lines is masked as one text. A mask that spans a line break leaves too
+// few lines to line up, and that run is masked line by line.
+const redactJoinedRuns = (lines: readonly string[]): string[] => {
+  const masked: string[] = [];
+  let start = 0;
+
+  for (const [index, line] of lines.entries()) {
+    if (index === lines.length - 1 || !line.endsWith("\\")) {
+      const run = lines.slice(start, index + 1);
+      const joined = redactSecrets(run.join("\n")).split("\n");
+
+      const runMasked =
+        joined.length === run.length
+          ? joined
+          : run.map((runLine) => redactSecrets(runLine));
+
+      for (const maskedLine of runMasked) {
+        masked.push(maskedLine);
+      }
+
+      start = index + 1;
+    }
+  }
+
+  return masked;
+};
 
 /**
  * Masks the lines of a file like `redactSecrets`, and also a secret value
  * that starts on a later line than its key: a YAML block scalar under a
- * secret key, or the word after a secret flag that ends a line with `\`.
+ * secret key, the word after a secret flag that ends a line with `\`, or a
+ * `config set` value on a line joined to its key with `\`.
  */
 export const redactSecretLines = (lines: readonly string[]): string[] => {
+  const joinedRuns = redactJoinedRuns(lines);
   let continuation: Continuation = { kind: "none" };
 
-  return lines.map((line) => {
+  return lines.map((line, index) => {
     if (
       continuation.kind === "block" &&
       isInBlock(line, continuation.keyColumn)
@@ -351,8 +395,8 @@ export const redactSecretLines = (lines: readonly string[]): string[] => {
 
     const masked =
       continuation.kind === "nextWord"
-        ? maskLeadingWord(redactSecrets(line))
-        : redactSecrets(line);
+        ? maskLeadingWord(joinedRuns[index])
+        : joinedRuns[index];
 
     continuation = continuationAfter(line);
 

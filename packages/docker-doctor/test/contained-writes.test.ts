@@ -3,7 +3,6 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { ensureGitignoreEntry } from "../src/agents/diagnostics-dir";
 import { scaffoldActionWorkflow } from "../src/workflow-scaffold";
 
 const ORIGINAL = "original\n";
@@ -16,7 +15,6 @@ let project = "";
 let outside = "";
 let workflows = "";
 let workflow = "";
-let gitignore = "";
 
 beforeEach(() => {
   temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-contained-"));
@@ -24,7 +22,6 @@ beforeEach(() => {
   outside = path.join(temp, "outside");
   workflows = path.join(project, ".github", "workflows");
   workflow = path.join(workflows, "docker-doctor.yml");
-  gitignore = path.join(project, ".gitignore");
   fs.mkdirSync(path.join(project, ".git"), { recursive: true });
   fs.mkdirSync(outside);
 });
@@ -113,48 +110,5 @@ describe("the workflow scaffold stays inside the repository", () => {
 
     expect(await scaffold(link)).toEqual({ asked: 0, status: "created" });
     expect(fs.existsSync(workflow)).toBe(true);
-  });
-});
-
-describe("the .gitignore entry stays inside the project", () => {
-  test("a .gitignore that links outside leaves its target unchanged", async () => {
-    const target = path.join(outside, "ignore");
-    fs.writeFileSync(target, ORIGINAL);
-    fs.symlinkSync(target, gitignore);
-
-    await ensureGitignoreEntry(project);
-
-    expect(fs.readFileSync(target, "utf-8")).toBe(ORIGINAL);
-  });
-
-  test("a dangling .gitignore link does not create its target", async () => {
-    fs.symlinkSync(path.join(outside, "ignore"), gitignore);
-
-    await ensureGitignoreEntry(project);
-
-    expect(fs.readdirSync(outside)).toEqual([]);
-  });
-
-  test("a .gitignore that links inside the project gets the entry", async () => {
-    const target = path.join(project, "ignore");
-    fs.writeFileSync(target, ORIGINAL);
-    fs.symlinkSync(target, gitignore);
-
-    await ensureGitignoreEntry(project);
-
-    expect(fs.readFileSync(target, "utf-8")).toBe(
-      `${ORIGINAL}.docker-doctor/\n`
-    );
-  });
-
-  test("a plain or missing .gitignore gets the entry", async () => {
-    await ensureGitignoreEntry(project);
-    expect(fs.readFileSync(gitignore, "utf-8")).toBe(".docker-doctor/\n");
-
-    fs.writeFileSync(gitignore, ORIGINAL);
-    await ensureGitignoreEntry(project);
-    expect(fs.readFileSync(gitignore, "utf-8")).toBe(
-      `${ORIGINAL}.docker-doctor/\n`
-    );
   });
 });

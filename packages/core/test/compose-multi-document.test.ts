@@ -160,6 +160,27 @@ describe("a Compose file with several YAML documents", () => {
     expect(locate(["services", "app", "cap_add", 0])).toBe(10);
   });
 
+  test("a key a later document merges in with << points at that merge key", () => {
+    const content = lines(
+      "services:",
+      "  app:",
+      "    image: nginx:1.27",
+      "---",
+      "x-risky: &risky",
+      "  privileged: true",
+      "services:",
+      "  app:",
+      "    <<: *risky"
+    );
+
+    expect(readComposeFile(content, COMPOSE).document).toMatchObject({
+      services: { app: { image: "nginx:1.27", privileged: true } },
+    });
+    expect(
+      createComposeLocator(content)(["services", "app", "privileged"])
+    ).toBe(9);
+  });
+
   test("the scan reports each finding at its own document's line", () => {
     const content = lines(
       "services:",

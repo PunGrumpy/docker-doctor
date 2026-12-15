@@ -1,4 +1,4 @@
-import type { Document, Node, Pair, YAMLMap, YAMLSeq } from "yaml";
+import type { Document, Node, Pair, Scalar, YAMLMap, YAMLSeq } from "yaml";
 import {
   isAlias,
   isCollection,
@@ -465,21 +465,82 @@ export const parseCompose = (content: string, filepath: string): ComposeValue =>
 const isSequenceIndex = (segment: string | number): segment is number =>
   typeof segment === "number";
 
+// The mappings a merge key's value names, in the order yaml merges them.
+const mergedMappings = (value: Node, targets: AliasTargets): YAMLMap[] => {
+  const source = resolveNode(value, targets);
+  const items = isSeq(source) ? source.items : [source];
+
+  return items.flatMap((item) => {
+    const mapping = isNode(item) ? resolveNode(item, targets) : undefined;
+
+    return isMap(mapping) ? [mapping] : [];
+  });
+};
+
+// The key node and value that set a key, looked up as yaml merges: the
+// mapping's own keys first, then each merged mapping in order. `merge` is
+// the mapping's own merge key when the key came through one.
+const findKey = (
+  map: YAMLMap,
+  key: string,
+  targets: AliasTargets
+): { key: Scalar; merge: Scalar | null; value: Node | null } | null => {
+  for (const pair of map.items) {
+    if (
+      !isMergeKey(pair.key) &&
+      isScalar(pair.key) &&
+      String(pair.key.value) === key
+    ) {
+      return {
+        key: pair.key,
+        merge: null,
+        value: isNode(pair.value) ? pair.value : null,
+      };
+    }
+  }
+
+  for (const { key: mergeKey, value } of map.items) {
+    if (!isMergeKey(mergeKey) || !isNode(value)) {
+      continue;
+    }
+
+    for (const mapping of mergedMappings(value, targets)) {
+      const found = findKey(mapping, key, targets);
+
+      if (found !== null) {
+        return { ...found, merge: mergeKey };
+      }
+    }
+  }
+
+  return null;
+};
+
 // A YAML document and what its aliases name.
 interface Source {
   doc: Document;
   targets: AliasTargets;
 }
 
-// A value one YAML document writes at a path, its aliases followed.
+// A value one YAML document writes at a path, its aliases followed. `via` is
+// the offset of the merge key the path came through in that document: a
+// finding anywhere below it points there, so a line ignore in the service
+// that merges it covers it.
 interface Written extends Source {
   node: Node;
+  via: number | null;
 }
 
-const writtenAt = (node: Node, source: Source): Written | undefined => {
-  const resolved = resolveNode(node, source.targets);
+const writtenAt = (
+  node: Node,
+  { doc, targets }: Source,
+  via: number | null
+): Written | undefined => {
+  const resolved = resolveNode(node, targets);
 
-  return resolved === undefined ? undefined : { ...source, node: resolved };
+  return resolved === undefined
+    ? undefined
+    : { doc, node: resolved, targets, via };
 };
 
 const isSameKind = (left: Node, right: Node): boolean =>
@@ -518,20 +579,19 @@ const stepIntoKey = (values: Written[], segment: string | number): Step => {
   let below: Written[] = [];
 
   for (const value of values) {
-    const pair = isMap(value.node)
-      ? value.node.items.find(
-          (item) =>
-            isScalar(item.key) && String(item.key.value) === String(segment)
-        )
-      : undefined;
+    const found = isMap(value.node)
+      ? findKey(value.node, String(segment), value.targets)
+      : null;
 
-    if (!pair || !isScalar(pair.key)) {
+    if (found === null) {
       continue;
     }
 
-    offset = pair.key.range?.[0] ?? null;
+    const via = value.via ?? found.merge?.range?.[0] ?? null;
+    offset = via ?? found.key.range?.[0] ?? null;
 
-    const child = isNode(pair.value) ? writtenAt(pair.value, value) : undefined;
+    const child =
+      found.value === null ? undefined : writtenAt(found.value, value, via);
 
     const tag = child?.node.tag;
 
@@ -552,7 +612,7 @@ const stepIntoKey = (values: Written[], segment: string | number): Step => {
 // `appendWithoutDuplicates`). The parsed document has no `!reset` items, so
 // they take no index.
 const stepIntoItem = (values: Written[], index: number): Step => {
-  const items: { entry: Node; source: Source; text: string }[] = [];
+  const items: { entry: Node; source: Written; text: string }[] = [];
 
   for (const [position, value] of values.entries()) {
     if (!isSeq(value.node)) {
@@ -579,10 +639,11 @@ const stepIntoItem = (values: Written[], index: number): Step => {
     return NOT_FOUND;
   }
 
-  const below = writtenAt(found.entry, found.source);
+  const { entry, source } = found;
+  const below = writtenAt(entry, source, source.via);
 
   return {
-    offset: found.entry.range?.[0] ?? null,
+    offset: source.via ?? entry.range?.[0] ?? null,
     values: below === undefined ? [] : [below],
   };
 };
@@ -593,9 +654,10 @@ const stepIntoItem = (values: Written[], index: number): Step => {
  * In a file with several YAML documents, a path resolves where the document
  * that gives it its merged value writes it.
  *
- * Keys pulled in via YAML merge keys (`<<: *anchor`) have no concrete node
- * at the merge site, so paths through them resolve to `undefined` and
- * callers fall back to an unnumbered diagnostic.
+ * A key pulled in via a YAML merge key (`<<: *anchor`) resolves to the line
+ * of that merge key, as does any path that continues inside it, so the
+ * finding lands in the service that merges it and a line ignore there
+ * covers it.
  */
 export const createComposeLocator = (content: string): ComposeLocator => {
   const lineCounter = new LineCounter();
@@ -606,10 +668,11 @@ export const createComposeLocator = (content: string): ComposeLocator => {
     const root =
       doc.contents === null
         ? undefined
-        : writtenAt(doc.contents, {
-            doc,
-            targets: findAliasTargets(doc),
-          });
+        : writtenAt(
+            doc.contents,
+            { doc, targets: findAliasTargets(doc) },
+            null
+          );
 
     if (root !== undefined) {
       roots = mergeWritten(roots, root);

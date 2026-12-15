@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 import {
   allComposeRules,
+  allDockerfileRules,
   allRules,
   findRuleByName,
   isAnalyzableCompose,
@@ -96,5 +97,30 @@ for (const rule of allRules) {
     } else {
       expect(scan(page.good.code)).toEqual([]);
     }
+  });
+}
+
+for (const rule of allDockerfileRules) {
+  test(`the good example of ${rule.key} passes every Dockerfile rule`, () => {
+    const { code } = rulePageContent[rule.key].good;
+
+    const problems = runDockerfileRules(
+      parseDockerfile(code),
+      "Dockerfile",
+      ["Dockerfile", ".dockerignore"],
+      undefined,
+      undefined,
+      parseDockerfileDirectives(code)
+    )
+      .filter(
+        (item) =>
+          item.severity !== "info" &&
+          // The other examples are fragments, so they may leave out USER.
+          (item.rule !== "docker-doctor/no-root-user" ||
+            rule.key === "docker-doctor/no-root-user")
+      )
+      .map((item) => `${item.rule}: ${item.message}`);
+
+    expect(problems).toEqual([]);
   });
 }

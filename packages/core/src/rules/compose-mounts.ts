@@ -16,7 +16,7 @@ import { isComposeTrue } from "./compose-services";
 // that could run across `${` would rescan to the end of the value from every
 // start.
 const INTERPOLATION_WITH_DEFAULT =
-  /\$\{[^}:?$-]+:?-(?<fallback>(?:[^}$]|\$(?!\{))*)\}/gu;
+  /\$\{[A-Za-z_]\w*:?-(?<fallback>(?:[^}$]|\$(?!\{))*)\}/gu;
 
 const INTERPOLATION_WITHOUT_DEFAULT =
   /\$\{(?:[^}$]|\$(?!\{))*\}|\$[A-Za-z_]\w*/gu;
@@ -31,17 +31,54 @@ const PWD_INTERPOLATION = /\$\{PWD\}|\$PWD(?!\w)/gu;
 
 const LEADING_INTERPOLATION_RE = /^\$(?:\{[^}]*\}|[A-Za-z_]\w*)/u;
 
-export const applyFoldsAndDefaults = (value: string): string =>
-  value
-    .replace(HOME_INTERPOLATION, "~")
-    .replace(PWD_INTERPOLATION, ".")
-    .replace(
-      INTERPOLATION_WITH_DEFAULT,
-      (_match, fallback: string) => fallback
-    );
+// Each pass resolves the innermost `${...}` of a nested default such as
+// `${A:-${B:-x}}`. The cap keeps a value nested thousands deep linear.
+const MAX_NESTING_PASSES = 10;
 
+const repeatUntilStable = (
+  value: string,
+  pass: (value: string) => string
+): string => {
+  let current = value;
+
+  for (let index = 0; index < MAX_NESTING_PASSES; index += 1) {
+    const next = pass(current);
+
+    if (next === current) {
+      break;
+    }
+
+    current = next;
+  }
+
+  return current;
+};
+
+const applyDefaults = (value: string): string =>
+  value.replace(
+    INTERPOLATION_WITH_DEFAULT,
+    (_match, fallback: string) => fallback
+  );
+
+const foldHomeAndPwd = (value: string): string =>
+  value.replace(HOME_INTERPOLATION, "~").replace(PWD_INTERPOLATION, ".");
+
+export const applyNestedDefaults = (value: string): string =>
+  repeatUntilStable(value, applyDefaults);
+
+export const applyFoldsAndDefaults = (value: string): string =>
+  applyNestedDefaults(foldHomeAndPwd(value));
+
+// A `${...}` with no default is dropped only once no default is left to
+// apply, since the generic pattern would also erase `${A:-x}` whole.
 export const resolveInterpolationDefaults = (value: string): string =>
-  applyFoldsAndDefaults(value).replace(INTERPOLATION_WITHOUT_DEFAULT, "");
+  repeatUntilStable(foldHomeAndPwd(value), (current) => {
+    const defaulted = applyDefaults(current);
+
+    return defaulted === current
+      ? current.replace(INTERPOLATION_WITHOUT_DEFAULT, "")
+      : defaulted;
+  });
 
 // Named volumes cannot start with a path prefix, so only path-shaped
 // sources are bind mounts.

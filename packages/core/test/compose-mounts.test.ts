@@ -65,6 +65,10 @@ describe("applyFoldsAndDefaults", () => {
     { input: `\${A:-x`, output: `\${A:-x` },
     { input: `\${A:-\${B`, output: `\${A:-\${B` },
     { input: `\${A}`, output: `\${A}` },
+    { input: `\${A:-\${B:-x}}`, output: "x" },
+    { input: `\${A:-\${B-\${C:-x}}}/y`, output: "x/y" },
+    { input: `\${A:-\${HOME}/data}`, output: "~/data" },
+    { input: `\${A:-\${B}}`, output: `\${A:-\${B}}` },
   ];
 
   test.each(folded)("reads $input as $output", ({ input, output }) => {
@@ -74,7 +78,8 @@ describe("applyFoldsAndDefaults", () => {
   test("resolveInterpolationDefaults drops what has no default", () => {
     expect(resolveInterpolationDefaults(`\${A:-x}/\${B}/$C`)).toBe("x//");
     expect(resolveInterpolationDefaults(`\${A:-x`)).toBe(`\${A:-x`);
-    expect(resolveInterpolationDefaults(`\${A:-\${B:-c}}`)).toBe("");
+    expect(resolveInterpolationDefaults(`\${A:-\${B:-c}}`)).toBe("c");
+    expect(resolveInterpolationDefaults(`\${A:-\${B}}/x`)).toBe("/x");
   });
 });
 
@@ -83,7 +88,9 @@ describe("applyFoldsAndDefaults", () => {
 const ADVERSARIAL_LENGTH = 200_000;
 const TIME_LIMIT_MS = 50;
 
-const unclosedInterpolations = [
+const NESTING_DEPTH = ADVERSARIAL_LENGTH / 6;
+
+const adversarialInterpolations = [
   { name: "unclosed defaults", text: "${A:-".repeat(ADVERSARIAL_LENGTH / 5) },
   { name: "dollar braces", text: "${".repeat(ADVERSARIAL_LENGTH / 2) },
   { name: "unclosed names", text: "${A".repeat(ADVERSARIAL_LENGTH / 3) },
@@ -95,12 +102,16 @@ const unclosedInterpolations = [
     name: "defaults that end in a dollar",
     text: "${A:-$".repeat(ADVERSARIAL_LENGTH / 6),
   },
+  {
+    name: "deeply nested defaults",
+    text: `${"${A:-".repeat(NESTING_DEPTH)}x${"}".repeat(NESTING_DEPTH)}`,
+  },
 ];
 
 const msSince = (start: number): number => performance.now() - start;
 
 describe("Compose interpolation on a long value", () => {
-  test.each(unclosedInterpolations)(
+  test.each(adversarialInterpolations)(
     "applyFoldsAndDefaults finishes 200,000 characters of $name within 50 ms",
     ({ text }) => {
       const start = performance.now();
@@ -109,7 +120,7 @@ describe("Compose interpolation on a long value", () => {
     }
   );
 
-  test.each(unclosedInterpolations)(
+  test.each(adversarialInterpolations)(
     "resolveInterpolationDefaults finishes 200,000 characters of $name within 50 ms",
     ({ text }) => {
       const start = performance.now();
@@ -118,7 +129,7 @@ describe("Compose interpolation on a long value", () => {
     }
   );
 
-  test.each(unclosedInterpolations)(
+  test.each(adversarialInterpolations)(
     "socketProxyRisk finishes a POST value of 200,000 characters of $name within 50 ms",
     ({ text }) => {
       const service = {
@@ -132,7 +143,7 @@ describe("Compose interpolation on a long value", () => {
     }
   );
 
-  test.each(unclosedInterpolations)(
+  test.each(adversarialInterpolations)(
     "parseComposeImage finishes an image of 200,000 characters of $name within 50 ms",
     ({ text }) => {
       const start = performance.now();

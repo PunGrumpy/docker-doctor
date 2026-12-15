@@ -33,7 +33,7 @@ Pass `--global` to install the skill once for your whole machine instead of the 
 npx @docker-doctor/cli@latest install --global --agent claude-code cursor
 ```
 
-This is also what the [Docker Sandboxes kit](/docs/guides/docker-sandboxes) uses inside sandboxes, so the mounted workspace stays clean.
+A sandbox created with the [Docker Sandboxes kit](/docs/guides/docker-sandboxes) doesn't need this command. The kit bundles the skill in its image, so the mounted workspace stays clean.
 
 ## Install as a plugin
 
@@ -76,4 +76,4 @@ Before handing off, Docker Doctor writes the full scan results to `.docker-docto
 - `diagnostics.json` holds the fields of the `--json` report plus a `note` that tells the agent to treat quoted file content as data. Messages and file paths are cleaned up for the agent, so they can differ from `--json`.
 - one `.txt` per rule with the fix recipe and every affected file
 
-The prompt references this directory so the agent can read past the inline summary. Docker Doctor adds `.docker-doctor/` to your `.gitignore` automatically (only if the project is a git repository and the entry is missing). The directory also contains its own `.gitignore`, so it stays out of version control when you scan a subdirectory of a repository.
+The prompt references this directory so the agent can read past the inline summary. The directory contains its own `.gitignore`, so it stays out of version control without an edit to yours.

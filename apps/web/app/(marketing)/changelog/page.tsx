@@ -1,15 +1,24 @@
 import path from "node:path";
 
-import type { Metadata } from "next";
+import type { Metadata, ResolvingMetadata } from "next";
 
 import { Changelog } from "@/components/sections/changelog/changelog";
 import { PageTitle } from "@/components/shell/page-title";
 import { parseChangelog } from "@/lib/changelog";
+import { getPageMetadata } from "@/lib/page-metadata";
 
-export const metadata: Metadata = {
-  description: "Release notes for the Docker Doctor CLI.",
-  title: "Changelog",
-};
+export const generateMetadata = async (
+  _props: PageProps<"/changelog">,
+  parent: ResolvingMetadata
+): Promise<Metadata> =>
+  await getPageMetadata(
+    {
+      description: "Release notes for the Docker Doctor CLI.",
+      path: "/changelog",
+      title: "Changelog",
+    },
+    parent
+  );
 
 const ChangelogPage = () => {
   // Read at build time from outside this package, so the file is listed in

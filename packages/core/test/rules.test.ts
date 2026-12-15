@@ -1719,9 +1719,9 @@ services:
     expect(dependsDiags[0].line).toBe(5);
   });
 
-  test("compose line lookup degrades gracefully through YAML merge keys", () => {
-    // `depends_on` on `web` only exists via the merge key, so there is no
-    // concrete node to point at — the diagnostic falls back to the service.
+  test("compose line lookup points through a YAML merge key at the merge key", () => {
+    // `depends_on` on `web` only exists via the merge key, so the finding
+    // points at the `<<` line in `web`.
     const source = `x-base: &base
   depends_on:
     - db
@@ -1745,7 +1745,7 @@ services:
     );
 
     expect(dependsDiags).toHaveLength(1);
-    expect(dependsDiags[0].line).toBe(5);
+    expect(dependsDiags[0].line).toBe(6);
   });
 
   test("compose rules still work without a locator", () => {
@@ -2633,6 +2633,17 @@ describe("Compose Security Rules", () => {
       name: "a wollomatic proxy that publishes its port",
       reason: "publishes its port on every interface",
     },
+    {
+      extra: { network_mode: "host" },
+      name: "host networking",
+      reason: "uses host networking",
+    },
+    {
+      extra: { command: ["-allowfrom=traefik"], network_mode: "host" },
+      image: "wollomatic/socket-proxy:1.8",
+      name: "a wollomatic proxy on host networking",
+      reason: "uses host networking",
+    },
   ];
 
   test.each(writableProxyCases)(
@@ -2705,6 +2716,10 @@ describe("Compose Security Rules", () => {
       name: "a port bound to loopback",
     },
     { extra: { ports: ["[::1]:2375:2375"] }, name: "a port bound to ::1" },
+    {
+      extra: { network_mode: "bridge", ports: ["127.0.0.1:2375:2375"] },
+      name: "bridge networking and a loopback port",
+    },
     {
       extra: {
         ports: [{ host_ip: "127.0.0.1", published: 2375, target: 2375 }],
@@ -3523,10 +3538,15 @@ describe("Compose Ports Rules", () => {
     { entry: "[::]:11434:11434", exposed: true },
     { entry: `\${PORT:-11434}:11434`, exposed: true },
     { entry: `\${BIND:-0.0.0.0}:11434:11434`, exposed: true },
+    { entry: `\${BIND:-\${FALLBACK:-0.0.0.0}}:11434:11434`, exposed: true },
     { entry: "127.0.0.1:11434:11434", exposed: false },
     { entry: "[::1]:11434:11434", exposed: false },
+    { entry: "::1:11434:11434", exposed: false },
+    { entry: "fd00::5:11434:11434", exposed: false },
+    { entry: ":::11434:11434", exposed: true },
     { entry: "192.168.1.5:11434:11434", exposed: false },
     { entry: `\${BIND:-127.0.0.1}:11434:11434`, exposed: false },
+    { entry: `\${BIND:-\${FALLBACK:-127.0.0.1}}:11434:11434`, exposed: false },
     { entry: `\${BIND}:11434:11434`, exposed: false },
   ];
 
@@ -3716,6 +3736,35 @@ describe("Compose Ports Rules", () => {
       expected: 1,
     },
     { command: "command: --allow-unauthenticated=false", expected: 0 },
+    { command: "command: --allow-unauthenticated=1", expected: 1 },
+    { command: "command: --allow-unauthenticated=True", expected: 1 },
+    // Go's strconv.ParseBool rejects `yes`, so the gateway does not start.
+    { command: "command: --allow-unauthenticated=yes", expected: 0 },
+    // pflag keeps the last occurrence.
+    {
+      command:
+        'command: ["--allow-unauthenticated", "--allow-unauthenticated=false"]',
+      expected: 0,
+    },
+    {
+      command:
+        'command: ["--allow-unauthenticated=false", "--allow-unauthenticated"]',
+      expected: 1,
+    },
+    {
+      command:
+        'entrypoint: ["/docker-mcp", "gateway", "run", "--allow-unauthenticated"]',
+      expected: 1,
+    },
+    {
+      command: "entrypoint: /docker-mcp gateway run --allow-unauthenticated",
+      expected: 1,
+    },
+    {
+      command:
+        "entrypoint: /docker-mcp gateway run --allow-unauthenticated\n    command: --allow-unauthenticated=false",
+      expected: 0,
+    },
   ];
 
   for (const { command, expected } of gatewayCases) {
