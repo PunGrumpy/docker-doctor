@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import {
   overlayCompose,
   pairComposeFiles,
+  pairNamedOverlays,
 } from "../src/parsers/compose-overlay";
 import { readComposeFile } from "../src/parsers/compose-parser";
 
@@ -11,6 +12,27 @@ const overlay = (base: string, override: string) =>
     readComposeFile(base, "compose.yaml"),
     readComposeFile(override, "compose.override.yaml")
   );
+
+describe("pairNamedOverlays", () => {
+  test("pairs each environment file with the base Compose prefers", () => {
+    expect(
+      pairNamedOverlays([
+        "compose.yaml",
+        "docker-compose.yml",
+        "compose.override.yaml",
+        "compose.prod.yaml",
+        "docker-compose.dev.yml",
+        "api/compose.yml",
+        "api/compose.gpu.yml",
+        "web/compose.prod.yaml",
+      ])
+    ).toEqual([
+      { base: "compose.yaml", overlay: "compose.prod.yaml" },
+      { base: "compose.yaml", overlay: "docker-compose.dev.yml" },
+      { base: "api/compose.yml", overlay: "api/compose.gpu.yml" },
+    ]);
+  });
+});
 
 describe("pairComposeFiles", () => {
   test("pairs the base and override Compose loads from one directory", () => {
