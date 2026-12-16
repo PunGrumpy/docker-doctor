@@ -12,7 +12,7 @@ Safe for your **host**, that is. The Dockerfiles the agent writes still ship to 
 Kits extend a sandbox at creation time. The Docker Doctor kit is published to Docker Hub, which sbx trusts by default, so no configuration is needed. Name a version tag:
 
 ```bash
-sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.2.3 claude
+sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.2.4 claude
 ```
 
 Kit releases from 0.2.0 on need sbx 0.51 or later. Each kit release ships one exact, pinned CLI version, so a version tag keeps your sandboxes reproducible. The `latest` tag follows the newest release, which can need a later sbx. Docker's [kit docs](https://docs.docker.com/ai/sandboxes/customize/use-kits/) recommend a version tag, or a digest to pin the exact content.

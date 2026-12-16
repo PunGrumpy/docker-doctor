@@ -7,7 +7,7 @@ Static analysis for Dockerfiles and Docker Compose files, preinstalled in your s
 Kit releases from 0.2.0 on need Docker Sandboxes (`sbx`) 0.51 or later. Pull it from Docker Hub, which `sbx` trusts by default, and name a version tag:
 
 ```console
-$ sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.2.3 claude
+$ sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.2.4 claude
 ```
 
 Each kit release ships one exact, pinned CLI version, so a version tag keeps your sandboxes reproducible. The `latest` tag follows the newest release, which can need a later `sbx`. Docker's [kit docs](https://docs.docker.com/ai/sandboxes/customize/use-kits/) recommend a version tag, or a digest to pin the exact content.

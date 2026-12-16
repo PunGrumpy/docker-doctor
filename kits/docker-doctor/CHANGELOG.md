@@ -1,5 +1,62 @@
 # docker-doctor-kit
 
+## 0.2.4
+
+### Patch Changes
+
+- 17eedc7: Only documentation changed. The kit docs name a version tag instead of `latest`, show a Git source pinned to a commit, and no longer claim that `sbx` does not default to `latest`.
+- Updated dependencies [8d140a6]
+- Updated dependencies [c469be8]
+- Updated dependencies [db095d1]
+- Updated dependencies [d2c4b39]
+- Updated dependencies [c22784d]
+- Updated dependencies [c22784d]
+- Updated dependencies [81cafdc]
+- Updated dependencies [d813283]
+- Updated dependencies [0c7b660]
+- Updated dependencies [0b4a2bd]
+- Updated dependencies [0b4a2bd]
+- Updated dependencies [eb2655d]
+- Updated dependencies [0b4a2bd]
+- Updated dependencies [12fb8e7]
+- Updated dependencies [316dcc2]
+- Updated dependencies [fdfb3d8]
+- Updated dependencies [4d3d062]
+- Updated dependencies [6e5d06c]
+- Updated dependencies [a38cee5]
+- Updated dependencies [e3d79cc]
+- Updated dependencies [4d30509]
+- Updated dependencies [3790f40]
+- Updated dependencies [fa27073]
+- Updated dependencies [d60c558]
+- Updated dependencies [39af66f]
+- Updated dependencies [8279abd]
+- Updated dependencies [646a5ac]
+- Updated dependencies [49b9f17]
+- Updated dependencies [9571b75]
+- Updated dependencies [d60c558]
+- Updated dependencies [f95a114]
+- Updated dependencies [646a5ac]
+- Updated dependencies [3a09e16]
+- Updated dependencies [9672dbf]
+- Updated dependencies [0b4a2bd]
+- Updated dependencies [316dcc2]
+- Updated dependencies [5c0d936]
+- Updated dependencies [7acddb4]
+- Updated dependencies [ebbb40d]
+- Updated dependencies [6bef00a]
+- Updated dependencies [49b9f17]
+- Updated dependencies [9571b75]
+- Updated dependencies [316dcc2]
+- Updated dependencies [cfc80e7]
+- Updated dependencies [d22057c]
+- Updated dependencies [af5a30f]
+- Updated dependencies [b0b8bdb]
+- Updated dependencies [5c0d936]
+- Updated dependencies [8d79650]
+- Updated dependencies [50ab585]
+  - @docker-doctor/cli@0.12.0
+
 ## 0.2.3
 
 ### Patch Changes

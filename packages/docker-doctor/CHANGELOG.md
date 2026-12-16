@@ -1,5 +1,105 @@
 # @docker-doctor/cli
 
+## 0.12.0
+
+### Minor Changes
+
+- c22784d: `clean-package-cache` now reports a `dnf install`, `yum install` or `microdnf install` that leaves its cache in the image layer. Run `dnf clean all` after the install in the same `RUN`, remove `/var/cache/dnf`, or put that directory in a cache mount. `yum clean all` and `microdnf clean all` count too.
+- 0b4a2bd: The Compose security rules now read lifecycle hooks. A `pre_start` step runs in its own container, so `no-privileged-service`, `no-host-namespaces`, `no-weakened-confinement`, `no-docker-socket-mount`, `no-broad-bind-mount`, `prefer-read-only-bind-mount` and `no-plaintext-secrets` check it like a service. On `post_start` and `pre_stop` hooks, `privileged: true` and a literal secret in `environment` are reported.
+- 0b4a2bd: `no-broad-bind-mount` now reports a named volume that bind-mounts a broad host path, such as `driver_opts: { type: none, o: bind, device: / }`. The finding is at the volume's `device` line, once, and only when a service mounts the volume.
+
+  The rule now also judges `compose.yaml` merged with `compose.override.yaml`, so a mount the override removes with `!reset` or replaces with `!override` is no longer reported.
+
+- d60c558: New Compose rule `no-weakened-mcp-gateway` reports a `docker/mcp-gateway` service whose `command` sets `--verify-signatures=false` or `--block-secrets=false`. Those flags turn off the gateway's signature check for `mcp/` images and its secret scanning of tool calls, which are both on by default.
+- 0b4a2bd: `pin-service-image` now reports the `image` of a `pre_start` step that has no tag or uses `latest`. A step with no `image` runs the image of its service and is not reported.
+
+### Patch Changes
+
+- 8d140a6: `no-add-remote` now judges a source written as a build argument on its default, so `ADD ${URL} /c/` after `ARG URL=https://…` in the same stage is reported, and the finding names the URL. An empty `--checksum=` no longer counts as verified.
+- c469be8: `prefer-copy-over-add` no longer reports an `ADD` source that starts or ends with a variable, such as `ADD ${JAR_URL} /app.jar`. The value may be a URL, which `COPY` rejects, or a tar archive, which `COPY` does not extract.
+
+  `no-add-remote` no longer reports a Git source whose URL pins the commit, as `.git#<full commit>` or `.git?checksum=<commit>` does. A tag, a branch or a short commit after `#` is still reported.
+
+  `no-add-remote` no longer reads the body of `ADD <<EOF /file` as sources, so a URL in the text is not reported as a download.
+
+- db095d1: Base image rules now follow an `ARG` default that uses an earlier `ARG`, so `ARG TAG=latest`, `ARG BASE=node:${TAG}` and `FROM ${BASE}` are reported as `node:latest`. `no-root-user` now applies `ARG` defaults too, so it judges the image or stage that `FROM ${BASE}` uses. It also no longer reports .NET chiseled images or `nginxinc/nginx-unprivileged`, which run as a non-root user.
+- d2c4b39: A line that ends in an escaped escape character, such as `COPY a.txt C:\\`, no longer swallows the next instruction, so a secret in an `ENV` right after it is reported.
+
+  `RUN <<\EOF` no longer fails the scan, and the body of an `ONBUILD RUN`, `ONBUILD COPY` or `ONBUILD ADD` heredoc is no longer read as instructions.
+
+- c22784d: `clean-package-cache` no longer reports an install whose `RUN` removes a directory above the cache, such as `apt-get install -y curl && rm -rf /var/lib/apt/*` or `apk add curl && rm -rf /var/cache/*`. The cache is gone from the layer either way.
+- 81cafdc: `clean-package-cache` no longer reports a package install in a build stage that the final image does not build on, because the layers of that stage are thrown away. The final stage and the stages it builds `FROM` are still checked.
+
+  `clean-package-cache`, `avoid-dev-dependencies` and `prefer-slim-base` now recognise a parent stage chosen by a build argument default, such as `ARG BASE=base` with `FROM ${BASE}`. They check that stage too, and `avoid-dev-dependencies` applies the `NODE_ENV` and npm settings the final stage inherits from it.
+
+- d813283: `no-exposed-unauthenticated-service` and `no-docker-socket-mount` now read an unbracketed IPv6 host address in a port, so `::1:11434:11434` is loopback, not every interface.
+
+  `no-docker-socket-mount` no longer exempts a socket proxy that uses `network_mode: host`, which listens on every host interface.
+
+  Compose rules now resolve a nested interpolation default such as `${BIND:-${FALLBACK:-0.0.0.0}}`, so port exposure, image pinning, socket proxy settings and bind mounts judge the default value.
+
+- 0c7b660: A Compose service that uses `extends` to inherit from another service in the same file is now judged with the settings it inherits. `require-restart-policy` and `require-resource-limits` no longer report a service whose base sets them, and a setting such as `privileged: true` on the base is reported on each service that extends it, at the base's line. A service that extends a service of another file is still judged as written.
+- 0b4a2bd: A Compose finding on a setting that a service inherits through `extends` now points at the line that sets it when both services write the same list, such as `cap_add`. With a `compose.override.yaml`, the finding is on the file that holds that line.
+
+  A setting that the override changes on a parent no longer reaches the services that extend the parent in `compose.yaml`, because Compose resolves `extends` in each file before it merges the two.
+
+- eb2655d: A Compose finding on a key pulled in with a merge key (`<<: *anchor`) now points at the `<<` line of the service that merges it. It gets a code frame and a PR link, and an ignore comment on that line covers it.
+
+  `no-plaintext-secrets` now reports a Compose value that starts with `$$`, such as `DB_PASSWORD: "$$FAKE123"`. Compose reads `$$` as one literal `$`, so the value is plain text and not a variable.
+
+  `require-restart-policy` now reports a service whose `restart` is empty or is a variable with no default, such as `${RESTART}`. Compose applies no restart policy in those cases.
+
+- 12fb8e7: A `compose.<env>.yaml` or `docker-compose.<env>.yml` file that extends a service of the base beside it is now judged merged over that base, as `docker compose -f compose.yaml -f compose.prod.yaml` runs it. A model, a restart policy or a limit set in the base no longer gets reported missing on the environment file, and a port the environment file publishes on a base service is judged with the image the base sets. A file that shares no service with the base is still judged alone.
+- 316dcc2: `no-exposed-unauthenticated-service` and `no-docker-socket-mount` now also report a Compose port bound to `::0`, `0:0:0:0:0:0:0:0` or `::ffff:0.0.0.0`. Each of them binds every interface, as `::` and `0.0.0.0` do.
+- fdfb3d8: The interactive scan no longer writes through a symlink that leaves the project. If `.github/workflows/docker-doctor.yml` or a directory above it links outside the repository or to a missing file, the CLI reports an error and writes nothing.
+- 4d3d062: `use-depends-on-condition` no longer tells you to wait with `condition: service_healthy` on a dependency that sets no `healthcheck`, because `docker compose up` stops with an error when it does. The finding now names each listed service without a healthcheck and asks for one first, or points to `service_completed_successfully` for a one-shot job. A healthcheck the base Compose file sets counts for a list in its override.
+- 6e5d06c: A Dockerfile whose `# escape` directive is set to anything other than a backslash or a backtick, or that sets `# escape` twice, is now listed as a file that could not be analyzed, as it is for an unterminated heredoc. BuildKit rejects both files. Before, Docker Doctor fell back to a backslash or took the first directive and scanned the file.
+- a38cee5: The agent handoff no longer edits the project's `.gitignore`. `.docker-doctor/` already holds its own `.gitignore` that ignores everything in it, so the extra entry was redundant, and the edit also reached a `.gitignore` in a directory that is not a git repository.
+- e3d79cc: A heredoc now ends only on a line that is exactly its delimiter, as BuildKit reads it. `<<-EOF` still accepts a tab-indented `EOF`. Before, an indented `  EOF` inside the body ended it early, so the rest of the body was read as instructions and a `USER app` there hid a root image from `no-root-user`.
+
+  `use-pipefail` no longer reports a `|` inside a `RUN` heredoc run by another interpreter, such as a body that starts with `#!/usr/bin/env python3` or `RUN python3 <<EOF`. A pipe in the heredoc header is still reported.
+
+- 4d30509: The MCP gateway checks now read flags the way the gateway does. `--allow-unauthenticated=1` or `=True` on a published gateway is reported, the last occurrence of a flag wins, and flags passed in `entrypoint` count as well as those in `command`.
+- 3790f40: `no-weakened-mcp-gateway` also reports a `docker/mcp-gateway` service whose `environment` sets `DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS` to `1` or `true`. The gateway's security model calls the variable a development and test opt-out: with it, remote MCP URLs may use plain HTTP and reach loopback, private and cloud metadata addresses.
+- fa27073: `no-weakened-mcp-gateway` now judges the gateway as Compose merges a base file and its override. A protection the override turns off on the base's gateway image is reported in the override, and a `command` the override replaces no longer reports the base's flags. `DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS` is reported at its own line, in the file that sets it.
+- d60c558: `no-docker-socket-mount` no longer tells an MCP gateway to use a read-only socket proxy, which cannot serve a gateway that starts MCP server containers. For a `docker/mcp-gateway` service the help names Docker's experimental static mode instead, where each MCP server runs as its own Compose service and the gateway needs no socket.
+- 39af66f: `no-exposed-unauthenticated-service`, `no-privileged-service`, `no-weakened-confinement`, `no-host-namespaces` and `no-docker-socket-mount` now judge the service Compose runs from `compose.yaml` merged with `compose.override.yaml`. A port the override publishes for an image the base sets is now reported, and a value the override removes with `!reset` or replaces with `!override` is no longer reported. Each finding is reported on the file that last set the value.
+- 8279abd: A Compose file with several YAML documents separated by `---` no longer fails the scan. Each document is merged over the ones before it, as Compose loads the file, and each finding points at the line of the document that sets the value. A document that is not a mapping, such as the empty one a trailing `---` opens, is reported as a file that could not be parsed, as Compose refuses it.
+
+  The documents of a file, and a base file with its override, now merge as Compose merges them: `environment`, `labels` and the like by key in either list or mapping form, `command`, `entrypoint` and `healthcheck.test` replaced, and volumes, ports, secrets and configs kept one per target. A secret is still reported in the document that writes it, even when a later document replaces it. An override that replaces a Docker socket mount or an `--allow-unauthenticated` command is no longer reported for the base's value.
+
+- 646a5ac: `use-multi-stage` now also suggests a separate build stage when a Dockerfile with a single `FROM` runs `go build`.
+- 49b9f17: `no-plaintext-secrets` and `no-secrets-in-env` now report a literal secret in a nested interpolation default, such as `${A:-${B:-default}}`, and the output masks it. An alternative value, such as `${TAG+x-latest}`, is no longer read as a default.
+- 9571b75: A scan no longer asks questions after the report when `CI` is set, even if the runner gives it a terminal. Before, such a job hung at "Add Docker Doctor to GitHub Actions?" until it timed out. `CI=0`, `CI=false` and an empty `CI` still ask.
+- f95a114: `no-secrets-in-env`, `no-add-remote` and `no-unsafe-build-features` now check `ONBUILD` triggers, so `ONBUILD ENV API_TOKEN=...`, `ONBUILD ADD https://...` and `ONBUILD RUN --network=host ...` are reported on the `ONBUILD` line. The image stores each trigger and every child build runs it. Rules about the image itself, such as `no-root-user`, still ignore triggers.
+
+  `no-add-remote` now checks every `ADD` source, not only the first, so `ADD ./local.txt https://example.com/tool.tgz /opt/` is reported when it has no `--checksum`.
+
+- 646a5ac: `order-layers` now also reports `pip3 install`, `npm i`, a bare `yarn`, `go mod download` and `bundle install` when they run after the application source was copied. `pip3` follows the same exceptions as `pip` for local projects, and an earlier `pip3 install` of your dependencies now excuses a later `pip install .`.
+
+  `useradd-no-log-init` now also reads the body of a heredoc given to a shell, as in `RUN bash <<EOF`, and skips text that a heredoc only writes to a file.
+
+- 3a09e16: `order-layers` no longer warns when you copy only dependency manifests or lockfiles from `src/`, such as `COPY src/package.json src/package-lock.json ./`, before the install. Copying `src/` itself or any other file under it before the install is still reported.
+- 9672dbf: `pin-image-version` now also reports a `COPY --from` that names an image with the `latest` tag, such as `COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/`. The files it copies change whenever the tag moves. A source with no tag is not reported, because it may be a build stage or a named build context.
+- 316dcc2: `pin-service-image` no longer reports a service that runs an image another service builds, in the same file or in the override Compose loads with it, or a service with `pull_policy: never`. It still reports a service whose `pull_policy`, such as `always` or `daily`, pulls over the built image.
+- 5c0d936: The help of `use-pipefail` now tells you first to choose a shell that supports `pipefail`, with the exec form or `SHELL`. It used to start with `set -o pipefail &&`, which fails on Debian-based images whose `/bin/sh` does not support the option.
+- 7acddb4: The secret mask now joins Dockerfile lines the way BuildKit does. A backslash followed by spaces or tabs at the end of a line continues it, a comment or blank line inside a continuation no longer ends it, and a Dockerfile with `# escape=` set to a backtick continues lines on the backtick. Before, a `--verbose` code frame printed a `config set` token, or the word after a secret flag such as `--password \`, as written when it sat after one of these joins. A `#` comment inside a continuation is no longer masked as `***`. A quoted value that spans lines is masked with its line breaks kept, so the code frame stays lined up and a `config set` token in the same instruction is still masked.
+- ebbb40d: The `config set` mask now also covers a token after a `--` that ends the options, such as `npm config set _authToken -- <token>`, and a token on the line after a backslash continuation. A `--verbose` code frame no longer prints such a token on the line after `npm config set \`.
+- 6bef00a: The verbose code frame now masks a secret whose value sits on a line below its key: a YAML block scalar such as `API_TOKEN: >-` under a secret key, and the word after a secret flag that ends a Dockerfile line with `\`, such as `--password \`. Before, the frame printed the line below the finding as written.
+- 49b9f17: Output masking now hides a secret that starts with `/` again, such as a base64 `AWS_SECRET_ACCESS_KEY=/...`. An absolute path under a secret key is masked too, but `no-secrets-in-env` and `no-plaintext-secrets` still accept a path such as `GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/key.json`.
+- 9571b75: The CLI now prints an error and exits 2 when it cannot write its output, such as `docker-doctor . --json > baseline.json` on a full disk. Before, it exited as if the report had been saved and left an empty or cut-off file.
+- 316dcc2: `require-restart-policy` no longer reports a service with `deploy.mode: replicated-job` or `global-job`. Swarm runs such a job to completion, so `restart: always` is the wrong advice for it.
+- cfc80e7: The GitHub Actions workflow that the interactive scan offers to add now has a concurrency group, so a new push to a pull request cancels the scan still running for the older push. Before, an older run that finished last could put its stale result in the sticky comment.
+- d22057c: The secrets rules now read a key the way Docker's `SecretsUsedInArgOrEnv` build check does. `no-secrets-in-env`, `no-secrets-in-args` and `no-plaintext-secrets` report keys with `passwd`, `pword`, `psw`, `credential` or `credentials`, such as `DB_PASSWD` and `GCP_CREDENTIALS`. A key with a `public` word, such as `NEXT_PUBLIC_API_KEY`, is no longer reported, since frameworks ship those values to the browser.
+- af5a30f: The secrets rules now report a key that ends in `_PASS`, such as `SMTP_PASS` or `DB_PASS`, and its value is masked when a finding quotes the line. The token in `npm set <key> <token>` and `pnpm set <key> <token>` is now masked too, as it already was for `npm config set`.
+- b0b8bdb: Program source named like a Dockerfile, such as `dockerfile.go` or `dockerfile.py`, is no longer scanned. A file with such a name is still scanned when its first instruction is a valid `FROM` or `ARG`, so a real `Dockerfile.go` keeps its findings.
+- 5c0d936: `sort-multiline-args` now reports only a package list that itself spans lines. Before, `apt-get install -y git curl \` followed by `&& rm ...` was reported although both packages are on one line.
+
+  It also compares package names without their version, so `python3=3.11.*` before `python3-pip=23.*` counts as sorted.
+
+- 8d79650: The CLI no longer reads a Dockerfile or Compose file that is a symlink to a file outside the scanned directory. It reports the file as not analyzed with "links outside the scanned directory" and exits 2, as it does for a link to a device. A symlink to a file inside the scanned directory is still scanned.
+- 50ab585: `undefined-model-reference` no longer reports a model when the Compose project has a top-level `include`. An included file may declare that model, and Docker Doctor does not read included files.
+
 ## 0.11.2
 
 ### Patch Changes
