@@ -98,6 +98,47 @@ export const pairComposeFiles = (
   return overlays;
 };
 
+/** A file Compose runs only after a base, as `-f base -f overlay`. */
+export interface ComposeNamedOverlay {
+  base: string;
+  overlay: string;
+}
+
+const NAMED_OVERLAY = /^(?:docker-)?compose\..+\.ya?ml$/u;
+
+/**
+ * Pairs each `compose.<env>.yaml` or `docker-compose.<env>.yml` file with the
+ * base Compose prefers in its directory. Compose never loads such a file by
+ * default: it is run as `docker compose -f compose.yaml -f compose.<env>.yaml`
+ * (https://docs.docker.com/compose/how-tos/multiple-compose-files/merge/).
+ * Whether it extends the base or stands alone is for the caller to judge.
+ */
+export const pairNamedOverlays = (
+  files: readonly string[]
+): ComposeNamedOverlay[] => {
+  const names = new Set(files);
+
+  return files.flatMap((file) => {
+    const dir = posix.dirname(file);
+    const name = posix.basename(file);
+
+    const base = BASE_FILE_NAMES.find((candidate) =>
+      names.has(posix.join(dir, candidate))
+    );
+
+    if (
+      base === undefined ||
+      !NAMED_OVERLAY.test(name) ||
+      BASE_FILE_NAMES.includes(name) ||
+      OVERRIDE_FILE_NAMES.includes(name)
+    ) {
+      return [];
+    }
+
+    return [{ base: posix.join(dir, base), overlay: file }];
+  });
+};
+
 // What makes two entries of a merged list the same entry
 // (`override/uncity.go:31-176`).
 type EntryKey = (entry: ComposeValue) => string;

@@ -2,6 +2,7 @@ import {
   mergeEntries,
   overlayCompose,
   pairComposeFiles,
+  pairNamedOverlays,
 } from "../parsers/compose-overlay";
 import type { ComposeFile, ComposePath } from "../parsers/compose-parser";
 import { composeField, isComposeSequence } from "../parsers/compose-value";
@@ -559,6 +560,16 @@ const pairInputs = (
   ];
 };
 
+const sharesService = (base: ComposeSource, overlay: ComposeSource) => {
+  const inBase = new Set(
+    composeServices(base.compose.document).map(([name]) => name)
+  );
+
+  return composeServices(overlay.compose.document).some(([name]) =>
+    inBase.has(name)
+  );
+};
+
 const pairedInputs = (
   sources: readonly ComposeSource[],
   onWarning?: (message: string) => void
@@ -582,6 +593,26 @@ const pairedInputs = (
     inputs.set(override, overrideInput);
   }
 
+  // `-f base -f overlay` loads no default override, and the base keeps the
+  // input it has without the overlay. An overlay that names none of the
+  // base's services is likely a project of its own, so it is judged alone.
+  for (const { base, overlay } of pairNamedOverlays(
+    sources.map((source) => source.file)
+  )) {
+    const baseSource = byFile.get(base);
+    const overlaySource = byFile.get(overlay);
+
+    if (
+      baseSource === undefined ||
+      overlaySource === undefined ||
+      !sharesService(baseSource, overlaySource)
+    ) {
+      continue;
+    }
+
+    inputs.set(overlay, pairInputs(baseSource, overlaySource)[1]);
+  }
+
   return inputs;
 };
 
@@ -589,8 +620,9 @@ const pairedInputs = (
  * Runs the Compose rules over every Compose file of a scan and returns each
  * file's findings. A base file and the override Compose loads with it are
  * judged together by the rules that report a missing setting or a risky
- * value, so those rules see the service Compose runs. A file whose content
- * is not analyzable gets no findings.
+ * value, so those rules see the service Compose runs. A `compose.<env>.yaml`
+ * that extends the base's services is judged merged over the base. A file
+ * whose content is not analyzable gets no findings.
  */
 export const runComposeFiles = (
   sources: readonly ComposeSource[],
