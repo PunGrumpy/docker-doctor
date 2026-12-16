@@ -3,18 +3,36 @@ import { describe, expect, test } from "bun:test";
 import {
   createComposeLocator,
   parseCompose,
+  readComposeFile,
 } from "../src/parsers/compose-parser";
 import {
   noDockerSocketMount,
   noWeakenedMcpGateway,
 } from "../src/rules/compose-security";
+import { runComposeFiles } from "../src/runners/compose-runner";
 
 const FILE = "compose.yaml";
+const OVERRIDE = "compose.override.yaml";
 
 const check = (source: string) =>
   noWeakenedMcpGateway.check(parseCompose(source, FILE), FILE, {
     locate: createComposeLocator(source),
   });
+
+const scan = (files: Record<string, string>) =>
+  [
+    ...runComposeFiles(
+      Object.entries(files).map(([file, yaml]) => ({
+        compose: readComposeFile(yaml, file),
+        file,
+        locate: createComposeLocator(yaml),
+      }))
+    ),
+  ].flatMap(([file, diagnostics]) =>
+    diagnostics.flatMap(({ line, rule }) =>
+      rule === noWeakenedMcpGateway.key ? [`${file}:${line}`] : []
+    )
+  );
 
 const socketHelp = (source: string) =>
   noDockerSocketMount
@@ -129,7 +147,7 @@ describe("no-weakened-mcp-gateway", () => {
     ).toHaveLength(0);
   });
 
-  test("reports the insecure remote URL opt-out, at the environment", () => {
+  test("reports the insecure remote URL opt-out, at the variable", () => {
     const diags = check(`services:
   gateway:
     image: docker/mcp-gateway:v0.43.1
@@ -141,7 +159,7 @@ describe("no-weakened-mcp-gateway", () => {
     expect(diags.map(({ message }) => message)).toEqual([
       "Service 'gateway' starts the MCP gateway with DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS turned on, so the gateway lets remote MCP URLs use plain HTTP and reach loopback, private and cloud metadata addresses.",
     ]);
-    expect(diags.map(({ line }) => line)).toEqual([5]);
+    expect(diags.map(({ line }) => line)).toEqual([6]);
   });
 
   test.each([
@@ -187,6 +205,75 @@ describe("no-weakened-mcp-gateway", () => {
     command: --verify-signatures=false
 `)
     ).toHaveLength(0);
+  });
+});
+
+describe("no-weakened-mcp-gateway with an override file", () => {
+  const BASE_GATEWAY = `services:
+  gateway:
+    image: docker/mcp-gateway:v2
+    command: ["--transport=sse"]
+`;
+
+  test("reports what the override turns off on the base's gateway", () => {
+    expect(
+      scan({
+        [FILE]: BASE_GATEWAY,
+        [OVERRIDE]: `services:
+  gateway:
+    command: ["--transport=sse", "--verify-signatures=false", "--block-secrets=false"]
+    environment:
+      DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS: "1"
+`,
+      })
+    ).toEqual([`${OVERRIDE}:3`, `${OVERRIDE}:3`, `${OVERRIDE}:5`]);
+  });
+
+  test("reports the opt-out the override sets in the list form", () => {
+    expect(
+      scan({
+        [FILE]: `${BASE_GATEWAY}    environment:
+      MCP_GATEWAY_PORT: "8811"
+`,
+        [OVERRIDE]: `services:
+  gateway:
+    environment:
+      - LOG_LEVEL=debug
+      - DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS=1
+`,
+      })
+    ).toEqual([`${OVERRIDE}:5`]);
+  });
+
+  test("does not report a command the override replaces", () => {
+    expect(
+      scan({
+        [FILE]: `services:
+  gateway:
+    image: docker/mcp-gateway:v2
+    command: ["--transport=sse", "--verify-signatures=false"]
+`,
+        [OVERRIDE]: `services:
+  gateway:
+    command: ["--transport=sse"]
+`,
+      })
+    ).toEqual([]);
+  });
+
+  test("keeps the opt-out the base sets on the base", () => {
+    expect(
+      scan({
+        [FILE]: `${BASE_GATEWAY}    environment:
+      - DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS=1
+`,
+        [OVERRIDE]: `services:
+  gateway:
+    environment:
+      LOG_LEVEL: debug
+`,
+      })
+    ).toEqual([`${FILE}:6`]);
   });
 });
 

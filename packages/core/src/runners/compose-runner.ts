@@ -1,11 +1,16 @@
 import {
   mergeEntries,
+  mergeRuleAt,
   overlayCompose,
   pairComposeFiles,
   pairNamedOverlays,
 } from "../parsers/compose-overlay";
 import type { ComposeFile, ComposePath } from "../parsers/compose-parser";
-import { composeField, isComposeSequence } from "../parsers/compose-value";
+import {
+  composeField,
+  isComposeSequence,
+  isComposeString,
+} from "../parsers/compose-value";
 import {
   pinServiceImage,
   requireResourceLimits,
@@ -20,6 +25,7 @@ import {
   noHostNamespaces,
   noPrivilegedService,
   noWeakenedConfinement,
+  noWeakenedMcpGateway,
 } from "../rules/compose-security";
 import {
   composeServices,
@@ -106,6 +112,25 @@ const valueAt = (
   return node;
 };
 
+// The value at `path`. The merged project holds a `KEY=VALUE` list as a
+// mapping, so a file that writes the list holds the value of `KEY` in the
+// entry that names it.
+const settingAt = (
+  document: ComposeValue,
+  path: ComposePath
+): ComposeValue | undefined => {
+  const parent = path.slice(0, -1);
+  const list = valueAt(document, parent);
+
+  if (mergeRuleAt(parent)?.merge !== "keyValue" || !isComposeSequence(list)) {
+    return valueAt(document, path);
+  }
+
+  return list.find(
+    (entry) => isComposeString(entry) && entry.split("=", 1)[0] === path.at(-1)
+  );
+};
+
 type LocatorPath = Parameters<ComposeLocator>[0];
 
 interface ListSource {
@@ -147,7 +172,6 @@ const writtenPath = (
     return path;
   }
 
-  const services = composeField(document, "services");
   const chain = extendsChain(document, String(name));
   const listEnd = setting.findIndex(Number.isInteger);
 
@@ -156,7 +180,7 @@ const writtenPath = (
   );
 
   const written = chain.map((service) =>
-    valueAt(composeField(services, service), keys)
+    settingAt(document, ["services", service, ...keys])
   );
 
   if (listEnd === -1) {
@@ -254,6 +278,7 @@ const MERGED_SERVICE_RULES: ReadonlySet<ComposeRule> = new Set([
   noHostNamespaces,
   noPrivilegedService,
   noWeakenedConfinement,
+  noWeakenedMcpGateway,
 ]);
 
 /** One parsed Compose file of a scan. */
@@ -417,7 +442,7 @@ const sourceOf = (
   const listEnd = path.findIndex((segment) => Number.isInteger(segment));
 
   if (listEnd === -1) {
-    const value = valueAt(override.document, path.map(String));
+    const value = settingAt(override.document, path.map(String));
 
     return {
       path,
