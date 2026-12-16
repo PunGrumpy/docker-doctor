@@ -382,7 +382,12 @@ export const noWeakenedMcpGateway: ComposeRule = {
             this.defaultSeverity,
             `Service '${name}' starts the MCP gateway with ${INSECURE_REMOTE_URLS} turned on, so the gateway lets remote MCP URLs use plain HTTP and reach loopback, private and cloud metadata addresses.`,
             this.help,
-            context?.locate?.(["services", name, "environment"])
+            context?.locate?.([
+              "services",
+              name,
+              "environment",
+              INSECURE_REMOTE_URLS,
+            ])
           )
         );
       }
