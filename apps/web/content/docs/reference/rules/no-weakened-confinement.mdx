@@ -13,7 +13,7 @@ Docker starts a container with a short list of Linux capabilities, a seccomp fil
 
 `SYS_ADMIN` covers mounts and a large part of the kernel's interface. `SYS_MODULE` loads code into the host kernel. `SYS_RAWIO` reaches raw I/O ports and memory. `DAC_READ_SEARCH` bypasses file read checks, and with it a container can open host files by handle. `cap_add: [ALL]` is reported by [no-privileged-service](/docs/reference/rules/no-privileged-service) as an error.
 
-`NET_ADMIN`, `NET_RAW` and `SYS_PTRACE` are not reported, because VPN clients and monitoring tools need them. The rule checks each `pre_start` step the same way, because a step runs in a container of its own.
+`NET_ADMIN`, `NET_RAW` and `SYS_PTRACE` are not reported, because VPN clients and monitoring tools need them. `NET_ADMIN` still has a cost. It lets a container make the host kernel [load a networking module](https://github.com/torvalds/linux/blob/v6.12/net/ipv4/tcp_ulp.c#L38-L51) such as `tls`, which a default container cannot do. The rule checks each `pre_start` step the same way, because a step runs in a container of its own.
 
 ## What the rule catches
 
@@ -37,6 +37,8 @@ Scanning this file reports:
 ## Why it matters
 
 A container shares the host's kernel, so the capabilities, syscall filter and security profile are the only things that limit what a compromised process can ask of it. Removing them widens the kernel surface it can attack and turns an ordinary bug into a host compromise. The runc escapes [CVE-2025-31133](https://github.com/opencontainers/runc/security/advisories/GHSA-9493-h29p-rfm2) and [CVE-2025-52565](https://github.com/opencontainers/runc/security/advisories/GHSA-qw9x-cqr3-wc7r) show how much rides on these defaults. Their advisories say not to run untrusted images, and for containers without user namespaces to avoid root privileges and turn on no new privileges. A service that adds `SYS_ADMIN` or sets `seccomp:unconfined` works against that advice.
+
+The defaults do not replace a patched host kernel. [Dirty Wrap](https://agus.red/DirtyWrap) (CVE-2026-145930) needs only system calls that Docker's default seccomp profile allows. Its author reports escaping a default container on Ubuntu hosts that had loaded the `tls` module. Docker Doctor reads your files, not your host, so keep the kernel updated separately.
 
 ## How to fix it
 
