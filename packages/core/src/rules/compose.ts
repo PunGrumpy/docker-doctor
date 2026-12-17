@@ -181,20 +181,15 @@ export const requireRestartPolicy: ComposeRule = {
 // would change nothing. A name that is not declared counts as ordinary.
 const namesOrdinaryService = (
   dependsOn: readonly ComposeValue[],
-  project: ComposeValue
-): boolean => {
-  const providers = new Set<string>();
+  services: ReadonlyMap<string, ComposeMapping>
+): boolean =>
+  dependsOn.some((dependency) => {
+    const config = isComposeString(dependency)
+      ? services.get(dependency)
+      : undefined;
 
-  for (const [name, config] of composeServices(project)) {
-    if (isProviderService(config)) {
-      providers.add(name);
-    }
-  }
-
-  return dependsOn.some(
-    (dependency) => !(isComposeString(dependency) && providers.has(dependency))
-  );
-};
+    return config === undefined || !isProviderService(config);
+  });
 
 // The service sets no healthcheck, or turns the image's HEALTHCHECK off with
 // `disable: true` or `test: ["NONE"]`. A service that `extends` another may
@@ -222,11 +217,9 @@ const definesNoHealthcheck = (config: ComposeValue): boolean => {
 // configured" when `service_healthy` waits on such a dependency.
 const dependenciesWithoutHealthcheck = (
   dependsOn: readonly ComposeValue[],
-  project: ComposeValue
-): string[] => {
-  const services = new Map(composeServices(project));
-
-  return dependsOn.filter((dependency): dependency is string => {
+  services: ReadonlyMap<string, ComposeMapping>
+): string[] =>
+  dependsOn.filter((dependency): dependency is string => {
     const config = isComposeString(dependency)
       ? services.get(dependency)
       : undefined;
@@ -237,7 +230,6 @@ const dependenciesWithoutHealthcheck = (
       definesNoHealthcheck(config)
     );
   });
-};
 
 const withoutHealthcheckHelp = (dependencies: readonly string[]): string =>
   `No \`healthcheck\` is set on \`${dependencies.join("`, `")}\`. Unless the image sets a \`HEALTHCHECK\`, \`condition: service_healthy\` stops \`docker compose up\` with an error. Add a \`healthcheck\` first, then use \`condition: service_healthy\`. A one-shot job that exits fits \`condition: service_completed_successfully\`, and \`condition: service_started\` waits only for the container to start, as the list does now.`;
@@ -245,17 +237,18 @@ const withoutHealthcheckHelp = (dependencies: readonly string[]): string =>
 export const useDependsOnCondition: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
-    const diagnostics: Diagnostic[] = [];
     const project = context?.project ?? composeContent;
+    const services = new Map(composeServices(project));
+    const diagnostics: Diagnostic[] = [];
 
     for (const [name, config] of composeServices(composeContent)) {
       if (
         isComposeSequence(config.depends_on) &&
-        namesOrdinaryService(config.depends_on, project)
+        namesOrdinaryService(config.depends_on, services)
       ) {
         const missing = dependenciesWithoutHealthcheck(
           config.depends_on,
-          project
+          services
         );
 
         diagnostics.push(
