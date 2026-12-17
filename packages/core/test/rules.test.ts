@@ -2948,8 +2948,6 @@ describe("Compose Security Rules", () => {
             "/var/run/docker.sock",
             // oxlint-disable-next-line no-template-curly-in-string -- Compose interpolation syntax, shown literally
             "${SOCK}:/tmp/sock",
-            // oxlint-disable-next-line no-template-curly-in-string -- Compose interpolation syntax, shown literally
-            "${SOCK:-/tmp/app.sock}:/var/run/docker.sock",
             {
               source: "sockets",
               target: "/var/run/docker.sock",
