@@ -333,8 +333,8 @@ describe("the documents of one file merge as Compose merges them", () => {
   });
 
   test("a volume in a later document replaces the one at the same target", () => {
-    const socket = "/var/run/docker.sock:/var/run/docker.sock";
-    const other = "./fake.sock:/var/run/docker.sock";
+    const socket = "/var/run/docker.sock:/sockets/engine.sock";
+    const other = "./fake.sock:/sockets/engine.sock";
 
     expect(findingsOf(COMPOSE, mounting(socket, other))).toEqual([]);
     expect(findingsOf(COMPOSE, mounting(other, socket))).toEqual([

@@ -3,7 +3,7 @@
  * `kits/docker-doctor/package.json`, the file Changesets manages, into
  * `kits/docker-doctor/docker-doctor.yaml`, the Kit Specification v3
  * descriptor that `docker buildx build` publishes, and the kit version into
- * the install examples of the kit docs.
+ * the install examples of the kit docs and the homepage.
  *
  *   bun run kit:sync           rewrite the descriptor and the docs
  *   bun run kit:sync --check   exit 1 if any of them is out of sync
@@ -28,6 +28,7 @@ const DOC_PATHS = [
   path.join(ROOT, "packages/docker-doctor/README.md"),
   path.join(KIT_DIR, "README.md"),
   path.join(ROOT, "apps/web/content/docs/guides/docker-sandboxes.mdx"),
+  path.join(ROOT, "apps/web/components/sections/sandboxes.tsx"),
 ];
 
 const KIT_TAG =

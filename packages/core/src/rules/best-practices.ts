@@ -23,6 +23,7 @@ import {
   hasAptGetUpdate,
   hasAptInstall,
   hasAptUpdate,
+  hasAptUpgrade,
 } from "./package-managers";
 
 const BEST_PRACTICES = "Best Practices" satisfies RuleCategory;
@@ -58,7 +59,7 @@ export const requireHealthcheck: DockerfileRule = {
     return [];
   },
   defaultSeverity: "info",
-  help: "Use HEALTHCHECK (e.g., `HEALTHCHECK --interval=30s --timeout=3s CMD curl -f http://localhost/ || exit 1`) so Docker can monitor the container's live status.",
+  help: 'Add a HEALTHCHECK whose probe is a command the image ships. Slim images have no curl, so for Node 18 or later use `HEALTHCHECK CMD ["node", "-e", "fetch(\'http://localhost:3000/\').then((r) => process.exit(r.ok ? 0 : 1))"]`, and on Alpine use `HEALTHCHECK CMD wget -q --spider http://localhost:3000/ || exit 1`.',
   key: "docker-doctor/require-healthcheck",
   message: "Add a HEALTHCHECK instruction",
 };
@@ -202,7 +203,13 @@ export const combineAptUpdateInstall: DockerfileRule = {
         const hasUpdate = hasAptGetUpdate(inst.args);
         const hasInstall = hasAptGetInstall(inst.args);
 
-        if (hasUpdate && !hasAptInstall(inst.args)) {
+        // An upgrade in the same RUN uses the fresh lists, so the update
+        // is not left alone in the layer.
+        if (
+          hasUpdate &&
+          !hasAptInstall(inst.args) &&
+          !hasAptUpgrade(inst.args)
+        ) {
           diagnostics.push(
             createDiagnostic(
               file,

@@ -786,8 +786,8 @@ services:
   });
 
   test("an override mount at the target of a base mount replaces it, and the file that wrote it reports it", () => {
-    const socket = "/var/run/docker.sock:/var/run/docker.sock";
-    const other = "./fake.sock:/var/run/docker.sock";
+    const socket = "/var/run/docker.sock:/sockets/engine.sock";
+    const other = "./fake.sock:/sockets/engine.sock";
 
     const replaced = mounting(socket, other);
 

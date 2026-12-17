@@ -4,7 +4,16 @@ import path from "node:path";
 import { getEscapeCharacter } from "../parsers/dockerfile-directives";
 import { parseDockerfile } from "../parsers/dockerfile-parser";
 
-const SOURCE_EXTENSIONS = new Set([
+// Program source and documents. Only the last extension counts, so
+// `dockerfile.test.ts` is source and `Dockerfile.web.prod` is not.
+const OTHER_FILE_EXTENSIONS = new Set([
+  "adoc",
+  "html",
+  "markdown",
+  "md",
+  "mdx",
+  "rst",
+  "txt",
   "bash",
   "c",
   "cjs",
@@ -74,15 +83,16 @@ const startsLikeDockerfile = (content: string, file: string): boolean => {
 };
 
 /**
- * True for program source such as `dockerfile.go`. The name cannot decide
- * alone, since `Dockerfile.go` is often a real Dockerfile for a Go service.
+ * True for program source or a document named like a Dockerfile, such as
+ * `dockerfile.go` or `dockerfile.md`. The name cannot decide alone, since
+ * `Dockerfile.go` is often a real Dockerfile for a Go service.
  */
-export const isProgramSource = (file: string): boolean => {
+export const isSourceOrDocument = (file: string): boolean => {
   const base = path.basename(file).toLowerCase();
 
   if (
     !base.startsWith(DOCKERFILE_PREFIX) ||
-    !SOURCE_EXTENSIONS.has(base.slice(DOCKERFILE_PREFIX.length))
+    !OTHER_FILE_EXTENSIONS.has(path.extname(base).slice(1))
   ) {
     return false;
   }

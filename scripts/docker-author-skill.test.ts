@@ -14,6 +14,7 @@ const DOCKERFILE_BLOCK = /```dockerfile\n(?<code>.*?)```/su;
 const STAGE_NAME = /\sAS\s+(?<name>\S+)$/iu;
 const COPY_SOURCE = /--from=(?<stage>\S+)/u;
 const NPM_INSTALL = /\bnpm (?:ci|install)\b/u;
+const SHELL_LINE = /SHELL \[[^\]]*\]/gu;
 
 const skill = readFileSync(
   new URL("../skills/docker-author/SKILL.md", import.meta.url),
@@ -79,4 +80,40 @@ test("the docker-author template ships only production dependencies", () => {
       expect(install).toContain("--omit=dev");
     }
   }
+});
+
+test("every SHELL line in the docker-author skill enables pipefail", () => {
+  const shells = skill.match(SHELL_LINE) ?? [];
+
+  expect(shells.length).toBeGreaterThan(0);
+
+  for (const shell of shells) {
+    const dockerfile = `FROM alpine:3.21\n${shell}\nRUN wget -qO- https://example.com | sh\n`;
+
+    const findings = runDockerfileRules(
+      parseDockerfile(dockerfile),
+      "Dockerfile",
+      ["Dockerfile"],
+      undefined,
+      undefined,
+      parseDockerfileDirectives(dockerfile)
+    ).filter(({ rule }) => rule === "docker-doctor/use-pipefail");
+
+    expect(findings).toEqual([]);
+  }
+});
+
+test("the docker-author skill gives Alpine a SHELL it has", () => {
+  const alpineRow = skill
+    .split("\n")
+    .find(
+      (line) =>
+        line.startsWith("|") &&
+        line.includes("Alpine") &&
+        line.includes("SHELL [")
+    );
+
+  expect(alpineRow ?? "").toContain(
+    'SHELL ["/bin/sh", "-o", "pipefail", "-c"]'
+  );
 });

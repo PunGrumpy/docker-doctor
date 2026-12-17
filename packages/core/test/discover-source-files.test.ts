@@ -51,6 +51,27 @@ const sourceCases = [
     name: "dockerfile.ts",
     title: "a template string with an unclosed heredoc",
   },
+  {
+    content: 'import { expect, test } from "bun:test";\n',
+    name: "dockerfile.test.ts",
+    title: "a test file",
+  },
+  {
+    content: "export declare const parse: (text: string) => string[];\n",
+    name: "dockerfile.d.ts",
+    title: "a type declaration",
+  },
+  {
+    content:
+      "---\ntitle: Dockerfile overview\n---\n\n```python\nfrom flask import Flask\n```\n\n```dockerfile\nFROM ubuntu:22.04\n```\n",
+    name: "dockerfile.md",
+    title: "Markdown with Dockerfile and Python examples",
+  },
+  {
+    content: "# Dockerfile reference\n\nWrite one instruction per line.\n",
+    name: "dockerfile.txt",
+    title: "prose",
+  },
 ];
 
 const dockerfileCases = [
@@ -84,6 +105,21 @@ const dockerfileCases = [
     content: "from pathlib import Path\nRUN cat <<EOF\n",
     name: "Dockerfile.dev",
     title: "broken content under a name that is not a source extension",
+  },
+  {
+    content: "from pathlib import Path\nRUN cat <<EOF\n",
+    name: "Dockerfile.web.prod",
+    title: "broken content under a last extension that is not a source one",
+  },
+  {
+    content: "FROM node:22\nCOPY . /app\n",
+    name: "Dockerfile.node.js",
+    title: "a FROM under a two-part extension",
+  },
+  {
+    content: "FROM alpine:3.20\n",
+    name: "Dockerfile.txt",
+    title: "a FROM under a document extension",
   },
 ];
 

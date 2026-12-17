@@ -26,7 +26,8 @@ Apply these when authoring. If you deviate, say why.
 | **Cache-friendly layer order** — copy manifests + install deps _before_ copying source | `order-layers` |
 | **One `RUN` per logical step**, `&&`-chained; `apt-get update && apt-get install` in the same layer | `minimize-layers`, `combine-apt-update-install`, `avoid-run-cd` |
 | **Clean package caches in the same layer** (`rm -rf /var/lib/apt/lists/*`, `--no-cache`, `npm ci --omit=dev`) | `clean-package-cache` |
-| **`SHELL ["/bin/bash", "-o", "pipefail", "-c"]`** before piped `RUN`s | `use-pipefail` |
+| **`SHELL ["/bin/bash", "-o", "pipefail", "-c"]`** before piped `RUN`s on Debian or Ubuntu bases, whose `/bin/sh` is dash | `use-pipefail` |
+| **`SHELL ["/bin/sh", "-o", "pipefail", "-c"]`** before piped `RUN`s on Alpine, which has no bash; its BusyBox `sh` supports `pipefail` | `use-pipefail` |
 | **Absolute `WORKDIR`** (e.g. `/app`), set once | `absolute-workdir` |
 | **Exec-form `CMD`/`ENTRYPOINT`** — JSON array, so signals propagate | `use-exec-form` |
 | **`HEALTHCHECK`** for long-running services | `require-healthcheck` |
@@ -87,7 +88,7 @@ CMD ["node", "dist/server.js"]
 | **No host namespaces** — no `pid`, `ipc`, `uts`, `cgroup` or `userns_mode` set to `host`, and `shm_size` for shared memory | `no-host-namespaces` |
 | **Keep confinement** — no `SYS_ADMIN`, `SYS_MODULE`, `SYS_RAWIO` or `DAC_READ_SEARCH` in `cap_add`, no `unconfined` or `label:disable` in `security_opt`, and never `cap_add: [ALL]` | `no-weakened-confinement`, `no-privileged-service` |
 | **Models in the top-level `models:` element** — declare each with a pinned tag (`model: ai/gemma3:4B-Q4_0`, not `ai/gemma3`), and list only declared names under a service's `models:` | `pin-model-version`, `undefined-model-reference` |
-| **Loopback for unauthenticated AI services** — bind Ollama, Qdrant and Docker Model Runner to `127.0.0.1` or an internal network, and never publish an MCP gateway started with `--allow-unauthenticated`. An internal network does not make Model Runner safe. Its API has no authentication, so every container on that network can pull, load and run models. Attach only the services that call it | `no-exposed-unauthenticated-service` |
+| **Loopback for unauthenticated AI services** — bind Ollama, Qdrant and Docker Model Runner to `127.0.0.1` or an internal network, and never publish an MCP gateway started with `--allow-unauthenticated` or Open WebUI with `WEBUI_AUTH=false`. An internal network does not make Model Runner safe. Its API has no authentication, so every container on that network can pull, load and run models. Attach only the services that call it | `no-exposed-unauthenticated-service` |
 | **Keep the MCP gateway's protections** — never set `--verify-signatures=false` or `--block-secrets=false` in its `command`, or `DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS` in its `environment` | `no-weakened-mcp-gateway` |
 
 ## Verify before handing off
@@ -97,3 +98,5 @@ npx @docker-doctor/cli@latest . --verbose
 ```
 
 Fix every `ERROR`, then `WARN`. If a flagged rule genuinely doesn't apply, don't silently ignore it — either explain the trade-off or configure it (see the `docker-doctor` skill's `references/explain.md`). Inside this repo, run `bun packages/docker-doctor/src/cli.ts .` instead of `npx`.
+
+If a Docker daemon is available, also run `docker build --check .`. It runs Docker's own [build checks](https://docs.docker.com/build/checks/), such as stage name casing and undefined variables, without building the image.

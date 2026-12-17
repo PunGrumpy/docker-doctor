@@ -33,7 +33,7 @@ Dev dependencies in production are dead weight with a blast radius: hundreds of 
 
 ## How to fix it
 
-For Node.js, run `npm prune --production` or install only production dependencies (`npm ci --omit=dev`) in the runtime stage.
+For Node.js, run `npm prune --omit=dev` or install only production dependencies (`npm ci --omit=dev`) in the runtime stage.
 
 ```dockerfile title="Dockerfile — dev deps live and die in the build stage"
 FROM node:22-slim AS build

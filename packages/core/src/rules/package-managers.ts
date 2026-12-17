@@ -13,10 +13,21 @@ export const hasAptGetUpdate = (text: string): boolean =>
 
 // The same match for `apt` as well as `apt-get`. The name is followed by
 // whitespace, so apt-cache, apt-key and a name like my-apt never match.
-const APT_INSTALL_RE = /(?<![\w-])apt(?:-get)?(?:\s+-\S+)*\s+install(?![\w-])/u;
+const APT_INSTALL_RE =
+  /(?<![\w-])(?<manager>apt(?:-get)?)(?:\s+-\S+)*\s+install(?![\w-])/u;
+
 const APT_UPDATE_RE = /(?<![\w-])apt(?:-get)?(?:\s+-\S+)*\s+update(?![\w-])/u;
 
 export const hasAptInstall = (text: string): boolean =>
   APT_INSTALL_RE.test(text);
 
+export const aptInstallManager = (text: string): string | undefined =>
+  APT_INSTALL_RE.exec(text)?.groups?.manager;
+
 export const hasAptUpdate = (text: string): boolean => APT_UPDATE_RE.test(text);
+
+const APT_UPGRADE_RE =
+  /(?<![\w-])apt(?:-get)?(?:\s+-\S+)*\s+(?:dist-|full-)?upgrade(?![\w-])/u;
+
+export const hasAptUpgrade = (text: string): boolean =>
+  APT_UPGRADE_RE.test(text);
