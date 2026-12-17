@@ -77,6 +77,24 @@ const dockerfileSubjects = (content: string): SubjectAt => {
   return (line) => collapse(instructions.get(line) ?? lines[line - 1] ?? "");
 };
 
+// A mapping key or a list item, under its parent. Naming every item at every
+// depth up front costs time cubic in the depth of a nested file, so a path
+// is named only when a finding's line asks for it, and once.
+interface PathStep {
+  name: () => string;
+  parent: PathStep | undefined;
+  path?: string;
+}
+
+const pathName = (step: PathStep): string => {
+  step.path ??=
+    step.parent === undefined
+      ? step.name()
+      : `${pathName(step.parent)}${SEPARATOR}${step.name()}`;
+
+  return step.path;
+};
+
 // The outermost key or list item that starts on the line, as a path from the
 // document root. A list item is named by its parsed value, not its position
 // or source text, so an item inserted above it, a comment inside it or a
@@ -84,42 +102,44 @@ const dockerfileSubjects = (content: string): SubjectAt => {
 const composeSubjects = (content: string): SubjectAt => {
   const lineCounter = new LineCounter();
   const docs = parseAllDocuments(content, { lineCounter, merge: true });
-  const paths = new Map<number, string>();
+  const steps = new Map<number, PathStep>();
 
-  const record = (node: ParsedNode, path: string[]): void => {
+  const record = (node: ParsedNode, step: PathStep): void => {
     const { line } = lineCounter.linePos(node.range[0]);
 
-    if (!paths.has(line)) {
-      paths.set(line, path.join(SEPARATOR));
+    if (!steps.has(line)) {
+      steps.set(line, step);
     }
   };
 
-  const walk = (node: ParsedNode | null, path: string[]): void => {
+  const walk = (node: ParsedNode | null, parent?: PathStep): void => {
     if (isMap(node)) {
       for (const pair of node.items) {
-        const keyPath = [
-          ...path,
-          isScalar(pair.key) ? String(pair.key.value) : "",
-        ];
+        const key = isScalar(pair.key) ? String(pair.key.value) : "";
+        const step = { name: () => key, parent };
 
-        record(pair.key, keyPath);
-        walk(pair.value, keyPath);
+        record(pair.key, step);
+        walk(pair.value, step);
       }
     } else if (isSeq(node)) {
       for (const item of node.items) {
-        const itemPath = [...path, itemName(item)];
+        const step = { name: () => itemName(item), parent };
 
-        record(item, itemPath);
-        walk(item, itemPath);
+        record(item, step);
+        walk(item, step);
       }
     }
   };
 
   for (const doc of "empty" in docs ? [] : docs) {
-    walk(doc.contents, []);
+    walk(doc.contents);
   }
 
-  return (line) => paths.get(line) ?? "";
+  return (line) => {
+    const step = steps.get(line);
+
+    return step === undefined ? "" : pathName(step);
+  };
 };
 
 const hash = (key: string, occurrence: number): string =>

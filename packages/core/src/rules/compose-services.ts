@@ -93,15 +93,18 @@ const chainIn = (
 };
 
 /**
- * The service `name` and the services of the same file it extends, nearest
- * first. The chain stops at a service that is missing or extends another
- * file. A chain that loops is invalid Compose and holds `name` alone, so the
- * service is judged as written.
+ * Looks up, for a service `name`, it and the services of the same file it
+ * extends, nearest first. The chain stops at a service that is missing or
+ * extends another file. A chain that loops is invalid Compose and holds
+ * `name` alone, so the service is judged as written.
  */
-export const extendsChain = (
-  composeContent: ComposeValue,
-  name: string
-): string[] => chainIn(writtenServices(composeContent), name);
+export const extendsChains = (
+  composeContent: ComposeValue
+): ((name: string) => string[]) => {
+  const written = writtenServices(composeContent);
+
+  return (name) => chainIn(written, name);
+};
 
 // The settings a service writes itself, without the `extends` that Compose
 // drops once it has merged the parent in.

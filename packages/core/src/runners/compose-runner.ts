@@ -29,7 +29,7 @@ import {
 } from "../rules/compose-security";
 import {
   composeServices,
-  extendsChain,
+  extendsChains,
   resolveExtends,
 } from "../rules/compose-services";
 import { allComposeRules } from "../rules/index";
@@ -161,58 +161,70 @@ const listSource = (
 
 // A setting a service inherits through `extends` is written on a service it
 // extends. This maps the setting's path on the merged service to its path on
-// the service of `document` that writes it.
-const writtenPath = (
-  document: ComposeValue,
-  path: LocatorPath
-): LocatorPath => {
-  const [root, name, ...setting] = path;
+// the service of `document` that writes it. The chains are looked up once
+// per document, not per finding, or thousands of services would take time
+// quadratic in their number.
+const writtenPaths = (
+  document: ComposeValue
+): ((path: LocatorPath) => LocatorPath) => {
+  const chainOf = extendsChains(document);
 
-  if (root !== "services" || name === undefined || setting.length === 0) {
-    return path;
-  }
+  return (path) => {
+    const [root, name, ...setting] = path;
 
-  const chain = extendsChain(document, String(name));
-  const listEnd = setting.findIndex(Number.isInteger);
+    if (root !== "services" || name === undefined || setting.length === 0) {
+      return path;
+    }
 
-  const keys = (listEnd === -1 ? setting : setting.slice(0, listEnd)).map(
-    String
-  );
+    const chain = chainOf(String(name));
+    const listEnd = setting.findIndex(Number.isInteger);
 
-  const written = chain.map((service) =>
-    settingAt(document, ["services", service, ...keys])
-  );
-
-  if (listEnd === -1) {
-    const writer = written.findIndex(
-      (value) => value !== undefined && value !== null
+    const keys = (listEnd === -1 ? setting : setting.slice(0, listEnd)).map(
+      String
     );
 
-    return ["services", chain[writer] ?? name, ...setting];
-  }
+    const written = chain.map((service) =>
+      settingAt(document, ["services", service, ...keys])
+    );
 
-  const source = listSource(
-    written.toReversed(),
-    ["services", name, ...keys],
-    Number(setting[listEnd])
-  );
+    if (listEnd === -1) {
+      const writer = written.findIndex(
+        (value) => value !== undefined && value !== null
+      );
 
-  return source === undefined
-    ? path
-    : [
-        "services",
-        chain.toReversed()[source.list] ?? name,
-        ...keys,
-        source.position,
-        ...setting.slice(listEnd + 1),
-      ];
+      return ["services", chain[writer] ?? name, ...setting];
+    }
+
+    const source = listSource(
+      written.toReversed(),
+      ["services", name, ...keys],
+      Number(setting[listEnd])
+    );
+
+    return source === undefined
+      ? path
+      : [
+          "services",
+          chain.toReversed()[source.list] ?? name,
+          ...keys,
+          source.position,
+          ...setting.slice(listEnd + 1),
+        ];
+  };
 };
 
 const locateWriters = (
   locate: ComposeLocator | undefined,
   document: ComposeValue
-): ComposeLocator | undefined =>
-  locate && ((path) => locate(writtenPath(document, path)));
+): ComposeLocator | undefined => {
+  if (locate === undefined) {
+    return undefined;
+  }
+
+  const writtenPath = writtenPaths(document);
+
+  return (path) => locate(writtenPath(path));
+};
 
 export const runComposeRules = (
   composeContent: ComposeValue,
@@ -561,11 +573,14 @@ const pairInputs = (
     });
   }
 
+  const basePaths = writtenPaths(base.compose.document);
+  const overridePaths = writtenPaths(override.compose.document);
+
   const owner = (path: LocatorPath): ValueSource => {
     const source = sourceOf(path, resolvedBase, resolvedOverride);
-    const { compose } = source.side === "base" ? base : override;
+    const writtenPath = source.side === "base" ? basePaths : overridePaths;
 
-    return { ...source, path: writtenPath(compose.document, source.path) };
+    return { ...source, path: writtenPath(source.path) };
   };
 
   for (const rule of MERGED_SERVICE_RULES) {
