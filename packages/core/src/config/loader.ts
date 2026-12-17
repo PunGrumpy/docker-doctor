@@ -35,6 +35,8 @@ const fileExists = async (filePath: string): Promise<boolean> => {
   }
 };
 
+const PACKAGE_JSON = "package.json";
+
 const CONFIG_FILE_NAMES = [
   "docker-doctor.config.ts",
   "docker-doctor.config.mts",
@@ -127,8 +129,11 @@ const hasErrorCode = (cause: unknown): cause is { readonly code: string } =>
 
 const isKeyedObject = (
   value: unknown
-): value is { readonly default?: unknown; readonly dockerDoctor?: unknown } =>
-  typeof value === "object" && value !== null;
+): value is {
+  readonly default?: unknown;
+  readonly dockerDoctor?: unknown;
+  readonly type?: unknown;
+} => typeof value === "object" && value !== null;
 
 // Returns the reason Node could not read a TypeScript config, or undefined
 // when the failure is something else. Exported for tests: under Bun the
@@ -141,6 +146,49 @@ export const typeStrippingFailure = (
   TYPESCRIPT_CONFIG_PATTERN.test(filePath) && hasErrorCode(cause)
     ? TYPE_STRIPPING_FAILURES.get(cause.code)
     : undefined;
+
+// V8's messages for ES module syntax in a file it parsed as CommonJS. An ES
+// module with a stray `export` gives the first one too, hence the scope check.
+const ES_SYNTAX_IN_COMMONJS = new Set([
+  "Unexpected token 'export'",
+  "Cannot use import statement outside a module",
+]);
+
+const ES_MODULE_EXTENSION = /\.(?<extension>[jt]s)$/u;
+
+// Node reads a .js or .ts file as CommonJS when the nearest package.json sets
+// "type": "commonjs". With no type it detects ES module syntax itself.
+const isInCommonJsPackage = async (filePath: string): Promise<boolean> => {
+  const dir = path.dirname(filePath);
+
+  try {
+    const pkg: unknown = JSON.parse(
+      await fs.readFile(path.join(dir, PACKAGE_JSON), "utf-8")
+    );
+
+    return isKeyedObject(pkg) && pkg.type === "commonjs";
+  } catch {
+    return path.dirname(dir) !== dir && (await isInCommonJsPackage(dir));
+  }
+};
+
+// Returns the name the config needs to load as an ES module, or undefined
+// when the failure is something else.
+const esModuleRename = async (
+  filePath: string,
+  cause: unknown
+): Promise<string | undefined> => {
+  const extension = ES_MODULE_EXTENSION.exec(filePath)?.groups?.extension;
+
+  const esSyntax =
+    cause instanceof SyntaxError && ES_SYNTAX_IN_COMMONJS.has(cause.message);
+
+  return extension !== undefined &&
+    esSyntax &&
+    (await isInCommonJsPackage(filePath))
+    ? path.basename(filePath).replace(ES_MODULE_EXTENSION, `.m${extension}`)
+    : undefined;
+};
 
 const importConfig = async (filePath: string): Promise<ConfigInput | null> => {
   if (filePath.endsWith(".json")) {
@@ -167,6 +215,14 @@ const importConfig = async (filePath: string): Promise<ConfigInput | null> => {
       });
     }
 
+    const rename = await esModuleRename(filePath, error);
+
+    if (hasText(rename)) {
+      throw new ConfigError({
+        message: `Cannot load ${filePath}: the nearest package.json sets "type": "commonjs", so Node.js reads this file as CommonJS, where \`export\` and \`import\` are syntax errors. Rename it to ${rename}.`,
+      });
+    }
+
     throw new ConfigError({
       message: `Failed to load config file ${filePath}: ${describeError(error)}`,
     });
@@ -188,7 +244,7 @@ const packageConfigSource = (pkgPath: string): string =>
 const readPackageConfig = async (
   rootDir: string
 ): Promise<ConfigInput | null> => {
-  const pkgPath = path.join(rootDir, "package.json");
+  const pkgPath = path.join(rootDir, PACKAGE_JSON);
 
   if (!(await fileExists(pkgPath))) {
     return null;
@@ -293,7 +349,7 @@ export const loadConfig = async (
     }
 
     if (configObject === null) {
-      source = packageConfigSource(path.join(rootDir, "package.json"));
+      source = packageConfigSource(path.join(rootDir, PACKAGE_JSON));
       configObject = await readPackageConfig(rootDir);
     }
   }

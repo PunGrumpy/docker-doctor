@@ -1643,6 +1643,40 @@ describe("TypeScript config in a CommonJS package", () => {
     expect(exitCode).toBe(0);
     expect(reportsRequireLabels(stdout)).toBe(false);
   });
+
+  const renameCases = [
+    { file: "docker-doctor.config.ts", rename: "docker-doctor.config.mts" },
+    { file: "docker-doctor.config.js", rename: "docker-doctor.config.mjs" },
+  ];
+
+  test.each(renameCases)(
+    "names $rename when $file uses export default",
+    async ({ file, rename }) => {
+      const { exitCode, stderr } = await scanWithConfig(
+        "dd-cjs-export-",
+        file,
+        `export default ${RULES_OFF};`,
+        COMMONJS_PACKAGE
+      );
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain('"type": "commonjs"');
+      expect(stderr).toContain(`Rename it to ${rename}`);
+    }
+  );
+
+  test("gives no CommonJS hint for a typo in an ES module config", async () => {
+    const { exitCode, stderr } = await scanWithConfig(
+      "dd-esm-typo-",
+      "docker-doctor.config.js",
+      `const config = ${RULES_OFF} export default config;`,
+      '{ "type": "module" }'
+    );
+
+    expect(exitCode).toBe(1);
+    expect(stderr).toContain("Unexpected token 'export'");
+    expect(stderr).not.toContain("commonjs");
+  });
 });
 
 describe("config errors", () => {
