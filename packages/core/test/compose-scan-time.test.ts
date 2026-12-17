@@ -39,40 +39,53 @@ const findingOn = (line: number): Diagnostic => ({
   severity: "warning",
 });
 
-// The bounds are loose on purpose. CI runners are 5 to 10 times slower than
-// a laptop, and these files took over 10 seconds before.
+// The bounds sit between the two versions on any machine: the code before took
+// 11 and 30 seconds on a fast laptop, and this code takes 3 and 4 seconds on
+// a CI runner. Bun's default timeout of 5 seconds is too close to that.
+const NESTED_LIMIT_MS = 8000;
+const SERVICES_LIMIT_MS = 15_000;
+const TIMEOUT_MS = 60_000;
+
 describe("scan time on a hostile Compose file", () => {
-  test("fingerprints findings in a file nested a thousand deep quickly", () => {
-    const depth = 1000;
-    const content = nested(depth);
-    const start = performance.now();
+  test(
+    "fingerprints findings in a file nested a thousand deep quickly",
+    () => {
+      const depth = 1000;
+      const content = nested(depth);
+      const start = performance.now();
 
-    const fingerprinted = fingerprintDiagnostics(
-      [findingOn(3), findingOn(depth + 4)],
-      { [COMPOSE]: content }
-    );
+      const fingerprinted = fingerprintDiagnostics(
+        [findingOn(3), findingOn(depth + 4)],
+        { [COMPOSE]: content }
+      );
 
-    expect(performance.now() - start).toBeLessThan(1000);
-    expect(new Set(fingerprinted.map((d) => d.fingerprint)).size).toBe(2);
-  });
+      expect(performance.now() - start).toBeLessThan(NESTED_LIMIT_MS);
+      expect(new Set(fingerprinted.map((d) => d.fingerprint)).size).toBe(2);
+    },
+    TIMEOUT_MS
+  );
 
   // The locator stands in for one that answers at once, so the bound
   // counts the rules and the lookup of the service that writes each
   // finding, not the YAML locator's own search.
-  test("checks eight thousand dependent services quickly", () => {
-    const count = 8000;
-    const document = dependentServices(count);
-    const start = performance.now();
+  test(
+    "checks eight thousand dependent services quickly",
+    () => {
+      const count = 8000;
+      const document = dependentServices(count);
+      const start = performance.now();
 
-    const diagnostics = runComposeRules(
-      document,
-      COMPOSE,
-      undefined,
-      undefined,
-      () => 1
-    );
+      const diagnostics = runComposeRules(
+        document,
+        COMPOSE,
+        undefined,
+        undefined,
+        () => 1
+      );
 
-    expect(performance.now() - start).toBeLessThan(3000);
-    expect(diagnostics).toHaveLength(4 * count);
-  });
+      expect(performance.now() - start).toBeLessThan(SERVICES_LIMIT_MS);
+      expect(diagnostics).toHaveLength(4 * count);
+    },
+    TIMEOUT_MS
+  );
 });
