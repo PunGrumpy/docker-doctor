@@ -6,7 +6,7 @@ import {
   parseFromArgs,
   resolveFromVariables,
 } from "../parsers/image-ref";
-import { runCommandWords } from "../parsers/run-commands";
+import { runCommandWords, runShellText } from "../parsers/run-commands";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellWords } from "../parsers/shell-words";
@@ -200,16 +200,13 @@ export const combineAptUpdateInstall: DockerfileRule = {
       if (inst.instruction === "RUN") {
         // The rule is about apt-get, so only an apt-get half starts a report.
         // The other half may be written as `apt`, as the build cache docs do.
-        const hasUpdate = hasAptGetUpdate(inst.args);
-        const hasInstall = hasAptGetInstall(inst.args);
+        const script = runShellText(inst);
+        const hasUpdate = hasAptGetUpdate(script);
+        const hasInstall = hasAptGetInstall(script);
 
         // An upgrade in the same RUN uses the fresh lists, so the update
         // is not left alone in the layer.
-        if (
-          hasUpdate &&
-          !hasAptInstall(inst.args) &&
-          !hasAptUpgrade(inst.args)
-        ) {
+        if (hasUpdate && !hasAptInstall(script) && !hasAptUpgrade(script)) {
           diagnostics.push(
             createDiagnostic(
               file,
@@ -220,7 +217,7 @@ export const combineAptUpdateInstall: DockerfileRule = {
               inst.line
             )
           );
-        } else if (hasInstall && !hasAptUpdate(inst.args)) {
+        } else if (hasInstall && !hasAptUpdate(script)) {
           diagnostics.push(
             createDiagnostic(
               file,
@@ -468,67 +465,6 @@ const shellDirectiveIsNonPosix = (args: string): boolean => {
   return NON_POSIX_SHELLS.has(name);
 };
 
-const POSIX_SHELLS = new Set([
-  "ash",
-  "bash",
-  "dash",
-  "ksh",
-  "mksh",
-  "sh",
-  "zsh",
-]);
-
-const NON_SHELL_INTERPRETERS = new Set([
-  "node",
-  "nodejs",
-  "perl",
-  "php",
-  "python",
-  "ruby",
-]);
-
-const PROGRAM_STEM_RE = /^[a-z]+/u;
-
-// `/usr/bin/python3.12` names python.
-const programName = (path: string): string =>
-  PROGRAM_STEM_RE.exec(
-    (path.split(PATH_SEPARATOR_RE).at(-1) ?? "").toLowerCase()
-  )?.[0] ?? "";
-
-// The text a shell parses for a RUN. A heredoc body is a script for whatever
-// runs it, so its `|` is only a shell pipe when that is a shell: BuildKit
-// runs a body with a `#!` line through that interpreter, and `RUN python3
-// <<EOF` feeds the body to python3. Then only the header is shell.
-const shellTextOf = (inst: DockerfileInstruction): string => {
-  const header = inst.heredocHeader;
-
-  if (header === undefined) {
-    return inst.args;
-  }
-
-  const body = inst.args.slice(header.length).trimStart();
-
-  if (body.startsWith("#!")) {
-    const [interpreter = "", ...rest] = splitShellWords(body.slice(2));
-
-    const name =
-      programName(interpreter) === "env"
-        ? programName(rest.find((word) => !word.startsWith("-")) ?? "")
-        : programName(interpreter);
-
-    return POSIX_SHELLS.has(name) ? inst.args : header;
-  }
-
-  const command = splitShellWords(stripRunFlags(header)).find(
-    (word) => !word.startsWith("<<")
-  );
-
-  return command !== undefined &&
-    NON_SHELL_INTERPRETERS.has(programName(command))
-    ? header
-    : inst.args;
-};
-
 // True when a RUN pipes without pipefail. SHELL only applies to shell-form
 // RUN; exec-form RUN runs its own argv directly, so check the argv for
 // pipefail instead. Exec-form argv elements arrive already unquoted, so a
@@ -570,7 +506,7 @@ export const usePipefail: DockerfileRule = {
       if (
         inst.instruction === "RUN" &&
         pipesWithoutPipefail(
-          shellTextOf(inst),
+          runShellText(inst),
           shell !== null && shellDirectiveEnablesPipefail(shell),
           shell !== null && shellDirectiveIsNonPosix(shell)
         )
@@ -648,7 +584,7 @@ export const avoidRunCd: DockerfileRule = {
       // about shell-form layering.
       if (
         inst.instruction === "RUN" &&
-        CD_COMMAND_RE.test(maskQuotedText(stripRunFlags(inst.args)))
+        CD_COMMAND_RE.test(maskQuotedText(stripRunFlags(runShellText(inst))))
       ) {
         diagnostics.push(
           createDiagnostic(

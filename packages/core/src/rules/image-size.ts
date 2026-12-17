@@ -8,6 +8,7 @@ import {
   resolveFromVariables,
   resolvesToNoReference,
 } from "../parsers/image-ref";
+import { runShellText } from "../parsers/run-commands";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellCommands, splitShellWords } from "../parsers/shell-words";
@@ -505,16 +506,6 @@ const removesRecursively = (
     removesParent(command, dir, expand)
   );
 
-const CONTINUATION_RE = /\\\r?\n/gu;
-
-// `args` joins the lines of a heredoc, and `raw` keeps them apart.
-const runScript = ({
-  args,
-  heredocHeader,
-  raw,
-}: DockerfileInstruction): string =>
-  heredocHeader === undefined ? args : raw.replace(CONTINUATION_RE, " ");
-
 // `apk add --no-cache`, with the option as a whole word in the same command.
 // `pip install --no-cache-dir` in a later command does not count.
 // Global options may come before `add`: `apk --update add`, `apk --no-cache add`.
@@ -592,7 +583,7 @@ const DNF_SEPARATOR_RE = /[;&|\n]/u;
 // removes the cache. A cleanup before it does not count, as the install fills
 // the cache again.
 const dnfLeavingCache = (inst: DockerfileInstruction): string | undefined => {
-  const script = runScript(inst);
+  const script = runShellText(inst);
 
   // A blanked quoted span is filled again, so that an option such as
   // `--setopt='tsflags=nodocs'` stays one word.
@@ -639,9 +630,9 @@ export const cleanPackageCache: DockerfileRule = {
 
     for (const inst of shippedRuns(instructions)) {
       const { args } = inst;
-      const script = runScript(inst);
-      const maskedArgs = maskQuotedText(args);
-      const apt = aptInstallManager(args);
+      const script = runShellText(inst);
+      const maskedScript = maskQuotedText(script);
+      const apt = aptInstallManager(script);
 
       if (
         apt !== undefined &&
@@ -661,8 +652,8 @@ export const cleanPackageCache: DockerfileRule = {
       }
 
       if (
-        APK_ADD_RE.test(maskedArgs) &&
-        !apkAddHasNoCache(maskedArgs) &&
+        APK_ADD_RE.test(maskedScript) &&
+        !apkAddHasNoCache(maskedScript) &&
         !removesRecursively(script, "/var/cache/apk") &&
         !hasCacheMountFor(args, APK_CACHE_DIRS)
       ) {
