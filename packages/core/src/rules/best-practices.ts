@@ -23,6 +23,7 @@ import {
   hasAptGetUpdate,
   hasAptInstall,
   hasAptUpdate,
+  hasAptUpgrade,
 } from "./package-managers";
 
 const BEST_PRACTICES = "Best Practices" satisfies RuleCategory;
@@ -202,7 +203,13 @@ export const combineAptUpdateInstall: DockerfileRule = {
         const hasUpdate = hasAptGetUpdate(inst.args);
         const hasInstall = hasAptGetInstall(inst.args);
 
-        if (hasUpdate && !hasAptInstall(inst.args)) {
+        // An upgrade in the same RUN uses the fresh lists, so the update
+        // is not left alone in the layer.
+        if (
+          hasUpdate &&
+          !hasAptInstall(inst.args) &&
+          !hasAptUpgrade(inst.args)
+        ) {
           diagnostics.push(
             createDiagnostic(
               file,

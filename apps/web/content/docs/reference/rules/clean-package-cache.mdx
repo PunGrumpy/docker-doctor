@@ -28,7 +28,7 @@ This is the most common avoidable image bloat, and the layer mechanics make the 
 
 ## How to fix it
 
-For apt-get, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf, append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same for yum and microdnf.
+For apt-get or apt, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf, append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same for yum and microdnf.
 
 ```dockerfile title="Dockerfile — layer committed already clean"
 FROM debian:12-slim
