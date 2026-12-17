@@ -98,3 +98,5 @@ npx @docker-doctor/cli@latest . --verbose
 ```
 
 Fix every `ERROR`, then `WARN`. If a flagged rule genuinely doesn't apply, don't silently ignore it — either explain the trade-off or configure it (see the `docker-doctor` skill's `references/explain.md`). Inside this repo, run `bun packages/docker-doctor/src/cli.ts .` instead of `npx`.
+
+If a Docker daemon is available, also run `docker build --check .`. It runs Docker's own [build checks](https://docs.docker.com/build/checks/), such as stage name casing and undefined variables, without building the image.
