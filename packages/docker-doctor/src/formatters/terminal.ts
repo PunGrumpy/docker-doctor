@@ -110,7 +110,12 @@ const printCategorySummary = (
   diagnostics: Diagnostic[],
   categoryIssueCounts: Record<string, number>
 ): void => {
-  console.log(`\n  All ${chalk.bold(diagnostics.length)} issues\n`);
+  const total =
+    diagnostics.length === 1
+      ? `${chalk.bold(1)} issue`
+      : `All ${chalk.bold(diagnostics.length)} issues`;
+
+  console.log(`\n  ${total}\n`);
 
   const categories = [
     "Security",

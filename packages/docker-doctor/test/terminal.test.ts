@@ -55,6 +55,34 @@ describe("terminal report", () => {
     expect(stdout).toContain("/ 100");
   });
 
+  test("the summary counts one finding as 1 issue and several as All N issues", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-one-issue-"));
+
+    try {
+      fs.writeFileSync(
+        path.join(root, "Dockerfile"),
+        [
+          "FROM node:22.2.0-alpine",
+          'LABEL org.opencontainers.image.source="x"',
+          "ENV DB_PASSWORD=hunter2",
+          "USER node",
+          'HEALTHCHECK CMD node -e "1"',
+          'CMD ["node", "index.js"]',
+          "",
+        ].join("\n")
+      );
+
+      const one = await runPlain([root]);
+      const several = await runPlain([fixture("with-error")]);
+
+      expect(one.stdout).toContain("\n  1 issue\n");
+      expect(one.stdout).not.toContain("All 1 issues");
+      expect(several.stdout).toContain("\n  All 3 issues\n");
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   test("verbose output shows severity prefixes, code frames and help", async () => {
     const { stdout } = await runPlain([fixture("with-error"), "--verbose"]);
     expect(stdout).toContain("ERROR");
