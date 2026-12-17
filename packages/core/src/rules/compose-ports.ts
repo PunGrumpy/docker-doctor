@@ -23,6 +23,7 @@ const QDRANT_API_KEY = "QDRANT__SERVICE__API_KEY";
 const QDRANT_CONFIG_DIR = "/qdrant/config";
 const MCP_GATEWAY_NO_AUTH_FLAG = "--allow-unauthenticated";
 const MCP_GATEWAY_REPOSITORY = "docker/mcp-gateway";
+const OPEN_WEBUI_AUTH = "WEBUI_AUTH";
 const WHITESPACE = /\s+/u;
 const BRACKETED_ADDRESS = /^\[(?<inner>.*)\]$/u;
 
@@ -239,6 +240,27 @@ export const pflagBool = (
 const allowsUnauthenticated = (config: ComposeMapping): boolean =>
   pflagBool(gatewayArgs(config), MCP_GATEWAY_NO_AUTH_FLAG) === true;
 
+// Open WebUI turns authentication on only when `WEBUI_AUTH` lowercases to
+// `true` (backend/open_webui/env.py). A value that still holds a variable is
+// unknown.
+const openWebuiAuthOff = (config: ComposeMapping): boolean => {
+  const { environment } = config;
+
+  if (isComposeMapping(environment) && environment[OPEN_WEBUI_AUTH] === false) {
+    return true;
+  }
+
+  const value = environmentVariables(config).get(OPEN_WEBUI_AUTH);
+
+  if (value === undefined) {
+    return false;
+  }
+
+  const resolved = applyFoldsAndDefaults(value);
+
+  return !resolved.includes("$") && resolved.toLowerCase() !== "true";
+};
+
 interface UnauthenticatedService {
   hasAuth: (config: ComposeMapping) => boolean;
   product: string;
@@ -268,6 +290,11 @@ const UNAUTHENTICATED_SERVICES: readonly UnauthenticatedService[] = [
     hasAuth: () => false,
     product: "Docker Model Runner",
     repository: "docker/model-runner",
+  },
+  {
+    hasAuth: (config) => !openWebuiAuthOff(config),
+    product: "Open WebUI",
+    repository: "open-webui/open-webui",
   },
 ];
 
