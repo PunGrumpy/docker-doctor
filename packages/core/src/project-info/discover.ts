@@ -3,7 +3,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import type { ProjectInfo } from "../types/index";
-import { createIgnoreMatcher, normalizeIgnorePattern } from "./ignore";
+import { createIgnoreMatcher, expandIgnorePattern } from "./ignore";
 import { isProgramSource } from "./source-file";
 
 // Directories that never contain a user's own Dockerfiles: VCS metadata,
@@ -46,20 +46,21 @@ const toPosixRelative = (rootDir: string, file: string): string =>
 const SUBTREE_SUFFIX = "/**";
 
 // A pattern `X/**` ignores every path under a directory that matches `X`,
-// so such a directory can be skipped without reading it. Other patterns
-// never prune: `examples/*` ignores only the direct children of `examples/`,
-// and the files below them must still be found.
+// so such a directory can be skipped without reading it. `vendor` and
+// `vendor/` expand to such a pattern too. Other patterns never prune:
+// `examples/*` ignores only the direct children of `examples/`, and the
+// files below them must still be found.
 const createPrunedDirectoryMatcher = (
   patterns: readonly string[] = []
 ): ((relativeDir: string) => boolean) =>
   createIgnoreMatcher(
-    patterns.flatMap((raw) => {
-      const pattern = normalizeIgnorePattern(raw);
-
-      return pattern.endsWith(SUBTREE_SUFFIX)
-        ? [pattern.slice(0, -SUBTREE_SUFFIX.length)]
-        : [];
-    })
+    patterns.flatMap((raw) =>
+      expandIgnorePattern(raw).flatMap((pattern) =>
+        pattern.endsWith(SUBTREE_SUFFIX)
+          ? [pattern.slice(0, -SUBTREE_SUFFIX.length)]
+          : []
+      )
+    )
   );
 
 interface WalkOptions {
