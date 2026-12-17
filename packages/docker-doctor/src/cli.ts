@@ -909,7 +909,8 @@ const writeTerminalReport = async (
   scan: ScanOutcome,
   { label, score }: { label: string; score: number },
   { baseline, verbose }: OutputOptions,
-  exitCode: number
+  exitCode: number,
+  failing: readonly Diagnostic[]
 ): Promise<number> => {
   const {
     diagnostics,
@@ -931,7 +932,8 @@ const writeTerminalReport = async (
     scan.suppressed,
     baseline === null
       ? null
-      : compareWithBaseline(diagnostics, baseline.fingerprints)
+      : compareWithBaseline(diagnostics, baseline.fingerprints),
+    failing
   );
 
   let wizardOk = true;
@@ -1022,14 +1024,14 @@ const writeScanOutput = async (
   // project cannot pass in one mode and fail in another.
   const failingSeverities = FAILING_SEVERITIES[options.failOn];
 
-  const failing = diagnostics.some(
+  const failing = diagnostics.filter(
     (d) =>
       failingSeverities.has(d.severity) &&
       (options.baseline === null ||
         isNewFinding(d, options.baseline.fingerprints))
   );
 
-  const exitCode = scanExitCode(failures.length > 0, failing);
+  const exitCode = scanExitCode(failures.length > 0, failing.length > 0);
 
   if (options.baseline !== null) {
     warnIfBaselineIsFromAnotherDirectory(options.baseline, scan.project);
@@ -1060,7 +1062,13 @@ const writeScanOutput = async (
     return exitCode;
   }
 
-  return await writeTerminalReport(scan, scoreResult, options, exitCode);
+  return await writeTerminalReport(
+    scan,
+    scoreResult,
+    options,
+    exitCode,
+    failing
+  );
 };
 
 const statOrNull = async (filePath: string): Promise<Stats | null> => {

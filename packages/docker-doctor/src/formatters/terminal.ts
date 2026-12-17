@@ -106,9 +106,46 @@ const printMigrationWarning = (diagnostics: Diagnostic[]): void => {
   }
 };
 
+const FAILING_LIST_LIMIT = 10;
+
+const SEVERITY_COLORS: Record<
+  Diagnostic["severity"],
+  (text: string) => string
+> = {
+  error: chalk.red,
+  info: chalk.cyan,
+  warning: chalk.yellow,
+};
+
+const printFailing = (failing: readonly Diagnostic[]): void => {
+  if (failing.length === 0) {
+    return;
+  }
+
+  const heading =
+    failing.length === 1
+      ? "1 finding failed the scan:"
+      : `${failing.length} findings failed the scan:`;
+
+  console.log(`\n  ${chalk.bold(heading)}`);
+
+  for (const d of failing.slice(0, FAILING_LIST_LIMIT)) {
+    const file = sanitizeTerminalLine(d.file);
+    const location = isLineNumber(d.line) ? `${file}:${d.line}` : file;
+    const severity = SEVERITY_COLORS[d.severity](d.severity);
+
+    console.log(`    ${location}  ${severity}  ${chalk.dim(d.rule)}`);
+  }
+
+  if (failing.length > FAILING_LIST_LIMIT) {
+    console.log(`    and ${failing.length - FAILING_LIST_LIMIT} more`);
+  }
+};
+
 const printCategorySummary = (
   diagnostics: Diagnostic[],
-  categoryIssueCounts: Record<string, number>
+  categoryIssueCounts: Record<string, number>,
+  failing: readonly Diagnostic[]
 ): void => {
   const total =
     diagnostics.length === 1
@@ -130,6 +167,8 @@ const printCategorySummary = (
     const issueLabel = count === 1 ? "1 issue" : `${count} issues`;
     console.log(`  ${cat} › ${chalk.dim(issueLabel)}`);
   }
+
+  printFailing(failing);
 
   console.log(
     `\n  Run ${chalk.cyan("docker-doctor --verbose")} to list every error and warning`
@@ -197,7 +236,8 @@ const printDiagnostics = (
   verbose: boolean,
   fileContents: Record<string, string>,
   categoryIssueCounts: Record<string, number>,
-  failedFileCount: number
+  failedFileCount: number,
+  failing: readonly Diagnostic[]
 ): void => {
   if (diagnostics.length === 0) {
     // "Healthy" is a claim about every discovered file, so an incomplete
@@ -212,7 +252,7 @@ const printDiagnostics = (
   }
 
   if (!verbose) {
-    printCategorySummary(diagnostics, categoryIssueCounts);
+    printCategorySummary(diagnostics, categoryIssueCounts, failing);
 
     return;
   }
@@ -424,7 +464,8 @@ export const formatTerminal = async (
   fileContents: Record<string, string> = {},
   failedFileCount = 0,
   suppressed: SuppressedDiagnostic[] = [],
-  baseline: BaselineCounts | null = null
+  baseline: BaselineCounts | null = null,
+  failing: readonly Diagnostic[] = []
 ): Promise<void> => {
   if (verbose) {
     console.log(`\n${chalk.bold("Docker Doctor Diagnostics")}`);
@@ -461,7 +502,8 @@ export const formatTerminal = async (
     verbose,
     fileContents,
     categoryIssueCounts,
-    failedFileCount
+    failedFileCount,
+    failing
   );
 
   printSuppressed(suppressed, verbose);

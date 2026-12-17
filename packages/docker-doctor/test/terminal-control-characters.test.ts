@@ -141,6 +141,33 @@ describe("scanned text printed to the terminal", () => {
     }
   );
 
+  test.skipIf(!fileSystemAcceptsControlCharacters())(
+    "a failing finding in a file name carrying an escape sequence prints clean",
+    async () => {
+      await withProject(
+        {
+          [TAINTED_DOCKERFILE_NAME]: [
+            "FROM node:22.11.0-slim",
+            "ENV DB_PASSWORD=hunter2",
+            "USER node",
+            "",
+          ].join("\n"),
+        },
+        async (root) => {
+          const { exitCode, stderr, stdout } = await runPlain([root]);
+
+          expectNoControlCharacters(stdout);
+          expectNoControlCharacters(stderr);
+
+          expect(exitCode).toBe(1);
+          expect(stdout).toContain(
+            "\n    Dockerfile. [31mred:2  error  docker-doctor/no-secrets-in-env\n"
+          );
+        }
+      );
+    }
+  );
+
   test("a parser error quoting an escape sequence prints clean", async () => {
     await withProject(
       {
