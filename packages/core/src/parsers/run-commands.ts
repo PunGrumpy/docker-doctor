@@ -6,7 +6,7 @@ import { splitShellCommands, splitShellWords } from "./shell-words";
 
 const ENV_ASSIGNMENT_WORD_RE = /^[A-Za-z_]\w*=/u;
 const SHELL_COMMAND_FLAG_RE = /^-\w*c$/u;
-const SHELL_NAME_RE = /(?:^|\/)(?:ba|da|a|z|k)?sh$/u;
+const SHELL_NAME_RE = /(?:^|\/)(?:ba|da|a|z|mk|k)?sh$/u;
 
 // Words that open a command without being the command. In POSIX grammar the
 // word after one of them is in command position.
@@ -167,9 +167,24 @@ const namedCommands = (script: string, names: string[]): string[][] =>
   );
 
 const COMMENT_LINE_RE = /^\s*#/u;
+const CONTINUATION_RE = /\\\r?\n/gu;
 
-// The script of a RUN whose heredoc a shell reads: `RUN <<EOF`, or
-// `RUN bash -e <<EOF`. The parser joins the body lines with spaces into
+// BuildKit runs a `RUN <<EOF` body that starts with `#!` through the program
+// that line names, which may be found through env: `#!/usr/bin/env python3`.
+const shebangProgram = (line: string): string | undefined => {
+  if (!line.trimStart().startsWith("#!")) {
+    return undefined;
+  }
+
+  const [program, ...rest] = splitShellWords(line.trimStart().slice(2));
+
+  return program !== undefined && baseName(program) === "env"
+    ? rest.find((word) => !word.startsWith("-"))
+    : program;
+};
+
+// The script of a RUN whose heredoc a shell reads: `RUN <<EOF` unless a
+// `#!` line names another program, or `RUN bash -e <<EOF`. The parser joins the body lines with spaces into
 // `args`, which hides the line breaks, so the body is read from `raw`, where
 // each line stands as written. The header line stays in front of the body.
 const heredocScript = (inst: DockerfileInstruction): string | null => {
@@ -180,14 +195,6 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
     return null;
   }
 
-  const [reader] = commandWords(
-    splitShellCommands(header.slice(0, heredoc.index)).at(-1) ?? ""
-  );
-
-  if (reader !== undefined && !SHELL_NAME_RE.test(reader)) {
-    return null;
-  }
-
   const lines = inst.raw.split("\n");
   const opener = lines.findIndex((line) => line.includes("<<"));
 
@@ -195,13 +202,34 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
     (line, index) => index > opener && line.trim() === heredoc.name
   );
 
-  // An apostrophe in a comment would read as an open quote.
-  const body = lines
-    .slice(opener + 1, closer === -1 ? undefined : closer)
-    .filter((line) => !COMMENT_LINE_RE.test(line));
+  const body = lines.slice(opener + 1, closer === -1 ? undefined : closer);
 
-  return [header, ...body].join("\n");
+  const [command] = commandWords(
+    splitShellCommands(header.slice(0, heredoc.index)).at(-1) ?? ""
+  );
+
+  const reader = command ?? shebangProgram(body[0] ?? "");
+
+  if (reader !== undefined && !SHELL_NAME_RE.test(reader)) {
+    return null;
+  }
+
+  // An apostrophe in a comment would read as an open quote.
+  return [header, ...body.filter((line) => !COMMENT_LINE_RE.test(line))]
+    .join("\n")
+    .replace(CONTINUATION_RE, " ");
 };
+
+/**
+ * The text a shell parses for a RUN. A heredoc body is part of it only when
+ * a shell runs the body, and then without its comment lines. Otherwise the
+ * body is data, such as a file that `cat` writes or a script that `python3`
+ * runs, and only the line that opens the heredoc counts.
+ */
+export const runShellText = (inst: DockerfileInstruction): string =>
+  inst.heredocHeader === undefined
+    ? inst.args
+    : (heredocScript(inst) ?? stripRunFlags(inst.heredocHeader));
 
 /**
  * The words of the commands one RUN starts, from the word that names the
@@ -213,16 +241,11 @@ export const runCommandWords = (
   inst: DockerfileInstruction,
   names: string[]
 ): string[][] => {
-  const script = heredocScript(inst);
-
-  if (script !== null) {
-    return namedCommands(script, names);
-  }
-
-  const argv = parseExecForm(inst.args);
+  const argv =
+    inst.heredocHeader === undefined ? parseExecForm(inst.args) : null;
 
   if (argv === null) {
-    return namedCommands(stripRunFlags(inst.heredocHeader ?? inst.args), names);
+    return namedCommands(stripRunFlags(runShellText(inst)), names);
   }
 
   const [shell, ...rest] = argv;
