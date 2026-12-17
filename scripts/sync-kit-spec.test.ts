@@ -13,6 +13,14 @@ const SANDBOXES_GUIDE = path.join(
   "apps/web/content/docs/guides/docker-sandboxes.mdx"
 );
 
+const HOMEPAGE_SANDBOXES = path.join(
+  ROOT,
+  "apps/web/components/sections/sandboxes.tsx"
+);
+
+const KIT_MANIFEST = path.join(ROOT, "kits/docker-doctor/package.json");
+const MANIFEST_VERSION = /^ {2}"version": "(?<version>[^"]+)",$/mu;
+
 const changedLines = (before: string, after: string): string[] => {
   const old = before.split("\n");
 
@@ -64,7 +72,7 @@ describe("syncKitDescriptor", () => {
 
 describe("syncKitDocs", () => {
   test("moves the install example to the new version in the real docs", () => {
-    for (const doc of [KIT_README, SANDBOXES_GUIDE]) {
+    for (const doc of [KIT_README, SANDBOXES_GUIDE, HOMEPAGE_SANDBOXES]) {
       const before = fs.readFileSync(doc, "utf-8");
       const changed = changedLines(before, syncKitDocs(before, "9.9.9"));
 
@@ -86,6 +94,17 @@ describe("syncKitDocs", () => {
       "-t docker.io/pungrumpy/docker-doctor-kit:latest",
     ]);
   });
+});
+
+test("the homepage copies the kit version in kits/docker-doctor/package.json", () => {
+  const version = MANIFEST_VERSION.exec(fs.readFileSync(KIT_MANIFEST, "utf-8"))
+    ?.groups?.version;
+
+  expect(version).toBeDefined();
+
+  expect(fs.readFileSync(HOMEPAGE_SANDBOXES, "utf-8")).toContain(
+    `sbx run --kit docker.io/pungrumpy/docker-doctor-kit:${version} claude`
+  );
 });
 
 test("the committed kit descriptor and docs match kits/docker-doctor/package.json", () => {

@@ -6,7 +6,7 @@ import { CopyButton } from "@/components/copy-button";
 import { getScoreData } from "@/lib/score";
 
 const KIT_COMMAND =
-  "sbx run --kit docker.io/pungrumpy/docker-doctor-kit:latest claude";
+  "sbx run --kit docker.io/pungrumpy/docker-doctor-kit:0.2.4 claude";
 
 const CLEAN_SCORE = 100;
 
