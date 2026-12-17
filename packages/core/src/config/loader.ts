@@ -37,6 +37,8 @@ const fileExists = async (filePath: string): Promise<boolean> => {
 
 const CONFIG_FILE_NAMES = [
   "docker-doctor.config.ts",
+  "docker-doctor.config.mts",
+  "docker-doctor.config.cts",
   "docker-doctor.config.js",
   "docker-doctor.config.mjs",
   "docker-doctor.config.cjs",

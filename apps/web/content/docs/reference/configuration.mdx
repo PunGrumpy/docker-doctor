@@ -8,13 +8,15 @@ description: How docker-doctor resolves and validates its config file.
 Unless you pass `--config <path>`, docker-doctor looks for the first of these, in order, in the scanned directory:
 
 1. `docker-doctor.config.ts`
-2. `docker-doctor.config.js`
-3. `docker-doctor.config.mjs`
-4. `docker-doctor.config.cjs`
-5. `docker-doctor.config.json`
-6. `docker-doctor.config.yaml`
-7. `docker-doctor.config.yml`
-8. a `"dockerDoctor"` key in `package.json`
+2. `docker-doctor.config.mts`
+3. `docker-doctor.config.cts`
+4. `docker-doctor.config.js`
+5. `docker-doctor.config.mjs`
+6. `docker-doctor.config.cjs`
+7. `docker-doctor.config.json`
+8. `docker-doctor.config.yaml`
+9. `docker-doctor.config.yml`
+10. a `"dockerDoctor"` key in `package.json`
 
 If none of these exist, docker-doctor runs with its built-in defaults.
 

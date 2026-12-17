@@ -1548,13 +1548,18 @@ const RULES_OFF = '{ rules: { "docker-doctor/require-labels": "off" } }';
 const scanWithConfig = async (
   dirPrefix: string,
   configFile: string,
-  configSource: string
+  configSource: string,
+  packageJson?: string
 ) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), dirPrefix));
 
   try {
     fs.writeFileSync(path.join(root, "Dockerfile"), "FROM alpine:3.20\n");
     fs.writeFileSync(path.join(root, configFile), configSource);
+
+    if (packageJson !== undefined) {
+      fs.writeFileSync(path.join(root, "package.json"), packageJson);
+    }
 
     return await runCli([root, "--json"]);
   } finally {
@@ -1602,6 +1607,36 @@ describe("JavaScript config", () => {
       "dd-c#-100%-",
       "docker-doctor.config.mjs",
       `export default ${RULES_OFF};`
+    );
+
+    expect(stderr).toBe("");
+    expect(exitCode).toBe(0);
+    expect(reportsRequireLabels(stdout)).toBe(false);
+  });
+});
+
+// `npm init -y` writes "type": "commonjs", where Node reads a .ts file as
+// CommonJS. The .mts and .cts names fix the module system per file.
+describe("TypeScript config in a CommonJS package", () => {
+  const COMMONJS_PACKAGE = '{ "type": "commonjs" }';
+
+  const configCases = [
+    {
+      file: "docker-doctor.config.mts",
+      source: `export default ${RULES_OFF};`,
+    },
+    {
+      file: "docker-doctor.config.cts",
+      source: `module.exports = ${RULES_OFF};`,
+    },
+  ];
+
+  test.each(configCases)("loads $file", async ({ file, source }) => {
+    const { exitCode, stderr, stdout } = await scanWithConfig(
+      "dd-cjs-tsconfig-",
+      file,
+      source,
+      COMMONJS_PACKAGE
     );
 
     expect(stderr).toBe("");
