@@ -25,3 +25,9 @@ export const aptInstallManager = (text: string): string | undefined =>
   APT_INSTALL_RE.exec(text)?.groups?.manager;
 
 export const hasAptUpdate = (text: string): boolean => APT_UPDATE_RE.test(text);
+
+const APT_UPGRADE_RE =
+  /(?<![\w-])apt(?:-get)?(?:\s+-\S+)*\s+(?:dist-|full-)?upgrade(?![\w-])/u;
+
+export const hasAptUpgrade = (text: string): boolean =>
+  APT_UPGRADE_RE.test(text);
