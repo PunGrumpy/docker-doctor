@@ -58,7 +58,7 @@ export const requireHealthcheck: DockerfileRule = {
     return [];
   },
   defaultSeverity: "info",
-  help: 'Add a HEALTHCHECK whose probe is a command the image ships. Slim images have no curl, so for Node use `HEALTHCHECK CMD ["node", "-e", "fetch(\'http://localhost:3000/\').then((r) => process.exit(r.ok ? 0 : 1))"]`, and on Alpine use `HEALTHCHECK CMD wget -q --spider http://localhost:3000/ || exit 1`.',
+  help: 'Add a HEALTHCHECK whose probe is a command the image ships. Slim images have no curl, so for Node 18 or later use `HEALTHCHECK CMD ["node", "-e", "fetch(\'http://localhost:3000/\').then((r) => process.exit(r.ok ? 0 : 1))"]`, and on Alpine use `HEALTHCHECK CMD wget -q --spider http://localhost:3000/ || exit 1`.',
   key: "docker-doctor/require-healthcheck",
   message: "Add a HEALTHCHECK instruction",
 };
