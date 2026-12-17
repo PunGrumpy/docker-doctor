@@ -936,7 +936,7 @@ export const avoidDevDependencies: DockerfileRule = {
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "For Node.js, run `npm prune --production` or install only production dependencies (`npm ci --omit=dev`) in the runtime stage.",
+  help: "For Node.js, run `npm prune --omit=dev` or install only production dependencies (`npm ci --omit=dev`) in the runtime stage.",
   key: "docker-doctor/avoid-dev-dependencies",
   message: "Avoid installing dev dependencies in the final stage",
 };
