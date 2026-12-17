@@ -21,7 +21,7 @@ import type {
   RuleCategory,
 } from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
-import { hasAptGetInstall } from "./package-managers";
+import { aptInstallManager } from "./package-managers";
 
 const IMAGE_SIZE = "Image Size" satisfies RuleCategory;
 
@@ -632,9 +632,10 @@ export const cleanPackageCache: DockerfileRule = {
       const { args } = inst;
       const script = runShellText(inst);
       const maskedScript = maskQuotedText(script);
+      const apt = aptInstallManager(script);
 
       if (
-        hasAptGetInstall(script) &&
+        apt !== undefined &&
         !removesRecursively(script, APT_LISTS_DIR) &&
         !hasCacheMountOver(args, APT_LISTS_DIR)
       ) {
@@ -643,7 +644,7 @@ export const cleanPackageCache: DockerfileRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `Running 'apt-get install' without removing package lists afterwards. This keeps metadata caches inside the image layer.`,
+            `Running '${apt} install' without removing package lists afterwards. This keeps metadata caches inside the image layer.`,
             this.help,
             inst.line
           )
@@ -687,7 +688,7 @@ export const cleanPackageCache: DockerfileRule = {
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "For apt-get, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf, append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same for yum and microdnf.",
+  help: "For apt-get or apt, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf, append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same for yum and microdnf.",
   key: "docker-doctor/clean-package-cache",
   message: "Clean up package manager cache in the same RUN layer",
 };
