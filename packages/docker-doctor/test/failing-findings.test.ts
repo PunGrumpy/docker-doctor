@@ -68,6 +68,31 @@ const WARNINGS_DOCKERFILE = [
   'CMD ["node", "index.js"]',
 ].join("\n");
 
+// Saves a report of WARNINGS_DOCKERFILE, then adds one warning,
+// absolute-workdir on line 6.
+const withNewFinding = async (
+  check: (root: string, baseline: string) => Promise<void>
+): Promise<void> => {
+  await withDockerfile(WARNINGS_DOCKERFILE, async (root) => {
+    const baseline = path.join(root, "baseline.json");
+    const saved = await runPlain([root, "--json"]);
+
+    fs.writeFileSync(baseline, saved.stdout);
+    fs.writeFileSync(
+      path.join(root, "Dockerfile"),
+      WARNINGS_DOCKERFILE.replace("COPY . .", "COPY . .\nWORKDIR app")
+    );
+    await check(root, baseline);
+  });
+};
+
+// The header line of each finding in --verbose output.
+const findingHeaders = (stdout: string): string[] =>
+  stdout
+    .split("\n")
+    .filter((line) => line.includes(" [docker-doctor/"))
+    .map((line) => line.trim());
+
 beforeAll(async () => {
   const exists = await Bun.file(CLI).exists();
 
@@ -143,16 +168,7 @@ describe("a failing scan names the findings that failed it", () => {
   });
 
   test("with --baseline only the new finding is listed", async () => {
-    await withDockerfile(WARNINGS_DOCKERFILE, async (root) => {
-      const baseline = path.join(root, "baseline.json");
-      const saved = await runPlain([root, "--json"]);
-
-      fs.writeFileSync(baseline, saved.stdout);
-      fs.writeFileSync(
-        path.join(root, "Dockerfile"),
-        WARNINGS_DOCKERFILE.replace("COPY . .", "COPY . .\nWORKDIR app")
-      );
-
+    await withNewFinding(async (root, baseline) => {
       const { exitCode, stdout } = await runPlain([
         root,
         "--fail-on",
@@ -166,6 +182,28 @@ describe("a failing scan names the findings that failed it", () => {
         "1 finding failed the scan:",
         "Dockerfile:6  warning  docker-doctor/absolute-workdir",
       ]);
+    });
+  });
+
+  test("--verbose with --baseline marks only the new finding new", async () => {
+    await withNewFinding(async (root, baseline) => {
+      const compared = await runPlain([
+        root,
+        "--verbose",
+        "--baseline",
+        baseline,
+      ]);
+
+      const plain = await runPlain([root, "--verbose"]);
+      const headers = findingHeaders(compared.stdout);
+
+      expect(headers.filter((line) => line.endsWith(" new"))).toEqual([
+        "⚠ WARN [docker-doctor/absolute-workdir]:6 new",
+      ]);
+      expect(headers.length).toBeGreaterThan(1);
+      expect(
+        findingHeaders(plain.stdout).some((line) => line.endsWith(" new"))
+      ).toBe(false);
     });
   });
 });

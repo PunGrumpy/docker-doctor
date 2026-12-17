@@ -16,6 +16,13 @@ import { hasText } from "../text";
 
 const NEWLINE = /\r?\n/u;
 
+// A scan run with --baseline: how it compares with the saved report, and
+// which of its findings the report does not have.
+interface TerminalBaseline {
+  counts: BaselineCounts;
+  fresh: ReadonlySet<Diagnostic>;
+}
+
 const isLineNumber = (line: number | undefined): line is number =>
   line !== undefined && line !== 0 && !Number.isNaN(line);
 
@@ -179,7 +186,8 @@ const printCategorySummary = (
 
 const printDiagnosticsByFile = (
   diagnostics: Diagnostic[],
-  fileContents: Record<string, string>
+  fileContents: Record<string, string>,
+  fresh: ReadonlySet<Diagnostic>
 ): void => {
   console.log(`\nFound ${chalk.bold(diagnostics.length)} issue(s):`);
 
@@ -220,7 +228,10 @@ const printDiagnosticsByFile = (
       }
 
       const lineInfo = isLineNumber(d.line) ? `:${d.line}` : "";
-      console.log(`  ${sevColor(prefix)} [${chalk.dim(d.rule)}]${lineInfo}`);
+      const newMark = fresh.has(d) ? ` ${chalk.bold("new")}` : "";
+      console.log(
+        `  ${sevColor(prefix)} [${chalk.dim(d.rule)}]${lineInfo}${newMark}`
+      );
 
       printCodeFrame(lines, d.line, sevColor);
 
@@ -237,7 +248,8 @@ const printDiagnostics = (
   fileContents: Record<string, string>,
   categoryIssueCounts: Record<string, number>,
   failedFileCount: number,
-  failing: readonly Diagnostic[]
+  failing: readonly Diagnostic[],
+  fresh: ReadonlySet<Diagnostic>
 ): void => {
   if (diagnostics.length === 0) {
     // "Healthy" is a claim about every discovered file, so an incomplete
@@ -257,7 +269,7 @@ const printDiagnostics = (
     return;
   }
 
-  printDiagnosticsByFile(diagnostics, fileContents);
+  printDiagnosticsByFile(diagnostics, fileContents, fresh);
 };
 
 const printSuppressed = (
@@ -293,8 +305,8 @@ const printSuppressed = (
 
 // Only the new findings can fail a scan run with --baseline, so the
 // summary says how many there are.
-const printBaseline = (baseline: BaselineCounts | null): void => {
-  if (baseline === null) {
+const printBaseline = (baseline: BaselineCounts | undefined): void => {
+  if (baseline === undefined) {
     return;
   }
 
@@ -464,7 +476,7 @@ export const formatTerminal = async (
   fileContents: Record<string, string> = {},
   failedFileCount = 0,
   suppressed: SuppressedDiagnostic[] = [],
-  baseline: BaselineCounts | null = null,
+  baseline: TerminalBaseline | null = null,
   failing: readonly Diagnostic[] = []
 ): Promise<void> => {
   if (verbose) {
@@ -503,11 +515,12 @@ export const formatTerminal = async (
     fileContents,
     categoryIssueCounts,
     failedFileCount,
-    failing
+    failing,
+    baseline?.fresh ?? new Set()
   );
 
   printSuppressed(suppressed, verbose);
-  printBaseline(baseline);
+  printBaseline(baseline?.counts);
 
   await printScoreBox(
     score,

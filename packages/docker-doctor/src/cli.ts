@@ -932,7 +932,12 @@ const writeTerminalReport = async (
     scan.suppressed,
     baseline === null
       ? null
-      : compareWithBaseline(diagnostics, baseline.fingerprints),
+      : {
+          counts: compareWithBaseline(diagnostics, baseline.fingerprints),
+          fresh: new Set(
+            diagnostics.filter((d) => isNewFinding(d, baseline.fingerprints))
+          ),
+        },
     failing
   );
 
