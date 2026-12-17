@@ -16,6 +16,13 @@ import { hasText } from "../text";
 
 const NEWLINE = /\r?\n/u;
 
+// A scan run with --baseline: how it compares with the saved report, and
+// which of its findings the report does not have.
+interface TerminalBaseline {
+  counts: BaselineCounts;
+  fresh: ReadonlySet<Diagnostic>;
+}
+
 const isLineNumber = (line: number | undefined): line is number =>
   line !== undefined && line !== 0 && !Number.isNaN(line);
 
@@ -106,11 +113,53 @@ const printMigrationWarning = (diagnostics: Diagnostic[]): void => {
   }
 };
 
+const FAILING_LIST_LIMIT = 10;
+
+const SEVERITY_COLORS: Record<
+  Diagnostic["severity"],
+  (text: string) => string
+> = {
+  error: chalk.red,
+  info: chalk.cyan,
+  warning: chalk.yellow,
+};
+
+const printFailing = (failing: readonly Diagnostic[]): void => {
+  if (failing.length === 0) {
+    return;
+  }
+
+  const heading =
+    failing.length === 1
+      ? "1 finding failed the scan:"
+      : `${failing.length} findings failed the scan:`;
+
+  console.log(`\n  ${chalk.bold(heading)}`);
+
+  for (const d of failing.slice(0, FAILING_LIST_LIMIT)) {
+    const file = sanitizeTerminalLine(d.file);
+    const location = isLineNumber(d.line) ? `${file}:${d.line}` : file;
+    const severity = SEVERITY_COLORS[d.severity](d.severity);
+
+    console.log(`    ${location}  ${severity}  ${chalk.dim(d.rule)}`);
+  }
+
+  if (failing.length > FAILING_LIST_LIMIT) {
+    console.log(`    and ${failing.length - FAILING_LIST_LIMIT} more`);
+  }
+};
+
 const printCategorySummary = (
   diagnostics: Diagnostic[],
-  categoryIssueCounts: Record<string, number>
+  categoryIssueCounts: Record<string, number>,
+  failing: readonly Diagnostic[]
 ): void => {
-  console.log(`\n  All ${chalk.bold(diagnostics.length)} issues\n`);
+  const total =
+    diagnostics.length === 1
+      ? `${chalk.bold(1)} issue`
+      : `All ${chalk.bold(diagnostics.length)} issues`;
+
+  console.log(`\n  ${total}\n`);
 
   const categories = [
     "Security",
@@ -126,6 +175,8 @@ const printCategorySummary = (
     console.log(`  ${cat} › ${chalk.dim(issueLabel)}`);
   }
 
+  printFailing(failing);
+
   console.log(
     `\n  Run ${chalk.cyan("docker-doctor --verbose")} to list every error and warning`
   );
@@ -135,7 +186,8 @@ const printCategorySummary = (
 
 const printDiagnosticsByFile = (
   diagnostics: Diagnostic[],
-  fileContents: Record<string, string>
+  fileContents: Record<string, string>,
+  fresh: ReadonlySet<Diagnostic>
 ): void => {
   console.log(`\nFound ${chalk.bold(diagnostics.length)} issue(s):`);
 
@@ -176,7 +228,10 @@ const printDiagnosticsByFile = (
       }
 
       const lineInfo = isLineNumber(d.line) ? `:${d.line}` : "";
-      console.log(`  ${sevColor(prefix)} [${chalk.dim(d.rule)}]${lineInfo}`);
+      const newMark = fresh.has(d) ? ` ${chalk.bold("new")}` : "";
+      console.log(
+        `  ${sevColor(prefix)} [${chalk.dim(d.rule)}]${lineInfo}${newMark}`
+      );
 
       printCodeFrame(lines, d.line, sevColor);
 
@@ -192,7 +247,9 @@ const printDiagnostics = (
   verbose: boolean,
   fileContents: Record<string, string>,
   categoryIssueCounts: Record<string, number>,
-  failedFileCount: number
+  failedFileCount: number,
+  failing: readonly Diagnostic[],
+  fresh: ReadonlySet<Diagnostic>
 ): void => {
   if (diagnostics.length === 0) {
     // "Healthy" is a claim about every discovered file, so an incomplete
@@ -207,12 +264,12 @@ const printDiagnostics = (
   }
 
   if (!verbose) {
-    printCategorySummary(diagnostics, categoryIssueCounts);
+    printCategorySummary(diagnostics, categoryIssueCounts, failing);
 
     return;
   }
 
-  printDiagnosticsByFile(diagnostics, fileContents);
+  printDiagnosticsByFile(diagnostics, fileContents, fresh);
 };
 
 const printSuppressed = (
@@ -248,8 +305,8 @@ const printSuppressed = (
 
 // Only the new findings can fail a scan run with --baseline, so the
 // summary says how many there are.
-const printBaseline = (baseline: BaselineCounts | null): void => {
-  if (baseline === null) {
+const printBaseline = (baseline: BaselineCounts | undefined): void => {
+  if (baseline === undefined) {
     return;
   }
 
@@ -419,7 +476,8 @@ export const formatTerminal = async (
   fileContents: Record<string, string> = {},
   failedFileCount = 0,
   suppressed: SuppressedDiagnostic[] = [],
-  baseline: BaselineCounts | null = null
+  baseline: TerminalBaseline | null = null,
+  failing: readonly Diagnostic[] = []
 ): Promise<void> => {
   if (verbose) {
     console.log(`\n${chalk.bold("Docker Doctor Diagnostics")}`);
@@ -456,11 +514,13 @@ export const formatTerminal = async (
     verbose,
     fileContents,
     categoryIssueCounts,
-    failedFileCount
+    failedFileCount,
+    failing,
+    baseline?.fresh ?? new Set()
   );
 
   printSuppressed(suppressed, verbose);
-  printBaseline(baseline);
+  printBaseline(baseline?.counts);
 
   await printScoreBox(
     score,

@@ -46,7 +46,7 @@ docker-doctor doesn't scan files with other names, such as `Containerfile` or `D
 
 ## Read the output
 
-A scan prints how many issues it found per category, then the health score with its label. A scan of the `packages/docker-doctor/test/fixtures/with-error` fixture in the docker-doctor repository prints:
+A scan prints how many issues it found per category, then the health score with its label. When the scan fails, it also names the findings that failed it, with file, line, severity and rule. A scan of the `packages/docker-doctor/test/fixtures/with-error` fixture in the docker-doctor repository prints:
 
 ```text
 All 3 issues
@@ -56,6 +56,9 @@ Performance › 0 issues
 Best Practices › 2 issues
 Compose › 0 issues
 Image Size › 0 issues
+
+1 finding failed the scan:
+  Dockerfile:2  error  docker-doctor/no-secrets-in-env
 
 Run docker-doctor --verbose to list every error and warning
 
