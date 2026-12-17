@@ -30,29 +30,33 @@ const HEREDOC_INSTRUCTIONS = new Set(["ADD", "COPY", "RUN"]);
 
 const INSTRUCTION_LINE_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>(?:\S.*)?)$/u;
 
-// Matches a BuildKit heredoc opener like <<EOF, <<-EOF, <<'EOF', <<"EOF".
-// Three constraints keep this from matching shell constructs that aren't
-// Dockerfile heredocs: (1) `<<` must be preceded by start-of-line or
-// whitespace, so `1<<3` (shell arithmetic) doesn't match and every
-// character-shifted alignment inside `<<<` (here-strings) fails too; (2) the
-// delimiter must be attached directly to `<<` with no whitespace, so
-// `$((1 << 3))` and shell `cat << EOF` (both redirection, not a Dockerfile
-// heredoc) don't match; (3) callers only invoke this for RUN/COPY/ADD, alone
-// or as an ONBUILD trigger, the only instructions BuildKit supports heredocs
-// on. A fourth constraint lives in findHeredocDelimiters: an opener whose `<<`
-// sits inside a quoted string (`RUN echo "text <<EOF more"`) is discarded.
-// Global so a single line (e.g. `COPY <<FILE1 <<FILE2 /dest/`) can open more
-// than one. BuildKit takes any word as the delimiter (`<<END-OF-SCRIPT`,
-// `<<nginx.conf`), so the name ends at the next whitespace, quote or shell
-// operator.
+// A heredoc opener as BuildKit's line lexer finds one. It splits the line into
+// words, keeps any blanks after `<<` in the same word, and takes a word that
+// starts with `<<` or `<<-` as an opener. So `<< EOF` opens a heredoc and
+// `<<- EOF` does not, as `<<-` is a word of its own there. The delimiter may
+// quote all or part of itself (`<<'EOF'`, `<<EO"F"`).
+// Two differences keep shell text out. `<<` must follow whitespace, so a
+// file descriptor (`3<<EOF`) opens nothing, and neither does `$(( 1<<3 ))`.
+// The delimiter ends at a shell operator but not at `)`, so `$((1 << 3))`
+// opens nothing. BuildKit fails that build on an unterminated `3))`.
+// Callers only pass RUN, COPY and ADD lines, and findHeredocOpeners drops an
+// opener inside a quoted string. Global, as one line can open several
+// (`COPY <<FILE1 <<FILE2 /dest/`).
 const HEREDOC_OPENER_RE =
-  /(?<=^|\s)<<(?<dash>-?)(?<quote>['"]?)(?<delim>[^\s'"<>;&|()]+)\k<quote>/gu;
+  /(?<=^|\s)<<(?:(?<dash>-)|\s+|(?!-))(?<word>[^\s<>;&|()]+)(?=[\s<>;&|]|$)/gu;
 
-const ESCAPED_CHARACTER = /\\(?<character>.)/gu;
+// BuildKit reads the delimiter as a shell word: quotes go, and outside them a
+// backslash escapes the next character, so `<<\EOF` ends at `EOF`. A quote
+// left over has no partner, and BuildKit rejects the opener.
+const DELIMITER_PART_RE =
+  /'(?<single>[^']*)'|"(?<double>[^"]*)"|\\(?<escaped>.)/gu;
+
+const QUOTE_RE = /['"]/u;
 
 // BuildKit ends a heredoc only on a line that is exactly the delimiter.
 // With `<<-` it strips leading tabs (not spaces) before comparing.
-interface HeredocDelimiter {
+export interface HeredocOpener {
+  index: number;
   name: string;
   stripTabs: boolean;
 }
@@ -63,7 +67,7 @@ interface ParserState {
   currentArgs: string;
   startLine: number;
   rawAccumulator: string[];
-  heredocQueue: HeredocDelimiter[];
+  heredocQueue: HeredocOpener[];
   heredocHeader: string | null;
   escapeCharacter: string;
 }
@@ -120,35 +124,32 @@ const matchInstructionKeyword = (
   return null;
 };
 
-// BuildKit reads an unquoted delimiter as a shell word, so `<<\EOF` ends at
-// `EOF`. Quotes keep the backslash.
-const delimiterName = (groups: Record<string, string> | undefined): string => {
-  const name = groups?.delim ?? "";
-
-  return groups?.quote === ""
-    ? name.replaceAll(ESCAPED_CHARACTER, "$<character>")
-    : name;
-};
-
 // Openers are matched on the original text (a quoted delimiter like
 // <<'EOT' must keep its name) and then dropped when the `<<` itself sits
-// inside a quoted string — the masked copy has a space there instead.
-const findHeredocDelimiters = (lineContent: string): HeredocDelimiter[] => {
-  const masked = maskQuotedText(lineContent);
+// inside a quoted string. The masked copy has a space there instead.
+export const findHeredocOpeners = (line: string): HeredocOpener[] => {
+  const masked = maskQuotedText(line);
 
-  return [...lineContent.matchAll(HEREDOC_OPENER_RE)].flatMap((match) =>
-    masked[match.index] === "<"
+  return [...line.matchAll(HEREDOC_OPENER_RE)].flatMap((match) => {
+    const word = match.groups?.word ?? "";
+
+    return masked[match.index] === "<" &&
+      !QUOTE_RE.test(word.replaceAll(DELIMITER_PART_RE, ""))
       ? [
           {
-            name: delimiterName(match.groups),
+            index: match.index,
+            name: word.replaceAll(
+              DELIMITER_PART_RE,
+              "$<single>$<double>$<escaped>"
+            ),
             stripTabs: match.groups?.dash === "-",
           },
         ]
-      : []
-  );
+      : [];
+  });
 };
 
-const isHeredocEnd = (rawLine: string, delimiter: HeredocDelimiter): boolean =>
+const isHeredocEnd = (rawLine: string, delimiter: HeredocOpener): boolean =>
   (delimiter.stripTabs ? rawLine.replace(/^\t+/u, "") : rawLine) ===
   delimiter.name;
 
@@ -179,7 +180,7 @@ const canOpenHeredoc = (state: ParserState): boolean => {
 
 const finishHeader = (state: ParserState): void => {
   if (canOpenHeredoc(state) && state.currentArgs.includes("<<")) {
-    state.heredocQueue = findHeredocDelimiters(state.currentArgs);
+    state.heredocQueue = findHeredocOpeners(state.currentArgs);
 
     if (state.heredocQueue.length > 0) {
       state.heredocHeader = state.currentArgs;

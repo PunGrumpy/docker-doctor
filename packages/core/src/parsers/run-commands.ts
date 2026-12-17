@@ -1,4 +1,5 @@
 import type { DockerfileInstruction } from "../types/index";
+import { findHeredocOpeners } from "./dockerfile-parser";
 import { parseExecForm } from "./exec-form";
 import { stripRunFlags } from "./run-flags";
 import { splitShellCommands, splitShellWords } from "./shell-words";
@@ -165,10 +166,6 @@ const namedCommands = (script: string, names: string[]): string[][] =>
     names.some((name) => command.includes(name)) ? [commandWords(command)] : []
   );
 
-// A heredoc opener, but not the `<<<` of a here-string.
-const HEREDOC_RE =
-  /(?<!<)<<-?(?<quote>['"]?)(?<delimiter>[^\s'"<>;&|()]+)\k<quote>/u;
-
 const COMMENT_LINE_RE = /^\s*#/u;
 
 // The script of a RUN whose heredoc a shell reads: `RUN <<EOF`, or
@@ -177,9 +174,9 @@ const COMMENT_LINE_RE = /^\s*#/u;
 // each line stands as written. The header line stays in front of the body.
 const heredocScript = (inst: DockerfileInstruction): string | null => {
   const header = stripRunFlags(inst.heredocHeader ?? "");
-  const heredoc = HEREDOC_RE.exec(header);
+  const [heredoc] = findHeredocOpeners(header);
 
-  if (heredoc === null) {
+  if (heredoc === undefined) {
     return null;
   }
 
@@ -191,12 +188,11 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
     return null;
   }
 
-  const delimiter = heredoc.groups?.delimiter;
   const lines = inst.raw.split("\n");
   const opener = lines.findIndex((line) => line.includes("<<"));
 
   const closer = lines.findIndex(
-    (line, index) => index > opener && line.trim() === delimiter
+    (line, index) => index > opener && line.trim() === heredoc.name
   );
 
   // An apostrophe in a comment would read as an open quote.
