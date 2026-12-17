@@ -35,6 +35,7 @@ Add resource limits (e.g. `deploy.resources.limits`) to prevent a single service
 services:
   api:
     image: acme/api:1.4.2
+    restart: unless-stopped
     deploy:
       resources:
         limits:
