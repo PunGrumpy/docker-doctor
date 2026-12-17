@@ -45,18 +45,29 @@ const globToRegExp = (pattern: string): RegExp => {
   return new RegExp(`${source}$`, "u");
 };
 
-const LEADING_DOT_SLASH_RE = /^(?:\.\/)+/u;
+const LEADING_ROOT_RE = /^(?:\.?\/)+/u;
+const WILDCARD_RE = /[*?]/u;
 
 /**
- * Accepts two spellings people bring from `.gitignore`. A leading `./` is
- * dropped because patterns are already root-relative, and a trailing `/`
- * means the whole directory. `vendor/` and `./vendor/**` both become
- * `vendor/**`.
+ * Returns the globs one `ignore.files` entry stands for, accepting the
+ * spellings people bring from `.dockerignore` and `.gitignore`. A leading
+ * `./` or `/` is dropped because patterns are already root-relative, and a
+ * trailing `/` means the whole directory. A last segment with no wildcard
+ * names a file or a directory, so it also covers everything under it.
+ * `vendor`, `/vendor` and `./vendor` become `vendor` and `vendor/**`.
  */
-export const normalizeIgnorePattern = (pattern: string): string => {
-  const rootRelative = pattern.replace(LEADING_DOT_SLASH_RE, "");
+export const expandIgnorePattern = (pattern: string): readonly string[] => {
+  const rootRelative = pattern.replace(LEADING_ROOT_RE, "");
 
-  return rootRelative.endsWith("/") ? `${rootRelative}**` : rootRelative;
+  if (rootRelative.endsWith("/")) {
+    return [`${rootRelative}**`];
+  }
+
+  const lastSegment = rootRelative.slice(rootRelative.lastIndexOf("/") + 1);
+
+  return WILDCARD_RE.test(lastSegment)
+    ? [rootRelative]
+    : [rootRelative, `${rootRelative}/**`];
 };
 
 /**
@@ -71,8 +82,8 @@ export const createIgnoreMatcher = (
     return () => false;
   }
 
-  const regexps = patterns.map((pattern) =>
-    globToRegExp(normalizeIgnorePattern(pattern))
+  const regexps = patterns.flatMap((pattern) =>
+    expandIgnorePattern(pattern).map(globToRegExp)
   );
 
   return (relativePath) => {

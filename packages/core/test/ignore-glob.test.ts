@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 
 import { createIgnoreMatcher } from "../src/project-info/ignore";
 
-// Recorded from the matcher before adjacent `**/` segments were collapsed.
-// Each pattern lists the paths below it must match, so a change to what a
-// pattern means shows up here.
+// Recorded from the matcher before adjacent `**/` segments were collapsed,
+// then extended with the paths under a directory that a pattern's last
+// segment names. Each pattern lists the paths below it must match, so a
+// change to what a pattern means shows up here.
 const PATHS = [
   "",
   "x",
@@ -179,22 +180,45 @@ const PATTERN_MATCHES = [
     ],
     pattern: "**/Dockerfile",
   },
-  { matches: ["a/test/b", "a/b", "a/a/b", "a/b/b", "a//b"], pattern: "a/**/b" },
+  {
+    matches: [
+      "a/b/q",
+      "a/b/c/d/q",
+      "a/b/c/x/y/z",
+      "a/b/Dockerfile",
+      "a/b/README.md",
+      "a/node_modules/b/c/x",
+      "a/test/b",
+      "a/b",
+      "a/a/b",
+      "a/b/b",
+      "a//b",
+    ],
+    pattern: "a/**/b",
+  },
   {
     matches: [
       "x",
+      "x/y/z",
+      "x/y/q",
+      "a/x/y/z",
+      "a/b/c/x/y/z",
+      "x/x/y/z",
+      "a/x/y/z/w",
       "node_modules/x",
+      "a/node_modules/x/y",
       "node_modules/a/x",
       "a/node_modules/b/c/x",
+      "x/y",
     ],
     pattern: "**/**/x",
   },
   {
-    matches: ["x/y/z", "a/x/y/z", "a/b/c/x/y/z", "x/x/y/z"],
+    matches: ["x/y/z", "a/x/y/z", "a/b/c/x/y/z", "x/x/y/z", "a/x/y/z/w"],
     pattern: "**/**/**/x/y/z",
   },
   {
-    matches: ["x/y/z", "a/x/y/z", "a/b/c/x/y/z", "x/x/y/z"],
+    matches: ["x/y/z", "a/x/y/z", "a/b/c/x/y/z", "x/x/y/z", "a/x/y/z/w"],
     pattern: "**/**/**/**/**/**/x/y/z",
   },
   {
@@ -206,7 +230,19 @@ const PATTERN_MATCHES = [
     pattern: "**/**/*.md",
   },
   {
-    matches: ["a/test/b", "a/b", "a/a/b", "a/b/b", "a//b"],
+    matches: [
+      "a/b/q",
+      "a/b/c/d/q",
+      "a/b/c/x/y/z",
+      "a/b/Dockerfile",
+      "a/b/README.md",
+      "a/node_modules/b/c/x",
+      "a/test/b",
+      "a/b",
+      "a/a/b",
+      "a/b/b",
+      "a//b",
+    ],
     pattern: "a/**/**/b",
   },
   {
@@ -278,10 +314,19 @@ const PATTERN_MATCHES = [
     pattern: "a/**/**/**/",
   },
   {
-    matches: ["node_modules/x", "node_modules/a/x", "a/node_modules/b/c/x"],
+    matches: [
+      "a/x/y/z",
+      "a/b/c/x/y/z",
+      "x/x/y/z",
+      "a/x/y/z/w",
+      "node_modules/x",
+      "a/node_modules/x/y",
+      "node_modules/a/x",
+      "a/node_modules/b/c/x",
+    ],
     pattern: "**/***/x",
   },
-  { matches: ["x/y"], pattern: "x/**/**/**/**/y" },
+  { matches: ["x/y/z", "x/y/q", "x/x/y/z", "x/y"], pattern: "x/**/**/**/**/y" },
   {
     matches: [
       "Dockerfile",
@@ -293,7 +338,12 @@ const PATTERN_MATCHES = [
     pattern: "./**/**/Dockerfile",
   },
   {
-    matches: ["node_modules/x", "node_modules/a/x", "a/node_modules/b/c/x"],
+    matches: [
+      "node_modules/x",
+      "a/node_modules/x/y",
+      "node_modules/a/x",
+      "a/node_modules/b/c/x",
+    ],
     pattern: "**/**/node_modules/**/**/x",
   },
 ] as const;
