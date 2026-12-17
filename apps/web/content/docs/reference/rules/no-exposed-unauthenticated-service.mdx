@@ -3,7 +3,7 @@
 # Do not edit by hand — run `bun run docs:rules` to regenerate.
 title: no-exposed-unauthenticated-service
 description: >-
-  Publishing Ollama, Qdrant, Docker Model Runner, the Docker MCP gateway, or Open WebUI with authentication off on all host interfaces without authentication lets anyone on the network use it. How to bind to loopback instead.
+  Publishing Ollama, Qdrant, Docker Model Runner, the Docker MCP gateway or Open WebUI on all host interfaces without authentication lets anyone on the network use it. How to bind to loopback instead.
 ---
 
 A `ports` entry such as `11434:11434` publishes the container on every network interface of the host. For most services that is a deliberate choice. For some AI services it opens a door with no lock, because the service has no authentication to fall back on. This rule reports a service that runs one of these images, publishes a port on all interfaces, and sets nothing in Compose that turns authentication on.

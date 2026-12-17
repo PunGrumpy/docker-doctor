@@ -247,7 +247,7 @@ export const rulePageContent: RulePages = {
       title: "compose.yaml — Ollama on every host interface",
     },
     description:
-      "Publishing Ollama, Qdrant, Docker Model Runner, the Docker MCP gateway, or Open WebUI with authentication off on all host interfaces without authentication lets anyone on the network use it. How to bind to loopback instead.",
+      "Publishing Ollama, Qdrant, Docker Model Runner, the Docker MCP gateway or Open WebUI on all host interfaces without authentication lets anyone on the network use it. How to bind to loopback instead.",
     good: {
       code: "services:\n  ollama:\n    image: ollama/ollama:0.12.3\n    ports:\n      - 127.0.0.1:11434:11434\n  qdrant:\n    image: qdrant/qdrant:v1.15.0\n    networks:\n      - backend\n  app:\n    image: my-app:1.2.0\n    networks:\n      - backend\n\nnetworks:\n  backend:\n    internal: true",
       lang: "yaml",
