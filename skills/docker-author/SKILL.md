@@ -26,7 +26,8 @@ Apply these when authoring. If you deviate, say why.
 | **Cache-friendly layer order** — copy manifests + install deps _before_ copying source | `order-layers` |
 | **One `RUN` per logical step**, `&&`-chained; `apt-get update && apt-get install` in the same layer | `minimize-layers`, `combine-apt-update-install`, `avoid-run-cd` |
 | **Clean package caches in the same layer** (`rm -rf /var/lib/apt/lists/*`, `--no-cache`, `npm ci --omit=dev`) | `clean-package-cache` |
-| **`SHELL ["/bin/bash", "-o", "pipefail", "-c"]`** before piped `RUN`s | `use-pipefail` |
+| **`SHELL ["/bin/bash", "-o", "pipefail", "-c"]`** before piped `RUN`s on Debian or Ubuntu bases, whose `/bin/sh` is dash | `use-pipefail` |
+| **`SHELL ["/bin/sh", "-o", "pipefail", "-c"]`** before piped `RUN`s on Alpine, which has no bash; its BusyBox `sh` supports `pipefail` | `use-pipefail` |
 | **Absolute `WORKDIR`** (e.g. `/app`), set once | `absolute-workdir` |
 | **Exec-form `CMD`/`ENTRYPOINT`** — JSON array, so signals propagate | `use-exec-form` |
 | **`HEALTHCHECK`** for long-running services | `require-healthcheck` |
