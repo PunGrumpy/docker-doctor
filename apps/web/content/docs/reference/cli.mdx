@@ -55,7 +55,7 @@ npx @docker-doctor/cli@latest . --json --fail-on none > docker-doctor-baseline.j
 npx @docker-doctor/cli@latest . --fail-on warning --baseline docker-doctor-baseline.json
 ```
 
-The second command exits `1` only for a finding at or above the `--fail-on` severity that the saved report does not have. It exits `0` for the findings you accepted when you saved it, and still exits `2` when a file could not be analyzed. The terminal report prints one line with the `new`, `existing` and `resolved` counts.
+The second command exits `1` only for a finding at or above the `--fail-on` severity that the saved report does not have. It exits `0` for the findings you accepted when you saved it, and still exits `2` when a file could not be analyzed. The terminal report prints one line with the `new`, `existing` and `resolved` counts, and lists the new findings that failed the scan. With `--verbose`, each new finding is marked `new` on its header line.
 
 Findings are matched by their `fingerprint`, so adding lines above a finding or a new release rewording its message keeps it existing. What else a fingerprint covers depends on the file:
 
