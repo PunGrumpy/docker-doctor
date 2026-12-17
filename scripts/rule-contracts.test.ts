@@ -124,3 +124,29 @@ for (const rule of allDockerfileRules) {
     expect(problems).toEqual([]);
   });
 }
+
+// The other examples are fragments, so they may leave these out.
+const COMPOSE_FRAGMENT_RULES = new Set([
+  "docker-doctor/require-resource-limits",
+  "docker-doctor/require-restart-policy",
+]);
+
+for (const rule of allComposeRules) {
+  test(`the good example of ${rule.key} passes every Compose rule`, () => {
+    const { code } = rulePageContent[rule.key].good;
+
+    const problems = runComposeRules(
+      parseCompose(code, "compose.yaml"),
+      "compose.yaml"
+    )
+      .filter(
+        (item) =>
+          item.severity !== "info" &&
+          (!COMPOSE_FRAGMENT_RULES.has(item.rule) ||
+            COMPOSE_FRAGMENT_RULES.has(rule.key))
+      )
+      .map((item) => `${item.rule}: ${item.message}`);
+
+    expect(problems).toEqual([]);
+  });
+}
