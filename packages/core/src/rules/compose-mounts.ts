@@ -219,63 +219,90 @@ export const volumeBindMount = (
     : undefined;
 };
 
+const normalizeHostPath = (hostPath: string): string => {
+  const collapsed = path.posix.normalize(hostPath);
+
+  return collapsed.length > 1
+    ? collapsed.replace(/(?<!\/)\/+$/u, "")
+    : collapsed;
+};
+
 // Windows pipe names are case insensitive, unlike a Linux socket path, so
 // only the pipe is lowercased before the comparison.
 const isEnginePipePath = (pipePath: string): boolean =>
   pipePath.replaceAll("\\", "/").toLowerCase().endsWith("/pipe/docker_engine");
 
+// Docker Desktop serves the engine on `docker.sock.raw` too.
 const isDockerSocketPath = (hostPath: string): boolean =>
-  hostPath.endsWith("/docker.sock") || isEnginePipePath(hostPath);
+  hostPath.endsWith("/docker.sock") ||
+  hostPath.endsWith("/docker.sock.raw") ||
+  isEnginePipePath(hostPath);
 
 const DOCKER_SOCKET_TARGET = "/var/run/docker.sock";
 
 const isDockerSocketTarget = (target: string): boolean =>
   target === DOCKER_SOCKET_TARGET || isEnginePipePath(target);
 
+// The directories that hold `docker.sock`. A read-only mount of one still
+// lets the container connect to the socket.
+const DOCKER_SOCKET_DIRECTORIES = new Set(["/run", "/var/run"]);
+
+/** A mount of the socket itself, or of the directory that holds it. */
+export type DockerSocketMount = "socket" | "directory";
+
 /**
- * Whether the entry bind-mounts the Docker socket, under any of its host
- * spellings, or mounts the Windows engine pipe with `type: npipe`. A source
- * that starts with `${VAR}` names no known host path, but a `/docker.sock`
- * suffix or a socket or engine pipe target still identifies it.
+ * How the entry hands the container the Docker socket: a bind mount of the
+ * socket under any of its host spellings, a bind mount onto the socket
+ * target, the Windows engine pipe with `type: npipe`, or a bind mount of
+ * the directory that holds the socket. A source that starts with `${VAR}`
+ * names no known host path, but a `/docker.sock` suffix or a socket or
+ * engine pipe target still identifies it.
  */
-export const mountsDockerSocket = (mount: VolumeMount): boolean => {
+export const dockerSocketMount = (
+  mount: VolumeMount
+): DockerSocketMount | undefined => {
   // A named pipe is not a host directory, so `bindMountSource` leaves it out
   // and the broad-mount rules never see it; only this check reads it.
   if (mount.type === "npipe") {
     if (!hasText(mount.source)) {
-      return false;
+      return undefined;
     }
 
     const pipe = resolveInterpolationDefaults(mount.source);
 
-    return (
-      isDockerSocketPath(pipe) ||
+    return isDockerSocketPath(pipe) ||
       (pipe === "" &&
         isEnginePipePath(resolveInterpolationDefaults(mount.target ?? "")))
-    );
+      ? "socket"
+      : undefined;
   }
 
+  if (
+    (mount.type !== undefined && mount.type !== "bind") ||
+    !hasText(mount.source)
+  ) {
+    return undefined;
+  }
+
+  const target = resolveInterpolationDefaults(mount.target ?? "");
   const source = bindMountSource(mount);
 
   if (source !== undefined) {
-    return isDockerSocketPath(source);
-  }
+    if (DOCKER_SOCKET_DIRECTORIES.has(normalizeHostPath(source))) {
+      return "directory";
+    }
 
-  if (mount.type !== undefined && mount.type !== "bind") {
-    return false;
-  }
-
-  if (!hasText(mount.source)) {
-    return false;
+    return isDockerSocketPath(source) || isDockerSocketTarget(target)
+      ? "socket"
+      : undefined;
   }
 
   const remainder = resolveInterpolationDefaults(mount.source);
 
-  return (
-    isDockerSocketPath(remainder) ||
-    (remainder === "" &&
-      isDockerSocketTarget(resolveInterpolationDefaults(mount.target ?? "")))
-  );
+  return isDockerSocketPath(remainder) ||
+    (remainder === "" && isDockerSocketTarget(target))
+    ? "socket"
+    : undefined;
 };
 
 const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:\/?$/u;
@@ -319,14 +346,6 @@ const USER_HOME_DIRECTORY = /^\/(?:home|Users)\/[^/.][^/]*/u;
 
 const startsWithDirectory = (hostPath: string, directory: string): boolean =>
   hostPath === directory || hostPath.startsWith(`${directory}/`);
-
-const normalizeHostPath = (hostPath: string): string => {
-  const collapsed = path.posix.normalize(hostPath);
-
-  return collapsed.length > 1
-    ? collapsed.replace(/(?<!\/)\/+$/u, "")
-    : collapsed;
-};
 
 // The time zone files and the CA bundle directory that images routinely ask
 // for. They sit under `/etc`, but a read-only mount of exactly one of them
