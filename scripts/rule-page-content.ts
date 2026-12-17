@@ -652,7 +652,7 @@ export const rulePageContent: RulePages = {
     description:
       "Docker Compose services without memory or CPU limits can starve the host. How to set deploy.resources.limits.",
     good: {
-      code: 'services:\n  api:\n    image: acme/api:1.4.2\n    deploy:\n      resources:\n        limits:\n          cpus: "1.0"\n          memory: 512M',
+      code: 'services:\n  api:\n    image: acme/api:1.4.2\n    restart: unless-stopped\n    deploy:\n      resources:\n        limits:\n          cpus: "1.0"\n          memory: 512M',
       lang: "yaml",
       title: "compose.yaml — the leak is contained at 512 MB",
     },
@@ -676,7 +676,7 @@ export const rulePageContent: RulePages = {
     description:
       "Docker Compose services don't restart after a crash or reboot by default. Choosing between restart: always and unless-stopped.",
     good: {
-      code: "services:\n  api:\n    image: acme/api:1.4.2\n    restart: unless-stopped",
+      code: 'services:\n  api:\n    image: acme/api:1.4.2\n    restart: unless-stopped\n    deploy:\n      resources:\n        limits:\n          cpus: "1.0"\n          memory: 512M',
       lang: "yaml",
       title: "compose.yaml — restarts on crash and after reboot",
     },
