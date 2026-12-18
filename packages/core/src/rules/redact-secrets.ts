@@ -3,8 +3,8 @@ import {
   stripLeadingBom,
 } from "../parsers/dockerfile-directives";
 import {
+  isMaskedSecretKey,
   isMaskedSecretValue,
-  isSecretKey,
   maskProviderTokens,
   URL_USERINFO_RE,
 } from "./secret-keywords";
@@ -108,13 +108,14 @@ const WHITESPACE_RE = /\s+/u;
 
 // Flags and npm keys spell words as `api-key`, `apiKey` or `_authToken`.
 // The secret-key patterns expect `api_key` and an `_` before each word.
-// The rules test the key as written, and splitting `versionPassword` makes
-// an allowed word, so the key as written is masked too.
+// The rules test the key as written, so it is masked too.
 const CAMEL_BOUNDARY_RE = /(?<=[a-z0-9])(?=[A-Z])/gu;
 
 export const looksSecret = (key: string): boolean =>
-  isSecretKey(key) ||
-  isSecretKey(key.replaceAll(CAMEL_BOUNDARY_RE, "_").replaceAll("-", "_"));
+  isMaskedSecretKey(key) ||
+  isMaskedSecretKey(
+    key.replaceAll(CAMEL_BOUNDARY_RE, "_").replaceAll("-", "_")
+  );
 
 // `Authorization` and `Proxy-Authorization` carry a credential under a name
 // the secret-key patterns do not match. Any other field needs a space after
