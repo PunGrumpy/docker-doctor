@@ -1,8 +1,9 @@
 // Reads a `.env` file as compose-go's dotenv parser does
 // (compose-spec/compose-go, dotenv/parser.go). Compose interpolates a value
 // that is unquoted or in double quotes with the caller's environment first,
-// so such a value that holds a `$` is unknown to a static scan and is left
-// out. So is a key with no value, which Compose takes from that environment.
+// so such a value that names a variable is unknown to a static scan and is
+// left out. So is a key with no value, which Compose takes from that
+// environment. A line with an empty key is skipped, as Compose v5.6.0 does.
 //
 // A malformed file stops Compose. The error names the line but never quotes
 // it, as a `.env` file holds secrets.
@@ -12,11 +13,10 @@ const EXPORT_PREFIX = /^export[\t\n\f\r ]+/u;
 const KEY_END = /[=:\n]/u;
 const KEY_TEXT = /^[\p{L}\p{N}_.[\]\t\v\f\r \u0085\u00A0-]*$/u;
 const LEADING_SPACE = /^[\t\v\f\r \u0085\u00A0]+/u;
-const ESCAPE_SEQUENCE = /\\(?:[abcfnrtv$"\\]|0[0-7]{0,3})/gu;
+const ESCAPE_SEQUENCE = /\\(?:[abcfnrtv$"\\]|0\d{0,3})/gu;
 
 const ESCAPES = new Map([
   ['\\"', '"'],
-  ["\\$", "$"],
   ["\\\\", "\\"],
   ["\\a", "\u0007"],
   ["\\b", "\b"],
@@ -29,9 +29,45 @@ const ESCAPES = new Map([
 
 const OCTAL = 8;
 
-const expandEscape = (sequence: string): string =>
-  ESCAPES.get(sequence) ??
-  String.fromCodePoint(Number.parseInt(sequence.slice(2) || "0", OCTAL));
+// Go's `strconv.UnquoteChar` reads exactly three octal digits up to 0377.
+const OCTAL_ESCAPE = /^\\[0-3][0-7]{2}$/u;
+
+// compose-go's `expandEscapes`: `\$` becomes the escaped dollar `$$`, `\0`
+// drops its `0`, and a sequence Go cannot unquote stays as it is then.
+const expandEscape = (match: string): string => {
+  if (match === "\\$") {
+    return "$$";
+  }
+
+  const sequence = match.startsWith("\\0") ? `\\${match.slice(2)}` : match;
+
+  if (OCTAL_ESCAPE.test(sequence)) {
+    return String.fromCodePoint(Number.parseInt(sequence.slice(1), OCTAL));
+  }
+
+  return ESCAPES.get(sequence) ?? sequence;
+};
+
+// `$$` is one literal `$`, and so is a `$` that starts no variable name.
+const DOLLAR = /\$(?:[$A-Za-z_{])?/gu;
+
+// The value once compose-go interpolates it, or undefined when it names a
+// variable, which only the caller's environment can resolve.
+const withLiteralDollars = (value: string): string | undefined => {
+  let namesVariable = false;
+
+  const resolved = value.replace(DOLLAR, (match) => {
+    if (match.length === 1 || match === "$$") {
+      return "$";
+    }
+
+    namesVariable = true;
+
+    return match;
+  });
+
+  return namesVariable ? undefined : resolved;
+};
 
 interface Cursor {
   rest: string;
@@ -84,10 +120,6 @@ const readKey = (cursor: Cursor): Key => {
   }
 
   const key = text.trimEnd();
-
-  if (key === "") {
-    throw new Error(`line ${cursor.line}: key cannot be empty`);
-  }
 
   if (key.includes(" ")) {
     throw new Error(`line ${cursor.line}: key cannot contain a space`);
@@ -146,9 +178,9 @@ const readQuoted = (cursor: Cursor, quote: string): string | undefined => {
     return quoted.value;
   }
 
-  const value = quoted.value.replace(ESCAPE_SEQUENCE, expandEscape);
-
-  return value.includes("$") ? undefined : value;
+  return withLiteralDollars(
+    quoted.value.replace(ESCAPE_SEQUENCE, expandEscape)
+  );
 };
 
 const readUnquoted = (cursor: Cursor): string | undefined => {
@@ -160,7 +192,7 @@ const readUnquoted = (cursor: Cursor): string | undefined => {
   const comment = raw.indexOf(" #");
   const value = (comment === -1 ? raw : raw.slice(0, comment)).trimEnd();
 
-  return value.includes("$") ? undefined : value;
+  return withLiteralDollars(value);
 };
 
 /**
@@ -184,6 +216,10 @@ export const parseDotEnv = (content: string): Map<string, string> => {
       value = readQuoted(cursor, quote);
     } else {
       value = readUnquoted(cursor);
+    }
+
+    if (key === "") {
+      continue;
     }
 
     if (value === undefined) {

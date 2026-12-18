@@ -61,6 +61,36 @@ describe("a .env file as Compose reads it", () => {
     expect(parseDotEnv(lines("TAG=1", row)).has("TAG")).toBe(false);
   });
 
+  test.each([
+    [String.raw`"a\cb"`, String.raw`a\cb`],
+    [String.raw`"a\01b"`, String.raw`a\1b`],
+    [String.raw`"a\0b"`, String.raw`a\b`],
+    [String.raw`"a\0777b"`, String.raw`a\777b`],
+    [String.raw`"a\0999b"`, String.raw`a\999b`],
+    [String.raw`"a\0101b"`, "aAb"],
+    [String.raw`"a\nb"`, "a\nb"],
+    [String.raw`"a\\b"`, String.raw`a\b`],
+    [String.raw`"a\qb"`, String.raw`a\qb`],
+    [String.raw`'a\qb'`, String.raw`a\qb`],
+    [String.raw`"a\$b"`, "a$b"],
+    ['"a$$b"', "a$b"],
+    ["a$$b", "a$b"],
+    ["a$1", "a$1"],
+    ["a$", "a$"],
+  ])("reads K=%s as %j", (written, expected) => {
+    expect(parseDotEnv(lines(`K=${written}`)).get("K")).toBe(expected);
+  });
+
+  test.each([
+    ["a line with no key", lines("=1", "A=x", "B=y")],
+    ["a bare export line", lines("A=x", "export", "B=y")],
+  ])("skips %s and reads the rest", (_, content) => {
+    expect(Object.fromEntries(parseDotEnv(content))).toEqual({
+      A: "x",
+      B: "y",
+    });
+  });
+
   test("a malformed file fails without quoting the line", () => {
     expect(() => parseDotEnv(lines("OK=1", "not-a-real-value here=x"))).toThrow(
       "line 2: key cannot contain a space"
