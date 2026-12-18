@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 
-import { syncKitDescriptor, syncKitDocs } from "./sync-kit-spec";
+import { syncCliPin, syncKitDescriptor, syncKitDocs } from "./sync-kit-spec";
 
 const ROOT = path.join(import.meta.dir, "..");
 const DESCRIPTOR = path.join(ROOT, "kits/docker-doctor/docker-doctor.yaml");
@@ -18,6 +18,12 @@ const HOMEPAGE_SANDBOXES = path.join(
   "apps/web/components/sections/sandboxes.tsx"
 );
 
+const CI_GUIDE = path.join(
+  ROOT,
+  "apps/web/content/docs/guides/ci-and-git-hooks.mdx"
+);
+
+const CLI_MANIFEST = path.join(ROOT, "packages/docker-doctor/package.json");
 const KIT_MANIFEST = path.join(ROOT, "kits/docker-doctor/package.json");
 const MANIFEST_VERSION = /^ {2}"version": "(?<version>[^"]+)",$/mu;
 
@@ -94,6 +100,26 @@ describe("syncKitDocs", () => {
       "-t docker.io/pungrumpy/docker-doctor-kit:latest",
     ]);
   });
+});
+
+describe("syncCliPin", () => {
+  test("moves the pinned CLI example to the new version and leaves latest alone", () => {
+    const before = fs.readFileSync(CI_GUIDE, "utf-8");
+    const changed = changedLines(before, syncCliPin(before, "9.9.9"));
+
+    expect(changed).toEqual(["npx --yes @docker-doctor/cli@9.9.9 . --verbose"]);
+  });
+});
+
+test("the CI guide pins the CLI version in packages/docker-doctor/package.json", () => {
+  const version = MANIFEST_VERSION.exec(fs.readFileSync(CLI_MANIFEST, "utf-8"))
+    ?.groups?.version;
+
+  expect(version).toBeDefined();
+
+  expect(fs.readFileSync(CI_GUIDE, "utf-8")).toContain(
+    `npx --yes @docker-doctor/cli@${version} . --verbose`
+  );
 });
 
 test("the homepage copies the kit version in kits/docker-doctor/package.json", () => {
