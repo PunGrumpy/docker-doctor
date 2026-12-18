@@ -86,13 +86,11 @@
       "bin": {
         "docker-doctor": "dist/cli.mjs",
       },
-      "dependencies": {
-        "agent-install": "0.0.8",
-      },
       "devDependencies": {
         "@docker-doctor/core": "workspace:*",
         "@types/bun": "^1.4.3",
         "@types/node": "^26.6.5",
+        "agent-install": "0.0.8",
         "chalk": "^6.0.1",
         "commander": "^15.0.0",
         "tsdown": "^0.23.1",
