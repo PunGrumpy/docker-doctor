@@ -64,6 +64,8 @@ const WHITESPACE_RE = /\s/u;
 export interface HeredocOpener {
   // Where the word starts, at its file descriptor if it names one.
   index: number;
+  // Where the word ends.
+  end: number;
   // 0 is stdin, which a shell reads as its script.
   fd: number;
   name: string;
@@ -160,6 +162,7 @@ export const findHeredocOpeners = (line: string): HeredocOpener[] => {
       !QUOTE_RE.test(word.replaceAll(DELIMITER_PART_RE, ""))
       ? [
           {
+            end: match.index + match[0].length,
             fd: Number(line.slice(start, match.index)),
             index: start,
             name: word.replaceAll(
@@ -173,7 +176,10 @@ export const findHeredocOpeners = (line: string): HeredocOpener[] => {
   });
 };
 
-const isHeredocEnd = (rawLine: string, delimiter: HeredocOpener): boolean =>
+export const isHeredocEnd = (
+  rawLine: string,
+  delimiter: HeredocOpener
+): boolean =>
   (delimiter.stripTabs ? rawLine.replace(/^\t+/u, "") : rawLine) ===
   delimiter.name;
 

@@ -1,5 +1,5 @@
 import type { DockerfileInstruction } from "../types/index";
-import { findHeredocOpeners } from "./dockerfile-parser";
+import { findHeredocOpeners, isHeredocEnd } from "./dockerfile-parser";
 import { parseExecForm } from "./exec-form";
 import { stripRunFlags } from "./run-flags";
 import { splitShellCommands, splitShellWords } from "./shell-words";
@@ -185,30 +185,44 @@ const shebangProgram = (line: string): string | undefined => {
 
 // The script of a RUN whose heredoc a shell reads: `RUN <<EOF` unless a `#!`
 // line names another program, or `RUN bash -e <<EOF`. A heredoc on another
-// descriptor than stdin is data, even after `sh`. The parser joins the
-// body lines with spaces into `args`, which hides the line breaks, so the body
-// is read from `raw`, where each line stands as written. The header line stays
-// in front of the body.
+// descriptor than stdin is data, even after `sh`, and of two on stdin the
+// shell reads the last. The parser joins the body lines with spaces into
+// `args`, which hides the line breaks, so the body is read from `raw`, where
+// each line stands as written. The header line stays in front of the body.
 const heredocScript = (inst: DockerfileInstruction): string | null => {
   const header = stripRunFlags(inst.heredocHeader ?? "");
-  const [heredoc] = findHeredocOpeners(header);
+  const openers = findHeredocOpeners(header);
+  const heredoc = openers.findLast(({ fd }) => fd === 0);
 
-  if (heredoc === undefined || heredoc.fd !== 0) {
+  if (heredoc === undefined) {
     return null;
   }
 
+  const earlier = openers.slice(0, openers.indexOf(heredoc));
   const lines = inst.raw.split("\n");
-  const opener = lines.findIndex((line) => line.includes("<<"));
+
+  // Bodies follow in opener order, so skip those of the earlier openers.
+  const start = earlier.reduce(
+    (from, opener) =>
+      lines.findIndex(
+        (line, index) => index >= from && isHeredocEnd(line, opener)
+      ) + 1,
+    lines.findIndex((line) => line.includes("<<")) + 1
+  );
 
   const closer = lines.findIndex(
-    (line, index) => index > opener && line.trim() === heredoc.name
+    (line, index) => index >= start && line.trim() === heredoc.name
   );
 
-  const body = lines.slice(opener + 1, closer === -1 ? undefined : closer);
+  const body = lines.slice(start, closer === -1 ? undefined : closer);
 
-  const [command] = commandWords(
-    splitShellCommands(header.slice(0, heredoc.index)).at(-1) ?? ""
+  // Earlier openers are redirections, not command words.
+  const beforeOpener = earlier.reduceRight(
+    (text, { index, end }) => text.slice(0, index) + text.slice(end),
+    header.slice(0, heredoc.index)
   );
+
+  const [command] = commandWords(splitShellCommands(beforeOpener).at(-1) ?? "");
 
   const reader = command ?? shebangProgram(body[0] ?? "");
 

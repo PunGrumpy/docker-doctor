@@ -94,6 +94,44 @@ describe("a heredoc on a file descriptor", () => {
   });
 });
 
+describe("a script on stdin beside data on another descriptor", () => {
+  const SCRIPT = ["apt-get install -y curl | tee /tmp/log"];
+  const DATA = ["from pathlib import Path", "make; cd /x"];
+
+  // The script body alone gives these. `avoid-run-cd` would come from DATA.
+  const SCRIPT_FINDINGS = [
+    "2 docker-doctor/clean-package-cache",
+    "2 docker-doctor/combine-apt-update-install",
+    "2 docker-doctor/use-pipefail",
+  ];
+
+  test.each([
+    ["sh 3<<DATA <<EOF", [...DATA, "DATA", ...SCRIPT, "EOF"]],
+    ["3<<DATA sh <<EOF", [...DATA, "DATA", ...SCRIPT, "EOF"]],
+    ["sh <<EOF 3<<DATA", [...SCRIPT, "EOF", ...DATA, "DATA"]],
+    ["bash 3<<DATA <<SCRIPT", [...DATA, "DATA", ...SCRIPT, "SCRIPT"]],
+  ])("RUN %s reads only the stdin body as script", (run, body) => {
+    const lines = ["FROM debian:12-slim", `RUN ${run}`, ...body, "USER app"];
+
+    expect(findings(lines)).not.toContain("3 docker-doctor/pin-image-version");
+    expect(shellFindings(lines).toSorted()).toEqual(SCRIPT_FINDINGS);
+  });
+
+  test("the last of two stdin heredocs is the script, as a shell reads it", () => {
+    expect(
+      shellFindings([
+        "FROM debian:12-slim",
+        "RUN sh <<ONE <<TWO",
+        "make; cd /x",
+        "ONE",
+        ...SCRIPT,
+        "TWO",
+        "USER app",
+      ]).toSorted()
+    ).toEqual(SCRIPT_FINDINGS);
+  });
+});
+
 describe("shell arithmetic with <<", () => {
   test("$(( 1<<3 )) opens a heredoc that never closes, as BuildKit reads it", () => {
     expect(() =>
