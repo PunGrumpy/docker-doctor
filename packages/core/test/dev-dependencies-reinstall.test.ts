@@ -159,3 +159,18 @@ describe("avoidDevDependencies in a heredoc RUN", () => {
     ).toHaveLength(1);
   });
 });
+
+describe("avoidDevDependencies when npm config keeps dev dependencies", () => {
+  test.each([
+    "ENV NPM_CONFIG_INCLUDE=dev\nRUN npm ci && npm ci --omit=dev",
+    "ENV npm_config_production=false\nRUN npm ci && npm ci --omit=dev",
+    "RUN npm ci && NPM_CONFIG_INCLUDE=dev npm ci --omit=dev",
+    "RUN npm ci && NPM_CONFIG_PRODUCTION=false npm ci --omit=dev",
+    "RUN npm ci && export npm_config_include=dev && npm ci --omit=dev",
+    "RUN npm ci && npm config set include dev && npm ci --omit=dev",
+    "RUN npm ci && npm config set production=false && npm ci --omit=dev",
+    "RUN npm ci && NPM_CONFIG_PRODUCTION=false NODE_ENV=production npm ci",
+  ])("`%s` still flags the install", (lines) => {
+    expect(check(`FROM node:22\n${lines}\n`)).toHaveLength(1);
+  });
+});

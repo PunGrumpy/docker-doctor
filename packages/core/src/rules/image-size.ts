@@ -124,6 +124,12 @@ const npmOmitsDev = (commandLine: NpmDevSwitches, env: InstallEnv): boolean =>
   sourceOmitsDev(env.npmEnv) ??
   env.nodeEnvProduction;
 
+// `include=dev` or `production=false` from the environment or the user
+// config keeps devDependencies even against `--omit=dev` on the command
+// line, as a real install with npm 10 showed.
+const npmKeepsDev = ({ include, production }: NpmDevSwitches): boolean =>
+  include.includes("dev") || production === false;
+
 const ONLY_PRODUCTION_VALUES = new Set(["prod", "production"]);
 const PRODUCTION_FLAG = "--production";
 
@@ -831,13 +837,16 @@ const prunesOnInstall = (
   }
 
   if (manager === "npm") {
-    return npmOmitsDev(
-      npmCommandLineSwitches(
-        options.map((option) =>
-          option === "--prod" ? PRODUCTION_FLAG : option
-        )
-      ),
-      env
+    return (
+      !npmKeepsDev(env.npmEnv) &&
+      npmOmitsDev(
+        npmCommandLineSwitches(
+          options.map((option) =>
+            option === "--prod" ? PRODUCTION_FLAG : option
+          )
+        ),
+        env
+      )
     );
   }
 
@@ -971,6 +980,39 @@ const BRANCHING_OPERATOR_RE = /\|\||(?<![&<>])&(?![&>])|[(){}`]/u;
 
 const DIRECTORY_COMMANDS = new Set(["cd", "pushd", "popd"]);
 
+// `npm config set include dev`, `npm set production=false` and the like,
+// which keep devDependencies for every npm command after them.
+const setsNpmConfigKeepingDev = (tokens: string[]): boolean => {
+  const [manager, ...rest] = tokens;
+  const words = rest.filter((word) => !word.startsWith("-"));
+  const verbAt = words[0] === "config" ? 1 : 0;
+
+  if (manager !== "npm" || words[verbAt] !== "set") {
+    return false;
+  }
+
+  const settings = words.slice(verbAt + 1);
+  let switches = NO_NPM_SWITCHES;
+  let index = 0;
+
+  while (index < settings.length) {
+    const word = settings[index];
+    const equals = word.indexOf("=");
+    const name = equals === -1 ? word : word.slice(0, equals);
+
+    const value =
+      equals === -1 ? (settings[index + 1] ?? "") : word.slice(equals + 1);
+
+    if (name === "include" || name === "production") {
+      switches = withNpmConfig(switches, name, value);
+    }
+
+    index += equals === -1 ? 2 : 1;
+  }
+
+  return npmKeepsDev(switches);
+};
+
 const withoutLeadingKeywords = (words: string[]): string[] => {
   const start = words.findIndex((word) => !SHELL_KEYWORDS.has(word));
 
@@ -982,7 +1024,8 @@ const withoutLeadingKeywords = (words: string[]): string[] => {
 // itself. A prune only removes what the installs before it brought in, so an
 // install after it counts again. A production reinstall does the same only
 // when it surely runs, in the directory of the install before it: a branch,
-// a subshell or a `cd` in between leaves the install reported.
+// a subshell or a `cd` in between leaves the install reported, and so does
+// npm config that keeps devDependencies.
 const installsDevDependencies = ({ env, inst }: StageRun): boolean => {
   const script = stripRunFlags(runShellText(inst));
   const commands = splitShellCommands(script).map(splitShellWords);
@@ -994,6 +1037,7 @@ const installsDevDependencies = ({ env, inst }: StageRun): boolean => {
   let exported = env;
   let installed = false;
   let movedSinceInstall = false;
+  let configKeepsDev = false;
 
   for (const words of commands) {
     const tokens = withoutLeadingKeywords(words);
@@ -1003,12 +1047,14 @@ const installsDevDependencies = ({ env, inst }: StageRun): boolean => {
       exported = withAssignments(exported, tokens.slice(1));
     } else if (DIRECTORY_COMMANDS.has(tokens[0])) {
       movedSinceInstall = true;
+    } else if (setsNpmConfigKeepingDev(tokens)) {
+      configKeepsDev = true;
     } else if (install === "dev") {
       installed = true;
       movedSinceInstall = false;
     } else if (
       install === "production"
-        ? reinstallCounts && !movedSinceInstall
+        ? reinstallCounts && !movedSinceInstall && !configKeepsDev
         : segmentPrunesDevDependencies(tokens, exported)
     ) {
       installed = false;
