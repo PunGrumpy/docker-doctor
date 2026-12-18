@@ -1426,7 +1426,7 @@ const resolveInstallAgents = async (
     return requested.filter((agent) => isSkillAgentType(agent));
   }
 
-  if (!(process.stdin.isTTY && process.stdout.isTTY)) {
+  if (!canAskQuestions()) {
     console.error(
       "Non-interactive run: pass --agent <id...> (e.g. --agent claude-code cursor)."
     );
