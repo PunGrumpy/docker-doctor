@@ -24,6 +24,7 @@ import {
   noBroadBindMount,
   noDockerSocketMount,
   noHostNamespaces,
+  noPlaintextSecrets,
   noPrivilegedService,
   noWeakenedConfinement,
   noWeakenedMcpGateway,
@@ -44,6 +45,8 @@ import type {
   RuleSeverity,
 } from "../types/index";
 import { isAnalyzableCompose } from "./analyzable";
+import type { DotEnvView } from "./compose-dotenv";
+import { withDotEnv } from "./compose-dotenv";
 import { resolveSeverity } from "./resolve-severity";
 
 interface RuleSettings {
@@ -70,7 +73,8 @@ const ELSEWHERE = -1;
 const applyRules = (
   file: string,
   inputFor: InputFor,
-  { rulesConfig, categoriesConfig }: RuleSettings
+  { rulesConfig, categoriesConfig }: RuleSettings,
+  mask: DotEnvView["mask"]
 ): Diagnostic[] => {
   const diagnostics: Diagnostic[] = [];
 
@@ -85,7 +89,9 @@ const applyRules = (
       ({ content, locate, project }) =>
         rule
           .check(content, file, { locate, project })
-          .filter((diag) => diag.line !== ELSEWHERE)
+          .flatMap((diag) =>
+            diag.line === ELSEWHERE ? [] : [mask(diag, rule.help)]
+          )
     );
 
     for (const diag of ruleDiagnostics) {
@@ -229,12 +235,20 @@ const locateWriters = (
   return (path) => locate(writtenPath(path));
 };
 
+// A value the `.env` file sets is not written in the Compose file, so the
+// secrets rule reads the file as written. A `${VAR}` there is the layout it
+// recommends.
+const AS_WRITTEN_RULES: ReadonlySet<ComposeRule> = new Set([
+  noPlaintextSecrets,
+]);
+
 export const runComposeRules = (
   composeContent: ComposeValue,
   file: string,
   rulesConfig?: Record<string, RuleSeverity>,
   categoriesConfig?: Record<string, RuleSeverity>,
-  locate?: ComposeLocator
+  locate?: ComposeLocator,
+  dotenv?: ReadonlyMap<string, string>
 ): Diagnostic[] => {
   // Only analyzable files count toward the score, so only they may
   // produce findings.
@@ -242,15 +256,21 @@ export const runComposeRules = (
     return [];
   }
 
-  const input = {
+  const dotEnv = withDotEnv(dotenv);
+  const content = dotEnv.interpolate(composeContent);
+  const input = { content, locate: locateWriters(locate, content) };
+
+  const written = {
     content: composeContent,
     locate: locateWriters(locate, composeContent),
   };
 
-  return applyRules(file, () => [input], {
-    categoriesConfig,
-    rulesConfig,
-  });
+  return applyRules(
+    file,
+    (rule) => [AS_WRITTEN_RULES.has(rule) ? written : input],
+    { categoriesConfig, rulesConfig },
+    dotEnv.mask
+  );
 };
 
 // The rules that report a setting a service lacks, each with the settings
@@ -301,6 +321,11 @@ export interface ComposeSource {
   file: string;
   compose: ComposeFile;
   locate?: ComposeLocator;
+  /**
+   * The variables of the `.env` file in the file's directory, which
+   * Compose interpolates the file with.
+   */
+  dotenv?: ReadonlyMap<string, string>;
 }
 
 const ownInput = ({ compose, locate }: ComposeSource): RuleInput => ({
@@ -783,17 +808,43 @@ export const runComposeFiles = (
   settings: RuleSettings = {},
   onWarning?: (message: string) => void
 ): Map<string, Diagnostic[]> => {
-  const paired = pairedInputs(sources, onWarning);
+  const reads = sources.map((written) => {
+    const dotEnv = withDotEnv(written.dotenv);
+    const { compose } = written;
+
+    const source: ComposeSource = {
+      ...written,
+      compose: {
+        ...compose,
+        document: dotEnv.interpolate(compose.document),
+        documents: compose.documents.map(dotEnv.interpolate),
+      },
+    };
+
+    return { dotEnv, source, written };
+  });
+
+  const paired = pairedInputs(
+    reads.map(({ source }) => source),
+    onWarning
+  );
+
   const results = new Map<string, Diagnostic[]>();
 
-  for (const source of sources) {
+  for (const { dotEnv, source, written } of reads) {
+    const inputFor = paired.get(source.file) ?? ownInputs(source);
+
     results.set(
       source.file,
       isAnalyzableCompose(source.compose.document)
         ? applyRules(
             source.file,
-            paired.get(source.file) ?? ownInputs(source),
-            settings
+            (rule) =>
+              AS_WRITTEN_RULES.has(rule)
+                ? documentInputs(written)
+                : inputFor(rule),
+            settings,
+            dotEnv.mask
           )
         : []
     );

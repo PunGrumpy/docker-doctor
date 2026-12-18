@@ -13,6 +13,8 @@ export {
 
 export { readComposeIgnores } from "./parsers/compose-ignores";
 
+export { parseDotEnv } from "./parsers/dotenv";
+
 export { readDockerfileIgnores } from "./parsers/dockerfile-ignores";
 
 export {

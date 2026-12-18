@@ -1000,6 +1000,101 @@ describe("files that link outside the scanned directory", () => {
   });
 });
 
+describe("the .env file beside a Compose file", () => {
+  const SECRET = "not-a-real-value";
+
+  const COMPOSE = [
+    "services:",
+    "  db:",
+    `    image: postgres:\${PG_TAG:-latest}`,
+    "    restart: unless-stopped",
+    "    mem_limit: 256m",
+    "    environment:",
+    `      DB_PASSWORD: "\${DB_PASSWORD}"`,
+    "",
+  ].join("\n");
+
+  const scanWithDotEnv = async (
+    writeDotEnv: (root: string, dotEnv: string) => void,
+    args: string[] = ["--json"]
+  ) => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "dd-dotenv-"));
+    const root = path.join(parent, "repo");
+
+    try {
+      fs.mkdirSync(root);
+      fs.writeFileSync(path.join(root, "compose.yaml"), COMPOSE);
+      writeDotEnv(root, path.join(root, ".env"));
+
+      return await runCli([root, ...args]);
+    } finally {
+      fs.rmSync(parent, { force: true, recursive: true });
+    }
+  };
+
+  const fileWith = (_: string, dotEnv: string) => {
+    fs.writeFileSync(dotEnv, `PG_TAG=17.2\nDB_PASSWORD=${SECRET}\n`);
+  };
+
+  test("is read for interpolation, and its values stay out of the output", async () => {
+    const json = await scanWithDotEnv(fileWith);
+    const text = await scanWithDotEnv(fileWith, ["--verbose"]);
+
+    expect(json.exitCode).toBe(0);
+    expect(parseReport(json.stdout).diagnostics).toEqual([]);
+
+    for (const { stderr, stdout } of [json, text]) {
+      expect(stdout).not.toContain(SECRET);
+      expect(stderr).not.toContain(SECRET);
+    }
+  });
+
+  test("is still read under --no-config", async () => {
+    const { stdout } = await scanWithDotEnv(fileWith, [
+      "--json",
+      "--no-config",
+    ]);
+
+    expect(parseReport(stdout).diagnostics).toEqual([]);
+  });
+
+  test.each([
+    [
+      "links outside the scanned directory",
+      (root: string, dotEnv: string) => {
+        fileWith(root, path.join(root, "..", "outside.env"));
+        fs.symlinkSync(path.join("..", "outside.env"), dotEnv);
+      },
+    ],
+    [
+      "not a regular file",
+      (_: string, dotEnv: string) => {
+        fs.mkdirSync(dotEnv);
+      },
+    ],
+    [
+      "line 2: unterminated quoted value",
+      (_: string, dotEnv: string) => {
+        fs.writeFileSync(dotEnv, `PG_TAG=17.2\nDB_PASSWORD='${SECRET}\n`);
+      },
+    ],
+  ])("is skipped with a warning when it is %s", async (reason, write) => {
+    const { exitCode, stderr, stdout } = await scanWithDotEnv(write);
+    const report = parseReport(stdout);
+
+    expect(stderr).toContain(
+      `Warning: Skipped .env for interpolation: ${reason}`
+    );
+    expect(stderr).not.toContain(SECRET);
+    expect(stdout).not.toContain(SECRET);
+    expect(exitCode).toBe(0);
+    expect(report.failures).toEqual([]);
+    expect(report.diagnostics.map(({ rule }) => rule)).toEqual([
+      "docker-doctor/pin-service-image",
+    ]);
+  });
+});
+
 describe("agent-stack fixture", () => {
   test("reports the interpolated socket mount and the provider-syntax model", async () => {
     const { exitCode, stdout } = await runCli([
