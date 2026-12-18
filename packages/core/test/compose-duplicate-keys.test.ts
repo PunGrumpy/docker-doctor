@@ -134,6 +134,11 @@ describe("duplicate keys in a Compose file", () => {
       "Map keys must be unique at line 5, column 3",
     ],
     [
+      "in a flow mapping before a repeat inside its value",
+      yaml("x-a: {a: 1,", "  a: {b: 1,", "   b: 2}}", "services: {}"),
+      "Map keys must be unique at line 2, column 3",
+    ],
+    [
       "before a syntax error",
       yaml("services:", "  web:", "    image: a", "    image: b", "  db: [a"),
       "Map keys must be unique at line 4, column 5",
