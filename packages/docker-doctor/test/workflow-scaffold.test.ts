@@ -3,6 +3,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { parse } from "yaml";
+
 import { scaffoldActionWorkflow } from "../src/workflow-scaffold";
 
 const ACTION_REF = "PunGrumpy/docker-doctor@v1";
@@ -100,8 +102,42 @@ describe("scaffoldActionWorkflow", () => {
         rootDir: root,
       });
 
-      expect(read()).not.toContain("with:");
+      expect(read()).not.toContain("directory:");
       expect(read().endsWith(`      - uses: ${ACTION_REF}\n`)).toBe(true);
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("the checkout does not keep the job token for the steps after it", async () => {
+    const { root, read, cleanup } = makeProject({ withWorkflow: false });
+    const scanned = path.join(root, "services", "api");
+
+    try {
+      fs.mkdirSync(path.join(root, ".git"));
+      fs.mkdirSync(scanned, { recursive: true });
+
+      await scaffoldActionWorkflow({
+        actionRef: ACTION_REF,
+        confirmOverwrite: neverCalled,
+        rootDir: scanned,
+      });
+
+      const workflow: unknown = parse(read());
+
+      expect(workflow).toMatchObject({
+        jobs: {
+          "docker-doctor": {
+            steps: [
+              {
+                uses: "actions/checkout@v7",
+                with: { "persist-credentials": false },
+              },
+              { uses: ACTION_REF, with: { directory: "services/api" } },
+            ],
+          },
+        },
+      });
     } finally {
       cleanup();
     }
