@@ -438,3 +438,26 @@ describe("interpolating a long value with a .env file", () => {
     expect(result.endsWith("$TAG")).toBe(true);
   });
 });
+
+describe("reading a long .env file", () => {
+  test.each([
+    [
+      "200,000 comment lines",
+      "# not-a-real-value\n".repeat(ADVERSARIAL_LENGTH),
+    ],
+    ["200,000 blank lines", "\n".repeat(ADVERSARIAL_LENGTH)],
+    [
+      "100,000 keys",
+      Array.from(
+        { length: ADVERSARIAL_LENGTH / 2 },
+        (_, i) => `K${i} = v`
+      ).join("\n"),
+    ],
+  ])("reads %s within a second", (_, content) => {
+    const start = performance.now();
+
+    parseDotEnv(`${content}\nLAST=1\n`);
+
+    expect(performance.now() - start).toBeLessThan(SCAN_TIME_LIMIT_MS);
+  });
+});

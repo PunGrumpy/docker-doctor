@@ -78,23 +78,23 @@ const countLines = (text: string): number => text.split("\n").length - 1;
 
 // Moves past blank space and comment lines. False at the end of the file.
 const toStatement = (cursor: Cursor): boolean => {
-  const start = cursor.rest.search(/\S/u);
+  for (
+    let start = cursor.rest.search(/\S/u);
+    start !== -1;
+    start = cursor.rest.search(/\S/u)
+  ) {
+    cursor.line += countLines(cursor.rest.slice(0, start));
+    cursor.rest = cursor.rest.slice(start);
 
-  if (start === -1) {
-    return false;
+    if (!cursor.rest.startsWith(COMMENT)) {
+      return true;
+    }
+
+    const end = cursor.rest.indexOf("\n");
+    cursor.rest = end === -1 ? "" : cursor.rest.slice(end);
   }
 
-  cursor.line += countLines(cursor.rest.slice(0, start));
-  cursor.rest = cursor.rest.slice(start);
-
-  if (!cursor.rest.startsWith(COMMENT)) {
-    return true;
-  }
-
-  const end = cursor.rest.indexOf("\n");
-  cursor.rest = end === -1 ? "" : cursor.rest.slice(end);
-
-  return toStatement(cursor);
+  return false;
 };
 
 interface Key {

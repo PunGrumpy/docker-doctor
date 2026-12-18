@@ -1234,6 +1234,19 @@ describe("the .env file beside a Compose file", () => {
       expect(findingsOf(big.stdout)).toEqual(findingsOf(expected.stdout));
     }
   );
+
+  test("reads a value after 200,000 comment lines", async () => {
+    const { exitCode, stderr, stdout } = await scanWithDotEnv((_, dotEnv) => {
+      fs.writeFileSync(
+        dotEnv,
+        `${"# a comment\n".repeat(200_000)}PG_TAG=17.2\n`
+      );
+    });
+
+    expect(stderr).not.toContain("Skipped");
+    expect(exitCode).toBe(0);
+    expect(parseReport(stdout).diagnostics).toEqual([]);
+  });
 });
 
 describe("agent-stack fixture", () => {
