@@ -363,33 +363,51 @@ const sharedNetworkService = (config: ComposeMapping): string | undefined => {
 
 // With `network_mode: service:<name>` the container lives in the network
 // stack of `<name>`, so the ports that service publishes reach it. A chain
-// is followed to its end. A loop or a missing service is invalid Compose.
-const publishingService = (
-  config: ComposeMapping,
+// is followed to its end. A loop or a missing service is invalid Compose and
+// has no publisher. Each service is resolved once per check and the walk is
+// a loop, so a hostile chain of thousands of services stays linear and does
+// not overflow the stack.
+const publisherResolver = (
   services: ReadonlyMap<string, ComposeMapping>
-): string | undefined => {
-  const visited = new Set<string>();
-  let shared = sharedNetworkService(config);
+): ((name: string) => string | undefined) => {
+  const memo = new Map<string, string | undefined>();
 
-  while (shared !== undefined) {
-    const next = services.get(shared);
+  return (name) => {
+    const walked = new Set<string>();
+    let current: string | undefined = name;
+    let publisher: string | undefined;
 
-    if (next === undefined || visited.has(shared)) {
-      return undefined;
+    while (
+      current !== undefined &&
+      !memo.has(current) &&
+      !walked.has(current)
+    ) {
+      const config = services.get(current);
+
+      const shared =
+        config === undefined ? undefined : sharedNetworkService(config);
+
+      if (config !== undefined) {
+        walked.add(current);
+      }
+
+      if (config !== undefined && shared === undefined) {
+        publisher = exposingPath(config) === undefined ? undefined : current;
+      }
+
+      current = shared;
     }
 
-    visited.add(shared);
-
-    const further = sharedNetworkService(next);
-
-    if (further === undefined) {
-      return exposingPath(next) === undefined ? undefined : shared;
+    if (current !== undefined && memo.has(current)) {
+      publisher = memo.get(current);
     }
 
-    shared = further;
-  }
+    for (const service of walked) {
+      memo.set(service, publisher);
+    }
 
-  return undefined;
+    return publisher;
+  };
 };
 
 interface Exposure {
@@ -400,7 +418,7 @@ interface Exposure {
 const exposure = (
   name: string,
   config: ComposeMapping,
-  services: ReadonlyMap<string, ComposeMapping>
+  publisherOf: (name: string) => string | undefined
 ): Exposure | undefined => {
   const product = exposedProduct(config);
 
@@ -418,7 +436,8 @@ const exposure = (
     };
   }
 
-  const publisher = publishingService(config, services);
+  const shared = sharedNetworkService(config);
+  const publisher = shared === undefined ? undefined : publisherOf(shared);
 
   return publisher === undefined
     ? undefined
@@ -433,12 +452,12 @@ export const noExposedUnauthenticatedService: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    const services = new Map(
-      composeServices(context?.project ?? composeContent)
+    const publisherOf = publisherResolver(
+      new Map(composeServices(context?.project ?? composeContent))
     );
 
     for (const [name, config] of composeServices(composeContent)) {
-      const found = exposure(name, config, services);
+      const found = exposure(name, config, publisherOf);
 
       if (found !== undefined) {
         diagnostics.push(
