@@ -9,6 +9,7 @@ import {
   isSeq,
   LineCounter,
   parseAllDocuments,
+  YAMLParseError,
 } from "yaml";
 
 import { ParseError } from "../errors";
@@ -431,14 +432,79 @@ const readDocument = (
 };
 
 // Compose files rely on YAML 1.1 merge keys (`<<: *anchor`); yaml's default
-// 1.2 schema leaves `<<` as a literal key without the merge option.
+// 1.2 schema leaves `<<` as a literal key without the merge option. yaml
+// checks a key against every earlier key of its mapping, which takes time
+// quadratic in the mapping's size, so readComposeFile checks keys itself.
 const parseDocuments = (
   content: string,
-  options: { customTags?: typeof COMPOSE_TAGS; lineCounter?: LineCounter }
+  options: {
+    customTags?: typeof COMPOSE_TAGS;
+    lineCounter?: LineCounter;
+    uniqueKeys?: boolean;
+  }
 ): Document[] => {
-  const parsed = parseAllDocuments(content, { ...options, merge: true });
+  const parsed = parseAllDocuments(content, {
+    uniqueKeys: false,
+    ...options,
+    merge: true,
+  });
 
   return "empty" in parsed ? [] : parsed;
+};
+
+// Records a key of a mapping and says whether the mapping had it already. A
+// NaN key equals no other, as NaN !== NaN.
+const isRepeated = (key: Scalar, keys: Set<unknown>): boolean => {
+  if (keys.has(key.value)) {
+    return true;
+  }
+
+  if (!Number.isNaN(key.value)) {
+    keys.add(key.value);
+  }
+
+  return false;
+};
+
+// The first key that repeats an earlier key of its mapping, in the order yaml
+// reports them: at the later key, in document order. yaml counts two scalar
+// keys the same when their values are strictly equal.
+const findDuplicateKey = (node: Node): Scalar | undefined => {
+  const keys = new Set<unknown>();
+  const items: unknown[] = isCollection(node) ? node.items : [];
+
+  for (const item of items) {
+    const key = isPair(item) && isScalar(item.key) ? item.key : undefined;
+
+    if (key !== undefined && isRepeated(key, keys)) {
+      return key;
+    }
+
+    for (const child of isPair(item) ? [item.key, item.value] : [item]) {
+      const found = isNode(child) ? findDuplicateKey(child) : undefined;
+
+      if (found !== undefined) {
+        return found;
+      }
+    }
+  }
+
+  return undefined;
+};
+
+// yaml's error for a duplicate key.
+const duplicateKeyError = (
+  key: Scalar,
+  lineCounter: LineCounter
+): YAMLParseError => {
+  const offset = key.range?.[0] ?? 0;
+  const { col, line } = lineCounter.linePos(offset);
+
+  return new YAMLParseError(
+    [offset, offset + 1],
+    "DUPLICATE_KEY",
+    `Map keys must be unique at line ${line}, column ${col}`
+  );
 };
 
 /**
@@ -458,9 +524,30 @@ export const readComposeFile = (
     replacedPaths: [],
   };
 
-  const docs = parseDocuments(content, { customTags: COMPOSE_TAGS });
+  const lineCounter = new LineCounter();
+
+  const docs = parseDocuments(content, {
+    customTags: COMPOSE_TAGS,
+    lineCounter,
+  });
 
   for (const [index, doc] of docs.entries()) {
+    const duplicate =
+      doc.contents === null ? undefined : findDuplicateKey(doc.contents);
+
+    if (duplicate !== undefined && doc.errors.length === 0) {
+      doc.errors.push(duplicateKeyError(duplicate, lineCounter));
+    } else if (duplicate !== undefined) {
+      // Only yaml's own check puts the duplicate among its other errors in
+      // yaml's order. The file is rejected either way.
+      const checked = parseDocuments(content, {
+        customTags: COMPOSE_TAGS,
+        uniqueKeys: true,
+      });
+
+      doc.errors = checked[index]?.errors ?? doc.errors;
+    }
+
     const next = readDocument(doc, filepath);
 
     // compose-go `loader/loader.go` `prepare`. An empty or comment-only
