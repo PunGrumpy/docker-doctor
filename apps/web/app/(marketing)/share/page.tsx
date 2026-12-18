@@ -4,7 +4,12 @@ import type { ReactNode } from "react";
 import { Card } from "@/components/sections/share/card";
 import { PageTitle } from "@/components/shell/page-title";
 import { getPageMetadata } from "@/lib/page-metadata";
-import { getScoreData, parseCountQuery, parseScoreQuery } from "@/lib/score";
+import {
+  getScoreData,
+  getSharePath,
+  parseCountQuery,
+  parseScoreQuery,
+} from "@/lib/score";
 import { url as baseUrl } from "@/lib/url";
 
 interface SearchParams {
@@ -35,7 +40,7 @@ export const generateMetadata = async (
     {
       description,
       images: [{ height: 630, url: ogImage, width: 1200 }],
-      path: "/share",
+      path: getSharePath(params),
       title,
     },
     parent
