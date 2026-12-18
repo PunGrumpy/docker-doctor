@@ -11,7 +11,11 @@ import type {
   Diagnostic,
 } from "../types/index";
 import { parseComposeImage } from "./compose-images";
-import { applyFoldsAndDefaults, volumeMount } from "./compose-mounts";
+import {
+  applyFoldsAndDefaults,
+  resolvedComposeString,
+  volumeMount,
+} from "./compose-mounts";
 import { composeServices } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
@@ -327,8 +331,7 @@ const exposedProduct = (config: ComposeMapping): string | undefined => {
 };
 
 export const isHostNetwork = (config: ComposeMapping): boolean =>
-  isComposeString(config.network_mode) &&
-  config.network_mode.trim().toLowerCase() === "host";
+  resolvedComposeString(config.network_mode)?.trim().toLowerCase() === "host";
 
 const exposingPath = (
   config: ComposeMapping

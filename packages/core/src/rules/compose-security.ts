@@ -15,9 +15,11 @@ import type { HostPathScope, VolumeMount } from "./compose-mounts";
 import {
   bindMountSource,
   classifyHostPath,
+  isComposeTrue,
   isReadOnlyExemptHostPath,
   mountedVolumeName,
   dockerSocketMount,
+  resolvedComposeString,
   volumeBindMount,
   volumeMount,
 } from "./compose-mounts";
@@ -32,7 +34,6 @@ import {
   composeContainers,
   composeHooks,
   composeServices,
-  isComposeTrue,
 } from "./compose-services";
 import { isSocketProxy, socketProxyRisk } from "./compose-socket-proxy";
 import { createDiagnostic } from "./create-diagnostic";
@@ -46,9 +47,13 @@ import {
 const CAP_PREFIX = /^CAP_/u;
 
 // Compose passes `cap_add` to Docker, which reads names in any case and
-// with or without the `CAP_` prefix.
+// with or without the `CAP_` prefix. An entry that still depends on a
+// variable is unknown and normalizes to "", which names no capability.
 const normalizeCapability = (entry: string): string =>
-  entry.trim().toUpperCase().replace(CAP_PREFIX, "");
+  (resolvedComposeString(entry) ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(CAP_PREFIX, "");
 
 export const noPrivilegedService: ComposeRule = {
   category: "Compose",
@@ -136,8 +141,7 @@ export const noHostNamespaces: ComposeRule = {
 
         if (
           effect !== undefined &&
-          isComposeString(value) &&
-          value.trim().toLowerCase() === "host"
+          resolvedComposeString(value)?.trim().toLowerCase() === "host"
         ) {
           diagnostics.push(
             createDiagnostic(
@@ -184,7 +188,7 @@ const SECURITY_OPT_RISKS = new Map([
 
 // Docker reads `seccomp=unconfined` and `seccomp:unconfined` alike.
 const normalizeSecurityOpt = (entry: string): string =>
-  entry.trim().toLowerCase().replace("=", ":");
+  (resolvedComposeString(entry) ?? "").trim().toLowerCase().replace("=", ":");
 
 const CONFINEMENT_SETTINGS = [
   {
