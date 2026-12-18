@@ -55,7 +55,7 @@ const END_OF_OPTIONS = "--";
 // (`lineContinuationRegex` in moby/buildkit frontend/dockerfile/parser).
 // The escape character is a backslash unless an `escape` directive sets a
 // backtick.
-type EscapeCharacter = "\\" | "`";
+export type EscapeCharacter = "\\" | "`";
 
 const LINE_CONTINUATION_RE: Record<EscapeCharacter, RegExp> = {
   "\\": /(?<!\\)\\[ \t]*\r?\n/gu,
@@ -783,8 +783,10 @@ export const redactSecrets = (text: string): string => redactText(text, "\\");
  * `redactSecrets`. An `ENV` or `ARG` value is masked to the end of its word
  * as BuildKit reads it.
  */
-export const redactDockerfileInstruction = (text: string): string =>
-  redactText(text, "\\", true);
+export const redactDockerfileInstruction = (
+  text: string,
+  escapeCharacter: EscapeCharacter = "\\"
+): string => redactText(text, escapeCharacter, true);
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper
@@ -871,7 +873,9 @@ const maskLeadingWord = (line: string): string =>
 
 // The escape directive sits in the run of parser directives at the top of
 // a Dockerfile. Any other file has none, so it keeps the backslash.
-const escapeCharacterOf = (lines: readonly string[]): EscapeCharacter => {
+export const escapeCharacterOf = (
+  lines: readonly string[]
+): EscapeCharacter => {
   for (const [index, line] of lines.entries()) {
     const directive = matchParserDirective(
       index === 0 ? stripLeadingBom(line) : line

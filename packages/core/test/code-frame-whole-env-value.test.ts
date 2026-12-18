@@ -6,6 +6,7 @@ import {
   redactSecretLines,
 } from "../src/rules/redact-secrets";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+import { fingerprintDiagnostics } from "../src/runners/fingerprint";
 
 // BuildKit reads an `ENV` or `ARG` value up to whitespace outside quotes,
 // keeps `;`, `&` and `|` in it, keeps `\"` inside a double-quoted span and
@@ -261,6 +262,35 @@ describe("an escaped quote does not end an inner quoted value", () => {
     ],
   ])("%s", (line, expected) => {
     expect(dockerfileFrame([line])).toEqual([expected]);
+  });
+});
+
+const fingerprintOf = (value: string): string => {
+  const content = [
+    "# escape=`",
+    "FROM alpine:3.21",
+    `ENV JWT_SECRET="not-a\`" ${value}"`,
+    "USER nobody",
+    "",
+  ].join("\n");
+
+  const diagnostics = runDockerfileRules(
+    parseDockerfile(content),
+    "Dockerfile",
+    []
+  ).filter((d) => d.rule === "docker-doctor/no-secrets-in-env");
+
+  return fingerprintDiagnostics(diagnostics, { Dockerfile: content })
+    .map((d) => d.fingerprint)
+    .join(",");
+};
+
+describe("the fingerprint reads a value with the file's escape character", () => {
+  test("stays the same when the secret is rotated", () => {
+    const first = fingerprintOf("real-value-1");
+
+    expect(first).not.toBe("");
+    expect(fingerprintOf("real-value-2")).toBe(first);
   });
 });
 

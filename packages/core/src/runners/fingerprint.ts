@@ -13,6 +13,7 @@ import {
 import { parseDockerfile } from "../parsers/dockerfile-parser";
 import { allComposeRules, findRule } from "../rules/index";
 import {
+  escapeCharacterOf,
   looksSecret,
   redactDockerfileInstruction,
   redactSecrets,
@@ -77,13 +78,14 @@ const dockerfileSubjects = (content: string): SubjectAt => {
   );
 
   const lines = content.split(LINE_BREAK);
+  const escapeCharacter = escapeCharacterOf(lines);
 
   return (line) => {
     const instruction = instructions.get(line);
 
     return instruction === undefined
       ? collapse(lines[line - 1] ?? "")
-      : redactDockerfileInstruction(collapse(instruction));
+      : redactDockerfileInstruction(collapse(instruction), escapeCharacter);
   };
 };
 
