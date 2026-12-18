@@ -34,21 +34,32 @@ const emptyAs = (name: string, text: string): string =>
 
 // The index of the `}` that closes the `{` at `open`, as compose-go's
 // `getFirstBraceClosingIndex` finds it, or -1.
+// It jumps between braces, as each level of a nested default scans the
+// rest of the value again.
 const closingBrace = (text: string, open: number): number => {
   let depth = 0;
+  let nextOpen = text.indexOf("{", open);
+  let nextClose = text.indexOf("}", open);
 
-  for (let index = open; index < text.length; index += 1) {
-    const character = text.charAt(index);
+  while (nextClose !== -1) {
+    if (nextOpen !== -1 && nextOpen < nextClose) {
+      depth += 1;
 
-    if (character === "}") {
+      // compose-go skips the character after each `{`.
+      const after = nextOpen + 2;
+      nextOpen = text.indexOf("{", after);
+
+      if (nextClose < after) {
+        nextClose = text.indexOf("}", after);
+      }
+    } else {
       depth -= 1;
 
       if (depth === 0) {
-        return index;
+        return nextClose;
       }
-    } else if (character === "{") {
-      depth += 1;
-      index += 1;
+
+      nextClose = text.indexOf("}", nextClose + 1);
     }
   }
 
@@ -152,8 +163,15 @@ const stepAt = (
       };
 };
 
-const interpolate = (text: string, lookup: Lookup): string => {
-  const substitute: Substitute = (part) => interpolate(part, lookup);
+// Each level of a nested default scans the rest of the value again, so the
+// depth is capped, as the default folding the rules apply after this is. A
+// default nested deeper stays as written.
+const MAX_NESTING = 10;
+
+const interpolate = (text: string, lookup: Lookup, depth = 0): string => {
+  const substitute: Substitute = (part) =>
+    depth < MAX_NESTING ? interpolate(part, lookup, depth + 1) : part;
+
   let result = "";
   let index = 0;
 

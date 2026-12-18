@@ -346,3 +346,22 @@ describe("messages with a .env file", () => {
     ).toEqual(scan(service("image: nginx:1.27", "pid: host")));
   });
 });
+
+const ADVERSARIAL_LENGTH = 200_000;
+const TIME_LIMIT_MS = 50;
+
+describe("interpolating a long value with a .env file", () => {
+  test.each(["A", "UNSET"])(
+    "finishes 200,000 characters of defaults nested in %s within 50 ms",
+    (name) => {
+      const open = `\${${name}:-`;
+      const nesting = Math.floor(ADVERSARIAL_LENGTH / (open.length + 1));
+      const text = `${open.repeat(nesting)}${"}".repeat(nesting)}`;
+      const start = performance.now();
+
+      interpolateDotEnv(text, new Map([["A", "x"]]));
+
+      expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+    }
+  );
+});
