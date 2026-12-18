@@ -463,72 +463,149 @@ const skipTo = (
   return index;
 };
 
-// An inner value that opens with a quote, or with the escape character and
-// a double quote, runs to its matching closer. Any other runs to whitespace.
-const innerValueEnd = (
-  text: string,
-  { end, start }: Span,
-  escapeCharacter: EscapeCharacter
-): number => {
-  const opener =
-    text[start] === escapeCharacter && text[start + 1] === '"'
-      ? `${escapeCharacter}"`
-      : text[start];
+// How a quoted region reads the escape character. Outside single quotes it
+// keeps an escaped double quote or escape character as that one character.
+// Any other character after it stays a character of its own.
+interface Region extends Span {
+  escapeCharacter: EscapeCharacter;
+  quote: string;
+}
 
-  if (!(isQuote(opener) || opener.length === 2)) {
-    return skipTo(text, { end, start }, (c) => BLANK_RE.test(c));
+interface Token {
+  character: string;
+  next: number;
+}
+
+const escapesNext = (text: string, index: number, region: Region): boolean => {
+  if (region.quote === "'" || index + 1 >= region.end) {
+    return false;
   }
 
-  const close = text.indexOf(opener, start + opener.length);
+  const after = text[index + 1];
 
-  return close === -1 || close + opener.length > end
-    ? end
-    : close + opener.length;
+  return (
+    text[index] === region.escapeCharacter &&
+    (after === '"' || after === region.escapeCharacter)
+  );
+};
+
+const tokenAt = (text: string, index: number, region: Region): Token =>
+  escapesNext(text, index, region)
+    ? { character: text[index + 1], next: index + 2 }
+    : { character: text[index], next: index + 1 };
+
+const INNER_ESCAPE = "\\";
+
+interface InnerValue {
+  end: number;
+  // The quote the value opens with, or "" when it opens with none.
+  quote: string;
+}
+
+// An inner value that opens with a quote, or with an escaped double quote,
+// runs past its matching closer. A closer after a backslash does not count.
+// With no closer it runs to the end of the region. Any other value runs to
+// whitespace.
+const innerValueEnd = (
+  text: string,
+  start: number,
+  region: Region
+): InnerValue => {
+  if (start >= region.end) {
+    return { end: start, quote: "" };
+  }
+
+  const opener = tokenAt(text, start, region);
+
+  if (!isQuote(opener.character)) {
+    return {
+      end: skipTo(text, { end: region.end, start }, (c) => BLANK_RE.test(c)),
+      quote: "",
+    };
+  }
+
+  let index = opener.next;
+
+  while (index < region.end) {
+    const token = tokenAt(text, index, region);
+
+    if (token.character === opener.character) {
+      return { end: token.next, quote: opener.character };
+    }
+
+    index =
+      token.character === INNER_ESCAPE && token.next < region.end
+        ? tokenAt(text, token.next, region).next
+        : token.next;
+  }
+
+  return { end: region.end, quote: opener.character };
 };
 
 // The `key=value` words inside a value, as the secrets rules find them by
 // splitting at whitespace. `first` says a word starts at `start`, right
-// after an opening quote.
+// after an opening quote. A quoted value under a secret key is masked to
+// the last closer of its kind in the region, since a quote inside it can
+// end it early.
 const findInnerValues = (
   text: string,
-  { end, start }: Span,
-  first: boolean,
-  escapeCharacter: EscapeCharacter
+  region: Region,
+  first: boolean
 ): Span[] => {
   const spans: Span[] = [];
+  const lastCloser = new Map<string, number>();
   let atWordStart = first;
-  let index = start;
+  let index = region.start;
 
-  while (index < end) {
+  const lastCloserOf = (quote: string): number => {
+    let found = lastCloser.get(quote);
+
+    if (found === undefined) {
+      found = text.lastIndexOf(quote, region.end - 1) + 1;
+      lastCloser.set(quote, found);
+    }
+
+    return found;
+  };
+
+  const readValue = (keyStart: number, equals: number): number => {
+    const value = innerValueEnd(text, equals + 1, region);
+
+    const [span] = secretValueSpan(
+      text.slice(keyStart, equals),
+      text.slice(equals + 1, value.end),
+      value.end
+    );
+
+    if (span === undefined) {
+      return value.end;
+    }
+
+    const end =
+      value.quote === ""
+        ? span.end
+        : Math.max(span.end, lastCloserOf(value.quote));
+
+    spans.push({ end, start: span.start });
+
+    return end;
+  };
+
+  while (index < region.end) {
     if (BLANK_RE.test(text[index])) {
       atWordStart = true;
       index += 1;
     } else if (atWordStart) {
       const equals = skipTo(
         text,
-        { end, start: index },
+        { end: region.end, start: index },
         (c) => c === "=" || BLANK_RE.test(c)
       );
 
-      if (equals > index && text[equals] === "=") {
-        const valueEnd = innerValueEnd(
-          text,
-          { end, start: equals + 1 },
-          escapeCharacter
-        );
-
-        spans.push(
-          ...secretValueSpan(
-            text.slice(index, equals),
-            text.slice(equals + 1, valueEnd),
-            valueEnd
-          )
-        );
-        index = valueEnd;
-      } else {
-        index = equals;
-      }
-
+      index =
+        equals > index && text[equals] === "="
+          ? readValue(index, equals)
+          : equals;
       atWordStart = false;
     } else {
       index += 1;
@@ -549,15 +626,26 @@ const findWordValues = (
 ): Span[] => {
   const end = word.end - (word.closed ? 1 : 0);
 
+  const regionFrom = (opening: number): [Region, boolean] => {
+    const quoted = isQuote(text[opening]);
+
+    return [
+      {
+        end,
+        escapeCharacter,
+        quote: quoted ? text[opening] : "",
+        start: quoted ? opening + 1 : opening,
+      },
+      quoted,
+    ];
+  };
+
   const equals = isQuote(text[word.start])
     ? word.end
     : skipTo(text, word, (c) => c === "=");
 
   if (equals === word.end) {
-    const quoted = isQuote(text[word.start]);
-    const start = quoted ? word.start + 1 : word.start;
-
-    return findInnerValues(text, { end, start }, quoted, escapeCharacter);
+    return findInnerValues(text, ...regionFrom(word.start));
   }
 
   const whole = secretValueSpan(
@@ -566,14 +654,9 @@ const findWordValues = (
     word.end
   );
 
-  if (whole.length > 0) {
-    return whole;
-  }
-
-  const quoted = isQuote(text[equals + 1]);
-  const start = quoted ? equals + 2 : equals + 1;
-
-  return findInnerValues(text, { end, start }, quoted, escapeCharacter);
+  return whole.length > 0
+    ? whole
+    : findInnerValues(text, ...regionFrom(equals + 1));
 };
 
 // `ENV KEY value` with no `=` in the first word is the old form, whose

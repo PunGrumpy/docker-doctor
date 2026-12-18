@@ -217,6 +217,53 @@ describe("a word that opens with a quote has no key of its own", () => {
   });
 });
 
+describe("an inner key= with no value ends the text", () => {
+  test.each([
+    "ENV JAVA_OPTS=-Xmx512m\\ -Dfoo=",
+    'ENV A="foo"bar=',
+    "ENV A=x\\ y=",
+    'ARG A="foo"bar=',
+    'ENV A "foo"bar=',
+    'ENV A="x=',
+    'ENV A "x=',
+    "ENV A=foo=bar\\ baz=",
+  ])("%s", (line) => {
+    expect(dockerfileFrame([line])).toEqual([line]);
+    expect(redactDockerfileInstruction(line)).toBe(line);
+  });
+
+  test("an unclosed quote after a secret", () => {
+    const line = `ENV A="host=db ${WORD}=not-a-real-value x=`;
+    const expected = `ENV A="host=db ${WORD}=*** x=`;
+
+    expect(dockerfileFrame([line])).toEqual([expected]);
+    expect(redactDockerfileInstruction(line)).toBe(expected);
+  });
+});
+
+describe("an escaped quote does not end an inner quoted value", () => {
+  test.each([
+    [
+      `ENV PGCONNINFO='host=db ${WORD}="not-a \\" real-value"'`,
+      `ENV PGCONNINFO='host=db ${WORD}=***'`,
+    ],
+    [
+      `ENV PGCONNINFO="host=db ${WORD}='not-a \\' real-value'"`,
+      `ENV PGCONNINFO="host=db ${WORD}=***"`,
+    ],
+    [
+      `ENV PGCONNINFO="host=db ${WORD}=\\"not-a \\\\\\" real-value\\""`,
+      `ENV PGCONNINFO="host=db ${WORD}=***"`,
+    ],
+    [
+      `ENV PGCONNINFO="host=db ${WORD}='not-a \\"real's value\\"'"`,
+      `ENV PGCONNINFO="host=db ${WORD}=***"`,
+    ],
+  ])("%s", (line, expected) => {
+    expect(dockerfileFrame([line])).toEqual([expected]);
+  });
+});
+
 describe("text that is not an ENV or ARG instruction keeps the shell reading", () => {
   test("a heredoc body line that starts with env or ARG", () => {
     expect(
@@ -307,6 +354,15 @@ const adversarialTexts = [
     name: "escaped spaces between key= words",
     text: `ENV A="${repeat("secret=$X\\ ")}"`,
   },
+  {
+    name: "quoted inner values under secret keys",
+    text: `ENV A="${repeat("secret='$X' ")}"`,
+  },
+  {
+    name: "escaped quotes in inner values",
+    text: `ENV A="${repeat("secret='\\\\' ")}"`,
+  },
+  { name: "inner keys with no value", text: `ENV A="${repeat("x= ")}` },
   { name: "repeated ENV leads", text: repeat("ENV ENV ") },
   { name: "many ENV lines", text: repeat("ENV JWT_SECRET=a;b\n") },
   { name: "repeated ONBUILD", text: `${repeat("ONBUILD ")}ENV A=b` },
@@ -345,6 +401,79 @@ describe("redactSecretLines on many continued lines", () => {
       const start = performance.now();
       dockerfileFrame(lines);
       expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+    }
+  );
+});
+
+// A fixed seed keeps the generated lines the same on every run.
+const seededRandom = (seed: number): (() => number) => {
+  let state = seed;
+
+  return () => {
+    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+
+    return state / 2_147_483_648;
+  };
+};
+
+const FUZZ_TOKENS = [
+  "A",
+  "=",
+  " ",
+  '"',
+  "'",
+  "\\",
+  "`",
+  ";",
+  "secret",
+  WORD,
+  "\n",
+  "\t",
+];
+
+const FUZZ_LEADS = ["ENV ", "ARG ", "env ", "ONBUILD ENV ", "ENV A ", "ENV A="];
+
+const FUZZ_CASES = 3000;
+
+const fuzzInstructions = (): string[] => {
+  const random = seededRandom(358);
+
+  const pick = <T>(items: readonly T[]): T =>
+    items[Math.floor(random() * items.length)];
+
+  return Array.from({ length: FUZZ_CASES }, () => {
+    const length = 1 + Math.floor(random() * 12);
+    const tokens = Array.from({ length }, () => pick(FUZZ_TOKENS));
+
+    return `${pick(FUZZ_LEADS)}${tokens.join("")}`;
+  });
+};
+
+describe("generated ENV and ARG lines", () => {
+  const instructions = fuzzInstructions();
+
+  test.each(["\\", "`"] as const)(
+    "are masked without an error under the %s escape",
+    (escapeCharacter) => {
+      const head =
+        escapeCharacter === "`"
+          ? ["# escape=`", "FROM alpine:3.21"]
+          : ["FROM alpine:3.21"];
+
+      const failures = instructions.flatMap((instruction) => {
+        const lines = [...head, ...instruction.split("\n"), "USER nobody"];
+
+        try {
+          const masked = dockerfileFrame(lines);
+          redactDockerfileInstruction(instruction.replaceAll("\n", " "));
+
+          return masked.length === lines.length ? [] : [instruction];
+        } catch (error) {
+          return [`${instruction}: ${String(error)}`];
+        }
+      });
+
+      expect(failures).toEqual([]);
     }
   );
 });
