@@ -100,11 +100,13 @@ const SECRET_DESCRIPTOR_SUFFIX = new RegExp(
 const TOKEN_BOUND = /^(?:max|min)[_-]tokens?(?:[_-]|$)/iu;
 
 // `NEXT_PUBLIC_API_KEY` and `VITE_PUBLIC_TOKEN` are shipped to the browser by
-// design. Docker's SecretsUsedInArgOrEnv build check skips them too.
-const PUBLIC_WORD = /(?:^|[_-])public(?:[_-]|$)/iu;
+// design, and `TOKEN_VERSION` or `DOCKER_CREDENTIAL_GCR_VERSION` pins a
+// release. Docker's SecretsUsedInArgOrEnv build check skips both words
+// anywhere in the key.
+const ALLOWED_WORD = /(?:^|[_-])(?:public|version)(?:[_-]|$)/iu;
 
 export const isSecretKey = (key: string): boolean => {
-  if (SECRET_DESCRIPTOR_SUFFIX.test(key) || PUBLIC_WORD.test(key)) {
+  if (SECRET_DESCRIPTOR_SUFFIX.test(key) || ALLOWED_WORD.test(key)) {
     return false;
   }
 
