@@ -39,4 +39,26 @@ describe("no-secrets-in-env on the legacy ENV KEY value form", () => {
     expect(messages).toHaveLength(1);
     expect(messages[0]).toContain("'MY_PASSWORD'");
   });
+
+  test.each([
+    ["ENV PGCONNINFO host=db user=app password=Hunter2Hunter2", "password"],
+    ["ENV JAVA_OPTS -Dpassword=Hunter2Hunter2 -Xmx512m", "-Dpassword"],
+  ])("%s reports the key=value word in the value", (instruction, key) => {
+    const messages = check(instruction).map((d) => d.message);
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain(`'${key}'`);
+    expect(messages[0]).not.toContain("Hunter2Hunter2");
+  });
+
+  test.each([
+    'ENV "A B"=1 JWT_SECRET=abc123realvalue',
+    "ENV 'A B'=1 JWT_SECRET=abc123realvalue",
+    String.raw`ENV A\ B=1 JWT_SECRET=abc123realvalue`,
+  ])("%s keeps the modern form for a quoted first key", (instruction) => {
+    const messages = check(instruction).map((d) => d.message);
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain("'JWT_SECRET'");
+  });
 });
