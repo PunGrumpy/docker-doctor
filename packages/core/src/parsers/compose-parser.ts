@@ -587,6 +587,43 @@ const mergedMappings = (value: Node, targets: AliasTargets): YAMLMap[] => {
   });
 };
 
+// A mapping's own keys, the first pair for each name, and its merge keys.
+interface KeyIndex {
+  merges: { key: Scalar; value: Node }[];
+  own: Map<string, { key: Scalar; value: Node | null }>;
+}
+
+// Built once per mapping, so finding each key of a large mapping takes
+// constant time, not time in its size.
+const keyIndexes = new WeakMap<YAMLMap, KeyIndex>();
+
+const keyIndexOf = (map: YAMLMap): KeyIndex => {
+  const cached = keyIndexes.get(map);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const index: KeyIndex = { merges: [], own: new Map() };
+
+  for (const { key, value } of map.items) {
+    if (isMergeKey(key)) {
+      if (isNode(value)) {
+        index.merges.push({ key, value });
+      }
+    } else if (isScalar(key) && !index.own.has(String(key.value))) {
+      index.own.set(String(key.value), {
+        key,
+        value: isNode(value) ? value : null,
+      });
+    }
+  }
+
+  keyIndexes.set(map, index);
+
+  return index;
+};
+
 // The key node and value that set a key, looked up as yaml merges: the
 // mapping's own keys first, then each merged mapping in order. `merge` is
 // the mapping's own merge key when the key came through one.
@@ -595,25 +632,14 @@ const findKey = (
   key: string,
   targets: AliasTargets
 ): { key: Scalar; merge: Scalar | null; value: Node | null } | null => {
-  for (const pair of map.items) {
-    if (
-      !isMergeKey(pair.key) &&
-      isScalar(pair.key) &&
-      String(pair.key.value) === key
-    ) {
-      return {
-        key: pair.key,
-        merge: null,
-        value: isNode(pair.value) ? pair.value : null,
-      };
-    }
+  const { merges, own } = keyIndexOf(map);
+  const pair = own.get(key);
+
+  if (pair !== undefined) {
+    return { ...pair, merge: null };
   }
 
-  for (const { key: mergeKey, value } of map.items) {
-    if (!isMergeKey(mergeKey) || !isNode(value)) {
-      continue;
-    }
-
+  for (const { key: mergeKey, value } of merges) {
     for (const mapping of mergedMappings(value, targets)) {
       const found = findKey(mapping, key, targets);
 
