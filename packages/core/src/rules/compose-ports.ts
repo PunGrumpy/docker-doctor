@@ -351,24 +351,104 @@ const exposingPath = (
   return index === -1 ? undefined : ["ports", index];
 };
 
+const NETWORK_SERVICE_PREFIX = "service:";
+
+const sharedNetworkService = (config: ComposeMapping): string | undefined => {
+  const mode = resolvedComposeString(config.network_mode);
+
+  return mode !== undefined && mode.startsWith(NETWORK_SERVICE_PREFIX)
+    ? mode.slice(NETWORK_SERVICE_PREFIX.length)
+    : undefined;
+};
+
+// With `network_mode: service:<name>` the container lives in the network
+// stack of `<name>`, so the ports that service publishes reach it. A chain
+// is followed to its end. A loop or a missing service is invalid Compose.
+const publishingService = (
+  config: ComposeMapping,
+  services: ReadonlyMap<string, ComposeMapping>
+): string | undefined => {
+  const visited = new Set<string>();
+  let shared = sharedNetworkService(config);
+
+  while (shared !== undefined) {
+    const next = services.get(shared);
+
+    if (next === undefined || visited.has(shared)) {
+      return undefined;
+    }
+
+    visited.add(shared);
+
+    const further = sharedNetworkService(next);
+
+    if (further === undefined) {
+      return exposingPath(next) === undefined ? undefined : shared;
+    }
+
+    shared = further;
+  }
+
+  return undefined;
+};
+
+interface Exposure {
+  message: string;
+  path: (string | number)[];
+}
+
+const exposure = (
+  name: string,
+  config: ComposeMapping,
+  services: ReadonlyMap<string, ComposeMapping>
+): Exposure | undefined => {
+  const product = exposedProduct(config);
+
+  if (product === undefined) {
+    return undefined;
+  }
+
+  const noAuth = `${product} has no authentication here. Anyone who can reach this host can use it.`;
+  const path = exposingPath(config);
+
+  if (path !== undefined) {
+    return {
+      message: `Service '${name}' publishes ${product} on all interfaces, and ${noAuth}`,
+      path,
+    };
+  }
+
+  const publisher = publishingService(config, services);
+
+  return publisher === undefined
+    ? undefined
+    : {
+        message: `Service '${name}' shares the network of service '${publisher}', which publishes ${product} on all interfaces, and ${noAuth}`,
+        path: ["network_mode"],
+      };
+};
+
 export const noExposedUnauthenticatedService: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const [name, config] of composeServices(composeContent)) {
-      const product = exposedProduct(config);
-      const path = product === undefined ? undefined : exposingPath(config);
+    const services = new Map(
+      composeServices(context?.project ?? composeContent)
+    );
 
-      if (path !== undefined) {
+    for (const [name, config] of composeServices(composeContent)) {
+      const found = exposure(name, config, services);
+
+      if (found !== undefined) {
         diagnostics.push(
           createDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
-            `Service '${name}' publishes ${product} on all interfaces, and ${product} has no authentication here. Anyone who can reach this host can use it.`,
+            found.message,
             this.help,
-            context?.locate?.(["services", name, ...path])
+            context?.locate?.(["services", name, ...found.path])
           )
         );
       }
