@@ -331,16 +331,30 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
     .replace(CONTINUATION_RE, " ");
 };
 
+const heredocScripts = new WeakMap<DockerfileInstruction, string>();
+
 /**
  * The text a shell parses for a RUN. A heredoc body is part of it only when
  * a shell runs the body, and then without its comment lines. Otherwise the
  * body is data, such as a file that `cat` writes or a script that `python3`
  * runs, and only the line that opens the heredoc counts.
  */
-export const runShellText = (inst: DockerfileInstruction): string =>
-  inst.heredocHeader === undefined
-    ? inst.args
-    : (heredocScript(inst) ?? stripRunFlags(inst.heredocHeader));
+export const runShellText = (inst: DockerfileInstruction): string => {
+  if (inst.heredocHeader === undefined) {
+    return inst.args;
+  }
+
+  // Every shell rule asks for the same RUN, and a header with thousands of
+  // openers takes milliseconds to read.
+  let text = heredocScripts.get(inst);
+
+  if (text === undefined) {
+    text = heredocScript(inst) ?? stripRunFlags(inst.heredocHeader);
+    heredocScripts.set(inst, text);
+  }
+
+  return text;
+};
 
 /**
  * The words of the commands one RUN starts, from the word that names the
