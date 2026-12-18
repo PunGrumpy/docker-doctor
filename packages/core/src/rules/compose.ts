@@ -15,6 +15,7 @@ import type {
   ComposeValue,
   Diagnostic,
 } from "../types/index";
+import { hasIncludes } from "./compose-models";
 import { applyFoldsAndDefaults } from "./compose-mounts";
 import {
   composeContainers,
@@ -48,13 +49,27 @@ export const noVersionKey: ComposeRule = {
   message: "Remove the `version` key from the Compose file",
 };
 
+/**
+ * Whether a service only adds to one that an included file defines. The scan
+ * does not read included files, and a service with neither `image` nor
+ * `build` cannot run on its own.
+ */
+export const addsToIncludedService = (
+  config: ComposeMapping,
+  project: ComposeValue
+): boolean =>
+  config.image === undefined &&
+  config.build === undefined &&
+  hasIncludes(project);
+
 export const requireResourceLimits: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
+    const project = context?.project ?? composeContent;
 
     for (const [name, config] of composeServices(composeContent)) {
-      if (isProviderService(config)) {
+      if (isProviderService(config) || addsToIncludedService(config, project)) {
         continue;
       }
 
@@ -139,12 +154,14 @@ export const requireRestartPolicy: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
-    const oneShot = oneShotServices(context?.project ?? composeContent);
+    const project = context?.project ?? composeContent;
+    const oneShot = oneShotServices(project);
 
     for (const [name, config] of composeServices(composeContent)) {
       if (
         oneShot.has(name) ||
         isProviderService(config) ||
+        addsToIncludedService(config, project) ||
         JOB_MODES.has(composeField(config.deploy, "mode"))
       ) {
         continue;

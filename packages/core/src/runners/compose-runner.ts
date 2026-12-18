@@ -12,6 +12,7 @@ import {
   isComposeString,
 } from "../parsers/compose-value";
 import {
+  addsToIncludedService,
   pinServiceImage,
   requireResourceLimits,
   requireRestartPolicy,
@@ -605,8 +606,9 @@ const sharesService = (base: ComposeSource, overlay: ComposeSource) => {
     composeServices(base.compose.document).map(([name]) => name)
   );
 
-  return composeServices(overlay.compose.document).some(([name]) =>
-    inBase.has(name)
+  return composeServices(overlay.compose.document).some(
+    ([name, config]) =>
+      inBase.has(name) || addsToIncludedService(config, base.compose.document)
   );
 };
 
@@ -635,7 +637,8 @@ const pairedInputs = (
 
   // `-f base -f overlay` loads no default override, and the base keeps the
   // input it has without the overlay. An overlay that names none of the
-  // base's services is likely a project of its own, so it is judged alone.
+  // base's services, or of the services its base includes, is likely a
+  // project of its own, so it is judged alone.
   for (const { base, overlay } of pairNamedOverlays(
     sources.map((source) => source.file)
   )) {
