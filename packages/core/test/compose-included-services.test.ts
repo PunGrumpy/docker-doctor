@@ -108,3 +108,122 @@ describe("services defined in a file the scan does not read", () => {
     ]);
   });
 });
+
+// Every finding of one file, as `rule:line`.
+const findingsIn = (files: Record<string, string>, target: string): string[] =>
+  (
+    runComposeFiles(
+      Object.entries(files).map(([file, content]) => ({
+        compose: readComposeFile(content, file),
+        file,
+        locate: createComposeLocator(content),
+      }))
+    ).get(target) ?? []
+  ).map(({ line, rule }) => `${rule.split("/")[1]}:${line}`);
+
+const INCLUDED_MIGRATE = lines(
+  "services:",
+  "  migrate: {image: myorg/migrate:1.0, mem_limit: 256m}"
+);
+
+const LLM_PROVIDER = [
+  "  llm:",
+  "    provider: {type: model, options: {model: ai/gemma3:4B-Q4_0}}",
+];
+
+const APP_WITH_MISSING_MODEL =
+  "  app: {image: myorg/app:latest, restart: unless-stopped, mem_limit: 256m, models: [missing_model]}";
+
+const BASE_WITH_BUILDER = lines(
+  "include: [t1/compose.yaml]",
+  "services:",
+  "  builder: {image: myorg/app:latest, build: ., restart: unless-stopped, mem_limit: 256m}"
+);
+
+const COMMON = lines("services:", "  base: {image: nginx:1.27}");
+
+describe("services that have neither image nor build of their own", () => {
+  test("a provider service does not pair a standalone overlay with its base", () => {
+    expect(
+      findingsIn(
+        {
+          "compose.dev.yaml": lines(
+            "services:",
+            ...LLM_PROVIDER,
+            "  migrate: {image: myorg/migrate:1.0, mem_limit: 256m}"
+          ),
+          "compose.yaml": lines(
+            "include: [t1/compose.yaml]",
+            "services:",
+            "  app:",
+            "    image: myorg/app:1.0",
+            "    restart: unless-stopped",
+            "    mem_limit: 256m",
+            "    depends_on: {migrate: {condition: service_completed_successfully}}"
+          ),
+          "t1/compose.yaml": INCLUDED_MIGRATE,
+        },
+        "compose.dev.yaml"
+      )
+    ).toEqual(["require-restart-policy:4"]);
+  });
+
+  test("a provider service keeps the other findings of a standalone overlay", () => {
+    expect(
+      findingsIn(
+        {
+          "compose.dev.yaml": lines(
+            "services:",
+            ...LLM_PROVIDER,
+            APP_WITH_MISSING_MODEL
+          ),
+          "compose.yaml": BASE_WITH_BUILDER,
+          "t1/compose.yaml": INCLUDED_MIGRATE,
+        },
+        "compose.dev.yaml"
+      )
+    ).toEqual(["pin-service-image:4", "undefined-model-reference:4"]);
+  });
+
+  test("a service that extends another file is judged as written when the base has include", () => {
+    expect(
+      findingsIn(
+        {
+          "common.yaml": COMMON,
+          "compose.yaml": lines(
+            "include: [t1/compose.yaml]",
+            "services:",
+            "  api:",
+            "    extends: {file: common.yaml, service: base}"
+          ),
+          "t1/compose.yaml": INCLUDED_MIGRATE,
+        },
+        "compose.yaml"
+      )
+    ).toEqual(["require-resource-limits:3", "require-restart-policy:3"]);
+  });
+
+  test("a service that extends another file does not pair a standalone overlay with its base", () => {
+    expect(
+      findingsIn(
+        {
+          "common.yaml": COMMON,
+          "compose.dev.yaml": lines(
+            "services:",
+            "  worker:",
+            "    extends: {file: common.yaml, service: base}",
+            APP_WITH_MISSING_MODEL
+          ),
+          "compose.yaml": BASE_WITH_BUILDER,
+          "t1/compose.yaml": INCLUDED_MIGRATE,
+        },
+        "compose.dev.yaml"
+      )
+    ).toEqual([
+      "require-resource-limits:2",
+      "require-restart-policy:2",
+      "pin-service-image:4",
+      "undefined-model-reference:4",
+    ]);
+  });
+});

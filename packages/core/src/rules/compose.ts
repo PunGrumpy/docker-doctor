@@ -48,6 +48,14 @@ export const noVersionKey: ComposeRule = {
   message: "Remove the `version` key from the Compose file",
 };
 
+// A provider service needs no `image` or `build`, and one that extends
+// another file is judged as written.
+const isCompleteService = (config: ComposeMapping): boolean =>
+  config.image !== undefined ||
+  config.build !== undefined ||
+  config.extends !== undefined ||
+  isProviderService(config);
+
 /**
  * Whether a service only adds to one that an included file defines. The scan
  * does not read included files, and a service with neither `image` nor
@@ -56,10 +64,7 @@ export const noVersionKey: ComposeRule = {
 export const addsToIncludedService = (
   config: ComposeMapping,
   project: ComposeValue
-): boolean =>
-  config.image === undefined &&
-  config.build === undefined &&
-  hasIncludes(project);
+): boolean => !isCompleteService(config) && hasIncludes(project);
 
 export const requireResourceLimits: ComposeRule = {
   category: "Compose",
