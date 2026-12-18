@@ -62,3 +62,31 @@ describe("avoidDevDependencies after a later install", () => {
     ).toHaveLength(0);
   });
 });
+
+describe("avoidDevDependencies after a shell keyword", () => {
+  test.each([
+    "if [ -f package-lock.json ]; then npm ci; fi",
+    'if [ "$BUILD" = 1 ]; then npm ci; else npm ci --omit=dev; fi',
+    "if [ -f a ]; then npm ci --omit=dev; else npm ci; fi",
+    "for x in a; do npm ci; done",
+    "while false; do npm ci; done",
+    "{ npm ci; }",
+    "! npm ci",
+  ])("`%s` is flagged", (run) => {
+    expect(check(`FROM node:22\nRUN ${run}\n`)).toHaveLength(1);
+  });
+
+  test("an install in one branch of a heredoc if is flagged", () => {
+    expect(
+      check(
+        'FROM node:22\nRUN <<EOF\nif [ "$BUILD" = "1" ]; then npm ci; else npm ci --omit=dev; fi\nEOF\n'
+      )
+    ).toHaveLength(1);
+  });
+
+  test("a production install after then is silent", () => {
+    expect(
+      check("FROM node:22\nRUN if [ -f a ]; then npm ci --omit=dev; fi\n")
+    ).toHaveLength(0);
+  });
+});

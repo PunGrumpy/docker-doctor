@@ -8,7 +8,7 @@ import {
   resolveFromVariables,
   resolvesToNoReference,
 } from "../parsers/image-ref";
-import { runShellText } from "../parsers/run-commands";
+import { runShellText, SHELL_KEYWORDS } from "../parsers/run-commands";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellCommands, splitShellWords } from "../parsers/shell-words";
@@ -867,6 +867,13 @@ const segmentPrunesDevDependencies = (
   );
 };
 
+// `then npm ci` and `! npm ci` run the install after the keyword.
+const withoutLeadingKeywords = (words: string[]): string[] => {
+  const start = words.findIndex((word) => !SHELL_KEYWORDS.has(word));
+
+  return start === -1 ? [] : words.slice(start);
+};
+
 // An `export` earlier in the same RUN reaches every install after it. A plain
 // `NODE_ENV=production;` assignment does not, because the shell keeps it to
 // itself. A prune only removes what the installs before it brought in, so an
@@ -876,7 +883,7 @@ const installsDevDependencies = ({ env, inst }: StageRun): boolean => {
   let installed = false;
 
   for (const segment of splitShellCommands(stripRunFlags(runShellText(inst)))) {
-    const tokens = splitShellWords(segment);
+    const tokens = withoutLeadingKeywords(splitShellWords(segment));
 
     if (tokens[0] === "export") {
       exported = withAssignments(exported, tokens.slice(1));
