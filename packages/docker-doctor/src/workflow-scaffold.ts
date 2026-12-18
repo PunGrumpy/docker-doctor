@@ -88,7 +88,8 @@ export const scaffoldActionWorkflow = async (options: {
   }
 
   // Without the concurrency group, a run for an older push that finishes
-  // last overwrites the sticky comment with a stale result.
+  // last overwrites the sticky comment with a stale result. The checkout
+  // drops the token because the scan runs code fetched at run time.
   const workflowYaml = `name: Docker Doctor
 on:
   pull_request:
@@ -105,6 +106,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: ${options.actionRef}
 ${directoryInput}`;
 
