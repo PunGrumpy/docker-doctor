@@ -128,7 +128,7 @@ export const preferCopyOverAdd: DockerfileRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `ADD instruction used for regular files: '${inst.args}'. COPY is simpler and less prone to magic side effects.`,
+            `ADD instruction used for regular files: '${inst.heredocHeader ?? inst.args}'. COPY is simpler and less prone to magic side effects.`,
             this.help,
             inst.line
           )

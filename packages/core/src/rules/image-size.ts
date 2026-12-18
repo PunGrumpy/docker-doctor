@@ -916,7 +916,7 @@ export const avoidDevDependencies: DockerfileRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `Running package install '${inst.args}' ${where} without omitting devDependencies.`,
+            `Running package install '${inst.heredocHeader ?? inst.args}' ${where} without omitting devDependencies.`,
             this.help,
             inst.line
           )
