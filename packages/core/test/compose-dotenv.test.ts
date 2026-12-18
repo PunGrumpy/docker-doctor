@@ -390,6 +390,7 @@ describe("messages with a .env file", () => {
 
 const ADVERSARIAL_LENGTH = 200_000;
 const TIME_LIMIT_MS = 50;
+const SCAN_TIME_LIMIT_MS = 1000;
 
 describe("interpolating a long value with a .env file", () => {
   test.each(["A", "UNSET"])(
@@ -405,4 +406,35 @@ describe("interpolating a long value with a .env file", () => {
       expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
     }
   );
+
+  test.each([100, 1000])(
+    "a value of a million characters used %i times in one string is not substituted",
+    (uses) => {
+      const content = service(
+        "image: nginx:1.27",
+        `volumes: ["/etc/${"$BIG".repeat(uses)}:/mnt"]`
+      );
+
+      const env = new Map([["BIG", "a".repeat(1_000_000)]]);
+      const start = performance.now();
+      const findings = scan(content, env);
+
+      expect(performance.now() - start).toBeLessThan(SCAN_TIME_LIMIT_MS);
+      expect(findings).toEqual(scan(content));
+    }
+  );
+
+  test("one string stops growing and keeps the rest as written", () => {
+    const text = "$TAG".repeat(1000);
+    const start = performance.now();
+
+    const result = interpolateDotEnv(
+      text,
+      new Map([["TAG", "a".repeat(4000)]])
+    );
+
+    expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+    expect(result.length).toBeLessThan(text.length + 70_000);
+    expect(result.endsWith("$TAG")).toBe(true);
+  });
 });

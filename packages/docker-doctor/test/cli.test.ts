@@ -1205,6 +1205,35 @@ describe("the .env file beside a Compose file", () => {
       expect(findingsOf(json.stdout)).toEqual(findingsOf(expected.stdout));
     }
   );
+
+  test.each([100, 1000])(
+    "does not substitute a value of a million characters used %i times",
+    async (uses) => {
+      const compose = [
+        "services:",
+        "  app:",
+        "    image: nginx:1.27",
+        "    restart: unless-stopped",
+        "    mem_limit: 256m",
+        `    volumes: ["/etc/${"$BIG".repeat(uses)}:/mnt"]`,
+        "",
+      ].join("\n");
+
+      const [big, expected] = await Promise.all([
+        scanWithDotEnv(
+          (_, dotEnv) => {
+            fs.writeFileSync(dotEnv, `BIG=${"a".repeat(1_000_000)}\n`);
+          },
+          ["--json"],
+          compose
+        ),
+        scanWithDotEnv(noDotEnv, ["--json"], compose),
+      ]);
+
+      expect(big.exitCode).toBe(0);
+      expect(findingsOf(big.stdout)).toEqual(findingsOf(expected.stdout));
+    }
+  );
 });
 
 describe("agent-stack fixture", () => {

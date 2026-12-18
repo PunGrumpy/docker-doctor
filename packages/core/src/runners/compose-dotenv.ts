@@ -183,6 +183,30 @@ const interpolate = (text: string, lookup: Lookup, depth = 0): string => {
   return result + text.slice(index);
 };
 
+// One Compose document takes at most this many characters of `.env` values,
+// so each of its strings stays within it too. A four-character `$TAG` can
+// stand for a 4,096-character value, and a few thousand references would
+// otherwise build strings of many megabytes. Sixteen of the longest values,
+// or thousands of image tags, still fit. Once a value does not fit, every
+// later reference in the document stays as written, as it reads without
+// the `.env`.
+const MAX_SUBSTITUTED = 65_536;
+
+const lookupWithin = (env: DotEnv): Lookup => {
+  let budget = MAX_SUBSTITUTED;
+
+  return (name) => {
+    const value = env.get(name);
+    const fits = value !== undefined && value.length <= budget;
+
+    if (value !== undefined) {
+      budget = fits ? budget - value.length : 0;
+    }
+
+    return fits ? value : undefined;
+  };
+};
+
 /**
  * A Compose string with each variable the `.env` file sets replaced by its
  * value, as Compose interpolates it. A variable the file does not set stays
@@ -190,7 +214,7 @@ const interpolate = (text: string, lookup: Lookup, depth = 0): string => {
  * dollar.
  */
 export const interpolateDotEnv = (text: string, env: DotEnv): string =>
-  interpolate(text, (name) => env.get(name));
+  interpolate(text, lookupWithin(env));
 
 type Path = readonly (string | number)[];
 
@@ -293,18 +317,25 @@ const interpolateValue = (
   );
 };
 
+// A longer value is not substituted, so one reference cannot stand for
+// megabytes. Image tags, ports, paths and switches are far shorter.
+const MAX_VALUE_LENGTH = 4096;
+
 // A secret name keeps its variable out whatever the value holds, as a
 // password can look like a reference or a plain URL. Under any other name,
 // a value the code frame would mask in part stays out too: a provider
 // token, a URL with userinfo or a query. Such a variable reads as it does
 // without the `.env`, so no rule can quote its value in any form.
 const isUsable = (name: string, value: string): boolean =>
-  !looksSecret(name) && redactSecrets(value) === value;
+  value.length <= MAX_VALUE_LENGTH &&
+  !looksSecret(name) &&
+  redactSecrets(value) === value;
 
 /**
  * How the rules read a Compose value with the `.env` file beside it: each
  * string with the variables the file sets replaced by their values, except
- * a variable with a secret name or a value that holds a credential.
+ * a variable with a secret name, a value that holds a credential, or a long
+ * value.
  */
 export const withDotEnv = (
   env: DotEnv | undefined
@@ -317,5 +348,5 @@ export const withDotEnv = (
     return (value) => value;
   }
 
-  return (value) => interpolateValue(value, (name) => usable.get(name), []);
+  return (value) => interpolateValue(value, lookupWithin(usable), []);
 };
