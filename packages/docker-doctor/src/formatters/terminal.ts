@@ -187,7 +187,8 @@ const printCategorySummary = (
 const printDiagnosticsByFile = (
   diagnostics: Diagnostic[],
   fileContents: Record<string, string>,
-  fresh: ReadonlySet<Diagnostic>
+  fresh: ReadonlySet<Diagnostic>,
+  dockerfiles: ReadonlySet<string>
 ): void => {
   console.log(`\nFound ${chalk.bold(diagnostics.length)} issue(s):`);
 
@@ -212,7 +213,9 @@ const printDiagnosticsByFile = (
     // print here as written. The whole file is masked because a value can
     // sit on a line below its key, outside the frame's view of it.
     const lines = hasText(content)
-      ? redactSecretLines(content.split(NEWLINE))
+      ? redactSecretLines(content.split(NEWLINE), {
+          dockerfile: dockerfiles.has(file),
+        })
       : undefined;
 
     for (const d of fileDiags) {
@@ -249,7 +252,8 @@ const printDiagnostics = (
   categoryIssueCounts: Record<string, number>,
   failedFileCount: number,
   failing: readonly Diagnostic[],
-  fresh: ReadonlySet<Diagnostic>
+  fresh: ReadonlySet<Diagnostic>,
+  dockerfiles: ReadonlySet<string>
 ): void => {
   if (diagnostics.length === 0) {
     // "Healthy" is a claim about every discovered file, so an incomplete
@@ -269,7 +273,7 @@ const printDiagnostics = (
     return;
   }
 
-  printDiagnosticsByFile(diagnostics, fileContents, fresh);
+  printDiagnosticsByFile(diagnostics, fileContents, fresh, dockerfiles);
 };
 
 const printSuppressed = (
@@ -516,7 +520,8 @@ export const formatTerminal = async (
     categoryIssueCounts,
     failedFileCount,
     failing,
-    baseline?.fresh ?? new Set()
+    baseline?.fresh ?? new Set(),
+    new Set(project.dockerfiles)
   );
 
   printSuppressed(suppressed, verbose);

@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
-import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+import {
+  redactDockerfileInstruction,
+  redactSecretLines,
+} from "../src/rules/redact-secrets";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 
 // BuildKit reads an `ENV` or `ARG` value up to whitespace outside quotes,
@@ -107,8 +110,13 @@ const isReported = ({ content, instructionLine }: Case): boolean =>
       d.rule === "docker-doctor/no-secrets-in-env" && d.line === instructionLine
   );
 
+const DOCKERFILE = { dockerfile: true } as const;
+
+const dockerfileFrame = (lines: readonly string[]): string[] =>
+  redactSecretLines(lines, DOCKERFILE);
+
 const frame = (content: string): string =>
-  redactSecretLines(content.split("\n")).join("\n");
+  dockerfileFrame(content.split("\n")).join("\n");
 
 const leaks = ({ content }: Case): boolean => {
   const output = frame(content);
@@ -133,7 +141,7 @@ describe('every ENV and ARG value that holds ; & | \\" or a split word', () => {
   test("keeps the line count", () => {
     const changed = CASES.filter(
       ({ content }) =>
-        redactSecretLines(content.split("\n")).length !==
+        dockerfileFrame(content.split("\n")).length !==
         content.split("\n").length
     );
 
@@ -155,13 +163,96 @@ describe("the code frame masks only the value", () => {
     ],
     [`${BOM}ENV JWT_SECRET not-a-real-value`, `${BOM}ENV JWT_SECRET ***`],
   ])("%s", (line, expected) => {
-    expect(redactSecretLines([line])).toEqual([expected]);
+    expect(dockerfileFrame([line])).toEqual([expected]);
   });
 
   test("masks the tail of a value split by a line continuation", () => {
     expect(
-      redactSecretLines(["ENV JWT_SECRET=not-a-re\\", "al-value", "USER app"])
+      dockerfileFrame(["ENV JWT_SECRET=not-a-re\\", "al-value", "USER app"])
     ).toEqual(["ENV JWT_SECRET=***", "", "USER app"]);
+  });
+});
+
+describe("the code frame masks a quoted value inside a quoted word whole", () => {
+  test.each([
+    [
+      `ENV PGCONNINFO="host=db ${WORD}='not-a real-value'"`,
+      `ENV PGCONNINFO="host=db ${WORD}=***"`,
+    ],
+    [
+      `ENV PGCONNINFO2='host=db ${WORD}="not-a real-value"'`,
+      `ENV PGCONNINFO2='host=db ${WORD}=***'`,
+    ],
+    [
+      `ARG PGCONNINFO="host=db ${WORD}='not-a real-value'"`,
+      `ARG PGCONNINFO="host=db ${WORD}=***"`,
+    ],
+    [
+      `ENV PGCONNINFO3="host=db ${WORD}=\\"not-a real-value\\""`,
+      `ENV PGCONNINFO3="host=db ${WORD}=***"`,
+    ],
+  ])("%s", (line, expected) => {
+    expect(dockerfileFrame([line])).toEqual([expected]);
+  });
+});
+
+describe("a word that opens with a quote has no key of its own", () => {
+  test.each([
+    [
+      'ENV APP_CONF "my_secret=false host=db"',
+      'ENV APP_CONF "my_secret=false host=db"',
+    ],
+    [
+      `ENV PGCONNINFO "${WORD}=not-a-real-value host=db"`,
+      `ENV PGCONNINFO "${WORD}=*** host=db"`,
+    ],
+    [
+      `ENV PGCONNINFO '${WORD}=not-a-real-value host=db'`,
+      `ENV PGCONNINFO '${WORD}=*** host=db'`,
+    ],
+    [`ENV A="${WORD}=not-a-real-value host=db"`, `ENV A="${WORD}=*** host=db"`],
+    [`ARG A="${WORD}=not-a-real-value host=db"`, `ARG A="${WORD}=*** host=db"`],
+  ])("%s", (line, expected) => {
+    expect(dockerfileFrame([line])).toEqual([expected]);
+  });
+});
+
+describe("text that is not an ENV or ARG instruction keeps the shell reading", () => {
+  test("a heredoc body line that starts with env or ARG", () => {
+    expect(
+      dockerfileFrame([
+        "FROM alpine:3.21",
+        "RUN <<EOF",
+        "env API_KEY=abc;echo ok",
+        "ARG API_KEY=abc;echo ok",
+        "EOF",
+      ])
+    ).toEqual([
+      "FROM alpine:3.21",
+      "RUN <<EOF",
+      "env API_KEY=***;echo ok",
+      "ARG API_KEY=***;echo ok",
+      "EOF",
+    ]);
+  });
+
+  test("a Compose command block", () => {
+    const lines = [
+      "services:",
+      "  app:",
+      "    command: |",
+      "      env API_KEY=abc;echo ok",
+    ];
+
+    expect(redactSecretLines(lines).at(-1)).toBe(
+      "      env API_KEY=***;echo ok"
+    );
+  });
+
+  test("a lower-case env instruction is still masked whole", () => {
+    expect(
+      dockerfileFrame(["FROM alpine:3.21", "env API_KEY=not-a;real-value"])
+    ).toEqual(["FROM alpine:3.21", "env API_KEY=***"]);
   });
 });
 
@@ -188,7 +279,7 @@ describe("the code frame keeps text no rule reports", () => {
       ["ENV A=1 \\", "  JWT_SECRET=$JWT_SECRET"],
     ],
   ])("%j", (lines, expected) => {
-    expect(redactSecretLines(lines)).toEqual(expected);
+    expect(dockerfileFrame(lines)).toEqual(expected);
   });
 });
 
@@ -221,12 +312,12 @@ const adversarialTexts = [
   { name: "repeated ONBUILD", text: `${repeat("ONBUILD ")}ENV A=b` },
 ];
 
-describe("redactSecrets on a long ENV or ARG line", () => {
+describe("redactDockerfileInstruction on a long ENV or ARG line", () => {
   test.each(adversarialTexts)(
     "finishes 200,000 characters of $name within a second",
     ({ text }) => {
       const start = performance.now();
-      redactSecrets(text);
+      redactDockerfileInstruction(text);
       expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
     }
   );
@@ -252,7 +343,7 @@ describe("redactSecretLines on many continued lines", () => {
     "finishes 200,000 characters of $name within a second",
     ({ lines }) => {
       const start = performance.now();
-      redactSecretLines(lines);
+      dockerfileFrame(lines);
       expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
     }
   );

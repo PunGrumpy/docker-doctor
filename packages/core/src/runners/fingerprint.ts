@@ -12,7 +12,11 @@ import {
 
 import { parseDockerfile } from "../parsers/dockerfile-parser";
 import { allComposeRules, findRule } from "../rules/index";
-import { looksSecret, redactSecrets } from "../rules/redact-secrets";
+import {
+  looksSecret,
+  redactDockerfileInstruction,
+  redactSecrets,
+} from "../rules/redact-secrets";
 import type { Diagnostic, FingerprintedDiagnostic } from "../types/index";
 
 // 64 bits. A collision needs billions of findings in one project.
@@ -74,7 +78,13 @@ const dockerfileSubjects = (content: string): SubjectAt => {
 
   const lines = content.split(LINE_BREAK);
 
-  return (line) => collapse(instructions.get(line) ?? lines[line - 1] ?? "");
+  return (line) => {
+    const instruction = instructions.get(line);
+
+    return instruction === undefined
+      ? collapse(lines[line - 1] ?? "")
+      : redactDockerfileInstruction(collapse(instruction));
+  };
 };
 
 // A mapping key or a list item, under its parent. Naming every item at every

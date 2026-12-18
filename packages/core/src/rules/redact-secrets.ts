@@ -2,6 +2,8 @@ import {
   matchParserDirective,
   stripLeadingBom,
 } from "../parsers/dockerfile-directives";
+import { parseDockerfile } from "../parsers/dockerfile-parser";
+import type { DockerfileInstruction } from "../types/index";
 import {
   isMaskedSecretKey,
   isMaskedSecretValue,
@@ -309,20 +311,40 @@ const maskConfigSet = (
   );
 };
 
+// The value of `ENV KEY value` runs to the end of the instruction, so it may
+// start or go on below a line continuation.
+const maskContinuedEnvSpaceForm = (
+  text: string,
+  escapeCharacter: EscapeCharacter
+): string => {
+  const joined = joinContinuations(text, escapeCharacter);
+
+  return maskSpans(
+    text,
+    [...joined.matchAll(ENV_SPACE_FORM_RE)].flatMap((match) => {
+      const { key = "", value = "" } = match.groups ?? {};
+      const end = match.index + match[0].length;
+
+      return looksSecret(key) && isMaskedSecretValue(value.trimEnd())
+        ? [{ end, start: end - value.length }]
+        : [];
+    })
+  );
+};
+
 // An `ENV` or `ARG` instruction, also as an `ONBUILD` trigger. A file read
 // as lines keeps its byte order mark on the first one.
 const ENV_ARG_LEAD_RE =
   /^\uFEFF?[ \t]*(?:ONBUILD[ \t]+)?(?<keyword>ENV|ARG)(?=[ \t])/gimu;
 
 const BLANK_RE = /\s/u;
-const INNER_WORD_RE = /\s(?<word>\S+)/gu;
 
 // BuildKit removes a line continuation, so the halves of a word split by one
 // make one word. `origin` gives the index in the text of each character of
-// the copy. The `config set` pass keeps its own copy with spaces, which
-// reads the halves as two words.
+// the copy, or is null when the text has no continuation. The `config set`
+// pass keeps its own copy with spaces, which reads the halves as two words.
 interface StrippedText {
-  origin: number[];
+  origin: number[] | null;
   text: string;
 }
 
@@ -330,6 +352,12 @@ const stripContinuations = (
   text: string,
   escapeCharacter: EscapeCharacter
 ): StrippedText => {
+  const gaps = [...text.matchAll(LINE_CONTINUATION_RE[escapeCharacter])];
+
+  if (gaps.length === 0) {
+    return { origin: null, text };
+  }
+
   const parts: string[] = [];
   const origin: number[] = [];
   let copied = 0;
@@ -342,7 +370,7 @@ const stripContinuations = (
     }
   };
 
-  for (const gap of text.matchAll(LINE_CONTINUATION_RE[escapeCharacter])) {
+  for (const gap of gaps) {
     copyUpTo(gap.index);
     copied = gap.index + gap[0].length;
   }
@@ -418,18 +446,123 @@ const secretValueSpan = (key: string, value: string, end: number): Span[] =>
     ? [{ end, start: end - value.length }]
     : [];
 
-// A `key=value` word masks its value up to the end of the word. A value
-// under a key that is not a secret can hold `key=value` words of its own,
-// as in `PGCONNINFO="host=db password=..."`, which the secrets rules find by
-// splitting at whitespace. Such a value ends at whitespace or at the quote
-// that closes the word.
-const findWordValues = (text: string, word: Word): Span[] => {
-  const body = text.slice(word.start, word.end);
-  const equals = body.indexOf("=");
+const isQuote = (character: string | undefined): boolean =>
+  character === '"' || character === "'";
+
+const skipTo = (
+  text: string,
+  { end, start }: Span,
+  stop: (character: string) => boolean
+): number => {
+  let index = start;
+
+  while (index < end && !stop(text[index])) {
+    index += 1;
+  }
+
+  return index;
+};
+
+// An inner value that opens with a quote, or with the escape character and
+// a double quote, runs to its matching closer. Any other runs to whitespace.
+const innerValueEnd = (
+  text: string,
+  { end, start }: Span,
+  escapeCharacter: EscapeCharacter
+): number => {
+  const opener =
+    text[start] === escapeCharacter && text[start + 1] === '"'
+      ? `${escapeCharacter}"`
+      : text[start];
+
+  if (!(isQuote(opener) || opener.length === 2)) {
+    return skipTo(text, { end, start }, (c) => BLANK_RE.test(c));
+  }
+
+  const close = text.indexOf(opener, start + opener.length);
+
+  return close === -1 || close + opener.length > end
+    ? end
+    : close + opener.length;
+};
+
+// The `key=value` words inside a value, as the secrets rules find them by
+// splitting at whitespace. `first` says a word starts at `start`, right
+// after an opening quote.
+const findInnerValues = (
+  text: string,
+  { end, start }: Span,
+  first: boolean,
+  escapeCharacter: EscapeCharacter
+): Span[] => {
+  const spans: Span[] = [];
+  let atWordStart = first;
+  let index = start;
+
+  while (index < end) {
+    if (BLANK_RE.test(text[index])) {
+      atWordStart = true;
+      index += 1;
+    } else if (atWordStart) {
+      const equals = skipTo(
+        text,
+        { end, start: index },
+        (c) => c === "=" || BLANK_RE.test(c)
+      );
+
+      if (equals > index && text[equals] === "=") {
+        const valueEnd = innerValueEnd(
+          text,
+          { end, start: equals + 1 },
+          escapeCharacter
+        );
+
+        spans.push(
+          ...secretValueSpan(
+            text.slice(index, equals),
+            text.slice(equals + 1, valueEnd),
+            valueEnd
+          )
+        );
+        index = valueEnd;
+      } else {
+        index = equals;
+      }
+
+      atWordStart = false;
+    } else {
+      index += 1;
+    }
+  }
+
+  return spans;
+};
+
+// A `key=value` word masks its value up to the end of the word. A word that
+// opens with a quote has no key of its own. A value that is not masked
+// whole is read for `key=value` words of its own, as in
+// `PGCONNINFO="host=db password=..."`.
+const findWordValues = (
+  text: string,
+  word: Word,
+  escapeCharacter: EscapeCharacter
+): Span[] => {
+  const end = word.end - (word.closed ? 1 : 0);
+
+  const equals = isQuote(text[word.start])
+    ? word.end
+    : skipTo(text, word, (c) => c === "=");
+
+  if (equals === word.end) {
+    const quoted = isQuote(text[word.start]);
+    const start = quoted ? word.start + 1 : word.start;
+
+    return findInnerValues(text, { end, start }, quoted, escapeCharacter);
+  }
 
   const whole = secretValueSpan(
-    body.slice(0, Math.max(equals, 0)),
-    body.slice(equals + 1),
+    text.slice(word.start, equals),
+    text.slice(equals + 1, word.end),
     word.end
   );
 
@@ -437,20 +570,10 @@ const findWordValues = (text: string, word: Word): Span[] => {
     return whole;
   }
 
-  return [...body.matchAll(INNER_WORD_RE)].flatMap((match) => {
-    const inner = match.groups?.word ?? "";
-    const innerEquals = inner.indexOf("=");
-    const innerEnd = match.index + match[0].length;
-    const atClose = word.closed && innerEnd === body.length ? 1 : 0;
+  const quoted = isQuote(text[equals + 1]);
+  const start = quoted ? equals + 2 : equals + 1;
 
-    return innerEquals > 0
-      ? secretValueSpan(
-          inner.slice(0, innerEquals),
-          inner.slice(innerEquals + 1, inner.length - atClose),
-          word.start + innerEnd - atClose
-        )
-      : [];
-  });
+  return findInnerValues(text, { end, start }, quoted, escapeCharacter);
 };
 
 // `ENV KEY value` with no `=` in the first word is the old form, whose
@@ -458,17 +581,21 @@ const findWordValues = (text: string, word: Word): Span[] => {
 const findEnvArgValues = (
   text: string,
   keyword: string,
-  words: readonly Word[]
+  words: readonly Word[],
+  escapeCharacter: EscapeCharacter
 ): Span[] => {
   const [first, second] = words;
   const last = words.at(-1);
+
+  const valuesOf = (word: Word): Span[] =>
+    findWordValues(text, word, escapeCharacter);
 
   if (
     first === undefined ||
     keyword.toUpperCase() === "ARG" ||
     text.slice(first.start, first.end).includes("=")
   ) {
-    return words.flatMap((word) => findWordValues(text, word));
+    return words.flatMap(valuesOf);
   }
 
   if (second === undefined || last === undefined) {
@@ -481,9 +608,7 @@ const findEnvArgValues = (
     last.end
   );
 
-  return rest.length > 0
-    ? rest
-    : words.slice(1).flatMap((word) => findWordValues(text, word));
+  return rest.length > 0 ? rest : words.slice(1).flatMap(valuesOf);
 };
 
 // The value of an `ENV` or `ARG` secret runs to the end of its word, or of
@@ -495,6 +620,9 @@ const maskEnvArgValues = (
 ): string => {
   const stripped = stripContinuations(text, escapeCharacter);
 
+  const originOf = (index: number): number =>
+    stripped.origin === null ? index : stripped.origin[index];
+
   const spans = [...stripped.text.matchAll(ENV_ARG_LEAD_RE)].flatMap((lead) => {
     const start = lead.index + lead[0].length;
     const lineEnd = stripped.text.indexOf("\n", start);
@@ -503,23 +631,30 @@ const maskEnvArgValues = (
     return findEnvArgValues(
       stripped.text,
       lead.groups?.keyword ?? "",
-      readWords(stripped.text, { end, start }, escapeCharacter)
+      readWords(stripped.text, { end, start }, escapeCharacter),
+      escapeCharacter
     );
   });
 
   return maskSpans(
     text,
     spans.map(({ end, start }) => ({
-      end: stripped.origin[end - 1] + 1,
-      start: stripped.origin[start],
+      end: originOf(end - 1) + 1,
+      start: originOf(start),
     }))
   );
 };
 
-const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
-  // The ENV and ARG pass reads the text as written, before a shell pattern
-  // masks part of a value and moves its quotes.
-  const flagsMasked = maskEnvArgValues(text, escapeCharacter)
+// `envArg` says the text is one Dockerfile `ENV` or `ARG` instruction. Its
+// values are read as BuildKit reads them, before a shell pattern masks part
+// of a value and moves its quotes. Any other text, such as a heredoc body
+// or a Compose file, keeps the shell reading.
+const redactText = (
+  text: string,
+  escapeCharacter: EscapeCharacter,
+  envArg = false
+): string => {
+  const flagsMasked = (envArg ? maskEnvArgValues(text, escapeCharacter) : text)
     .replaceAll(URL_USERINFO_RE, `$<scheme>${REDACTED}@`)
     .replaceAll(URL_RE, maskQuery)
     .replaceAll(
@@ -541,9 +676,11 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
     );
 
   // The line pass still masks an `ENV` line that continues another
-  // instruction, which the ENV and ARG pass reads as part of that
-  // instruction.
-  const masked = maskConfigSet(flagsMasked, escapeCharacter)
+  // instruction, which the joined copy reads as part of that instruction.
+  const masked = maskContinuedEnvSpaceForm(
+    maskConfigSet(flagsMasked, escapeCharacter),
+    escapeCharacter
+  )
     .replaceAll(ENV_SPACE_FORM_RE, maskEnvSpaceForm)
     .replaceAll(MAPPING_LINE_RE, maskMapping);
 
@@ -557,6 +694,14 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
  * of messages, reports and PR comments.
  */
 export const redactSecrets = (text: string): string => redactText(text, "\\");
+
+/**
+ * Masks one Dockerfile instruction, continuations joined, like
+ * `redactSecrets`. An `ENV` or `ARG` value is masked to the end of its word
+ * as BuildKit reads it.
+ */
+export const redactDockerfileInstruction = (text: string): string =>
+  redactText(text, "\\", true);
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper
@@ -691,20 +836,43 @@ const findJoinedRuns = (
   return runs;
 };
 
+const ONBUILD_ENV_ARG_RE = /^(?:ENV|ARG)\s/iu;
+
+const isEnvArg = ({ args, instruction }: DockerfileInstruction): boolean =>
+  instruction === "ENV" ||
+  instruction === "ARG" ||
+  (instruction === "ONBUILD" && ONBUILD_ENV_ARG_RE.test(args));
+
+// The indexes of the lines that start an `ENV` or `ARG` instruction. A line
+// in a heredoc body is not one, whatever it starts with.
+const findEnvArgLines = (lines: readonly string[]): Set<number> => {
+  try {
+    return new Set(
+      parseDockerfile(lines.join("\n")).flatMap((inst) =>
+        isEnvArg(inst) ? [inst.line - 1] : []
+      )
+    );
+  } catch {
+    return new Set();
+  }
+};
+
 // `redactSecrets` reads a `config set` key and its value across a line
 // continuation, so each run of joined lines is masked as one text. A mask
 // keeps the line breaks of the value it hides, so the run splits back into
 // as many lines as it had.
 const redactJoinedRuns = (
   lines: readonly string[],
-  escapeCharacter: EscapeCharacter
+  escapeCharacter: EscapeCharacter,
+  envArgLines: ReadonlySet<number>
 ): string[] => {
   const masked = [...lines];
 
   for (const run of findJoinedRuns(lines, escapeCharacter)) {
     const joined = redactText(
       run.map((index) => lines[index]).join("\n"),
-      escapeCharacter
+      escapeCharacter,
+      envArgLines.has(run[0])
     ).split("\n");
 
     for (const [position, index] of run.entries()) {
@@ -715,17 +883,26 @@ const redactJoinedRuns = (
   return masked;
 };
 
+export interface RedactLinesOptions {
+  /** The lines are a Dockerfile, so its `ENV` and `ARG` values are read as BuildKit reads them. */
+  dockerfile?: boolean;
+}
+
 /**
  * Masks the lines of a file like `redactSecrets`, and also a secret value
  * that starts on a later line than its key: a YAML block scalar under a
  * secret key, the word after a secret flag that ends a line with `\`, or a
  * `config set` or `ENV KEY value` value on a line joined to its key with
- * `\`. Lines are joined
- * as BuildKit joins them, with the escape character a Dockerfile sets.
+ * `\`. Lines are joined as BuildKit joins them, with the escape character a
+ * Dockerfile sets.
  */
-export const redactSecretLines = (lines: readonly string[]): string[] => {
+export const redactSecretLines = (
+  lines: readonly string[],
+  { dockerfile = false }: RedactLinesOptions = {}
+): string[] => {
   const escapeCharacter = escapeCharacterOf(lines);
-  const joinedRuns = redactJoinedRuns(lines, escapeCharacter);
+  const envArgLines = dockerfile ? findEnvArgLines(lines) : new Set<number>();
+  const joinedRuns = redactJoinedRuns(lines, escapeCharacter, envArgLines);
   let continuation: Continuation = { kind: "none" };
 
   return lines.map((line, index) => {
