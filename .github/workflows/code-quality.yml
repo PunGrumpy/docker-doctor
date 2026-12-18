@@ -27,8 +27,9 @@ jobs:
               bun run fix &&
                 bun run docs:rules &&
                 bun run kit:sync &&
+                bun run licenses:sync &&
                 bun run check:rule-count &&
-                git add --intent-to-add -- apps/web/content/docs/reference/rules kits/docker-doctor/docker-doctor.yaml &&
+                git add --intent-to-add -- apps/web/content/docs/reference/rules kits/docker-doctor/docker-doctor.yaml packages/docker-doctor/THIRD-PARTY-LICENSES.md &&
                 git diff --exit-code
           - name: Typecheck
             command: bun run typecheck
