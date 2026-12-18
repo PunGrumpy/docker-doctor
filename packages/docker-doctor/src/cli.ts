@@ -1562,7 +1562,17 @@ rules
   });
 
 const cliArguments = process.argv.slice(2);
-const scanCommandHint = describeScanCommand(cliArguments);
+
+const scanCommandHint = describeScanCommand(
+  cliArguments,
+  new Set(
+    program.options.flatMap((option) =>
+      option.required
+        ? [option.short, option.long].filter((flag) => flag !== undefined)
+        : []
+    )
+  )
+);
 
 if (scanCommandHint !== null && !existsSync(path.resolve(cliArguments[0]))) {
   console.error(`Error: ${scanCommandHint}`);
