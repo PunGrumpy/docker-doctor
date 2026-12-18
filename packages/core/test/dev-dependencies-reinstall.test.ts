@@ -35,3 +35,33 @@ describe("avoidDevDependencies after a production reinstall", () => {
     expect(findings.map(({ line }) => line)).toEqual([2]);
   });
 });
+
+describe("avoidDevDependencies in a heredoc RUN", () => {
+  test("a shell heredoc that runs npm ci is flagged", () => {
+    expect(
+      check("FROM node:22\nRUN <<EOF\nset -e\nnpm ci\nnpm run build\nEOF\n")
+    ).toHaveLength(1);
+  });
+
+  test("an export on an earlier body line reaches the install", () => {
+    expect(
+      check(
+        "FROM node:22\nRUN <<EOF\nexport NODE_ENV=production\nnpm ci\nEOF\n"
+      )
+    ).toHaveLength(0);
+  });
+
+  test("a production reinstall on a later body line clears the install", () => {
+    expect(
+      check(
+        "FROM node:22\nRUN <<EOF\nnpm ci\nnpm run build\nnpm ci --omit=dev\nEOF\n"
+      )
+    ).toHaveLength(0);
+  });
+
+  test("a heredoc that cat writes to a file is data", () => {
+    expect(
+      check("FROM node:22\nRUN cat <<EOF > notes.txt\nnpm ci\nEOF\n")
+    ).toHaveLength(0);
+  });
+});
