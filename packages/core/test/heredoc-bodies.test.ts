@@ -42,6 +42,18 @@ describe("a space after <<", () => {
       ])
     ).toEqual(["2 docker-doctor/clean-package-cache"]);
   });
+
+  test.each([
+    "<<EOF env sh",
+    "<<EOF env -i sh",
+    "<<EOF env LANG=C bash -e",
+    "<<EOF exec sh",
+    "<<EOF /usr/bin/env bash",
+  ])("reads the body of RUN %s, as a shell runs it", (run) => {
+    expect(
+      shellFindings(run, ["apt-get update", "apt-get install -y curl"])
+    ).toContain("2 docker-doctor/clean-package-cache");
+  });
 });
 
 const COMMANDS = [

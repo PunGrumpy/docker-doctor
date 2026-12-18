@@ -168,6 +168,7 @@ const namedCommands = (script: string, names: string[]): string[][] =>
 
 const COMMENT_LINE_RE = /^\s*#/u;
 const CONTINUATION_RE = /\\\r?\n/gu;
+const OPENER_WORD_RE = /^\S+/u;
 
 // BuildKit runs a `RUN <<EOF` body that starts with `#!` through the program
 // that line names, which may be found through env: `#!/usr/bin/env python3`.
@@ -210,11 +211,12 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   );
 
   // BuildKit runs the body itself only when the opener is the whole command.
-  // In `RUN <<EOF cat > notes.txt` the shell runs the words after it.
+  // In `RUN <<EOF cat > notes.txt` the shell runs the words after it, and
+  // in `RUN <<EOF env sh` the command that env starts.
   const [command] =
     before.length > 0
       ? before
-      : splitShellWords(header.slice(heredoc.index)).slice(1);
+      : commandWords(header.slice(heredoc.index).replace(OPENER_WORD_RE, ""));
 
   const reader = command ?? shebangProgram(body[0] ?? "");
 
