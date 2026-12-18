@@ -333,11 +333,16 @@ const documentInputs = (source: ComposeSource): RuleInput[] => {
       }));
 };
 
-// The service another service extends, as the file writes it.
-const parentName = (config: ComposeMapping): ComposeValue | undefined =>
-  isComposeString(config.extends)
-    ? config.extends
-    : composeField(config.extends, "service");
+// The service of the same file another service extends, as written.
+const parentName = (config: ComposeMapping): ComposeValue | undefined => {
+  const { extends: parent } = config;
+
+  if (composeField(parent, "file") !== undefined) {
+    return undefined;
+  }
+
+  return isComposeString(parent) ? parent : composeField(parent, "service");
+};
 
 const runsAlone = (config: ComposeMapping): boolean =>
   config.image !== undefined ||
@@ -346,10 +351,20 @@ const runsAlone = (config: ComposeMapping): boolean =>
   isProviderService(config);
 
 // The services a file writes in full: one that Compose can run without
-// another file, or one that another service of the file extends.
-const completeServices = (document: ComposeValue): Set<string> => {
+// another file, or one that another service of the file extends. One that
+// takes a setting away with `!reset` or `!override` is judged too, as the
+// setting is then gone from the included service.
+const completeServices = ({
+  document,
+  replacedPaths,
+}: ComposeFile): Set<string> => {
   const services = composeField(document, "services");
-  const complete = new Set<string>();
+
+  const complete = new Set<string>(
+    replacedPaths.flatMap(([root, name]) =>
+      root === "services" && name !== undefined ? [name] : []
+    )
+  );
 
   if (!isComposeMapping(services)) {
     return complete;
@@ -382,13 +397,13 @@ const completeServices = (document: ComposeValue): Set<string> => {
  */
 const includedAdditions = (
   project: ComposeValue,
-  documents: readonly ComposeValue[]
+  files: readonly ComposeFile[]
 ): ((name: string) => boolean) => {
   if (!hasIncludes(project)) {
     return () => false;
   }
 
-  const complete = documents.map(completeServices);
+  const complete = files.map(completeServices);
 
   return (name) => !complete.some((names) => names.has(name));
 };
@@ -398,7 +413,7 @@ const includedAdditions = (
 const judgedInput = (source: ComposeSource): RuleInput => {
   const input = ownInput(source);
   const { document } = source.compose;
-  const added = includedAdditions(document, [document]);
+  const added = includedAdditions(document, [source.compose]);
 
   if (!(isComposeMapping(document) && isComposeMapping(document.services))) {
     return input;
@@ -643,10 +658,7 @@ const pairInputs = (
     composeServices(base.compose.document).map(([name]) => name)
   );
 
-  const added = includedAdditions(project, [
-    base.compose.document,
-    override.compose.document,
-  ]);
+  const added = includedAdditions(project, [base.compose, override.compose]);
 
   const baseInputs = new Map<ComposeRule, RuleInput>();
   const overrideInputs = new Map<ComposeRule, RuleInput>();
@@ -704,9 +716,7 @@ const sharesService = (base: ComposeSource, overlay: ComposeSource) => {
     composeServices(base.compose.document).map(([name]) => name)
   );
 
-  const added = includedAdditions(base.compose.document, [
-    overlay.compose.document,
-  ]);
+  const added = includedAdditions(base.compose.document, [overlay.compose]);
 
   return composeServices(overlay.compose.document).some(
     ([name]) => inBase.has(name) || added(name)

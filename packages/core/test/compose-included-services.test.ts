@@ -335,3 +335,51 @@ test("a template that another service extends does not pair a standalone overlay
     "undefined-model-reference:4",
   ]);
 });
+
+const INCLUDED_WEB = lines(
+  "services:",
+  "  web:",
+  "    image: nginx:1.27",
+  "    restart: always",
+  "    deploy:",
+  "      resources:",
+  '        limits: {cpus: "0.5", memory: 256M}'
+);
+
+describe("a service whose settings the override takes away from an included service", () => {
+  test.each([
+    ["compose.override.yaml", "restart: !reset null"],
+    ["compose.override.yaml", "deploy: !reset {}"],
+    ["compose.dev.yaml", "restart: !reset null"],
+  ])("is judged in %s with %s", (overlay, removal) => {
+    expect(
+      findingsIn(
+        {
+          [overlay]: lines("services:", "  web:", `    ${removal}`),
+          "compose.yaml": INCLUDING_BASE,
+          "t1/compose.yaml": INCLUDED_WEB,
+        },
+        overlay
+      )
+    ).toEqual(["require-resource-limits:2", "require-restart-policy:2"]);
+  });
+});
+
+test("a service another file's service extends by name still only adds to the included one", () => {
+  expect(
+    findingsIn(
+      {
+        "compose.override.yaml": lines(
+          "services:",
+          "  web:",
+          '    ports: ["127.0.0.1:8080:80"]',
+          "  api:",
+          "    extends: {file: common.yaml, service: web}"
+        ),
+        "compose.yaml": INCLUDING_BASE,
+        "t1/compose.yaml": INCLUDED_WEB,
+      },
+      "compose.override.yaml"
+    )
+  ).toEqual(["require-resource-limits:4", "require-restart-policy:4"]);
+});
