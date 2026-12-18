@@ -8,6 +8,7 @@ import { splitShellCommands, splitShellWords } from "./shell-words";
 const ENV_ASSIGNMENT_WORD_RE = /^[A-Za-z_]\w*=/u;
 const SHELL_COMMAND_FLAG_RE = /^-\w*c$/u;
 const SHELL_NAME_RE = /(?:^|\/)(?:ba|da|a|z|mk|k)?sh$/u;
+const SHORT_OPTIONS_RE = /^[-+]\w/u;
 
 // Words that open a command without being the command. In POSIX grammar the
 // word after one of them is in command position.
@@ -205,6 +206,40 @@ const headerWords = (
   return text + header.slice(at, to);
 };
 
+interface ShellOptions {
+  // The index of the first operand, such as a script path.
+  operand: number;
+  // `-c`, which makes the shell run an argument instead of its stdin.
+  runsArgument: boolean;
+}
+
+// Reads the options of a shell up to `--` or its first operand. A short
+// cluster may hold `c` anywhere (`-ec`), and `-o` or `-O` takes the next
+// word as its value, as in `bash -euo pipefail`.
+const readShellOptions = (words: string[]): ShellOptions => {
+  let index = 0;
+  let runsArgument = false;
+
+  while (index < words.length) {
+    const word = words[index];
+
+    if (word === "--") {
+      return { operand: index + 1, runsArgument };
+    }
+
+    if (word.startsWith("--")) {
+      index += 1;
+    } else if (SHORT_OPTIONS_RE.test(word)) {
+      runsArgument ||= word.startsWith("-") && word.includes("c");
+      index += /[oO]/u.test(word) ? 2 : 1;
+    } else {
+      break;
+    }
+  }
+
+  return { operand: index, runsArgument };
+};
+
 // `RUN 3<<EOF sh /dev/fd/3`: a shell given a descriptor's heredoc as its
 // script, which BuildKit runs.
 const descriptorScript = (
@@ -227,12 +262,32 @@ const descriptorScript = (
     : undefined;
 };
 
-// The words of the command that reads `heredoc`.
-const heredocCommand = (
+// Whether the command after the opener runs the body in a shell: one of its
+// words, before any `--`, names a shell that `-c` does not turn to an
+// argument. A wrapper such as `env`, `exec` or `timeout 5` may come first.
+const shellAfterOpener = (words: string[]): boolean => {
+  const end = words.indexOf("--");
+
+  const shell = words
+    .slice(0, end === -1 ? undefined : end)
+    .findIndex((word) => SHELL_NAME_RE.test(word));
+
+  return shell !== -1 && !readShellOptions(words.slice(shell + 1)).runsArgument;
+};
+
+// Whether a shell runs the body of `heredoc`. A command before the opener
+// reads it when that command is a shell without `-c`. With none, BuildKit
+// runs the body itself only when the opener is the whole command, and the
+// shell otherwise runs the command after it: `cat` in
+// `RUN <<EOF cat > notes.txt`, `sh` in `RUN <<EOF env sh`. With no command
+// at all but other text, as in `RUN <<EOF | sh`, the body is the stdin of an
+// empty command and never runs.
+const runsHeredoc = (
   header: string,
   openers: HeredocOpener[],
-  heredoc: HeredocOpener
-): string[] => {
+  heredoc: HeredocOpener,
+  body: string[]
+): boolean => {
   const earlier = openers.slice(0, openers.indexOf(heredoc));
 
   // Earlier openers are redirections, not command words.
@@ -245,31 +300,29 @@ const heredocCommand = (
     header.slice(earlier.at(-1)?.end ?? 0, heredoc.index),
   ].join("");
 
-  const before = commandWords(splitShellCommands(beforeOpener).at(-1) ?? "");
+  const [command, ...args] = commandWords(
+    splitShellCommands(beforeOpener).at(-1) ?? ""
+  );
 
-  // BuildKit runs the body itself only when the opener is the whole command,
-  // so with no command before the opener the shell runs the one after it:
-  // `cat` in `RUN <<EOF cat > notes.txt`, `sh` in `RUN <<EOF env sh`.
-  return before.length > 0
-    ? before
-    : commandWords(
-        splitShellCommands(
-          headerWords(header, openers, heredoc.end, header.length)
-        )[0] ?? ""
-      );
-};
+  if (command !== undefined) {
+    return SHELL_NAME_RE.test(command) && !readShellOptions(args).runsArgument;
+  }
 
-// Whether a shell runs the body, with no command or a `#!` line naming one.
-// A shell given `-c` runs that argument, and the heredoc is its stdin.
-const readsAsShell = (
-  [command, ...args]: string[],
-  body: string[]
-): boolean => {
-  const reader = command ?? shebangProgram(body[0] ?? "");
+  const after = splitShellWords(
+    splitShellCommands(
+      headerWords(header, openers, heredoc.end, header.length)
+    )[0] ?? ""
+  );
+
+  if (after.length > 0) {
+    return shellAfterOpener(after);
+  }
+
+  const reader = shebangProgram(body[0] ?? "");
 
   return (
-    (reader === undefined || SHELL_NAME_RE.test(reader)) &&
-    !args.some((word) => SHELL_COMMAND_FLAG_RE.test(word))
+    headerWords(header, openers, 0, header.length).trim() === "" &&
+    (reader === undefined || SHELL_NAME_RE.test(reader))
   );
 };
 
@@ -321,7 +374,7 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
 
   const body = lines.slice(start, closer === -1 ? undefined : closer);
 
-  if (!readsAsShell(heredocCommand(header, openers, heredoc), body)) {
+  if (!runsHeredoc(header, openers, heredoc, body)) {
     return null;
   }
 
