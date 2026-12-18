@@ -87,3 +87,19 @@ export const parseCountQuery = (value: string | null, fallback = 0): number => {
 
   return Math.max(0, n);
 };
+
+interface ShareQuery {
+  readonly e?: string;
+  readonly s?: string;
+  readonly w?: string;
+}
+
+// The canonical and og:url of a shared score page. Built from the parsed
+// values so it always names the score the page renders, never raw query text.
+export const getSharePath = ({ e, s, w }: ShareQuery): string => {
+  const score = parseScoreQuery(s ?? null);
+  const errors = parseCountQuery(e ?? null);
+  const warnings = parseCountQuery(w ?? null);
+
+  return `/share?s=${score}&e=${errors}&w=${warnings}`;
+};
