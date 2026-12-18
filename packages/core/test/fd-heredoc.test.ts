@@ -17,10 +17,22 @@ const findings = (lines: string[]) =>
     ({ line, rule }) => `${line} ${rule}`
   );
 
+const shellFindings = (lines: string[]) =>
+  findings(lines).filter((finding) =>
+    SHELL_RULES.some((rule) => finding.endsWith(rule))
+  );
+
 const instructionsOf = (run: string) =>
   parseDockerfile(["FROM alpine:3.21", run, "USER app"].join("\n")).map(
     ({ instruction }) => instruction
   );
+
+const BODY = [
+  "apt-get install -y curl | tee /var/log/install.log",
+  "make; cd /srv",
+  "EOF",
+  "USER nobody",
+];
 
 describe("a heredoc on a file descriptor", () => {
   const PYTHON = [
@@ -59,6 +71,26 @@ describe("a heredoc on a file descriptor", () => {
         "USER app",
       ]).filter((finding) => SHELL_RULES.some((rule) => finding.endsWith(rule)))
     ).toEqual([]);
+  });
+
+  test.each([
+    "sh -c 'cat /dev/fd/3 > /tmp/notes.txt' 3<<EOF",
+    "bash -c 'cat /dev/fd/3' 3<<EOF",
+  ])("is data for the shell rules after RUN %s", (run) => {
+    expect(
+      shellFindings(["FROM python:3.12-slim", `RUN ${run}`, ...BODY])
+    ).toEqual([]);
+  });
+
+  test("on descriptor 0 is a script the shell runs, like RUN <<EOF", () => {
+    expect(
+      shellFindings([
+        "FROM debian:12-slim",
+        "RUN 0<<EOF",
+        "make; cd /srv",
+        "EOF",
+      ])
+    ).toEqual(["2 docker-doctor/avoid-run-cd"]);
   });
 });
 

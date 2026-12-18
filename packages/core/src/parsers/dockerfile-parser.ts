@@ -62,7 +62,10 @@ const WHITESPACE_RE = /\s/u;
 // BuildKit ends a heredoc only on a line that is exactly the delimiter.
 // With `<<-` it strips leading tabs (not spaces) before comparing.
 export interface HeredocOpener {
+  // Where the word starts, at its file descriptor if it names one.
   index: number;
+  // 0 is stdin, which a shell reads as its script.
+  fd: number;
   name: string;
   stripTabs: boolean;
 }
@@ -130,15 +133,16 @@ const matchInstructionKeyword = (
   return null;
 };
 
-// Whether only a run of digits stands between a word start and `index`.
-const startsWord = (line: string, index: number): boolean => {
+// Where the word that holds the `<<` at `index` starts, when only a run of
+// digits stands before the `<<` in it.
+const wordStart = (line: string, index: number): number | null => {
   let start = index;
 
   while (start > 0 && DIGIT_RE.test(line[start - 1])) {
     start -= 1;
   }
 
-  return start === 0 || WHITESPACE_RE.test(line[start - 1]);
+  return start === 0 || WHITESPACE_RE.test(line[start - 1]) ? start : null;
 };
 
 // Openers are matched on the original text (a quoted delimiter like
@@ -149,13 +153,15 @@ export const findHeredocOpeners = (line: string): HeredocOpener[] => {
 
   return [...line.matchAll(HEREDOC_OPENER_RE)].flatMap((match) => {
     const word = match.groups?.word ?? "";
+    const start = wordStart(line, match.index);
 
     return masked[match.index] === "<" &&
-      startsWord(line, match.index) &&
+      start !== null &&
       !QUOTE_RE.test(word.replaceAll(DELIMITER_PART_RE, ""))
       ? [
           {
-            index: match.index,
+            fd: Number(line.slice(start, match.index)),
+            index: start,
             name: word.replaceAll(
               DELIMITER_PART_RE,
               "$<single>$<double>$<escaped>"

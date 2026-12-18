@@ -184,7 +184,8 @@ const shebangProgram = (line: string): string | undefined => {
 };
 
 // The script of a RUN whose heredoc a shell reads: `RUN <<EOF` unless a `#!`
-// line names another program, or `RUN bash -e <<EOF`. The parser joins the
+// line names another program, or `RUN bash -e <<EOF`. A heredoc on another
+// descriptor than stdin is data, even after `sh`. The parser joins the
 // body lines with spaces into `args`, which hides the line breaks, so the body
 // is read from `raw`, where each line stands as written. The header line stays
 // in front of the body.
@@ -192,7 +193,7 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   const header = stripRunFlags(inst.heredocHeader ?? "");
   const [heredoc] = findHeredocOpeners(header);
 
-  if (heredoc === undefined) {
+  if (heredoc === undefined || heredoc.fd !== 0) {
     return null;
   }
 
