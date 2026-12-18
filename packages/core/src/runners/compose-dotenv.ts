@@ -1,10 +1,5 @@
 import { isComposeMapping, isComposeString } from "../parsers/compose-value";
-import { looksSecret } from "../rules/redact-secrets";
-import {
-  containsProviderToken,
-  isMaskedSecretValue,
-  URL_USERINFO_RE,
-} from "../rules/secret-keywords";
+import { looksSecret, redactSecrets } from "../rules/redact-secrets";
 import type { ComposeValue } from "../types/index";
 
 // Compose's variable names (compose-go template.go, `substitutionNamed`).
@@ -298,26 +293,24 @@ const interpolateValue = (
   );
 };
 
-// A variable whose name or value looks secret is never substituted, so no
-// rule can quote its value in any form. It reads as it does without the
-// `.env`.
-const looksSecretVariable = (name: string, value: string): boolean =>
-  (looksSecret(name) && isMaskedSecretValue(value)) ||
-  containsProviderToken(value) ||
-  value.search(URL_USERINFO_RE) !== -1;
+// A secret name keeps its variable out whatever the value holds, as a
+// password can look like a reference or a plain URL. Under any other name,
+// a value the code frame would mask in part stays out too: a provider
+// token, a URL with userinfo or a query. Such a variable reads as it does
+// without the `.env`, so no rule can quote its value in any form.
+const isUsable = (name: string, value: string): boolean =>
+  !looksSecret(name) && redactSecrets(value) === value;
 
 /**
  * How the rules read a Compose value with the `.env` file beside it: each
  * string with the variables the file sets replaced by their values, except
- * a variable whose name or value looks secret.
+ * a variable with a secret name or a value that holds a credential.
  */
 export const withDotEnv = (
   env: DotEnv | undefined
 ): ((value: ComposeValue) => ComposeValue) => {
   const usable = new Map(
-    [...(env ?? [])].filter(
-      ([name, value]) => !looksSecretVariable(name, value)
-    )
+    [...(env ?? [])].filter(([name, value]) => isUsable(name, value))
   );
 
   if (usable.size === 0) {

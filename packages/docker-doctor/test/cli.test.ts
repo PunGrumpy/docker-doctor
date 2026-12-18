@@ -1000,6 +1000,17 @@ describe("files that link outside the scanned directory", () => {
   });
 });
 
+const noDotEnv = () => {
+  // The run without a `.env` file is the expected output.
+};
+
+const findingsOf = (stdout: string) =>
+  parseReport(stdout).diagnostics.map(({ line, message, rule }) => ({
+    line,
+    message,
+    rule,
+  }));
+
 describe("the .env file beside a Compose file", () => {
   const SECRET = "not-a-real-value";
 
@@ -1147,6 +1158,53 @@ describe("the .env file beside a Compose file", () => {
       "docker-doctor/pin-service-image",
     ]);
   });
+
+  test.each([
+    ["DB_PASSWORD", "'$not-a-real-value'"],
+    ["DB_PASSWORD", "$$not-a-real-value"],
+    ["DB_PASSWORD", String.raw`"\$not-a-real-value"`],
+    ["DB_PASSWORD", "'$2b$10$not-a-real-bcrypt'"],
+    ["DB_PASSWORD", `'"$not-a-real-value"'`],
+    [
+      "API_TOKEN",
+      "https://not-a-real-secret-url.example/hook/not-a-real-token",
+    ],
+    [
+      "API_TOKEN",
+      "https://not-a-real-host.example/secret-path?token=not-a-real-value",
+    ],
+  ])(
+    "never substitutes a variable with a secret name: %s=%s",
+    async (name, written) => {
+      const compose = [
+        "services:",
+        "  app:",
+        "    image: nginx:1.27",
+        "    restart: unless-stopped",
+        "    mem_limit: 256m",
+        `    volumes: ["/etc/\${${name}}:/mnt"]`,
+        `    models: ["\${${name}}"]`,
+        "",
+      ].join("\n");
+
+      const writeRow = (_: string, dotEnv: string) => {
+        fs.writeFileSync(dotEnv, `${name}=${written}\n`);
+      };
+
+      const [json, verbose, expected] = await Promise.all([
+        scanWithDotEnv(writeRow, ["--json"], compose),
+        scanWithDotEnv(writeRow, ["--verbose"], compose),
+        scanWithDotEnv(noDotEnv, ["--json"], compose),
+      ]);
+
+      for (const { stderr, stdout } of [json, verbose]) {
+        expect(stdout).not.toContain("not-a-real");
+        expect(stderr).not.toContain("not-a-real");
+      }
+
+      expect(findingsOf(json.stdout)).toEqual(findingsOf(expected.stdout));
+    }
+  );
 });
 
 describe("agent-stack fixture", () => {

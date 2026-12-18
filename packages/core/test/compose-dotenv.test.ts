@@ -293,6 +293,7 @@ describe("the secret values of a .env file", () => {
   test.each([
     ["a URL with a password", `postgres://u:pass@${SECRET}.internal/db`],
     ["a provider token", `ghp_${"a1".repeat(18)}`],
+    ["a URL with a query", `https://${SECRET}.internal/hook?token=${SECRET}`],
   ])("a variable whose value is %s is not substituted", (_, value) => {
     const content = service("image: nginx:1.27", `models: ["\${URL}"]`);
     const text = findingsText(content, new Map([["URL", value]]));
@@ -311,6 +312,46 @@ describe("the secret values of a .env file", () => {
     expect(findings.map((d) => d.message).join("\n")).toContain(
       "image 'nginx:latest' uses the mutable 'latest' tag"
     );
+  });
+});
+
+const FAKE = "not-a-real";
+
+// Each pair is a name and its value as the `.env` file writes it.
+const SECRET_NAMED_ROWS = [
+  ["DB_PASSWORD", "'$not-a-real-value'"],
+  ["DB_PASSWORD", "$$not-a-real-value"],
+  ["DB_PASSWORD", String.raw`"\$not-a-real-value"`],
+  ["DB_PASSWORD", "'$2b$10$not-a-real-bcrypt'"],
+  ["DB_PASSWORD", `'"$not-a-real-value"'`],
+  ["API_TOKEN", "https://not-a-real-secret-url.example/hook/not-a-real-token"],
+  [
+    "API_TOKEN",
+    "https://not-a-real-host.example/secret-path?token=not-a-real-value",
+  ],
+  ["DB_PASSWORD", ""],
+] as const;
+
+const SECRET_NAMED_SETTINGS = [
+  (name: string) => `volumes: ["/etc/\${${name}}:/mnt"]`,
+  (name: string) => `models: ["\${${name}}"]`,
+];
+
+// The name alone decides: the value of a secret-named variable can look like
+// anything, a reference or a plain URL included.
+describe("the secret names of a .env file", () => {
+  test.each(
+    SECRET_NAMED_ROWS.flatMap(([name, written]) =>
+      SECRET_NAMED_SETTINGS.map((setting) => [name, written, setting] as const)
+    )
+  )("%s=%s is not substituted in case %#", (name, written, setting) => {
+    const env = parseDotEnv(lines(`${name}=${written}`));
+    const content = service("image: nginx:1.27", setting(name));
+    const text = findingsText(content, env);
+
+    expect(env.has(name)).toBe(true);
+    expect(text).not.toContain(FAKE);
+    expect(text).toBe(JSON.stringify(scan(content)));
   });
 });
 
