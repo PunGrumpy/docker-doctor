@@ -1,0 +1,64 @@
+import { describe, expect, test } from "bun:test";
+
+import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { avoidDevDependencies } from "../src/rules/image-size";
+
+const check = (source: string) =>
+  avoidDevDependencies.check(parseDockerfile(source), "Dockerfile");
+
+describe("avoidDevDependencies in a heredoc RUN", () => {
+  test.each(["<<EOF", "<<EOF sh", "<<EOF bash -e", "bash <<EOF"])(
+    "flags npm ci in a body that RUN %s runs as a script",
+    (run) => {
+      expect(
+        check(`FROM node:22\nRUN ${run}\nset -e\nnpm ci\nnpm run build\nEOF\n`)
+      ).toHaveLength(1);
+    }
+  );
+
+  test("an export on an earlier body line reaches the install", () => {
+    expect(
+      check(
+        "FROM node:22\nRUN <<EOF\nexport NODE_ENV=production\nnpm ci\nEOF\n"
+      )
+    ).toHaveLength(0);
+  });
+
+  test.each([
+    "cat <<EOF > notes.txt",
+    "<<EOF cat > notes.txt",
+    "<<EOF tee notes.txt",
+    '<<"EOF" python3',
+    "<<EOF sh -c 'cat > notes.txt'",
+    "sh -c 'cat > notes.txt' <<EOF",
+  ])("a body that RUN %s reads is data", (run) => {
+    expect(check(`FROM node:22\nRUN ${run}\nnpm ci\nEOF\n`)).toHaveLength(0);
+  });
+});
+
+// A second install does not clear the first, and these stay as they were.
+describe("avoidDevDependencies after a later install", () => {
+  test.each([
+    "npm ci && npm run build && npm ci --omit=dev",
+    "npm ci && npm ci --omit=dev",
+    "yarn install && yarn install --production",
+    "npm ci --prefix=/app/sub && npm ci --omit=dev",
+    'for d in /app/a /app/b; do cd "$d" && npm ci; done && npm ci --omit=dev',
+  ])("`%s` is flagged", (run) => {
+    expect(check(`FROM node:22\nRUN ${run}\n`)).toHaveLength(1);
+  });
+
+  test("a prune that omits dev clears the install", () => {
+    expect(
+      check("FROM node:22\nRUN npm ci && npm prune --omit=dev\n")
+    ).toHaveLength(0);
+  });
+
+  test("an install in a stage the final stage does not inherit is silent", () => {
+    expect(
+      check(
+        "FROM node:22 AS build\nRUN npm ci && npm run build\nFROM node:22-slim\nCOPY --from=build /app/dist /app\n"
+      )
+    ).toHaveLength(0);
+  });
+});

@@ -875,7 +875,7 @@ const installsDevDependencies = ({ env, inst }: StageRun): boolean => {
   let exported = env;
   let installed = false;
 
-  for (const segment of splitShellCommands(stripRunFlags(inst.args))) {
+  for (const segment of splitShellCommands(stripRunFlags(runShellText(inst)))) {
     const tokens = splitShellWords(segment);
 
     if (tokens[0] === "export") {
