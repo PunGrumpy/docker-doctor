@@ -12,7 +12,17 @@ npx @docker-doctor/cli@latest rules explain docker-doctor/no-root-user
 ```
 
 3. Stop after explaining unless the user asked for a configuration change.
-4. Choose the narrowest change from the decision guide. Edit the project's existing config file or `dockerDoctor` key in `package.json`. If neither exists, create `docker-doctor.config.ts`.
+4. Choose the narrowest change from the decision guide. Edit the project's existing config file or `dockerDoctor` key in `package.json`. If neither exists, create `docker-doctor.config.json` with a `$schema` key, because a JSON config loads whatever module type `package.json` sets, while a `.ts` config with `export default` fails to load under `"type": "commonjs"`:
+
+```json
+{
+  "$schema": "https://docker-doctor.vercel.app/schema.json",
+  "rules": {
+    "docker-doctor/no-root-user": "off"
+  }
+}
+```
+
 5. Validate the change did what they wanted:
 
 ```bash
