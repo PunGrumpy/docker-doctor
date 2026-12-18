@@ -431,7 +431,7 @@ export const useDockerignore: DockerfileRule = {
     return [];
   },
   defaultSeverity: "warning",
-  help: "Create a .dockerignore file in the same directory as the Dockerfile to prevent copying unnecessary files (like node_modules, logs, build artifacts).",
+  help: "Put a .dockerignore file at the root of the build context, the directory you pass to docker build, or name it <Dockerfile name>.dockerignore beside the Dockerfile, such as docker/Dockerfile.dockerignore. A .dockerignore beside a Dockerfile in a subdirectory is read only when that subdirectory is the build context. List node_modules, logs and build output in it so they are not copied into the image.",
   key: "docker-doctor/use-dockerignore",
   message: "Add a .dockerignore file",
 };

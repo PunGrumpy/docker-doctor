@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -68,7 +69,7 @@ import {
   SHOW_CURSOR,
 } from "./terminal-control";
 import { hasText } from "./text";
-import { describeUnknownCommand } from "./unknown-command";
+import { describeScanCommand, describeUnknownCommand } from "./unknown-command";
 import {
   scaffoldActionWorkflow,
   WORKFLOW_RELATIVE_PATH,
@@ -418,7 +419,16 @@ const loadSkillInstall = async () => await import("./agents/skill-install");
 // prompt for any other agent. Only reached when the scan found something.
 const runAgentHandoff = async (context: WizardContext): Promise<void> => {
   const { agentDisplayName, installSkillForAgents } = await loadSkillInstall();
-  const launchable = detectLaunchableAgents();
+  const detected = detectLaunchableAgents();
+  // --no-config says the repository is not trusted, and a launched agent
+  // would follow its instruction files with approvals off.
+  const launchable = context.ignoredConfig ? [] : detected;
+
+  if (launchable.length < detected.length) {
+    console.log(
+      "\n  Agents are not offered after --no-config, because they would run in this repository without asking for approval."
+    );
+  }
 
   const options = [
     ...launchable.map((agentId) => agentDisplayName(agentId)),
@@ -1426,7 +1436,7 @@ const resolveInstallAgents = async (
     return requested.filter((agent) => isSkillAgentType(agent));
   }
 
-  if (!(process.stdin.isTTY && process.stdout.isTTY)) {
+  if (!canAskQuestions()) {
     console.error(
       "Non-interactive run: pass --agent <id...> (e.g. --agent claude-code cursor)."
     );
@@ -1560,4 +1570,22 @@ rules
     console.log(`Help / Fix:       ${rule.help}\n`);
   });
 
-program.parse(process.argv);
+const cliArguments = process.argv.slice(2);
+
+const scanCommandHint = describeScanCommand(
+  cliArguments,
+  new Set(
+    program.options.flatMap((option) =>
+      option.required
+        ? [option.short, option.long].filter((flag) => flag !== undefined)
+        : []
+    )
+  )
+);
+
+if (scanCommandHint !== null && !existsSync(path.resolve(cliArguments[0]))) {
+  console.error(`Error: ${scanCommandHint}`);
+  process.exitCode = 1;
+} else {
+  program.parse(process.argv);
+}

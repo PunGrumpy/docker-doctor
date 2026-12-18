@@ -60,4 +60,4 @@ The old `max(0, 100 - penalty)` formula saturated at 0 once penalty reached 100 
 npx @docker-doctor/cli@latest . --score
 ```
 
-Prints only the numeric score, and nothing at all when there is no score. The exit code follows the same rule as every other mode: non-zero when any `error`-severity diagnostic is present, so a CI gate behaves identically whichever output you pick.
+Prints only the numeric score, and nothing at all when there is no score. The exit code follows the same rule as every other mode: by default, non-zero when any `error`-severity diagnostic is present, so a CI gate behaves identically whichever output you pick. `--fail-on` and `--baseline` change which findings count, as the [exit codes](/docs/reference/cli#exit-codes) table shows.

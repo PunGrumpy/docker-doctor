@@ -1,6 +1,9 @@
 import { defineConfig } from "tsdown";
 
 export default defineConfig({
+  // agent-install's jsonc-parser resolves to a UMD build that loads its
+  // own files with a runtime require, which a bundle cannot follow.
+  alias: { "jsonc-parser": "jsonc-parser/lib/esm/main.js" },
   banner: {
     js: "#!/usr/bin/env node",
   },
@@ -9,7 +12,13 @@ export default defineConfig({
   // post-scan handoff can copy it into agents' skills dirs.
   copy: [{ from: "../../skills/docker-doctor", to: "skill" }],
   deps: {
-    alwaysBundle: ["@docker-doctor/core", "chalk"],
+    alwaysBundle: [
+      "@docker-doctor/core",
+      "agent-install",
+      "chalk",
+      "commander",
+      "yaml",
+    ],
   },
   dts: {
     eager: true,

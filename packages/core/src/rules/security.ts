@@ -18,7 +18,7 @@ import {
   resolveFromVariables,
   resolvesToNoReference,
 } from "../parsers/image-ref";
-import { splitShellWords } from "../parsers/shell-words";
+import { scanWords, splitShellWords } from "../parsers/shell-words";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -124,24 +124,41 @@ const isLiteralSecret = (key: string, value: string): boolean =>
   holdsUrlPassword(key, value) ||
   isLiteralSecretUnderKey(key, value);
 
-const secretKeysIn = (instruction: string, rawArgs: string): string[] => {
-  const args = rawArgs.trim();
-
-  if (instruction === "ENV" && !args.includes("=")) {
-    const groups = /^(?<key>\S+)\s+(?<value>(?:\S.*)?)$/u.exec(args)?.groups;
-
-    return groups !== undefined && isLiteralSecret(groups.key, groups.value)
-      ? [groups.key]
-      : [];
-  }
-
-  return args.split(/\s+/u).flatMap((part) => {
+// The keys of the `key=value` words that hold a literal secret.
+const secretWordKeys = (text: string): string[] =>
+  text.split(/\s+/u).flatMap((part) => {
     const eqIndex = part.indexOf("=");
     const key = eqIndex > 0 ? part.slice(0, eqIndex) : part;
     const value = eqIndex > 0 ? part.slice(eqIndex + 1) : "";
 
     return isLiteralSecret(key, value) ? [key] : [];
   });
+
+// BuildKit reads `ENV KEY value` as the legacy form when the first word,
+// unquoted, has no `=`, so a value such as base64 or a URL query may still
+// contain one. A value can also carry its own secret words, as in
+// `ENV PGCONNINFO host=db password=...`, and those name the finding first.
+const secretKeysIn = (instruction: string, rawArgs: string): string[] => {
+  const args = rawArgs.trim();
+  const [firstWord = ""] = scanWords(args, "dockerfile").words;
+
+  if (instruction === "ENV" && !firstWord.includes("=")) {
+    const groups = /^(?<key>\S+)\s+(?<value>(?:\S.*)?)$/u.exec(args)?.groups;
+
+    if (groups === undefined) {
+      return [];
+    }
+
+    const wordKeys = secretWordKeys(groups.value);
+
+    if (wordKeys.length > 0) {
+      return wordKeys;
+    }
+
+    return isLiteralSecret(groups.key, groups.value) ? [groups.key] : [];
+  }
+
+  return secretWordKeys(args);
 };
 
 export const noSecretsInEnv: DockerfileRule = {

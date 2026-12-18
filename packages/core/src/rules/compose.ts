@@ -15,11 +15,10 @@ import type {
   ComposeValue,
   Diagnostic,
 } from "../types/index";
-import { applyFoldsAndDefaults } from "./compose-mounts";
+import { applyFoldsAndDefaults, isComposeTrue } from "./compose-mounts";
 import {
   composeContainers,
   composeServices,
-  isComposeTrue,
   isProviderService,
 } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";

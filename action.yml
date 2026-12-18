@@ -37,7 +37,7 @@ outputs:
     description: "Overall health score (0-100). Empty when no file was analyzed."
     value: ${{ steps.render.outputs.score }}
   label:
-    description: "Score label, e.g. 'Excellent 🏆'. Empty when there is no score."
+    description: "Score label, one of 'Excellent', 'Good', 'Needs Work' or 'Critical', with no emoji. Empty when there is no score."
     value: ${{ steps.render.outputs.label }}
   error-count:
     description: "Number of error-severity diagnostics"

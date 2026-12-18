@@ -1,5 +1,6 @@
 import type { DockerfileInstruction } from "../types/index";
-import { findHeredocOpeners } from "./dockerfile-parser";
+import { findHeredocOpeners, isHeredocEnd } from "./dockerfile-parser";
+import type { HeredocOpener } from "./dockerfile-parser";
 import { parseExecForm } from "./exec-form";
 import { stripRunFlags } from "./run-flags";
 import { splitShellCommands, splitShellWords } from "./shell-words";
@@ -168,7 +169,6 @@ const namedCommands = (script: string, names: string[]): string[][] =>
 
 const COMMENT_LINE_RE = /^\s*#/u;
 const CONTINUATION_RE = /\\\r?\n/gu;
-const OPENER_WORD_RE = /^\S+/u;
 
 // BuildKit runs a `RUN <<EOF` body that starts with `#!` through the program
 // that line names, which may be found through env: `#!/usr/bin/env python3`.
@@ -184,39 +184,121 @@ const shebangProgram = (line: string): string | undefined => {
     : program;
 };
 
+// The header between `from` and `to` without the openers in it, which are
+// redirections, not command words.
+const headerWords = (
+  header: string,
+  openers: HeredocOpener[],
+  from: number,
+  to: number
+): string => {
+  let text = "";
+  let at = from;
+
+  for (const opener of openers) {
+    if (opener.index >= from && opener.end <= to) {
+      text += header.slice(at, opener.index);
+      at = opener.end;
+    }
+  }
+
+  return text + header.slice(at, to);
+};
+
+// The words of the command that reads `heredoc`. BuildKit runs the body
+// itself only when the opener is the whole command, so with no command before
+// the opener the shell runs the one after it: `cat` in
+// `RUN <<EOF cat > notes.txt`, and the shell env starts in `RUN <<EOF env sh`.
+const heredocCommand = (
+  header: string,
+  openers: HeredocOpener[],
+  heredoc: HeredocOpener
+): string[] => {
+  const before = commandWords(
+    splitShellCommands(headerWords(header, openers, 0, heredoc.index)).at(-1) ??
+      ""
+  );
+
+  return before.length > 0
+    ? before
+    : commandWords(
+        splitShellCommands(
+          headerWords(header, openers, heredoc.end, header.length)
+        )[0] ?? ""
+      );
+};
+
+// `RUN 3<<EOF sh /dev/fd/3`: a shell given a descriptor's heredoc as its
+// script, which BuildKit runs.
+const descriptorScript = (
+  header: string,
+  openers: HeredocOpener[]
+): HeredocOpener | undefined => {
+  if (!header.includes("/dev/fd/")) {
+    return undefined;
+  }
+
+  const command = splitShellCommands(
+    headerWords(header, openers, 0, header.length)
+  ).find((text) => text.includes("/dev/fd/"));
+
+  const [shell, ...rest] = commandWords(command ?? "");
+  const script = rest.find((word) => !word.startsWith("-"));
+
+  return shell !== undefined && SHELL_NAME_RE.test(shell)
+    ? openers.find(({ fd }) => script === `/dev/fd/${fd}`)
+    : undefined;
+};
+
 // The script of a RUN whose heredoc a shell reads: `RUN <<EOF` unless a `#!`
-// line names another program, or `RUN bash -e <<EOF`. The parser joins the
-// body lines with spaces into `args`, which hides the line breaks, so the body
-// is read from `raw`, where each line stands as written. The header line stays
-// in front of the body.
+// line names another program, or `RUN bash -e <<EOF`. A heredoc on another
+// descriptor than stdin is data, even after `sh`, unless the shell is given
+// that descriptor as its script, and of two on stdin the shell reads the
+// last. The parser joins the body lines with spaces into
+// `args`, which hides the line breaks, so the body is read from `raw`, where
+// each line stands as written. The header line stays in front of the body.
 const heredocScript = (inst: DockerfileInstruction): string | null => {
   const header = stripRunFlags(inst.heredocHeader ?? "");
-  const [heredoc] = findHeredocOpeners(header);
+  const openers = findHeredocOpeners(header);
+  const [first] = openers;
+
+  // BuildKit runs a RUN that is one heredoc word as a script on any descriptor.
+  const wholeCommand =
+    openers.length === 1 &&
+    header.slice(0, first.index).trim() === "" &&
+    header.slice(first.end).trim() === "";
+
+  const heredoc = wholeCommand
+    ? first
+    : (openers.findLast(({ fd }) => fd === 0) ??
+      descriptorScript(header, openers));
 
   if (heredoc === undefined) {
     return null;
   }
 
+  const earlier = openers.slice(0, openers.indexOf(heredoc));
   const lines = inst.raw.split("\n");
-  const opener = lines.findIndex((line) => line.includes("<<"));
+
+  // Bodies follow in opener order, so skip those of the earlier openers.
+  // Each search starts where the last body ended, to read every line once.
+  let start = lines.findIndex((line) => line.includes("<<")) + 1;
+
+  for (const opener of earlier) {
+    while (start < lines.length && !isHeredocEnd(lines[start], opener)) {
+      start += 1;
+    }
+
+    start += 1;
+  }
 
   const closer = lines.findIndex(
-    (line, index) => index > opener && line.trim() === heredoc.name
+    (line, index) => index >= start && line.trim() === heredoc.name
   );
 
-  const body = lines.slice(opener + 1, closer === -1 ? undefined : closer);
+  const body = lines.slice(start, closer === -1 ? undefined : closer);
 
-  const before = commandWords(
-    splitShellCommands(header.slice(0, heredoc.index)).at(-1) ?? ""
-  );
-
-  // BuildKit runs the body itself only when the opener is the whole command.
-  // In `RUN <<EOF cat > notes.txt` the shell runs the words after it, and
-  // in `RUN <<EOF env sh` the command that env starts.
-  const [command] =
-    before.length > 0
-      ? before
-      : commandWords(header.slice(heredoc.index).replace(OPENER_WORD_RE, ""));
+  const [command] = heredocCommand(header, openers, heredoc);
 
   const reader = command ?? shebangProgram(body[0] ?? "");
 

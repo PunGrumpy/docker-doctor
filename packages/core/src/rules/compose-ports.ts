@@ -11,7 +11,11 @@ import type {
   Diagnostic,
 } from "../types/index";
 import { parseComposeImage } from "./compose-images";
-import { applyFoldsAndDefaults, volumeMount } from "./compose-mounts";
+import {
+  applyFoldsAndDefaults,
+  resolvedComposeString,
+  volumeMount,
+} from "./compose-mounts";
 import { composeServices } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
@@ -327,8 +331,7 @@ const exposedProduct = (config: ComposeMapping): string | undefined => {
 };
 
 export const isHostNetwork = (config: ComposeMapping): boolean =>
-  isComposeString(config.network_mode) &&
-  config.network_mode.trim().toLowerCase() === "host";
+  resolvedComposeString(config.network_mode)?.trim().toLowerCase() === "host";
 
 const exposingPath = (
   config: ComposeMapping
@@ -348,24 +351,123 @@ const exposingPath = (
   return index === -1 ? undefined : ["ports", index];
 };
 
+const NETWORK_SERVICE_PREFIX = "service:";
+
+const sharedNetworkService = (config: ComposeMapping): string | undefined => {
+  const mode = resolvedComposeString(config.network_mode);
+
+  return mode !== undefined && mode.startsWith(NETWORK_SERVICE_PREFIX)
+    ? mode.slice(NETWORK_SERVICE_PREFIX.length)
+    : undefined;
+};
+
+// With `network_mode: service:<name>` the container lives in the network
+// stack of `<name>`, so the ports that service publishes reach it. A chain
+// is followed to its end. A loop or a missing service is invalid Compose and
+// has no publisher. Each service is resolved once per check and the walk is
+// a loop, so a hostile chain of thousands of services stays linear and does
+// not overflow the stack.
+const publisherResolver = (
+  services: ReadonlyMap<string, ComposeMapping>
+): ((name: string) => string | undefined) => {
+  const memo = new Map<string, string | undefined>();
+
+  return (name) => {
+    const walked = new Set<string>();
+    let current: string | undefined = name;
+    let publisher: string | undefined;
+
+    while (
+      current !== undefined &&
+      !memo.has(current) &&
+      !walked.has(current)
+    ) {
+      const config = services.get(current);
+
+      const shared =
+        config === undefined ? undefined : sharedNetworkService(config);
+
+      if (config !== undefined) {
+        walked.add(current);
+      }
+
+      if (config !== undefined && shared === undefined) {
+        publisher = exposingPath(config) === undefined ? undefined : current;
+      }
+
+      current = shared;
+    }
+
+    if (current !== undefined && memo.has(current)) {
+      publisher = memo.get(current);
+    }
+
+    for (const service of walked) {
+      memo.set(service, publisher);
+    }
+
+    return publisher;
+  };
+};
+
+interface Exposure {
+  message: string;
+  path: (string | number)[];
+}
+
+const exposure = (
+  name: string,
+  config: ComposeMapping,
+  publisherOf: (name: string) => string | undefined
+): Exposure | undefined => {
+  const product = exposedProduct(config);
+
+  if (product === undefined) {
+    return undefined;
+  }
+
+  const noAuth = `${product} has no authentication here. Anyone who can reach this host can use it.`;
+  const path = exposingPath(config);
+
+  if (path !== undefined) {
+    return {
+      message: `Service '${name}' publishes ${product} on all interfaces, and ${noAuth}`,
+      path,
+    };
+  }
+
+  const shared = sharedNetworkService(config);
+  const publisher = shared === undefined ? undefined : publisherOf(shared);
+
+  return publisher === undefined
+    ? undefined
+    : {
+        message: `Service '${name}' shares the network of service '${publisher}', which publishes ${product} on all interfaces, and ${noAuth}`,
+        path: ["network_mode"],
+      };
+};
+
 export const noExposedUnauthenticatedService: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const [name, config] of composeServices(composeContent)) {
-      const product = exposedProduct(config);
-      const path = product === undefined ? undefined : exposingPath(config);
+    const publisherOf = publisherResolver(
+      new Map(composeServices(context?.project ?? composeContent))
+    );
 
-      if (path !== undefined) {
+    for (const [name, config] of composeServices(composeContent)) {
+      const found = exposure(name, config, publisherOf);
+
+      if (found !== undefined) {
         diagnostics.push(
           createDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
-            `Service '${name}' publishes ${product} on all interfaces, and ${product} has no authentication here. Anyone who can reach this host can use it.`,
+            found.message,
             this.help,
-            context?.locate?.(["services", name, ...path])
+            context?.locate?.(["services", name, ...found.path])
           )
         );
       }

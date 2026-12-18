@@ -42,7 +42,7 @@ The same rules apply to the default scan, `--score`, and `--json`. `--fail-on no
 | Code | Meaning |
 | --- | --- |
 | `0` | Scan complete, no diagnostic at or above the `--fail-on` severity (`error` by default). Also returned when docker-doctor finds no Dockerfile or Compose file, or finds only files with nothing to check. Such a scan has no score. The terminal output says so, and `--json` and `--score` print a warning on stderr. |
-| `1` | Scan complete, at least one diagnostic at or above the `--fail-on` severity (`error` by default). With `--baseline`, only a diagnostic the saved report does not have counts. Also returned when the `--baseline` report cannot be read or has no fingerprints. In interactive mode, also returned when docker-doctor can't write the workflow scaffold or the `.docker-doctor/` handoff files. |
+| `1` | Scan complete, at least one diagnostic at or above the `--fail-on` severity (`error` by default). With `--baseline`, only a diagnostic the saved report does not have counts. Also returned when the `--baseline` report cannot be read or has no fingerprints. In interactive mode, also returned when docker-doctor can't write the workflow scaffold or the `.docker-doctor/` handoff files. Also returned, even with `--fail-on none`, when the scan cannot start: a missing or invalid config file, a directory that does not exist, or an unknown flag. |
 | `2` | Scan incomplete: one or more discovered files could not be read or parsed. The report and score cover only the files that were analyzed; the failures are listed on stderr. `2` wins over `1`. In `--json` output the affected files are listed under `failures`. When no file could be analyzed there is no score. See [JSON report](#json-report). Also returned when the output cannot be written, such as on a full disk. A reader that closes the pipe early, such as `head`, does not change the exit code. |
 | `130` / `143` | Interrupted (SIGINT / SIGTERM) |
 
@@ -120,7 +120,7 @@ npx @docker-doctor/cli@latest install --agent claude-code cursor
 
 | Flag | Alias | Description |
 | --- | --- | --- |
-| `--agent <agents...>` | `-a` | Agent id(s) to install for; required when not running in a TTY |
+| `--agent <agents...>` | `-a` | Agent id(s) to install for; required when not running in a TTY or when `CI` is set |
 | `--global` | `-g` | Install into each agent's global skills directory (e.g. `~/.claude/skills`) instead of the current project |
 
 See the [Coding Agents guide](/docs/guides/coding-agents) for details.
@@ -143,4 +143,4 @@ npx @docker-doctor/cli@latest rules explain docker-doctor/no-root-user
 
 When run in a TTY without `--score` or `--json`, docker-doctor shows a spinner while scanning and, after printing results, offers to scaffold a `.github/workflows/docker-doctor.yml` CI workflow for you. It writes the workflow at the root of the repository that contains the scanned directory. When you scan a subdirectory, the workflow passes that path as the action's `directory` input. When `CI` is set to anything except an empty value, `0` or `false`, docker-doctor prints the report and asks nothing.
 
-If the scan found issues, it then offers to hand them to a coding agent detected on your machine — launching the agent with the issues as its prompt — or to copy that prompt to your clipboard. See the [Coding Agents guide](/docs/guides/coding-agents).
+If the scan found issues, it then offers to hand them to a coding agent detected on your machine — launching the agent with the issues as its prompt — or to copy that prompt to your clipboard. After `--no-config` it offers only the clipboard, because a launched agent would work in that repository without asking for approval. See the [Coding Agents guide](/docs/guides/coding-agents).

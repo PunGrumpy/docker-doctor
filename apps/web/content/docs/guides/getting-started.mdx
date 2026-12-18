@@ -71,7 +71,7 @@ Add `--verbose` to see every finding with its file and line, a code frame, an ex
 npx @docker-doctor/cli@latest . --verbose
 ```
 
-The scan exits non-zero when any `error`-severity diagnostic is present, which makes it a natural CI gate — after your first scan, docker-doctor will offer to wire up a GitHub Actions workflow for you.
+By default the scan exits non-zero when any `error`-severity diagnostic is present (see [exit codes](/docs/reference/cli#exit-codes)), which makes it a natural CI gate — after your first scan, docker-doctor will offer to wire up a GitHub Actions workflow for you.
 
 ## Next steps
 
