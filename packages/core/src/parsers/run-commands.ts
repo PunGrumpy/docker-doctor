@@ -202,13 +202,16 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   const lines = inst.raw.split("\n");
 
   // Bodies follow in opener order, so skip those of the earlier openers.
-  const start = earlier.reduce(
-    (from, opener) =>
-      lines.findIndex(
-        (line, index) => index >= from && isHeredocEnd(line, opener)
-      ) + 1,
-    lines.findIndex((line) => line.includes("<<")) + 1
-  );
+  // Each search starts where the last body ended, to read every line once.
+  let start = lines.findIndex((line) => line.includes("<<")) + 1;
+
+  for (const opener of earlier) {
+    while (start < lines.length && !isHeredocEnd(lines[start], opener)) {
+      start += 1;
+    }
+
+    start += 1;
+  }
 
   const closer = lines.findIndex(
     (line, index) => index >= start && line.trim() === heredoc.name
@@ -217,10 +220,14 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   const body = lines.slice(start, closer === -1 ? undefined : closer);
 
   // Earlier openers are redirections, not command words.
-  const beforeOpener = earlier.reduceRight(
-    (text, { index, end }) => text.slice(0, index) + text.slice(end),
-    header.slice(0, heredoc.index)
+  const words = earlier.map((opener, at) =>
+    header.slice(at === 0 ? 0 : earlier[at - 1].end, opener.index)
   );
+
+  const beforeOpener = [
+    ...words,
+    header.slice(earlier.at(-1)?.end ?? 0, heredoc.index),
+  ].join("");
 
   const [command] = commandWords(splitShellCommands(beforeOpener).at(-1) ?? "");
 
