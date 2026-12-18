@@ -8,7 +8,6 @@ import {
 import { splitVolumeSpec } from "../parsers/volume-spec";
 import { hasText } from "../text";
 import type { ComposeValue } from "../types/index";
-import { isComposeTrue } from "./compose-services";
 
 // `${VAR:-default}` resolves to its default; `${VAR}`, `$VAR` and the
 // `?error` forms resolve to nothing. The body of a `${...}` never holds
@@ -69,6 +68,33 @@ export const applyNestedDefaults = (value: string): string =>
 
 export const applyFoldsAndDefaults = (value: string): string =>
   applyNestedDefaults(foldHomeAndPwd(value));
+
+/**
+ * A string setting as Compose reads it with each `${VAR:-default}` at its
+ * default. `undefined` means it is not a string or still depends on a
+ * variable, so it is unknown.
+ */
+export const resolvedComposeString = (
+  value: ComposeValue | undefined
+): string | undefined => {
+  if (!isComposeString(value)) {
+    return undefined;
+  }
+
+  const resolved = applyNestedDefaults(value);
+
+  return resolved.includes("$") ? undefined : resolved;
+};
+
+// Compose casts these spellings to `true` (compose-go's `toBoolean`), so
+// `privileged: "true"` and `privileged: yes` run the service privileged
+// like `privileged: true` does. The YAML parser types only a bare `true`
+// as a boolean.
+const TRUE_SPELLINGS = new Set(["true", "y", "yes", "on"]);
+
+export const isComposeTrue = (value: ComposeValue | undefined): boolean =>
+  value === true ||
+  TRUE_SPELLINGS.has(resolvedComposeString(value)?.trim().toLowerCase() ?? "");
 
 // A `${...}` with no default is dropped only once no default is left to
 // apply, since the generic pattern would also erase `${A:-x}` whole.
