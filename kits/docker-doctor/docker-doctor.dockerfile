@@ -10,9 +10,11 @@
 ARG NODE_IMAGE=node:22-trixie-slim
 
 # npm tarballs at build time. npm verifies content against the registry's
-# sha512 integrity metadata, so the version pin pins content too. Every
-# dependency is plain JavaScript, so this stage runs on the build platform
-# and never under emulation.
+# sha512 integrity metadata, so the version pin pins the CLI tarball. The
+# CLI bundles every library it runs and declares no runtime dependencies,
+# so that tarball is all npm installs and the pin covers all of the
+# JavaScript it runs. The CLI is plain JavaScript, so this stage runs on
+# the build platform and never under emulation.
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS cli
 ARG DOCKER_DOCTOR_VERSION
 RUN test -n "${DOCKER_DOCTOR_VERSION}" \
