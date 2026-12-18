@@ -122,6 +122,10 @@ A finding on a key that comes from a YAML merge key (`<<: *base`) reports at the
 
 A `#` inside a block scalar or a quoted string is text, not a comment.
 
+## Compose `.env` files
+
+The Compose rules read the `.env` file in the same directory as a Compose file and use its values for `${VAR}` interpolation, as `docker compose` does. A variable it does not set keeps the default of `${VAR:-default}`. `--no-config` still reads it, as it holds data, not settings for docker-doctor. `env_file:` entries, `--env-file` and your shell's environment are not read. A `.env` that links outside the scanned directory, is not a regular file or does not parse is skipped with a warning. No finding quotes a value from `.env`: a message shows the variable that holds it.
+
 ## YAML and JSON configs
 
 If you'd rather stay in YAML (you're writing Compose files anyway), the same shape works as `docker-doctor.config.yaml` — no `package.json` or `"type": "module"` required:
