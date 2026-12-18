@@ -370,6 +370,10 @@ const EXACT_SYSTEM_DIRECTORIES = new Set(["/dev", "/var", "/var/lib"]);
 // that starts with `.` is not a user, so `/home/.ecryptfs` stays a system path.
 const USER_HOME_DIRECTORY = /^\/(?:home|Users)\/[^/.][^/]*/u;
 
+// Docker Desktop for Windows mounts `C:\Users\alice`, the Windows spelling of
+// `/Users/alice`. Windows paths ignore case, so `c:/users` is the same one.
+const WINDOWS_USERS_DIRECTORY = /^[a-z]:\/users(?=\/|$)/iu;
+
 const startsWithDirectory = (hostPath: string, directory: string): boolean =>
   hostPath === directory || hostPath.startsWith(`${directory}/`);
 
@@ -396,10 +400,9 @@ export const isReadOnlyExemptHostPath = (
  * else reaches outside it.
  */
 export const classifyHostPath = (hostPath: string): HostPathScope => {
-  const normalized = normalizeHostPath(hostPath).replace(
-    USER_HOME_DIRECTORY,
-    "~"
-  );
+  const normalized = normalizeHostPath(hostPath)
+    .replace(WINDOWS_USERS_DIRECTORY, "/Users")
+    .replace(USER_HOME_DIRECTORY, "~");
 
   if (normalized === "~") {
     return "home";
