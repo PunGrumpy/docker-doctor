@@ -124,7 +124,9 @@ A `#` inside a block scalar or a quoted string is text, not a comment.
 
 ## Compose `.env` files
 
-The Compose rules read the `.env` file in the same directory as a Compose file and use its values for `${VAR}` interpolation, as `docker compose` does. A variable it does not set keeps the default of `${VAR:-default}`. `--no-config` still reads it, as it holds data, not settings for docker-doctor. `env_file:` entries, `--env-file` and your shell's environment are not read. A `.env` that links outside the scanned directory, is not a regular file or does not parse is skipped with a warning. No finding quotes a value from `.env`: a message shows the variable that holds it.
+The Compose rules read the `.env` file in the same directory as a Compose file and use its values for `${VAR}` interpolation, as `docker compose` does. A variable it does not set keeps the default of `${VAR:-default}`. `--no-config` still reads it, as it holds data, not settings for docker-doctor. `env_file:` entries, `--env-file` and your shell's environment are not read. A `.env` that links outside the scanned directory, is not a regular file or does not parse is skipped with a warning. A file that another Compose file pulls in with `include` is read with the `.env` beside it, even where `docker compose` run from the including file's directory would let that directory's `.env` win.
+
+A variable whose name or value looks secret, such as `DB_PASSWORD` or a URL with a password, is not substituted, so no finding can show its value. A finding may quote any other value from `.env`, as it would quote the same text written in the Compose file.
 
 ## YAML and JSON configs
 
