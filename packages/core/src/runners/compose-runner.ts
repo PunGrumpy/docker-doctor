@@ -8,17 +8,17 @@ import {
 import type { ComposeFile, ComposePath } from "../parsers/compose-parser";
 import {
   composeField,
+  isComposeMapping,
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
 import {
-  addsToIncludedService,
   pinServiceImage,
   requireResourceLimits,
   requireRestartPolicy,
   useDependsOnCondition,
 } from "../rules/compose";
-import { undefinedModelReference } from "../rules/compose-models";
+import { hasIncludes, undefinedModelReference } from "../rules/compose-models";
 import { noExposedUnauthenticatedService } from "../rules/compose-ports";
 import {
   noBroadBindMount,
@@ -31,11 +31,13 @@ import {
 import {
   composeServices,
   extendsChains,
+  isProviderService,
   resolveExtends,
 } from "../rules/compose-services";
 import { allComposeRules } from "../rules/index";
 import type {
   ComposeLocator,
+  ComposeMapping,
   ComposeRule,
   ComposeValue,
   Diagnostic,
@@ -331,10 +333,101 @@ const documentInputs = (source: ComposeSource): RuleInput[] => {
       }));
 };
 
-const ownInputs =
-  (source: ComposeSource): InputFor =>
-  (rule) =>
-    PROJECT_RULES.has(rule) ? [ownInput(source)] : documentInputs(source);
+// The service another service extends, as the file writes it.
+const parentName = (config: ComposeMapping): ComposeValue | undefined =>
+  isComposeString(config.extends)
+    ? config.extends
+    : composeField(config.extends, "service");
+
+const runsAlone = (config: ComposeMapping): boolean =>
+  config.image !== undefined ||
+  config.build !== undefined ||
+  config.extends !== undefined ||
+  isProviderService(config);
+
+// The services a file writes in full: one that Compose can run without
+// another file, or one that another service of the file extends.
+const completeServices = (document: ComposeValue): Set<string> => {
+  const services = composeField(document, "services");
+  const complete = new Set<string>();
+
+  if (!isComposeMapping(services)) {
+    return complete;
+  }
+
+  for (const [name, config] of Object.entries(services)) {
+    if (!isComposeMapping(config)) {
+      continue;
+    }
+
+    if (runsAlone(config)) {
+      complete.add(name);
+    }
+
+    const parent = parentName(config);
+
+    if (isComposeString(parent)) {
+      complete.add(parent);
+    }
+  }
+
+  return complete;
+};
+
+/**
+ * Whether a service only adds to one that a file the project includes
+ * defines. The scan does not read included files. It is decided from the
+ * files as written, as resolving `extends` drops the ones that name
+ * another file.
+ */
+const includedAdditions = (
+  project: ComposeValue,
+  documents: readonly ComposeValue[]
+): ((name: string) => boolean) => {
+  if (!hasIncludes(project)) {
+    return () => false;
+  }
+
+  const complete = documents.map(completeServices);
+
+  return (name) => !complete.some((names) => names.has(name));
+};
+
+// The missing-setting rules leave out a service that only adds to an
+// included one, as its settings may be in the included file.
+const judgedInput = (source: ComposeSource): RuleInput => {
+  const input = ownInput(source);
+  const { document } = source.compose;
+  const added = includedAdditions(document, [document]);
+
+  if (!(isComposeMapping(document) && isComposeMapping(document.services))) {
+    return input;
+  }
+
+  const services = Object.entries(document.services).filter(
+    ([name]) => !added(name)
+  );
+
+  return {
+    ...input,
+    content: { ...document, services: Object.fromEntries(services) },
+    project: document,
+  };
+};
+
+const ownInputs = (source: ComposeSource): InputFor => {
+  const judged = judgedInput(source);
+
+  return (rule) => {
+    if (EFFECTIVE_SERVICE_RULES.has(rule)) {
+      return [judged];
+    }
+
+    return PROJECT_RULES.has(rule)
+      ? [ownInput(source)]
+      : documentInputs(source);
+  };
+};
 
 const servicesNamed = (
   project: ComposeValue,
@@ -550,6 +643,11 @@ const pairInputs = (
     composeServices(base.compose.document).map(([name]) => name)
   );
 
+  const added = includedAdditions(project, [
+    base.compose.document,
+    override.compose.document,
+  ]);
+
   const baseInputs = new Map<ComposeRule, RuleInput>();
   const overrideInputs = new Map<ComposeRule, RuleInput>();
 
@@ -563,12 +661,12 @@ const pairInputs = (
     const onBase = (name: string) => inBase.has(name) && !removed.has(name);
 
     baseInputs.set(rule, {
-      content: servicesNamed(project, onBase),
+      content: servicesNamed(project, (name) => onBase(name) && !added(name)),
       locate: base.locate,
       project,
     });
     overrideInputs.set(rule, {
-      content: servicesNamed(project, (name) => !onBase(name)),
+      content: servicesNamed(project, (name) => !(onBase(name) || added(name))),
       locate: locateRemovals(override.locate, removed),
       project,
     });
@@ -606,9 +704,12 @@ const sharesService = (base: ComposeSource, overlay: ComposeSource) => {
     composeServices(base.compose.document).map(([name]) => name)
   );
 
+  const added = includedAdditions(base.compose.document, [
+    overlay.compose.document,
+  ]);
+
   return composeServices(overlay.compose.document).some(
-    ([name, config]) =>
-      inBase.has(name) || addsToIncludedService(config, base.compose.document)
+    ([name]) => inBase.has(name) || added(name)
   );
 };
 

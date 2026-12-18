@@ -227,3 +227,111 @@ describe("services that have neither image nor build of their own", () => {
     ]);
   });
 });
+
+const chainEndingInFile = (leafExtends: string): string[] => [
+  "  mid:",
+  "    extends: {file: common.yaml, service: base}",
+  "  leaf:",
+  `    extends: ${leafExtends}`,
+];
+
+describe.each([
+  ["string", "mid"],
+  ["mapping", "{service: mid}"],
+])("a same-file %s extends chain that ends in another file", (_form, leaf) => {
+  test("is judged in the base", () => {
+    expect(
+      findingsIn(
+        {
+          "common.yaml": COMMON,
+          "compose.yaml": lines(
+            "include: [t1/compose.yaml]",
+            "services:",
+            ...chainEndingInFile(leaf),
+            "  app:",
+            "    image: myorg/app:latest",
+            "    restart: unless-stopped",
+            "    mem_limit: 256m"
+          ),
+          "t1/compose.yaml": INCLUDED_MIGRATE,
+        },
+        "compose.yaml"
+      )
+    ).toEqual([
+      "require-resource-limits:3",
+      "require-resource-limits:5",
+      "require-restart-policy:3",
+      "require-restart-policy:5",
+      "pin-service-image:8",
+    ]);
+  });
+
+  test("is judged in the override", () => {
+    expect(
+      findingsIn(
+        {
+          "common.yaml": COMMON,
+          "compose.override.yaml": lines(
+            "services:",
+            ...chainEndingInFile(leaf)
+          ),
+          "compose.yaml": BASE_WITH_BUILDER,
+          "t1/compose.yaml": INCLUDED_MIGRATE,
+        },
+        "compose.override.yaml"
+      )
+    ).toEqual([
+      "require-resource-limits:2",
+      "require-resource-limits:4",
+      "require-restart-policy:2",
+      "require-restart-policy:4",
+    ]);
+  });
+
+  test("does not pair a standalone overlay with its base", () => {
+    expect(
+      findingsIn(
+        {
+          "common.yaml": COMMON,
+          "compose.dev.yaml": lines(
+            "services:",
+            ...chainEndingInFile(leaf),
+            APP_WITH_MISSING_MODEL
+          ),
+          "compose.yaml": BASE_WITH_BUILDER,
+          "t1/compose.yaml": INCLUDED_MIGRATE,
+        },
+        "compose.dev.yaml"
+      )
+    ).toEqual([
+      "require-resource-limits:2",
+      "require-resource-limits:4",
+      "require-restart-policy:2",
+      "require-restart-policy:4",
+      "pin-service-image:6",
+      "undefined-model-reference:6",
+    ]);
+  });
+});
+
+test("a template that another service extends does not pair a standalone overlay with its base", () => {
+  expect(
+    findingsIn(
+      {
+        "compose.dev.yaml": lines(
+          "services:",
+          "  tpl: {profiles: [never], restart: unless-stopped}",
+          "  worker: {extends: tpl, image: nginx:1.27, mem_limit: 256m}",
+          APP_WITH_MISSING_MODEL
+        ),
+        "compose.yaml": BASE_WITH_BUILDER,
+        "t1/compose.yaml": INCLUDED_MIGRATE,
+      },
+      "compose.dev.yaml"
+    )
+  ).toEqual([
+    "require-resource-limits:2",
+    "pin-service-image:4",
+    "undefined-model-reference:4",
+  ]);
+});

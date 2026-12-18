@@ -15,7 +15,6 @@ import type {
   ComposeValue,
   Diagnostic,
 } from "../types/index";
-import { hasIncludes } from "./compose-models";
 import { applyFoldsAndDefaults, isComposeTrue } from "./compose-mounts";
 import {
   composeContainers,
@@ -48,32 +47,13 @@ export const noVersionKey: ComposeRule = {
   message: "Remove the `version` key from the Compose file",
 };
 
-// A provider service needs no `image` or `build`, and one that extends
-// another file is judged as written.
-const isCompleteService = (config: ComposeMapping): boolean =>
-  config.image !== undefined ||
-  config.build !== undefined ||
-  config.extends !== undefined ||
-  isProviderService(config);
-
-/**
- * Whether a service only adds to one that an included file defines. The scan
- * does not read included files, and a service with neither `image` nor
- * `build` cannot run on its own.
- */
-export const addsToIncludedService = (
-  config: ComposeMapping,
-  project: ComposeValue
-): boolean => !isCompleteService(config) && hasIncludes(project);
-
 export const requireResourceLimits: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
-    const project = context?.project ?? composeContent;
 
     for (const [name, config] of composeServices(composeContent)) {
-      if (isProviderService(config) || addsToIncludedService(config, project)) {
+      if (isProviderService(config)) {
         continue;
       }
 
@@ -158,14 +138,12 @@ export const requireRestartPolicy: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
-    const project = context?.project ?? composeContent;
-    const oneShot = oneShotServices(project);
+    const oneShot = oneShotServices(context?.project ?? composeContent);
 
     for (const [name, config] of composeServices(composeContent)) {
       if (
         oneShot.has(name) ||
         isProviderService(config) ||
-        addsToIncludedService(config, project) ||
         JOB_MODES.has(composeField(config.deploy, "mode"))
       ) {
         continue;
