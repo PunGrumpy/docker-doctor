@@ -56,6 +56,24 @@ test("a scoped package keeps both segments of its name", () => {
   ).toBe("/repo/node_modules/.bun/@iarna+toml@2.2.5/node_modules/@iarna/toml");
 });
 
+test("a Windows path gives the package directory with forward slashes", () => {
+  expect(
+    packageDirectory(
+      String.raw`C:\repo\node_modules\.bun\yaml@2.9.1\node_modules\yaml\dist\index.js`
+    )
+  ).toBe("C:/repo/node_modules/.bun/yaml@2.9.1/node_modules/yaml");
+});
+
+test("a scoped package on a Windows path keeps both segments of its name", () => {
+  expect(
+    packageDirectory(
+      String.raw`C:\repo\node_modules\.bun\@iarna+toml@2.2.5\node_modules\@iarna\toml\lib\toml.js`
+    )
+  ).toBe(
+    "C:/repo/node_modules/.bun/@iarna+toml@2.2.5/node_modules/@iarna/toml"
+  );
+});
+
 test("a workspace source is not a bundled package", () => {
   expect(packageDirectory("/repo/packages/core/src/index.ts")).toBeNull();
 });

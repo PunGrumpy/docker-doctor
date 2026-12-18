@@ -69,7 +69,9 @@ const readSources = (mapPath: string): string[] => {
 
 // `.../node_modules/.bun/yaml@2.9.1/node_modules/yaml/dist/index.js` gives
 // `.../node_modules/yaml`, and a scoped name keeps both of its segments.
-export const packageDirectory = (sourcePath: string): string | null => {
+// path.resolve gives backslashes on Windows, so they become `/` first.
+export const packageDirectory = (resolvedPath: string): string | null => {
+  const sourcePath = resolvedPath.replaceAll("\\", "/");
   const start = sourcePath.lastIndexOf(NODE_MODULES);
 
   if (start === -1) {
