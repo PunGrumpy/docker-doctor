@@ -12,7 +12,8 @@ import { resolveSeverity } from "./resolve-severity";
 const TRIGGER_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>\S[\s\S]*)$/u;
 
 // Each `ONBUILD <INSTRUCTION> <args>` followed by its trigger as an
-// instruction of its own, on the same line.
+// instruction of its own, on the same line. A heredoc trigger keeps its
+// header so rules read the body as data, as they do for `ADD <<EOF`.
 const withOnbuildTriggers = (
   instructions: DockerfileInstruction[]
 ): DockerfileInstruction[] =>
@@ -22,17 +23,27 @@ const withOnbuildTriggers = (
         ? TRIGGER_RE.exec(inst.args.trim())?.groups
         : undefined;
 
-    return groups === undefined
-      ? [inst]
-      : [
-          inst,
-          {
-            args: groups.args,
-            instruction: groups.inst.toUpperCase(),
-            line: inst.line,
-            raw: inst.raw,
-          },
-        ];
+    if (groups === undefined) {
+      return [inst];
+    }
+
+    const trigger: DockerfileInstruction = {
+      args: groups.args,
+      instruction: groups.inst.toUpperCase(),
+      line: inst.line,
+      raw: inst.raw,
+    };
+
+    const heredocHeader =
+      inst.heredocHeader === undefined
+        ? undefined
+        : TRIGGER_RE.exec(inst.heredocHeader.trim())?.groups?.args;
+
+    if (heredocHeader !== undefined) {
+      trigger.heredocHeader = heredocHeader;
+    }
+
+    return [inst, trigger];
   });
 
 export const runDockerfileRules = (
