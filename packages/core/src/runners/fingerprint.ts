@@ -101,7 +101,14 @@ const pathName = (step: PathStep): string => {
 // reordered key leaves its name alone.
 const composeSubjects = (content: string): SubjectAt => {
   const lineCounter = new LineCounter();
-  const docs = parseAllDocuments(content, { lineCounter, merge: true });
+
+  // The scan has read the file already, so its keys need no second check.
+  const docs = parseAllDocuments(content, {
+    lineCounter,
+    merge: true,
+    uniqueKeys: false,
+  });
+
   const steps = new Map<number, PathStep>();
 
   const record = (node: ParsedNode, step: PathStep): void => {
