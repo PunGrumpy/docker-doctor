@@ -26,6 +26,12 @@ interface Step {
 // variable again.
 const asWritten = (value: string): string => value.replaceAll("$", "$$$$");
 
+// An empty result is written as a variable with an empty default. It reads
+// as the same empty text, and the image rule still sees a reference that
+// only works once the variable is set, as it does without the `.env`.
+const emptyAs = (name: string, text: string): string =>
+  text === "" ? `\${${name}:-}` : text;
+
 // The index of the `}` that closes the `{` at `open`, as compose-go's
 // `getFirstBraceClosingIndex` finds it, or -1.
 const closingBrace = (text: string, open: number): number => {
@@ -113,7 +119,10 @@ const bracedStep = (
       ? `\${${name}${operator ?? ""}${substitute(word)}}`
       : resolveSet(value, operator, word, substitute);
 
-  return { end: close + 1, text: resolved ?? written };
+  return {
+    end: close + 1,
+    text: resolved === undefined ? written : emptyAs(name, resolved),
+  };
 };
 
 const stepAt = (
@@ -137,7 +146,10 @@ const stepAt = (
 
   return name === undefined || value === undefined
     ? { end: dollar + 1, text: "$" }
-    : { end: dollar + 1 + name.length, text: asWritten(value) };
+    : {
+        end: dollar + 1 + name.length,
+        text: emptyAs(name, asWritten(value)),
+      };
 };
 
 const interpolate = (text: string, lookup: Lookup): string => {
@@ -167,16 +179,91 @@ const interpolate = (text: string, lookup: Lookup): string => {
 export const interpolateDotEnv = (text: string, env: DotEnv): string =>
   interpolate(text, (name) => env.get(name));
 
+type Path = readonly (string | number)[];
+
+const ANY = "*";
+
+// The settings compose-go casts to a boolean after interpolation
+// (loader/interpolate.go, `buildInterpolateTypeCastMapping`).
+const CONTAINERS: readonly Path[] = [
+  ["services", ANY],
+  ["jobs", ANY],
+  ["services", ANY, "pre_start", ANY],
+];
+
+const WORKLOADS: readonly Path[] = [
+  ["services", ANY],
+  ["jobs", ANY],
+];
+
+const under = (prefixes: readonly Path[], settings: readonly Path[]) =>
+  prefixes.flatMap((prefix) =>
+    settings.map((setting) => [...prefix, ...setting])
+  );
+
+const BOOLEAN_PATHS: readonly Path[] = [
+  ...["external", "internal", "attachable", "enable_ipv4", "enable_ipv6"].map(
+    (key) => ["networks", ANY, key]
+  ),
+  ...["volumes", "secrets", "configs"].map((root) => [root, ANY, "external"]),
+  ...under(CONTAINERS, [
+    ["init"],
+    ["networks", ANY, "use_service_name_alias"],
+    ["oom_kill_disable"],
+    ["privileged"],
+    ["read_only"],
+    ["volumes", ANY, "read_only"],
+    ["volumes", ANY, "volume", "nocopy"],
+  ]),
+  ...under(WORKLOADS, [
+    ["depends_on", ANY, "required"],
+    ["depends_on", ANY, "restart"],
+    ["healthcheck", "disable"],
+    ["stdin_open"],
+    ["tty"],
+  ]),
+];
+
+const isBooleanPath = (path: Path): boolean =>
+  BOOLEAN_PATHS.some(
+    (pattern) =>
+      pattern.length === path.length &&
+      pattern.every((key, index) => key === ANY || key === path[index])
+  );
+
+// compose-go's `toBoolean`.
+const BOOLEAN = /^(?:true|false|y|yes|on|n|no|off)$/iu;
+
+// Compose stops on a boolean setting whose value is not a boolean, so such
+// a substitution is left as written and the setting reads as it does
+// without the `.env`.
+const interpolateScalar = (
+  value: string,
+  lookup: Lookup,
+  path: Path
+): string => {
+  const resolved = interpolate(value, lookup);
+
+  return isBooleanPath(path) &&
+    !resolved.includes("$") &&
+    !BOOLEAN.test(resolved)
+    ? value
+    : resolved;
+};
+
 const interpolateValue = (
   value: ComposeValue,
-  lookup: Lookup
+  lookup: Lookup,
+  path: Path
 ): ComposeValue => {
   if (isComposeString(value)) {
-    return interpolate(value, lookup);
+    return interpolateScalar(value, lookup, path);
   }
 
   if (Array.isArray(value)) {
-    return value.map((item: ComposeValue) => interpolateValue(item, lookup));
+    return value.map((item: ComposeValue, index) =>
+      interpolateValue(item, lookup, [...path, index])
+    );
   }
 
   if (!isComposeMapping(value)) {
@@ -186,7 +273,9 @@ const interpolateValue = (
   return Object.fromEntries(
     Object.entries(value).map(([key, item]) => [
       key,
-      item === undefined ? item : interpolateValue(item, lookup),
+      item === undefined
+        ? item
+        : interpolateValue(item, lookup, [...path, key]),
     ])
   );
 };
@@ -217,5 +306,5 @@ export const withDotEnv = (
     return (value) => value;
   }
 
-  return (value) => interpolateValue(value, (name) => usable.get(name));
+  return (value) => interpolateValue(value, (name) => usable.get(name), []);
 };

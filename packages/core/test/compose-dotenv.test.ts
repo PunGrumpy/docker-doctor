@@ -112,7 +112,8 @@ const ENV = new Map([
 ]);
 
 // Each pair matches `docker compose config` (v5.6.0) with that `.env`. The
-// result keeps `$$` for a literal `$`, as a Compose file writes it.
+// result keeps `$$` for a literal `$`, as a Compose file writes it. An empty
+// result is written `${NAME:-}`, which reads as the same empty text.
 describe("interpolating a Compose value with a .env file", () => {
   test.each([
     [`nginx:\${NGINX_TAG:-latest}`, "nginx:1.27-alpine"],
@@ -124,8 +125,9 @@ describe("interpolating a Compose value with a .env file", () => {
     [`\${NGINX_TAG:+set}`, "set"],
     [`\${NGINX_TAG+set}`, "set"],
     [`\${EMPTY:-dflt}`, "dflt"],
-    [`\${EMPTY-dflt}`, ""],
-    [`\${EMPTY:+set}`, ""],
+    [`\${EMPTY-dflt}`, `\${EMPTY:-}`],
+    [`\${EMPTY:+set}`, `\${EMPTY:-}`],
+    ["$EMPTY", `\${EMPTY:-}`],
     [`\${SQ}`, "single $$X quoted"],
     ["$$NGINX_TAG", "$$NGINX_TAG"],
     [`$\${NGINX_TAG}`, `$\${NGINX_TAG}`],
@@ -205,6 +207,26 @@ describe("the Compose rules with a .env file beside the file", () => {
     const content = service("image: nginx:$$NGINX_TAG");
 
     expect(scan(content, ENV)).toEqual(scan(content));
+  });
+});
+
+describe("a value Compose would reject or read as no reference", () => {
+  test("an empty tag from the .env is still no reference", () => {
+    const content = service(`image: nginx:\${TAG:-}`);
+
+    expect(rulesOf(scan(content, new Map([["TAG", ""]])))).toEqual(
+      rulesOf(scan(content))
+    );
+  });
+
+  test("a value that is not a boolean keeps the default's finding", () => {
+    const content = service("image: nginx:1.27", `privileged: \${PRIV:-true}`);
+
+    expect(rulesOf(scan(content))).toEqual(["no-privileged-service:6"]);
+    expect(rulesOf(scan(content, new Map([["PRIV", "1"]])))).toEqual([
+      "no-privileged-service:6",
+    ]);
+    expect(rulesOf(scan(content, new Map([["PRIV", "false"]])))).toEqual([]);
   });
 });
 
