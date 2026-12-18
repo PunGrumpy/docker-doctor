@@ -23,6 +23,7 @@
     "doctor": "react-doctor",
     "docs:rules": "bun scripts/generate-rules-doc.ts",
     "check:rule-count": "bun scripts/check-rule-count.ts",
+    "licenses:sync": "bun scripts/sync-third-party-licenses.ts",
     "prepare": "husky"
   },
   "devDependencies": {

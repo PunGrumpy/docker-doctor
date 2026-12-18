@@ -50,7 +50,7 @@ fi
 # Set it to an empty value to run the validation.
 export SKIP_ENV_VALIDATION="${SKIP_ENV_VALIDATION-1}"
 
-# The Format job runs three generators and fails on any file they changed.
+# The Format job runs four generators and fails on any file they changed.
 # They read and write the working tree, not the commit. With unstaged or
 # untracked work under the paths below, a run would report files that this
 # commit is not responsible for, and the generator deletes any file it does
@@ -58,10 +58,11 @@ export SKIP_ENV_VALIDATION="${SKIP_ENV_VALIDATION-1}"
 # checks in that case and leaves them to CI's Format job. Otherwise the
 # working tree is the commit, and a generated file that differs from the
 # index is missing from it.
-#   GENERATOR_INPUTS    what docs:rules, kit:sync and check:rule-count read
-#   GENERATED_PATHS     what docs:rules and kit:sync write
-GENERATOR_INPUTS="packages/core/src scripts kits/docker-doctor README.md packages/docker-doctor/README.md apps/web/content/docs apps/web/components/architecture-diagram.tsx apps/web/components/sections/sandboxes.tsx"
-GENERATED_PATHS="apps/web/content/docs/reference/rules kits/docker-doctor/docker-doctor.yaml"
+#   GENERATOR_INPUTS    what docs:rules, kit:sync, licenses:sync and
+#                       check:rule-count read
+#   GENERATED_PATHS     what docs:rules, kit:sync and licenses:sync write
+GENERATOR_INPUTS="packages/core/src scripts kits/docker-doctor README.md packages/docker-doctor/README.md packages/docker-doctor/src packages/docker-doctor/package.json packages/docker-doctor/tsdown.config.ts bun.lock apps/web/content/docs apps/web/components/architecture-diagram.tsx apps/web/components/sections/sandboxes.tsx"
+GENERATED_PATHS="apps/web/content/docs/reference/rules kits/docker-doctor/docker-doctor.yaml packages/docker-doctor/THIRD-PARTY-LICENSES.md"
 
 DIRTY="$({
   git diff --name-only -- $GENERATOR_INPUTS
@@ -78,6 +79,7 @@ if [ -n "$DIRTY" ]; then
 else
   bun run docs:rules
   bun run kit:sync
+  bun run licenses:sync
 
   CHANGED="$(git diff --name-only -- $GENERATED_PATHS)"
   NEW="$(git ls-files --others --exclude-standard -- $GENERATED_PATHS)"

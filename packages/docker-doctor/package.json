@@ -32,7 +32,8 @@
   "files": [
     "dist",
     "skill",
-    "LICENSE"
+    "LICENSE",
+    "THIRD-PARTY-LICENSES.md"
   ],
   "type": "module",
   "sideEffects": false,
