@@ -17,6 +17,11 @@ const findings = (lines: string[]) =>
     ({ line, rule }) => `${line} ${rule}`
   );
 
+const instructionsOf = (run: string) =>
+  parseDockerfile(["FROM alpine:3.21", run, "USER app"].join("\n")).map(
+    ({ instruction }) => instruction
+  );
+
 describe("a heredoc on a file descriptor", () => {
   const PYTHON = [
     "FROM python:3.12-slim",
@@ -66,6 +71,24 @@ describe("shell arithmetic with <<", () => {
     ).toThrow(ParseError);
   });
 
+  // BuildKit takes no word with another `<` after `<<` as an opener.
+  test.each([
+    "RUN echo $(( 1<<2<3 ))",
+    "RUN echo $(( 1<<2<<1 ))",
+    "RUN echo $(( 1<<2<=4 ))",
+    "RUN echo $(( 1 << 2<3 ))",
+  ])("%s opens nothing", (run) => {
+    expect(instructionsOf(run)).toEqual(["FROM", "RUN", "USER"]);
+  });
+
+  test.each([
+    "RUN echo $(( 1<<2>3 ))",
+    "RUN echo $(( 1<<2|1 ))",
+    "RUN echo $(( 1<<2&1 ))",
+  ])("%s opens a heredoc that never closes", (run) => {
+    expect(() => instructionsOf(run)).toThrow(ParseError);
+  });
+
   test("$((1<<3)) opens nothing, as the digits do not start a word", () => {
     expect(
       parseDockerfile(
@@ -73,4 +96,20 @@ describe("shell arithmetic with <<", () => {
       ).map(({ instruction }) => instruction)
     ).toEqual(["FROM", "RUN", "USER"]);
   });
+});
+
+test("separate words still open one heredoc each", () => {
+  expect(
+    parseDockerfile(
+      [
+        "FROM alpine:3.21",
+        "COPY <<FILE1 <<FILE2 /tmp/",
+        "FROM one",
+        "FILE1",
+        "FROM two",
+        "FILE2",
+        "USER app",
+      ].join("\n")
+    ).map(({ instruction }) => instruction)
+  ).toEqual(["FROM", "COPY", "USER"]);
 });

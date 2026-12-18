@@ -38,6 +38,8 @@ const INSTRUCTION_LINE_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>(?:\S.*)?)$/u;
 // A word may put a file descriptor in front (`3<<EOF`), and that opens a
 // heredoc too. So `$(( 1<<3 ))` opens one that never ends, and BuildKit
 // fails that build. `$((1<<3))` opens nothing, as `<<` is inside the word.
+// A word with another `<` after the delimiter opens nothing, so
+// `$(( 1<<2<3 ))` builds.
 // One difference keeps shell text out. The delimiter ends at a shell
 // operator but not at `)`, so `$((1 << 3))` opens nothing. BuildKit fails
 // that build on an unterminated `3))`.
@@ -45,7 +47,7 @@ const INSTRUCTION_LINE_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>(?:\S.*)?)$/u;
 // opener inside a quoted string. Global, as one line can open several
 // (`COPY <<FILE1 <<FILE2 /dest/`).
 const HEREDOC_OPENER_RE =
-  /<<(?:(?<dash>-)|\s+|(?!-))(?<word>[^\s<>;&|()]+)(?=[\s<>;&|]|$)/gu;
+  /<<(?:(?<dash>-)|\s+|(?!-))(?<word>[^\s<>;&|()]+)(?=[\s>;&|]|$)/gu;
 
 // BuildKit reads the delimiter as a shell word: quotes go, and outside them a
 // backslash escapes the next character, so `<<\EOF` ends at `EOF`. A quote
