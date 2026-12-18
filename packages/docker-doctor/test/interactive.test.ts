@@ -34,6 +34,9 @@ const HANDOFF_MENU = /Claude Code/u;
 const LAUNCH_PROMPT =
   /Launch claude with --dangerously-skip-permissions in .*\? It will edit files without asking for approval\./u;
 
+const NO_CONFIG_NOTE =
+  "Agents are not offered after --no-config, because they would run in this repository without asking for approval.";
+
 const SCORE_BOX = /\/ 100/u;
 const ESCAPE = String.fromCodePoint(0x1b);
 const COLOR_SEQUENCE = new RegExp(`${ESCAPE}\\[[\\d;]*m`, "u");
@@ -334,9 +337,16 @@ describe("agent handoff", () => {
   test(
     "names a detected agent in the menu after the scan",
     async () => {
-      const bin = fs.mkdtempSync(path.join(os.tmpdir(), "dd-handoff-bin-"));
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-handoff-"));
 
       try {
+        const bin = path.join(temp, "bin");
+        const home = path.join(temp, "home");
+
+        for (const dir of [bin, home]) {
+          fs.mkdirSync(dir);
+        }
+
         fs.writeFileSync(path.join(bin, "claude"), "#!/bin/sh\n", {
           mode: 0o755,
         });
@@ -344,14 +354,52 @@ describe("agent handoff", () => {
         const output = await runOnTerminal(
           [fixture("with-error")],
           HANDOFF_MENU,
-          { PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}` },
+          {
+            CLAUDE_CONFIG_DIR: "",
+            CODEX_HOME: "",
+            HOME: home,
+            PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+          },
           [{ keys: "\r", when: WORKFLOW_PROMPT }]
         );
 
         expect(output).toContain("What would you like to do next?");
         expect(output).toContain("Claude Code");
+        expect(output).not.toContain(NO_CONFIG_NOTE);
       } finally {
-        fs.rmSync(bin, { force: true, recursive: true });
+        fs.rmSync(temp, { force: true, recursive: true });
+      }
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    "says nothing about --no-config when no agent is on PATH",
+    async () => {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-no-agent-"));
+
+      try {
+        const bin = path.join(temp, "bin");
+        const home = path.join(temp, "home");
+
+        for (const dir of [bin, home]) {
+          fs.mkdirSync(dir);
+        }
+
+        // PATH holds only node, so the machine's own agents stay hidden.
+        fs.symlinkSync(Bun.which("node") ?? "node", path.join(bin, "node"));
+
+        const output = await runOnTerminal(
+          [fixture("with-error"), "--no-config"],
+          /Skip/u,
+          { CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", HOME: home, PATH: bin },
+          [{ keys: "\r", when: WORKFLOW_PROMPT }]
+        );
+
+        expect(output).toContain("Copy prompt to clipboard");
+        expect(output).not.toContain(NO_CONFIG_NOTE);
+      } finally {
+        fs.rmSync(temp, { force: true, recursive: true });
       }
     },
     TEST_TIMEOUT_MS
@@ -390,9 +438,7 @@ describe("agent handoff", () => {
 
         expect(output).toContain("What would you like to do next?");
         expect(output).toContain("Copy prompt to clipboard");
-        expect(output).toContain(
-          "Agents are not offered after --no-config, because they would run in this repository without asking for approval."
-        );
+        expect(output).toContain(NO_CONFIG_NOTE);
         expect(output).not.toMatch(/Claude Code|Codex|Cursor/u);
       } finally {
         fs.rmSync(temp, { force: true, recursive: true });
