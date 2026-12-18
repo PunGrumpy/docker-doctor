@@ -13,6 +13,18 @@ describe("avoidDevDependencies after a production reinstall", () => {
     "yarn install && yarn build && yarn install --production",
     "yarn && yarn build && yarn --production",
     "npm ci && npm run build && NODE_ENV=production npm ci",
+    "npm ci && npm run build && npm ci --omit dev",
+    "npm ci && npm ci --production",
+    "npm ci && npm install --prod",
+    "npm ci && npm ci --only=prod",
+    "npm ci && npm ci --only=production",
+    "npm ci && npm_config_omit=dev npm ci",
+    "npm ci && npm ci --omit=dev --no-audit --no-fund --ignore-scripts",
+    "npm ci; echo done; npm ci --omit=dev",
+    "cd app && npm ci && npm run build && npm ci --omit=dev",
+    "yarn install && yarn install --prod",
+    "yarn install && yarn install --production=true",
+    "yarn install && NODE_ENV=production yarn install",
   ])(
     "`%s` is silent because the last install drops dev dependencies",
     (run) => {
@@ -33,6 +45,65 @@ describe("avoidDevDependencies after a production reinstall", () => {
     );
 
     expect(findings.map(({ line }) => line)).toEqual([2]);
+  });
+
+  test.each([
+    "cd frontend && npm ci && npm run build && cd ../backend && npm ci --omit=dev",
+    "npm ci && cd sub && npm ci --omit=dev",
+    "npm ci && pushd sub && npm ci --omit=dev",
+    "(cd frontend && npm ci && npm run build) && cd backend && npm ci --omit=dev",
+    "npm ci && (cd /tmp && npm ci --omit=dev)",
+    "npm ci && { npm ci --omit=dev; }",
+    "npm ci && npm ci --prefix=/app/sub --omit=dev",
+    "npm ci && npm ci --prefix /app/sub --omit=dev",
+    "npm ci && npm ci --workspace=api --omit=dev",
+    "npm ci && npm ci -w api --omit=dev",
+    "yarn install && yarn install --cwd=sub --production",
+    "yarn install && yarn install --cwd sub --production",
+    "yarn install && yarn install --modules-folder /opt/deps --production",
+  ])(
+    "`%s` still flags the install, as the reinstall may be in another directory",
+    (run) => {
+      expect(check(`FROM node:22\nRUN ${run}\n`)).toHaveLength(1);
+    }
+  );
+
+  test.each([
+    "npm ci && npm install -P",
+    "npm ci && npm ci -P",
+    "npm ci && npm ci -p",
+    "npm ci && npm ci --production=false",
+    "yarn install && yarn install --omit=dev",
+    "yarn install && yarn install --only=prod",
+    "yarn install && yarn install --only=production",
+    "yarn install && yarn install -P",
+    "yarn install && yarn install -p",
+    "yarn install && NODE_ENV=production yarn install --production=false",
+  ])(
+    "`%s` still flags the install, as that manager keeps dev packages",
+    (run) => {
+      expect(check(`FROM node:22\nRUN ${run}\n`)).toHaveLength(1);
+    }
+  );
+
+  test.each([
+    "npm ci && npm ci --omit=dev --dry-run",
+    "npm ci && npm install --package-lock-only --omit=dev",
+  ])(
+    "`%s` still flags the install, as the reinstall leaves node_modules alone",
+    (run) => {
+      expect(check(`FROM node:22\nRUN ${run}\n`)).toHaveLength(1);
+    }
+  );
+
+  test.each([
+    "npm ci || npm ci --omit=dev",
+    "[ -f yarn.lock ] && yarn install || npm ci --omit=dev",
+    "npm ci && npm ci --omit=dev || true",
+    "npm ci; [ -f .prod ] && npm ci --omit=dev; echo done",
+    "npm ci & npm ci --omit=dev",
+  ])("`%s` still flags the install, as the reinstall may not run", (run) => {
+    expect(check(`FROM node:22\nRUN ${run}\n`)).toHaveLength(1);
   });
 });
 

@@ -125,6 +125,7 @@ const npmOmitsDev = (commandLine: NpmDevSwitches, env: InstallEnv): boolean =>
   env.nodeEnvProduction;
 
 const ONLY_PRODUCTION_VALUES = new Set(["prod", "production"]);
+const PRODUCTION_FLAG = "--production";
 
 // The install options that npm reads as `omit`, `include` and `production`.
 // `--only=prod` is the legacy spelling of `--omit=dev`.
@@ -142,7 +143,7 @@ const npmCommandLineSwitches = (options: string[]): NpmDevSwitches => {
       omit.push(value);
     } else if (name === "--include" && value !== undefined) {
       include.push(value);
-    } else if (name === "--production") {
+    } else if (name === PRODUCTION_FLAG) {
       production = value?.toLowerCase() !== "false";
     } else if (name === "--only" && ONLY_PRODUCTION_VALUES.has(value ?? "")) {
       production = true;
@@ -720,7 +721,7 @@ const NON_DEV_INSTALL_FLAGS = new Set(["-g", "--global", "--prod", "-P", "-p"]);
 // The same meaning for Yarn, pnpm and Bun. npm weighs these against its
 // environment instead, in npmOmitsDev.
 const PRODUCTION_INSTALL_FLAGS = new Set([
-  "--production",
+  PRODUCTION_FLAG,
   "--production=true",
   "--omit=dev",
   "--only=prod",
@@ -763,16 +764,90 @@ const withAssignments = (env: InstallEnv, words: string[]): InstallEnv => {
   return result;
 };
 
-const GLOBAL_INSTALL_FLAGS = new Set(["-g", "--global"]);
+// The options and variables that a real build with npm 10 and Yarn 1 showed
+// to delete the devDependencies an earlier full install put in node_modules.
+// npm reads `-P` as `--save-prod` and `-p` as `--parseable`, and Yarn 1
+// ignores npm's spellings.
+const PRUNING_INSTALL_FLAGS = new Map([
+  [
+    "npm",
+    new Set([
+      "--omit=dev",
+      PRODUCTION_FLAG,
+      "--prod",
+      "--only=prod",
+      "--only=production",
+    ]),
+  ],
+  ["yarn", new Set([PRODUCTION_FLAG, "--production=true", "--prod"])],
+]);
 
-// npm and Yarn 1 delete from node_modules what an install leaves out, so a
-// production install after a full one takes devDependencies away again.
-const MANAGERS_PRUNING_ON_INSTALL = new Set(["npm", "yarn"]);
+// Options that change only what an install prints or runs, not where it
+// installs or whether it writes node_modules.
+const QUIET_INSTALL_FLAGS = new Set([
+  "--frozen-lockfile",
+  "--ignore-scripts",
+  "--loglevel=error",
+  "--no-audit",
+  "--no-fund",
+  "--non-interactive",
+  "--silent",
+]);
+
+// `--omit dev` and `--omit=dev` mean the same to npm; the switch reader only
+// knows the `=` spelling.
+const joinSpacedOmit = (options: string[]): string[] =>
+  options.flatMap((option, index) =>
+    options[index - 1] === "--omit"
+      ? []
+      : [
+          option === "--omit" && index + 1 < options.length
+            ? `--omit=${options[index + 1]}`
+            : option,
+        ]
+  );
+
+// Whether an install empties node_modules of devDependencies, in the
+// directory the earlier install used. Any option outside the proven ones,
+// such as `--prefix`, `--cwd`, `--workspace` or `--dry-run`, makes it unsure.
+const prunesOnInstall = (
+  manager: string,
+  options: string[],
+  assignments: string[],
+  env: InstallEnv
+): boolean => {
+  const flags = PRUNING_INSTALL_FLAGS.get(manager);
+
+  if (
+    flags === undefined ||
+    !options.every(
+      (option) => flags.has(option) || QUIET_INSTALL_FLAGS.has(option)
+    ) ||
+    !assignments.every(
+      (word) => word.startsWith("NODE_ENV=") || NPM_CONFIG_WORD_RE.test(word)
+    )
+  ) {
+    return false;
+  }
+
+  if (manager === "npm") {
+    return npmOmitsDev(
+      npmCommandLineSwitches(
+        options.map((option) =>
+          option === "--prod" ? PRODUCTION_FLAG : option
+        )
+      ),
+      env
+    );
+  }
+
+  return env.nodeEnvProduction || options.some((option) => flags.has(option));
+};
 
 // What one shell command, e.g. `NODE_ENV=production npm ci --omit=dev`,
-// leaves in node_modules. Only a bare project install counts: a positional
-// word after the verb (`npm install express`) installs named packages, not
-// devDependencies.
+// leaves in node_modules. Only a bare project install counts as "dev": a
+// positional word after the verb (`npm install express`) installs named
+// packages, not devDependencies.
 const projectInstall = (
   tokens: string[],
   runEnv: InstallEnv
@@ -789,14 +864,12 @@ const projectInstall = (
     tokens.slice(commandStart)
   );
 
-  if (
-    !(NODE_PACKAGE_MANAGERS.has(manager) && INSTALL_VERBS.has(verb)) ||
-    !options.every((option) => option.startsWith("-"))
-  ) {
+  if (!(NODE_PACKAGE_MANAGERS.has(manager) && INSTALL_VERBS.has(verb))) {
     return undefined;
   }
 
-  const env = withAssignments(runEnv, tokens.slice(0, commandStart));
+  const assignments = tokens.slice(0, commandStart);
+  const env = withAssignments(runEnv, assignments);
 
   const skipsDevDependencies =
     manager === "npm"
@@ -804,32 +877,18 @@ const projectInstall = (
       : MANAGERS_HONORING_NODE_ENV.has(manager) && env.nodeEnvProduction;
 
   if (
-    !(
-      skipsDevDependencies ||
-      options.some((option) => flagLeavesDevOut(manager, option))
+    !skipsDevDependencies &&
+    options.every(
+      (option) => option.startsWith("-") && !flagLeavesDevOut(manager, option)
     )
   ) {
     return "dev";
   }
 
-  return MANAGERS_PRUNING_ON_INSTALL.has(manager) &&
-    !options.some((option) => GLOBAL_INSTALL_FLAGS.has(option))
+  return prunesOnInstall(manager, joinSpacedOmit(options), assignments, env)
     ? "production"
     : undefined;
 };
-
-// `--omit dev` and `--omit=dev` mean the same to npm; the switch reader only
-// knows the `=` spelling.
-const joinSpacedOmit = (options: string[]): string[] =>
-  options.flatMap((option, index) =>
-    options[index - 1] === "--omit"
-      ? []
-      : [
-          option === "--omit" && index + 1 < options.length
-            ? `--omit=${options[index + 1]}`
-            : option,
-        ]
-  );
 
 // One shell command that removes devDependencies from node_modules: `npm
 // prune` that omits dev (by flag, or NODE_ENV=production or npm_config_*), or
@@ -884,27 +943,67 @@ const segmentPrunesDevDependencies = (
   );
 };
 
+// Words that make the commands after them run only sometimes, or more than
+// once, and the commands that test a condition.
+const BRANCHING_WORDS = new Set([
+  "if",
+  "then",
+  "else",
+  "elif",
+  "fi",
+  "case",
+  "esac",
+  "for",
+  "select",
+  "while",
+  "until",
+  "do",
+  "done",
+  "!",
+  "[",
+  "[[",
+  "test",
+]);
+
+// `||`, a lone `&` that sends a command to the background, and the brackets
+// of a subshell, a group or a substitution. `2>&1` and `&>` do not count.
+const BRANCHING_OPERATOR_RE = /\|\||(?<![&<>])&(?![&>])|[(){}`]/u;
+
+const DIRECTORY_COMMANDS = new Set(["cd", "pushd", "popd"]);
+
 // An `export` earlier in the same RUN reaches every install after it. A plain
 // `NODE_ENV=production;` assignment does not, because the shell keeps it to
-// itself. A prune or a production reinstall only removes what the installs
-// before it brought in, so an install after it counts again.
+// itself. A prune only removes what the installs before it brought in, so an
+// install after it counts again. A production reinstall does the same only
+// when it surely runs, in the directory of the install before it: a branch,
+// a subshell or a `cd` in between leaves the install reported.
 const installsDevDependencies = ({ env, inst }: StageRun): boolean => {
+  const script = stripRunFlags(runShellText(inst));
+  const commands = splitShellCommands(script).map(splitShellWords);
+
+  const reinstallCounts =
+    !BRANCHING_OPERATOR_RE.test(maskQuotedText(script)) &&
+    !commands.some(([first]) => BRANCHING_WORDS.has(first));
+
   let exported = env;
   let installed = false;
+  let movedSinceInstall = false;
 
-  for (const segment of splitShellCommands(stripRunFlags(runShellText(inst)))) {
-    const tokens = splitShellWords(segment);
+  for (const tokens of commands) {
+    const install = projectInstall(tokens, exported);
 
     if (tokens[0] === "export") {
       exported = withAssignments(exported, tokens.slice(1));
-      continue;
-    }
-
-    const install = projectInstall(tokens, exported);
-
-    if (install !== undefined) {
-      installed = install === "dev";
-    } else if (segmentPrunesDevDependencies(tokens, exported)) {
+    } else if (DIRECTORY_COMMANDS.has(tokens[0])) {
+      movedSinceInstall = true;
+    } else if (install === "dev") {
+      installed = true;
+      movedSinceInstall = false;
+    } else if (
+      install === "production"
+        ? reinstallCounts && !movedSinceInstall
+        : segmentPrunesDevDependencies(tokens, exported)
+    ) {
       installed = false;
     }
   }
