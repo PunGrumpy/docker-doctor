@@ -1,5 +1,6 @@
 import type { DockerfileInstruction } from "../types/index";
 import { findHeredocOpeners, isHeredocEnd } from "./dockerfile-parser";
+import type { HeredocOpener } from "./dockerfile-parser";
 import { parseExecForm } from "./exec-form";
 import { stripRunFlags } from "./run-flags";
 import { splitShellCommands, splitShellWords } from "./shell-words";
@@ -183,6 +184,27 @@ const shebangProgram = (line: string): string | undefined => {
     : program;
 };
 
+// The header between `from` and `to` without the openers in it, which are
+// redirections, not command words.
+const headerWords = (
+  header: string,
+  openers: HeredocOpener[],
+  from: number,
+  to: number
+): string => {
+  let text = "";
+  let at = from;
+
+  for (const opener of openers) {
+    if (opener.index >= from && opener.end <= to) {
+      text += header.slice(at, opener.index);
+      at = opener.end;
+    }
+  }
+
+  return text + header.slice(at, to);
+};
+
 // The script of a RUN whose heredoc a shell reads: `RUN <<EOF` unless a `#!`
 // line names another program, or `RUN bash -e <<EOF`. A heredoc on another
 // descriptor than stdin is data, even after `sh`, and of two on stdin the
@@ -237,11 +259,27 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
     header.slice(earlier.at(-1)?.end ?? 0, heredoc.index),
   ].join("");
 
-  const [command] = commandWords(splitShellCommands(beforeOpener).at(-1) ?? "");
+  const before = commandWords(splitShellCommands(beforeOpener).at(-1) ?? "");
+
+  // BuildKit runs the body itself only when the opener is the whole command,
+  // so with no command before the opener the shell runs the one after it:
+  // `cat` in `RUN <<EOF cat > notes.txt`, `sh` in `RUN <<EOF env sh`.
+  const [command, ...args] =
+    before.length > 0
+      ? before
+      : commandWords(
+          splitShellCommands(
+            headerWords(header, openers, heredoc.end, header.length)
+          )[0] ?? ""
+        );
 
   const reader = command ?? shebangProgram(body[0] ?? "");
 
-  if (reader !== undefined && !SHELL_NAME_RE.test(reader)) {
+  // A shell given `-c` runs that argument, and the heredoc is its stdin.
+  if (
+    (reader !== undefined && !SHELL_NAME_RE.test(reader)) ||
+    args.some((word) => SHELL_COMMAND_FLAG_RE.test(word))
+  ) {
     return null;
   }
 

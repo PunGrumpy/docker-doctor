@@ -58,17 +58,38 @@ describe("a heredoc body", () => {
     expect(shellFindings(run, ["#!/bin/sh", ...COMMANDS])).toEqual([]);
   });
 
-  test.each(["<<EOF", "bash <<EOF", "sh -e << EOF"])(
-    "run by RUN %s is shell",
-    (run) => {
-      expect(shellFindings(run, COMMANDS).toSorted()).toEqual([
-        "2 docker-doctor/avoid-run-cd",
-        "2 docker-doctor/clean-package-cache",
-        "2 docker-doctor/combine-apt-update-install",
-        "2 docker-doctor/use-pipefail",
-      ]);
-    }
-  );
+  // BuildKit runs the body itself only when the opener is the whole command.
+  // Otherwise the command after the opener reads it on stdin.
+  test.each([
+    "<<EOF cat > /etc/motd",
+    "<<EOF tee /etc/motd",
+    '<<"EOF" python3',
+    "<<EOF sh -c 'cat > /etc/motd'",
+    "sh -c 'cat > /etc/motd' <<EOF",
+    "<<EOF bash -e -c 'cat > /etc/motd'",
+  ])("read by the command in RUN %s is data", (run) => {
+    expect(shellFindings(run, COMMANDS)).toEqual([]);
+  });
+
+  test.each([
+    "<<EOF",
+    "bash <<EOF",
+    "sh -e << EOF",
+    "<<EOF sh",
+    "<<EOF bash -e",
+    "<<EOF env sh",
+    "<<EOF env -i sh",
+    "<<EOF env LANG=C bash -e",
+    "<<EOF exec sh",
+    "<<EOF /usr/bin/env bash",
+  ])("run by RUN %s is shell", (run) => {
+    expect(shellFindings(run, COMMANDS).toSorted()).toEqual([
+      "2 docker-doctor/avoid-run-cd",
+      "2 docker-doctor/clean-package-cache",
+      "2 docker-doctor/combine-apt-update-install",
+      "2 docker-doctor/use-pipefail",
+    ]);
+  });
 });
 
 describe("an apostrophe in a heredoc comment", () => {
