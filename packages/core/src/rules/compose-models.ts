@@ -44,7 +44,7 @@ export const topLevelModels = (
   return isComposeMapping(models) ? models : {};
 };
 
-const hasIncludes = (project: ComposeValue): boolean => {
+export const hasIncludes = (project: ComposeValue): boolean => {
   const include = composeField(project, "include");
 
   return isComposeSequence(include) && include.length > 0;
