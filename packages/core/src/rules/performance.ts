@@ -309,7 +309,7 @@ export const orderLayers: DockerfileRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `Running package installation command '${inst.args}' after copying application files (at line ${copyAllLine}). This invalidates the cache on any code changes.`,
+              `Running package installation command '${inst.heredocHeader ?? inst.args}' after copying application files (at line ${copyAllLine}). This invalidates the cache on any code changes.`,
               this.help,
               inst.line
             )

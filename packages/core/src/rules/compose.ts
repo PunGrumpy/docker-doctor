@@ -16,11 +16,10 @@ import type {
   Diagnostic,
 } from "../types/index";
 import { hasIncludes } from "./compose-models";
-import { applyFoldsAndDefaults } from "./compose-mounts";
+import { applyFoldsAndDefaults, isComposeTrue } from "./compose-mounts";
 import {
   composeContainers,
   composeServices,
-  isComposeTrue,
   isProviderService,
 } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";

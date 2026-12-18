@@ -6,16 +6,6 @@ import {
 } from "../parsers/compose-value";
 import type { ComposeMapping, ComposeValue } from "../types/index";
 
-// Compose casts these spellings to `true` (compose-go's `toBoolean`), so
-// `privileged: "true"` and `privileged: yes` run the service privileged
-// like `privileged: true` does. The YAML parser types only a bare `true`
-// as a boolean.
-const TRUE_SPELLINGS = new Set(["true", "y", "yes", "on"]);
-
-export const isComposeTrue = (value: ComposeValue | undefined): boolean =>
-  value === true ||
-  (isComposeString(value) && TRUE_SPELLINGS.has(value.trim().toLowerCase()));
-
 // A service with a `provider` mapping is run by a Compose plugin or a
 // platform, not as a container, so container settings mean nothing on it.
 export const isProviderService = (config: ComposeMapping): boolean =>
