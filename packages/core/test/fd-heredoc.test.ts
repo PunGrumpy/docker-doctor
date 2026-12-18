@@ -92,6 +92,19 @@ describe("a heredoc on a file descriptor", () => {
       ])
     ).toEqual(["2 docker-doctor/avoid-run-cd"]);
   });
+
+  // BuildKit runs a RUN that is one heredoc word as a script, whatever its
+  // descriptor.
+  test("is a script when it is the whole command", () => {
+    expect(
+      shellFindings([
+        "FROM debian:12-slim",
+        "RUN 3<<EOF",
+        "make; cd /srv",
+        "EOF",
+      ])
+    ).toEqual(["2 docker-doctor/avoid-run-cd"]);
+  });
 });
 
 describe("a script on stdin beside data on another descriptor", () => {

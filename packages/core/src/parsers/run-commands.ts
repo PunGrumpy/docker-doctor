@@ -192,7 +192,15 @@ const shebangProgram = (line: string): string | undefined => {
 const heredocScript = (inst: DockerfileInstruction): string | null => {
   const header = stripRunFlags(inst.heredocHeader ?? "");
   const openers = findHeredocOpeners(header);
-  const heredoc = openers.findLast(({ fd }) => fd === 0);
+  const [first] = openers;
+
+  // BuildKit runs a RUN that is one heredoc word as a script on any descriptor.
+  const wholeCommand =
+    openers.length === 1 &&
+    header.slice(0, first.index).trim() === "" &&
+    header.slice(first.end).trim() === "";
+
+  const heredoc = wholeCommand ? first : openers.findLast(({ fd }) => fd === 0);
 
   if (heredoc === undefined) {
     return null;
