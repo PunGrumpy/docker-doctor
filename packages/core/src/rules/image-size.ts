@@ -952,27 +952,25 @@ const segmentPrunesDevDependencies = (
   );
 };
 
-// Words that make the commands after them run only sometimes, or more than
-// once, and the commands that test a condition.
-const BRANCHING_WORDS = new Set([
+// The words that open, divide and close an if, a case or a loop.
+const BLOCK_OPENERS = new Set([
   "if",
-  "then",
-  "else",
-  "elif",
-  "fi",
   "case",
-  "esac",
   "for",
   "select",
   "while",
   "until",
-  "do",
-  "done",
-  "!",
-  "[",
-  "[[",
-  "test",
 ]);
+
+const BLOCK_ARMS = new Set(["then", "elif", "else", "do"]);
+const BLOCK_CLOSERS = new Set(["fi", "esac", "done"]);
+
+// Keywords whose next command is a condition, where a test is expected.
+const CONDITION_KEYWORDS = new Set(["if", "elif", "while", "until"]);
+
+// Commands that test a condition, as in `[ -f x ] && npm ci --omit=dev`,
+// which may skip the reinstall.
+const TEST_COMMANDS = new Set(["[", "[[", "test"]);
 
 // `||`, a lone `&` that sends a command to the background, and the brackets
 // of a subshell, a group or a substitution. `2>&1` and `&>` do not count.
@@ -1013,55 +1011,113 @@ const setsNpmConfigKeepingDev = (tokens: string[]): boolean => {
   return npmKeepsDev(switches);
 };
 
-const withoutLeadingKeywords = (words: string[]): string[] => {
-  const start = words.findIndex((word) => !SHELL_KEYWORDS.has(word));
+// Each arm of an if, a case or a loop gets a larger number than every arm
+// before it, and the RUN itself is 0. An arm that is still open contains every
+// arm numbered after it, so a reinstall in the open arm `n` follows each
+// pending install numbered `n` or more.
+// Pending installs stay sorted and never above the open arm: when an arm
+// closes, the installs inside it move to the arm that is open again, which
+// keeps each step linear in the length of the RUN.
+const dropFrom = (pending: number[], arm: number): boolean => {
+  let dropped = false;
 
-  return start === -1 ? [] : words.slice(start);
+  while ((pending.at(-1) ?? -1) >= arm) {
+    pending.pop();
+    dropped = true;
+  }
+
+  return dropped;
+};
+
+const enterArm = (pending: number[], arm: number): void => {
+  if (dropFrom(pending, arm + 1) && pending.at(-1) !== arm) {
+    pending.push(arm);
+  }
+};
+
+const isBlockWord = (word: string): boolean =>
+  SHELL_KEYWORDS.has(word) ||
+  BLOCK_CLOSERS.has(word) ||
+  BLOCK_OPENERS.has(word);
+
+interface BlockState {
+  arms: number[];
+  lastArm: number;
+  pending: number[];
+}
+
+// Follows the keywords in front of one command, such as `then` or `fi`, and
+// returns the index of the command's first word.
+const enterBlocks = (words: string[], blocks: BlockState): number => {
+  let start = 0;
+
+  while (start < words.length && isBlockWord(words[start])) {
+    const word = words[start];
+
+    if (BLOCK_CLOSERS.has(word)) {
+      blocks.arms.pop();
+      enterArm(blocks.pending, blocks.arms.at(-1) ?? 0);
+    } else if (BLOCK_OPENERS.has(word) || BLOCK_ARMS.has(word)) {
+      if (BLOCK_ARMS.has(word)) {
+        blocks.arms.pop();
+      }
+
+      blocks.lastArm += 1;
+      blocks.arms.push(blocks.lastArm);
+    }
+
+    start += 1;
+  }
+
+  return start;
 };
 
 // An `export` earlier in the same RUN reaches every install after it. A plain
 // `NODE_ENV=production;` assignment does not, because the shell keeps it to
 // itself. A prune only removes what the installs before it brought in, so an
 // install after it counts again. A production reinstall does the same only
-// when it surely runs, in the directory of the install before it: a branch,
-// a subshell or a `cd` in between leaves the install reported, and so does
-// npm config that keeps devDependencies.
+// for installs it surely follows in their directory: one in another branch,
+// before a `cd`, or in a RUN with `||`, a subshell or a test that may skip
+// it stays reported, and so does any when npm config keeps devDependencies.
 const installsDevDependencies = ({ env, inst }: StageRun): boolean => {
   const script = stripRunFlags(runShellText(inst));
   const commands = splitShellCommands(script).map(splitShellWords);
-
-  const reinstallCounts =
-    !BRANCHING_OPERATOR_RE.test(maskQuotedText(script)) &&
-    !commands.some(([first]) => BRANCHING_WORDS.has(first));
-
+  const blocks: BlockState = { arms: [], lastArm: 0, pending: [] };
+  const { arms, pending } = blocks;
+  let reinstallCounts = !BRANCHING_OPERATOR_RE.test(maskQuotedText(script));
   let exported = env;
-  let installed = false;
-  let movedSinceInstall = false;
+  let movedPastInstall = false;
   let configKeepsDev = false;
 
   for (const words of commands) {
-    const tokens = withoutLeadingKeywords(words);
+    const start = enterBlocks(words, blocks);
+    const tokens = words.slice(start);
     const install = projectInstall(tokens, exported);
+    const arm = arms.at(-1) ?? 0;
+
+    reinstallCounts &&= !(
+      TEST_COMMANDS.has(tokens[0]) &&
+      !CONDITION_KEYWORDS.has(words[start - 1] ?? "")
+    );
 
     if (tokens[0] === "export") {
       exported = withAssignments(exported, tokens.slice(1));
     } else if (DIRECTORY_COMMANDS.has(tokens[0])) {
-      movedSinceInstall = true;
+      movedPastInstall ||= pending.length > 0;
+      pending.length = 0;
     } else if (setsNpmConfigKeepingDev(tokens)) {
       configKeepsDev = true;
     } else if (install === "dev") {
-      installed = true;
-      movedSinceInstall = false;
-    } else if (
-      install === "production"
-        ? reinstallCounts && !movedSinceInstall && !configKeepsDev
-        : segmentPrunesDevDependencies(tokens, exported)
-    ) {
-      installed = false;
+      pending.push(arm);
+    } else if (install === "production") {
+      dropFrom(pending, reinstallCounts && !configKeepsDev ? arm : Infinity);
+    } else if (segmentPrunesDevDependencies(tokens, exported)) {
+      movedPastInstall = false;
+      pending.length = 0;
     }
   }
 
-  return installed;
+  return movedPastInstall || pending.length > 0;
 };
 
 export const avoidDevDependencies: DockerfileRule = {

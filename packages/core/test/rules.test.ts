@@ -4576,6 +4576,8 @@ describe("Image Size Rules", () => {
     `RUN npm ci ${"--omit=dev ".repeat(18_000)}`,
     `RUN ${"export ".repeat(28_000)}`,
     `RUN ${"NPM_CONFIG_OMIT=dev ".repeat(10_000)}npm ci`,
+    `RUN ${"npm ci; cd a; ".repeat(14_000)}npm ci --omit=dev`,
+    `RUN ${"if a; then ".repeat(20_000)}npm ci --omit=dev`,
   ];
 
   test.each(hostileInstallRuns)(

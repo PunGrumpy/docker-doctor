@@ -105,6 +105,44 @@ describe("avoidDevDependencies after a production reinstall", () => {
   ])("`%s` still flags the install, as the reinstall may not run", (run) => {
     expect(check(`FROM node:22\nRUN ${run}\n`)).toHaveLength(1);
   });
+
+  test.each([
+    "if [ -f package-lock.json ]; then npm ci && npm run build && npm ci --omit=dev; fi",
+    "if [ -f package-lock.json ]; then npm ci; fi && npm ci --omit=dev",
+    "if [ -f package-lock.json ]; then npm ci; else npm install; fi; npm ci --omit=dev",
+    "for dir in a; do npm ci; done; npm ci --omit=dev",
+  ])(
+    "`%s` is silent, as the reinstall follows the install it clears",
+    (run) => {
+      expect(check(`FROM node:22\nRUN ${run}\n`)).toHaveLength(0);
+    }
+  );
+
+  test.each([
+    'if [ "$BUILD" = 1 ]; then npm ci; else npm ci --omit=dev; fi',
+    "if [ -f a ]; then npm ci; elif [ -f b ]; then npm ci --omit=dev; fi",
+    "npm ci; if [ -f .prod ]; then npm ci --omit=dev; fi",
+  ])(
+    "`%s` still flags the install, as the reinstall is in another branch",
+    (run) => {
+      expect(check(`FROM node:22\nRUN ${run}\n`)).toHaveLength(1);
+    }
+  );
+});
+
+describe("avoidDevDependencies when npm config keeps dev dependencies", () => {
+  test.each([
+    "ENV NPM_CONFIG_INCLUDE=dev\nRUN npm ci && npm ci --omit=dev",
+    "ENV npm_config_production=false\nRUN npm ci && npm ci --omit=dev",
+    "RUN npm ci && NPM_CONFIG_INCLUDE=dev npm ci --omit=dev",
+    "RUN npm ci && NPM_CONFIG_PRODUCTION=false npm ci --omit=dev",
+    "RUN npm ci && export npm_config_include=dev && npm ci --omit=dev",
+    "RUN npm ci && npm config set include dev && npm ci --omit=dev",
+    "RUN npm ci && npm config set production=false && npm ci --omit=dev",
+    "RUN npm ci && NPM_CONFIG_PRODUCTION=false NODE_ENV=production npm ci",
+  ])("`%s` still flags the install", (lines) => {
+    expect(check(`FROM node:22\n${lines}\n`)).toHaveLength(1);
+  });
 });
 
 describe("avoidDevDependencies in a heredoc RUN", () => {
@@ -157,20 +195,5 @@ describe("avoidDevDependencies in a heredoc RUN", () => {
         'FROM node:22\nRUN <<EOF\nif [ "$BUILD" = "1" ]; then npm ci; else npm ci --omit=dev; fi\nEOF\n'
       )
     ).toHaveLength(1);
-  });
-});
-
-describe("avoidDevDependencies when npm config keeps dev dependencies", () => {
-  test.each([
-    "ENV NPM_CONFIG_INCLUDE=dev\nRUN npm ci && npm ci --omit=dev",
-    "ENV npm_config_production=false\nRUN npm ci && npm ci --omit=dev",
-    "RUN npm ci && NPM_CONFIG_INCLUDE=dev npm ci --omit=dev",
-    "RUN npm ci && NPM_CONFIG_PRODUCTION=false npm ci --omit=dev",
-    "RUN npm ci && export npm_config_include=dev && npm ci --omit=dev",
-    "RUN npm ci && npm config set include dev && npm ci --omit=dev",
-    "RUN npm ci && npm config set production=false && npm ci --omit=dev",
-    "RUN npm ci && NPM_CONFIG_PRODUCTION=false NODE_ENV=production npm ci",
-  ])("`%s` still flags the install", (lines) => {
-    expect(check(`FROM node:22\n${lines}\n`)).toHaveLength(1);
   });
 });
