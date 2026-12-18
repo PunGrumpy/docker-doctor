@@ -537,11 +537,15 @@ export const readComposeFile = (
     const duplicate =
       doc.contents === null ? undefined : findDuplicateKey(doc.contents);
 
-    if (duplicate !== undefined && doc.errors.length === 0) {
+    // yaml places an empty key's error where the text before the key ends,
+    // which the key's node does not record.
+    const isEmpty = duplicate?.range?.[0] === duplicate?.range?.[1];
+
+    if (duplicate !== undefined && doc.errors.length === 0 && !isEmpty) {
       doc.errors.push(duplicateKeyError(duplicate, lineCounter));
     } else if (duplicate !== undefined) {
       // Only yaml's own check puts the duplicate among its other errors in
-      // yaml's order. The file is rejected either way.
+      // yaml's order, or places an empty key. The file is rejected either way.
       const checked = parseDocuments(content, {
         customTags: COMPOSE_TAGS,
         uniqueKeys: true,

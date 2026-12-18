@@ -119,6 +119,21 @@ describe("duplicate keys in a Compose file", () => {
       "Map keys must be unique at line 5, column 7",
     ],
     [
+      "when the later key is empty",
+      yaml("x-a:", "  ~: a", "  : b", "services: {}"),
+      "Map keys must be unique at line 3, column 3",
+    ],
+    [
+      "when both keys are empty",
+      yaml("x-a:", "  : a", "  : b", "services: {}"),
+      "Map keys must be unique at line 3, column 3",
+    ],
+    [
+      "when both explicit keys are empty",
+      yaml("x-a:", "  ?", "  : a", "  ? ", "  : b", "services: {}"),
+      "Map keys must be unique at line 5, column 3",
+    ],
+    [
       "before a syntax error",
       yaml("services:", "  web:", "    image: a", "    image: b", "  db: [a"),
       "Map keys must be unique at line 4, column 5",
