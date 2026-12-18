@@ -357,6 +357,50 @@ describe("agent handoff", () => {
     TEST_TIMEOUT_MS
   );
 
+  test(
+    "offers no agent after --no-config and says why",
+    async () => {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-no-config-"));
+
+      try {
+        const bin = path.join(temp, "bin");
+        const home = path.join(temp, "home");
+
+        for (const dir of [bin, home]) {
+          fs.mkdirSync(dir);
+        }
+
+        for (const command of AGENT_COMMANDS) {
+          fs.writeFileSync(path.join(bin, command), FAKE_AGENT, {
+            mode: 0o755,
+          });
+        }
+
+        const output = await runOnTerminal(
+          [fixture("with-error"), "--no-config"],
+          /Skip/u,
+          {
+            CLAUDE_CONFIG_DIR: "",
+            CODEX_HOME: "",
+            HOME: home,
+            PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+          },
+          [{ keys: "\r", when: WORKFLOW_PROMPT }]
+        );
+
+        expect(output).toContain("What would you like to do next?");
+        expect(output).toContain("Copy prompt to clipboard");
+        expect(output).toContain(
+          "Agents are not offered after --no-config, because they would run in this repository without asking for approval."
+        );
+        expect(output).not.toMatch(/Claude Code|Codex|Cursor/u);
+      } finally {
+        fs.rmSync(temp, { force: true, recursive: true });
+      }
+    },
+    TEST_TIMEOUT_MS
+  );
+
   test.each([
     ["n", "n\r"],
     ["Enter alone", "\r"],
