@@ -108,9 +108,12 @@ const WHITESPACE_RE = /\s+/u;
 
 // Flags and npm keys spell words as `api-key`, `apiKey` or `_authToken`.
 // The secret-key patterns expect `api_key` and an `_` before each word.
+// The rules test the key as written, and splitting `versionPassword` makes
+// an allowed word, so the key as written is masked too.
 const CAMEL_BOUNDARY_RE = /(?<=[a-z0-9])(?=[A-Z])/gu;
 
 export const looksSecret = (key: string): boolean =>
+  isSecretKey(key) ||
   isSecretKey(key.replaceAll(CAMEL_BOUNDARY_RE, "_").replaceAll("-", "_"));
 
 // `Authorization` and `Proxy-Authorization` carry a credential under a name
