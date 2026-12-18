@@ -124,10 +124,13 @@ const isLiteralSecret = (key: string, value: string): boolean =>
   holdsUrlPassword(key, value) ||
   isLiteralSecretUnderKey(key, value);
 
+// BuildKit reads `ENV KEY value` as the legacy form when the first word has
+// no `=`, so a value such as base64 or a URL query may still contain one.
 const secretKeysIn = (instruction: string, rawArgs: string): string[] => {
   const args = rawArgs.trim();
+  const [firstWord = ""] = args.split(/\s+/u);
 
-  if (instruction === "ENV" && !args.includes("=")) {
+  if (instruction === "ENV" && !firstWord.includes("=")) {
     const groups = /^(?<key>\S+)\s+(?<value>(?:\S.*)?)$/u.exec(args)?.groups;
 
     return groups !== undefined && isLiteralSecret(groups.key, groups.value)
