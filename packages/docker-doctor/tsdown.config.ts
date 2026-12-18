@@ -9,7 +9,7 @@ export default defineConfig({
   // post-scan handoff can copy it into agents' skills dirs.
   copy: [{ from: "../../skills/docker-doctor", to: "skill" }],
   deps: {
-    alwaysBundle: ["@docker-doctor/core", "chalk"],
+    alwaysBundle: ["@docker-doctor/core", "chalk", "commander", "yaml"],
   },
   dts: {
     eager: true,

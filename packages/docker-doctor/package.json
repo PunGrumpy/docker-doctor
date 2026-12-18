@@ -60,17 +60,17 @@
     "clean": "git clean -xdf .turbo node_modules dist skill"
   },
   "dependencies": {
-    "agent-install": "0.0.8",
-    "chalk": "^6.0.1",
-    "commander": "^15.0.0",
-    "yaml": "^2.9.1"
+    "agent-install": "0.0.8"
   },
   "devDependencies": {
     "@docker-doctor/core": "workspace:*",
     "@types/bun": "^1.4.3",
     "@types/node": "^26.6.5",
+    "chalk": "^6.0.1",
+    "commander": "^15.0.0",
     "tsdown": "^0.23.1",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "yaml": "^2.9.1"
   },
   "engines": {
     "node": ">=22.18.0"
