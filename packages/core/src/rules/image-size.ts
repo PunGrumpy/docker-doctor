@@ -763,27 +763,37 @@ const withAssignments = (env: InstallEnv, words: string[]): InstallEnv => {
   return result;
 };
 
-// One shell command, e.g. `NODE_ENV=production npm ci --omit=dev`. Only a
-// bare project install counts: a positional word after the verb
-// (`npm install express`) installs named packages, not devDependencies.
-const segmentInstallsDevDependencies = (
+const GLOBAL_INSTALL_FLAGS = new Set(["-g", "--global"]);
+
+// npm and Yarn 1 delete from node_modules what an install leaves out, so a
+// production install after a full one takes devDependencies away again.
+const MANAGERS_PRUNING_ON_INSTALL = new Set(["npm", "yarn"]);
+
+// What one shell command, e.g. `NODE_ENV=production npm ci --omit=dev`,
+// leaves in node_modules. Only a bare project install counts: a positional
+// word after the verb (`npm install express`) installs named packages, not
+// devDependencies.
+const projectInstall = (
   tokens: string[],
   runEnv: InstallEnv
-): boolean => {
+): "dev" | "production" | undefined => {
   const commandStart = tokens.findIndex(
     (token) => !ENV_ASSIGNMENT_RE.test(token)
   );
 
   if (commandStart === -1) {
-    return false;
+    return undefined;
   }
 
   const [manager, verb, ...options] = withYarnDefaultVerb(
     tokens.slice(commandStart)
   );
 
-  if (!(NODE_PACKAGE_MANAGERS.has(manager) && INSTALL_VERBS.has(verb))) {
-    return false;
+  if (
+    !(NODE_PACKAGE_MANAGERS.has(manager) && INSTALL_VERBS.has(verb)) ||
+    !options.every((option) => option.startsWith("-"))
+  ) {
+    return undefined;
   }
 
   const env = withAssignments(runEnv, tokens.slice(0, commandStart));
@@ -793,12 +803,19 @@ const segmentInstallsDevDependencies = (
       ? npmOmitsDev(npmCommandLineSwitches(options), env)
       : MANAGERS_HONORING_NODE_ENV.has(manager) && env.nodeEnvProduction;
 
-  return (
-    !skipsDevDependencies &&
-    options.every(
-      (option) => option.startsWith("-") && !flagLeavesDevOut(manager, option)
+  if (
+    !(
+      skipsDevDependencies ||
+      options.some((option) => flagLeavesDevOut(manager, option))
     )
-  );
+  ) {
+    return "dev";
+  }
+
+  return MANAGERS_PRUNING_ON_INSTALL.has(manager) &&
+    !options.some((option) => GLOBAL_INSTALL_FLAGS.has(option))
+    ? "production"
+    : undefined;
 };
 
 // `--omit dev` and `--omit=dev` mean the same to npm; the switch reader only
@@ -869,8 +886,8 @@ const segmentPrunesDevDependencies = (
 
 // An `export` earlier in the same RUN reaches every install after it. A plain
 // `NODE_ENV=production;` assignment does not, because the shell keeps it to
-// itself. A prune only removes what the installs before it brought in, so an
-// install after it counts again.
+// itself. A prune or a production reinstall only removes what the installs
+// before it brought in, so an install after it counts again.
 const installsDevDependencies = ({ env, inst }: StageRun): boolean => {
   let exported = env;
   let installed = false;
@@ -880,8 +897,13 @@ const installsDevDependencies = ({ env, inst }: StageRun): boolean => {
 
     if (tokens[0] === "export") {
       exported = withAssignments(exported, tokens.slice(1));
-    } else if (segmentInstallsDevDependencies(tokens, exported)) {
-      installed = true;
+      continue;
+    }
+
+    const install = projectInstall(tokens, exported);
+
+    if (install !== undefined) {
+      installed = install === "dev";
     } else if (segmentPrunesDevDependencies(tokens, exported)) {
       installed = false;
     }
