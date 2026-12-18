@@ -191,4 +191,42 @@ describe("duplicate keys in a Compose file", () => {
 
     expect(document).toMatchObject({ services: { web } });
   });
+
+  test.each([
+    [
+      "a block list",
+      yaml("x-a: !!pairs", "  - a: 1", "  - a: 2", "services: {}"),
+    ],
+    [
+      "a block list under YAML 1.1",
+      yaml(
+        "%YAML 1.1",
+        "---",
+        "x-a: !!pairs",
+        "  - a: 1",
+        "  - a: 2",
+        "services: {}"
+      ),
+    ],
+    ["a flow list", yaml("x-a: !!pairs [a: 1, a: 2]", "services: {}")],
+  ])("are allowed in a !!pairs list written as %s", (_name, content) => {
+    const { document } = readComposeFile(content, COMPOSE);
+
+    expect(document).toMatchObject({ "x-a": [{ a: 1 }, { a: 2 }] });
+  });
+
+  test.each([
+    [
+      "!!omap",
+      yaml("x-a: !!omap", "  - a: 1", "  - a: 2", "services: {}"),
+      "Ordered maps must not include duplicate keys: a at line 1, column 6",
+    ],
+    [
+      "!!set",
+      yaml("x-a: !!set", "  ? a", "  ? a", "services: {}"),
+      "Map keys must be unique at line 3, column 5",
+    ],
+  ])("are rejected in an %s", (_name, content, message) => {
+    expect(errorOf(content)).toBe(message);
+  });
 });

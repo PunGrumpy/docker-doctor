@@ -466,15 +466,17 @@ const isRepeated = (key: Scalar, keys: Set<unknown>): boolean => {
   return false;
 };
 
-// The first key that repeats an earlier key of its mapping, in the order yaml
-// reports them: at the later key, in document order. yaml counts two scalar
-// keys the same when their values are strictly equal.
+// The first key that repeats an earlier key of its mapping, at the later
+// key, in document order. yaml counts two scalar keys the same when their
+// values are strictly equal. Only a mapping is checked: a `!!pairs` list may
+// repeat a key.
 const findDuplicateKey = (node: Node): Scalar | undefined => {
   const keys = new Set<unknown>();
   const items: unknown[] = isCollection(node) ? node.items : [];
 
   for (const item of items) {
-    const key = isPair(item) && isScalar(item.key) ? item.key : undefined;
+    const key =
+      isMap(node) && isPair(item) && isScalar(item.key) ? item.key : undefined;
 
     if (key !== undefined && isRepeated(key, keys)) {
       return key;
