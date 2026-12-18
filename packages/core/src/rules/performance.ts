@@ -1,6 +1,5 @@
 import { parseCopyArgs } from "../parsers/add-args";
 import { runCommandWords } from "../parsers/run-commands";
-import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { isDefaultYarnInstall } from "../parsers/yarn-args";
 import type {
@@ -229,18 +228,15 @@ const refetchesPackages = (
       !installsOnlyTheProject(pip3InstallWords(words), dependenciesInstalled)
   );
 
-// `make` only where a command can start, so `apk add make` (installing the
-// tool) is not a build step while `cd src && make` is.
-const BUILD_TOOL_COMMAND_RE =
-  /(?:^|&&|\|\||;|\||\(|`|\$\()\s*(?:make|cmake)(?=\s|$)/u;
-
 // A build script or a build tool command, whose toolchain a single-stage
-// image would ship.
+// image would ship. `apk add make` installs the tool and builds nothing.
 const runsBuild = (inst: DockerfileInstruction): boolean =>
   BUILD_SCRIPTS.some((script) => inst.args.includes(script)) ||
-  BUILD_TOOL_COMMAND_RE.test(maskQuotedText(stripRunFlags(inst.args))) ||
-  runCommandWords(inst, ["go"]).some(
-    ([command, verb]) => command === "go" && verb === "build"
+  runCommandWords(inst, ["make", "cmake", "go"]).some(
+    ([command, verb]) =>
+      command === "make" ||
+      command === "cmake" ||
+      (command === "go" && verb === "build")
   );
 
 export const useMultiStage: DockerfileRule = {
