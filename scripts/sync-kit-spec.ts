@@ -3,7 +3,8 @@
  * `kits/docker-doctor/package.json`, the file Changesets manages, into
  * `kits/docker-doctor/docker-doctor.yaml`, the Kit Specification v3
  * descriptor that `docker buildx build` publishes, and the kit version into
- * the install examples of the kit docs and the homepage.
+ * the install examples of the kit docs and the homepage. The CLI pin also
+ * goes to the pinned `npx` example of the CI guide.
  *
  *   bun run kit:sync           rewrite the descriptor and the docs
  *   bun run kit:sync --check   exit 1 if any of them is out of sync
@@ -31,6 +32,10 @@ const DOC_PATHS = [
   path.join(ROOT, "apps/web/components/sections/sandboxes.tsx"),
 ];
 
+const CLI_PIN_DOC_PATHS = [
+  path.join(ROOT, "apps/web/content/docs/guides/ci-and-git-hooks.mdx"),
+];
+
 const KIT_TAG =
   /(?<image>docker\.io\/pungrumpy\/docker-doctor-kit:)(?<tag>\d+\.\d+\.\d+(?:-[\w.-]+)?)/gu;
 
@@ -38,6 +43,10 @@ const KIT_TAG =
 // name it on purpose, so it never follows the current version.
 const LAST_V2_KIT = "0.1.14";
 const CLI_PACKAGE = "@docker-doctor/cli";
+
+const CLI_PIN_EXAMPLE =
+  /(?<package>@docker-doctor\/cli@)\d+\.\d+\.\d+(?:-[\w.-]+)?/gu;
+
 const VERSION_LINE = /^version: "[^"]*"$/mu;
 const CLI_PIN = /^(?<block> {2}cliVersion:\n {4}default: )"[^"]*"$/mu;
 const EXACT_VERSION = /^\d+\.\d+\.\d+(?:-[\w.-]+)?$/u;
@@ -90,6 +99,9 @@ export const syncKitDocs = (source: string, kitVersion: string): string =>
   source.replace(KIT_TAG, (match, image: string, tag: string) =>
     tag === LAST_V2_KIT ? match : `${image}${kitVersion}`
   );
+
+export const syncCliPin = (source: string, cliVersion: string): string =>
+  source.replace(CLI_PIN_EXAMPLE, `$<package>${cliVersion}`);
 
 const readPins = async (): Promise<KitPins> => {
   const manifest: unknown = JSON.parse(
@@ -170,6 +182,10 @@ const main = async (): Promise<void> => {
     ...DOC_PATHS.map((docPath) => ({
       path: docPath,
       sync: (source: string) => syncKitDocs(source, pins.kitVersion),
+    })),
+    ...CLI_PIN_DOC_PATHS.map((docPath) => ({
+      path: docPath,
+      sync: (source: string) => syncCliPin(source, pins.cliVersion),
     })),
   ];
 
