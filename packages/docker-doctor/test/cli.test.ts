@@ -1446,6 +1446,122 @@ describe("mistyped commands", () => {
     }
   });
 
+  test.each([
+    [["scan", "."], "scan", "docker-doctor ."],
+    [["check", "some/dir"], "check", "docker-doctor some/dir"],
+    [["scan", ".", "--json"], "scan", "docker-doctor ."],
+    [["scan", ".", "--fail-on", "warning"], "scan", "docker-doctor ."],
+    [["scan", ".", "-c", "x.json"], "scan", "docker-doctor ."],
+  ])(
+    "%j names the command to run on the directory",
+    async (args, word, suggestion) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-command-scan-"));
+
+      try {
+        const { exitCode, stderr, stdout } = await runCli(args, { cwd: root });
+
+        expect(exitCode).toBe(1);
+        expect(stderr).toContain(`Unknown command "${word}"`);
+        expect(stderr).toContain(`Did you mean "${suggestion}"?`);
+        expect(stderr).not.toContain("too many arguments");
+        expect(stdout).toBe("");
+      } finally {
+        fs.rmSync(root, { force: true, recursive: true });
+      }
+    }
+  );
+
+  test("quotes a directory with a space so the suggestion can be pasted", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-command-scan-"));
+
+    try {
+      const { exitCode, stderr } = await runCli(["scan", "my app"], {
+        cwd: root,
+      });
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain('Did you mean docker-doctor "my app"?');
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test.each([
+    [["scan", ".", "--help"], /^Usage: docker-doctor/u],
+    [["scan", ".", "-h"], /^Usage: docker-doctor/u],
+    [["check", "some/dir", "--version"], /^\d+\.\d+\.\d+/u],
+    [["scan", ".", "-V"], /^\d+\.\d+\.\d+/u],
+  ])("%j still prints what the flag asks for", async (args, expected) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-command-scan-"));
+
+    try {
+      const { exitCode, stderr, stdout } = await runCli(args, { cwd: root });
+
+      expect(exitCode).toBe(0);
+      expect(stdout).toMatch(expected);
+      expect(stderr).not.toContain("Unknown command");
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test.each([
+    [["scan", ""]],
+    [["scan", "a", "b"]],
+    [["scan", ".", "--json", "b"]],
+  ])("%j keeps the argument error", async (args) => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-command-scan-"));
+
+    try {
+      const { exitCode, stderr } = await runCli(args, { cwd: root });
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain("too many arguments");
+      expect(stderr).not.toContain("Did you mean");
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test("scan alone suggests no command", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-command-scan-"));
+
+    try {
+      const { exitCode, stderr } = await runCli(["scan"], { cwd: root });
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain('Unknown command "scan"');
+      expect(stderr).not.toContain("Did you mean");
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  });
+
+  test.each([
+    ["a", "b"],
+    ["scan", "."],
+  ])(
+    "%s %s keeps the argument error when both are directories",
+    async (first, second) => {
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-command-two-"));
+
+      try {
+        fs.mkdirSync(path.join(root, first));
+        fs.mkdirSync(path.join(root, second), { recursive: true });
+
+        const { exitCode, stderr } = await runCli([first, second], {
+          cwd: root,
+        });
+
+        expect(exitCode).toBe(1);
+        expect(stderr).toContain("too many arguments");
+        expect(stderr).not.toContain("Unknown command");
+      } finally {
+        fs.rmSync(root, { force: true, recursive: true });
+      }
+    }
+  );
+
   test("a real directory with a command's name is still scanned", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-command-dir-"));
 

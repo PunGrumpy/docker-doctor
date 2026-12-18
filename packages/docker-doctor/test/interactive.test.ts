@@ -221,6 +221,59 @@ describe("prompts in CI", () => {
     },
     TEST_TIMEOUT_MS
   );
+
+  test(
+    "install without --agent asks for one by flag and writes nothing",
+    async () => {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-install-ci-"));
+      let output = "";
+
+      try {
+        const home = path.join(temp, "home");
+        const project = path.join(temp, "project");
+
+        for (const dir of [home, project]) {
+          fs.mkdirSync(dir);
+        }
+
+        const proc = Bun.spawn(["node", CLI, "install"], {
+          cwd: project,
+          env: {
+            ...BASE_ENV,
+            CI: "true",
+            CLAUDE_CONFIG_DIR: "",
+            CODEX_HOME: "",
+            HOME: home,
+            XDG_CONFIG_HOME: path.join(home, ".config"),
+          },
+          terminal: {
+            cols: TERMINAL_COLUMNS,
+            data: (_terminal, data) => {
+              output += decoder.decode(data, { stream: true });
+            },
+            rows: TERMINAL_ROWS,
+          },
+        });
+
+        const exitCode = await Promise.race([
+          proc.exited,
+          Bun.sleep(RUN_TIMEOUT_MS),
+        ]);
+
+        proc.kill("SIGKILL");
+        await proc.exited;
+        proc.terminal?.close();
+
+        expect(output).toContain("pass --agent");
+        expect(exitCode).toBe(1);
+        expect(fs.readdirSync(home)).toEqual([]);
+        expect(fs.readdirSync(project)).toEqual([]);
+      } finally {
+        fs.rmSync(temp, { force: true, recursive: true });
+      }
+    },
+    TEST_TIMEOUT_MS
+  );
 });
 
 // Every agent the CLI can launch, so a wrong pick never reaches a real one.

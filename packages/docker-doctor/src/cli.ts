@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -68,7 +69,7 @@ import {
   SHOW_CURSOR,
 } from "./terminal-control";
 import { hasText } from "./text";
-import { describeUnknownCommand } from "./unknown-command";
+import { describeScanCommand, describeUnknownCommand } from "./unknown-command";
 import {
   scaffoldActionWorkflow,
   WORKFLOW_RELATIVE_PATH,
@@ -1426,7 +1427,7 @@ const resolveInstallAgents = async (
     return requested.filter((agent) => isSkillAgentType(agent));
   }
 
-  if (!(process.stdin.isTTY && process.stdout.isTTY)) {
+  if (!canAskQuestions()) {
     console.error(
       "Non-interactive run: pass --agent <id...> (e.g. --agent claude-code cursor)."
     );
@@ -1560,4 +1561,22 @@ rules
     console.log(`Help / Fix:       ${rule.help}\n`);
   });
 
-program.parse(process.argv);
+const cliArguments = process.argv.slice(2);
+
+const scanCommandHint = describeScanCommand(
+  cliArguments,
+  new Set(
+    program.options.flatMap((option) =>
+      option.required
+        ? [option.short, option.long].filter((flag) => flag !== undefined)
+        : []
+    )
+  )
+);
+
+if (scanCommandHint !== null && !existsSync(path.resolve(cliArguments[0]))) {
+  console.error(`Error: ${scanCommandHint}`);
+  process.exitCode = 1;
+} else {
+  program.parse(process.argv);
+}
