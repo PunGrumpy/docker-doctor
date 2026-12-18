@@ -25,10 +25,14 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: PunGrumpy/docker-doctor@v1
 ```
 
 That's the whole setup. The action is advisory by default — it reports findings on every pull request but never fails the check, so it won't red-X a teammate's PR on day one. The concurrency group cancels the scan of an older push when a new one arrives, so a stale result never lands in the comment last.
+
+The action needs no git credentials, so the checkout does not keep the job token in the git config for the steps that run after it.
 
 Give Docker Doctor its own job, as above. The action runs `actions/setup-node` with Node.js 24, which also changes the `node` that later steps of the same job use. If it has to share a job with your build, run it last or set up your own Node.js version again after it.
 
@@ -67,6 +71,8 @@ jobs:
         directory: [services/api, services/web]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: PunGrumpy/docker-doctor@v1
         with:
           directory: ${{ matrix.directory }}

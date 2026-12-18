@@ -420,7 +420,16 @@ const loadSkillInstall = async () => await import("./agents/skill-install");
 // prompt for any other agent. Only reached when the scan found something.
 const runAgentHandoff = async (context: WizardContext): Promise<void> => {
   const { agentDisplayName, installSkillForAgents } = await loadSkillInstall();
-  const launchable = detectLaunchableAgents();
+  const detected = detectLaunchableAgents();
+  // --no-config says the repository is not trusted, and a launched agent
+  // would follow its instruction files with approvals off.
+  const launchable = context.ignoredConfig ? [] : detected;
+
+  if (launchable.length < detected.length) {
+    console.log(
+      "\n  Agents are not offered after --no-config, because they would run in this repository without asking for approval."
+    );
+  }
 
   const options = [
     ...launchable.map((agentId) => agentDisplayName(agentId)),

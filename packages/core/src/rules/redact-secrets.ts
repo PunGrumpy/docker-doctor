@@ -3,8 +3,8 @@ import {
   stripLeadingBom,
 } from "../parsers/dockerfile-directives";
 import {
+  isMaskedSecretKey,
   isMaskedSecretValue,
-  isSecretKey,
   maskProviderTokens,
   URL_USERINFO_RE,
 } from "./secret-keywords";
@@ -22,6 +22,13 @@ const maskValue = (value: string): string =>
 // in quotes may contain spaces.
 const ASSIGNMENT_RE =
   /(?<![^\s=;&|'"`])(?<key>[^\s=;&|'"`]+)=(?<value>"[^"]*"|'[^']*'|[^\s;&|]+)/gu;
+
+// A quoted value can hold `key=value` words of its own, as in
+// `PGCONNINFO="host=db password=..."`. The secrets rules split the value at
+// whitespace and read each word, so a key here is any run up to `=`.
+const QUOTED_VALUE_RE = /^(?<quote>["'])(?<inner>[\s\S]*)\k<quote>$/u;
+
+const QUOTED_WORD_RE = /(?<!\S)(?<key>[^\s=]+)=(?<value>"[^"]*"|'[^']*'|\S+)/gu;
 
 const SPACED_FLAG_RE =
   /(?<flag>--[a-z][\w-]*)(?<gap>\s+)(?<value>[^\s;&|-][^\s;&|]*)/giu;
@@ -94,11 +101,11 @@ const HEADER_RE =
 const MAPPING_LINE_RE =
   /^(?<lead>[ \t]*(?:[-#][ \t]+)?)(?<key>[\w.-]+)(?<sep>:[ \t]+)(?<value>\S[^\r\n]*)/gmu;
 
-// The old `ENV KEY value` form of a Dockerfile, without an equals sign.
-// Docker still accepts it and `no-secrets-in-env` flags it. The value is the
-// rest of the line.
+// The old `ENV KEY value` form of a Dockerfile, without an equals sign, also
+// as an `ONBUILD` trigger. Docker still accepts it and `no-secrets-in-env`
+// flags it. The value is the rest of the line.
 const ENV_SPACE_FORM_RE =
-  /^(?<lead>[ \t]*ENV[ \t]+)(?<key>[^\s=]+)(?<sep>[ \t]+)(?<value>\S[^\r\n]*)/gimu;
+  /^(?<lead>[ \t]*(?:ONBUILD[ \t]+)?ENV[ \t]+)(?<key>[^\s=]+)(?<sep>[ \t]+)(?<value>\S[^\r\n]*)/gimu;
 
 const TRAILING_COMMENT_RE = /[ \t]#.*$/u;
 
@@ -108,10 +115,14 @@ const WHITESPACE_RE = /\s+/u;
 
 // Flags and npm keys spell words as `api-key`, `apiKey` or `_authToken`.
 // The secret-key patterns expect `api_key` and an `_` before each word.
+// The rules test the key as written, so it is masked too.
 const CAMEL_BOUNDARY_RE = /(?<=[a-z0-9])(?=[A-Z])/gu;
 
 export const looksSecret = (key: string): boolean =>
-  isSecretKey(key.replaceAll(CAMEL_BOUNDARY_RE, "_").replaceAll("-", "_"));
+  isMaskedSecretKey(key) ||
+  isMaskedSecretKey(
+    key.replaceAll(CAMEL_BOUNDARY_RE, "_").replaceAll("-", "_")
+  );
 
 // `Authorization` and `Proxy-Authorization` carry a credential under a name
 // the secret-key patterns do not match. Any other field needs a space after
@@ -198,10 +209,59 @@ const maskMapping = (
 ): string =>
   maskNamedValue(match, lead, key, sep, rest.replace(TRAILING_COMMENT_RE, ""));
 
+// A value inside quotes is checked word by word when the key around it is
+// not a secret.
+const maskAssignment = (match: string, key: string, value: string): string => {
+  if (looksSecret(key) && isMaskedSecretValue(value)) {
+    return `${key}=${maskValue(value)}`;
+  }
+
+  const quoted = QUOTED_VALUE_RE.exec(value)?.groups;
+
+  if (quoted === undefined) {
+    return match;
+  }
+
+  const inner = quoted.inner.replaceAll(QUOTED_WORD_RE, maskAssignment);
+
+  return `${key}=${quoted.quote}${inner}${quoted.quote}`;
+};
+
 interface Span {
   end: number;
   start: number;
 }
+
+// A copy of the text with each line continuation turned into spaces of the
+// same length, so a span found in the copy masks the same characters in the
+// text.
+const joinContinuations = (
+  text: string,
+  escapeCharacter: EscapeCharacter
+): string =>
+  text.replaceAll(LINE_CONTINUATION_RE[escapeCharacter], (gap) =>
+    " ".repeat(gap.length)
+  );
+
+// The spans are in order. One that starts inside an earlier span is skipped.
+const maskSpans = (text: string, spans: readonly Span[]): string => {
+  const parts: string[] = [];
+  let copied = 0;
+
+  for (const span of spans) {
+    if (span.start >= copied) {
+      parts.push(
+        text.slice(copied, span.start),
+        maskValue(text.slice(span.start, span.end))
+      );
+      copied = span.end;
+    }
+  }
+
+  parts.push(text.slice(copied));
+
+  return parts.join("");
+};
 
 const isConfigSetKey = (word: string): boolean =>
   !(word.startsWith("-") || word.includes("=")) && looksSecret(word);
@@ -235,37 +295,39 @@ const findConfigSetValues = (text: string, from: number): Span[] => {
   return spans;
 };
 
-// The words are read from a copy with each line continuation turned into
-// spaces of the same length, so a span found there masks the same
-// characters in the text.
 const maskConfigSet = (
   text: string,
   escapeCharacter: EscapeCharacter
 ): string => {
-  const joined = text.replaceAll(LINE_CONTINUATION_RE[escapeCharacter], (gap) =>
-    " ".repeat(gap.length)
+  const joined = joinContinuations(text, escapeCharacter);
+
+  return maskSpans(
+    text,
+    [...joined.matchAll(CONFIG_SET_LEAD_RE)].flatMap((lead) =>
+      findConfigSetValues(joined, lead.index + lead[0].length)
+    )
   );
+};
 
-  const parts: string[] = [];
-  let copied = 0;
+// The value of `ENV KEY value` runs to the end of the instruction, so it may
+// start or go on below a line continuation.
+const maskContinuedEnvSpaceForm = (
+  text: string,
+  escapeCharacter: EscapeCharacter
+): string => {
+  const joined = joinContinuations(text, escapeCharacter);
 
-  for (const lead of joined.matchAll(CONFIG_SET_LEAD_RE)) {
-    const from = lead.index + lead[0].length;
+  return maskSpans(
+    text,
+    [...joined.matchAll(ENV_SPACE_FORM_RE)].flatMap((match) => {
+      const { key = "", value = "" } = match.groups ?? {};
+      const end = match.index + match[0].length;
 
-    for (const span of findConfigSetValues(joined, from)) {
-      if (span.start >= copied) {
-        parts.push(
-          text.slice(copied, span.start),
-          maskValue(text.slice(span.start, span.end))
-        );
-        copied = span.end;
-      }
-    }
-  }
-
-  parts.push(text.slice(copied));
-
-  return parts.join("");
+      return looksSecret(key) && isMaskedSecretValue(value.trimEnd())
+        ? [{ end, start: end - value.length }]
+        : [];
+    })
+  );
 };
 
 const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
@@ -281,11 +343,7 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
       isUserCredential(value) ? `${flag}${maskValue(value)}` : match
     )
     .replaceAll(HEADER_RE, maskField)
-    .replaceAll(ASSIGNMENT_RE, (match, key: string, value: string) =>
-      looksSecret(key) && isMaskedSecretValue(value)
-        ? `${key}=${maskValue(value)}`
-        : match
-    )
+    .replaceAll(ASSIGNMENT_RE, maskAssignment)
     .replaceAll(
       SPACED_FLAG_RE,
       (match, flag: string, gap: string, value: string) =>
@@ -294,7 +352,12 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
           : match
     );
 
-  const masked = maskConfigSet(flagsMasked, escapeCharacter)
+  // The line pass still masks an `ENV` line that continues another
+  // instruction, which the joined copy reads as part of that instruction.
+  const masked = maskContinuedEnvSpaceForm(
+    maskConfigSet(flagsMasked, escapeCharacter),
+    escapeCharacter
+  )
     .replaceAll(ENV_SPACE_FORM_RE, maskEnvSpaceForm)
     .replaceAll(MAPPING_LINE_RE, maskMapping);
 
@@ -470,7 +533,8 @@ const redactJoinedRuns = (
  * Masks the lines of a file like `redactSecrets`, and also a secret value
  * that starts on a later line than its key: a YAML block scalar under a
  * secret key, the word after a secret flag that ends a line with `\`, or a
- * `config set` value on a line joined to its key with `\`. Lines are joined
+ * `config set` or `ENV KEY value` value on a line joined to its key with
+ * `\`. Lines are joined
  * as BuildKit joins them, with the escape character a Dockerfile sets.
  */
 export const redactSecretLines = (lines: readonly string[]): string[] => {
