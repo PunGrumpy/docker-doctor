@@ -337,6 +337,9 @@ const maskContinuedEnvSpaceForm = (
 const ENV_ARG_LEAD_RE =
   /^\uFEFF?[ \t]*(?:ONBUILD[ \t]+)?(?<keyword>ENV|ARG)(?=[ \t])/gimu;
 
+const ENV_ARG_INSTRUCTION_RE =
+  /^\uFEFF?[ \t]*(?:ONBUILD[ \t]+)?(?:ENV|ARG)[ \t]/iu;
+
 const BLANK_RE = /\s/u;
 
 // BuildKit removes a line continuation, so the halves of a word split by one
@@ -469,6 +472,8 @@ const skipTo = (
 interface Region extends Span {
   escapeCharacter: EscapeCharacter;
   quote: string;
+  // The region is a word with no key that a quote closes right after it.
+  takesCloser: boolean;
 }
 
 interface Token {
@@ -496,32 +501,20 @@ const tokenAt = (text: string, index: number, region: Region): Token =>
 
 const INNER_ESCAPE = "\\";
 
-interface InnerValue {
-  end: number;
-  // The quote the value opens with, or "" when it opens with none.
-  quote: string;
-}
-
 // An inner value that opens with a quote, or with an escaped double quote,
-// runs past its matching closer. A closer after a backslash does not count.
-// With no closer it runs to the end of the region. Any other value runs to
-// whitespace.
-const innerValueEnd = (
-  text: string,
-  start: number,
-  region: Region
-): InnerValue => {
+// ends after the first closer of its kind that whitespace or the end of the
+// region follows. A closer after a backslash, or with more text right after
+// it as in `'it's'`, is part of the value. With no closer the value runs to
+// the end of the region. Any other value runs to whitespace.
+const innerValueEnd = (text: string, start: number, region: Region): number => {
   if (start >= region.end) {
-    return { end: start, quote: "" };
+    return start;
   }
 
   const opener = tokenAt(text, start, region);
 
   if (!isQuote(opener.character)) {
-    return {
-      end: skipTo(text, { end: region.end, start }, (c) => BLANK_RE.test(c)),
-      quote: "",
-    };
+    return skipTo(text, { end: region.end, start }, (c) => BLANK_RE.test(c));
   }
 
   let index = opener.next;
@@ -529,8 +522,11 @@ const innerValueEnd = (
   while (index < region.end) {
     const token = tokenAt(text, index, region);
 
-    if (token.character === opener.character) {
-      return { end: token.next, quote: opener.character };
+    if (
+      token.character === opener.character &&
+      (token.next >= region.end || BLANK_RE.test(text[token.next]))
+    ) {
+      return token.next;
     }
 
     index =
@@ -539,54 +535,41 @@ const innerValueEnd = (
         : token.next;
   }
 
-  return { end: region.end, quote: opener.character };
+  return region.end;
 };
 
 // The `key=value` words inside a value, as the secrets rules find them by
 // splitting at whitespace. `first` says a word starts at `start`, right
-// after an opening quote. A quoted value under a secret key is masked to
-// the last closer of its kind in the region, since a quote inside it can
-// end it early.
+// after an opening quote.
 const findInnerValues = (
   text: string,
   region: Region,
   first: boolean
 ): Span[] => {
   const spans: Span[] = [];
-  const lastCloser = new Map<string, number>();
   let atWordStart = first;
   let index = region.start;
 
-  const lastCloserOf = (quote: string): number => {
-    let found = lastCloser.get(quote);
-
-    if (found === undefined) {
-      found = text.lastIndexOf(quote, region.end - 1) + 1;
-      lastCloser.set(quote, found);
-    }
-
-    return found;
-  };
+  // The shell pass reads the closer of such a word as part of an unquoted
+  // value before it and masks it, so this mask takes it too and the line
+  // prints as it always has.
+  const takesCloser = (equals: number, end: number): boolean =>
+    region.takesCloser &&
+    end === region.end &&
+    end > equals + 1 &&
+    !isQuote(tokenAt(text, equals + 1, region).character);
 
   const readValue = (keyStart: number, equals: number): number => {
-    const value = innerValueEnd(text, equals + 1, region);
+    const valueEnd = innerValueEnd(text, equals + 1, region);
+    const end = takesCloser(equals, valueEnd) ? valueEnd + 1 : valueEnd;
 
-    const [span] = secretValueSpan(
-      text.slice(keyStart, equals),
-      text.slice(equals + 1, value.end),
-      value.end
+    spans.push(
+      ...secretValueSpan(
+        text.slice(keyStart, equals),
+        text.slice(equals + 1, end),
+        end
+      )
     );
-
-    if (span === undefined) {
-      return value.end;
-    }
-
-    const end =
-      value.quote === ""
-        ? span.end
-        : Math.max(span.end, lastCloserOf(value.quote));
-
-    spans.push({ end, start: span.start });
 
     return end;
   };
@@ -635,6 +618,7 @@ const findWordValues = (
         escapeCharacter,
         quote: quoted ? text[opening] : "",
         start: quoted ? opening + 1 : opening,
+        takesCloser: quoted && word.closed && opening === word.start,
       },
       quoted,
     ];
@@ -728,6 +712,18 @@ const maskEnvArgValues = (
   );
 };
 
+// The ENV and ARG pass leaves `password=***"` where it masked a quoted value
+// inside a quoted word. The shell pass would read `***"` as the value and
+// drop the closing quote.
+const MASKED_VALUE_RE = /^\*\*\*["']*$/u;
+
+const maskEnvArgAssignment = (
+  match: string,
+  key: string,
+  value: string
+): string =>
+  MASKED_VALUE_RE.test(value) ? match : maskAssignment(match, key, value);
+
 // `envArg` says the text is one Dockerfile `ENV` or `ARG` instruction. Its
 // values are read as BuildKit reads them, before a shell pattern masks part
 // of a value and moves its quotes. Any other text, such as a heredoc body
@@ -749,7 +745,7 @@ const redactText = (
       isUserCredential(value) ? `${flag}${maskValue(value)}` : match
     )
     .replaceAll(HEADER_RE, maskField)
-    .replaceAll(ASSIGNMENT_RE, maskAssignment)
+    .replaceAll(ASSIGNMENT_RE, envArg ? maskEnvArgAssignment : maskAssignment)
     .replaceAll(
       SPACED_FLAG_RE,
       (match, flag: string, gap: string, value: string) =>
@@ -786,7 +782,8 @@ export const redactSecrets = (text: string): string => redactText(text, "\\");
 export const redactDockerfileInstruction = (
   text: string,
   escapeCharacter: EscapeCharacter = "\\"
-): string => redactText(text, escapeCharacter, true);
+): string =>
+  redactText(text, escapeCharacter, ENV_ARG_INSTRUCTION_RE.test(text));
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper

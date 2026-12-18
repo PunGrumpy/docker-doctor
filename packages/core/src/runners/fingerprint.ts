@@ -66,9 +66,9 @@ const canonicalText = (node: ParsedNode | null): string => {
 const itemName = (item: ParsedNode): string =>
   isScalar(item) ? String(item.value) : canonicalText(item);
 
-// The instruction that starts on the line, continuations joined. A finding
-// on any other line, such as the `# syntax=` directive, is named by the text
-// of that line.
+// The instruction that starts on the line, continuations joined and masked
+// as the code frame masks it. A finding on any other line, such as the
+// `# syntax=` directive, is named by the masked text of that line.
 const dockerfileSubjects = (content: string): SubjectAt => {
   const instructions = new Map(
     parseDockerfile(content).map((inst) => [
@@ -84,7 +84,7 @@ const dockerfileSubjects = (content: string): SubjectAt => {
     const instruction = instructions.get(line);
 
     return instruction === undefined
-      ? collapse(lines[line - 1] ?? "")
+      ? redactSecrets(collapse(lines[line - 1] ?? ""))
       : redactDockerfileInstruction(collapse(instruction), escapeCharacter);
   };
 };
@@ -167,7 +167,7 @@ const hash = (key: string, occurrence: number): string =>
  * occurrence index among findings that share all three. Rules marked
  * `anchor: "file"` have an empty subject. A Compose list item that is a
  * mapping is named by its parsed value with secret-named values masked, and
- * every subject passes through redactSecrets, so a rotated secret leaves the
+ * every subject has its secrets masked, so a rotated secret leaves the
  * fingerprint alone.
  */
 export const fingerprintDiagnostics = (
@@ -196,7 +196,9 @@ export const fingerprintDiagnostics = (
       subjectsByFile.set(diagnostic.file, subjects);
     }
 
-    return redactSecrets(subjects(diagnostic.line));
+    return COMPOSE_RULE_KEYS.has(diagnostic.rule)
+      ? redactSecrets(subjects(diagnostic.line))
+      : subjects(diagnostic.line);
   };
 
   const entries = diagnostics.map((diagnostic) => ({

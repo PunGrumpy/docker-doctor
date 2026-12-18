@@ -294,6 +294,64 @@ describe("the fingerprint reads a value with the file's escape character", () =>
   });
 });
 
+// Each case prints what the shell reading printed before the ENV and ARG
+// pass, so its fingerprint stays the same.
+const SIBLING_CASES = [
+  [
+    `ENV PGCONNINFO="host=db ${WORD}='not-a-real-value' user='app'"`,
+    `ENV PGCONNINFO="host=db ${WORD}=*** user='app'"`,
+  ],
+  [
+    `ARG PGCONNINFO="host=db ${WORD}='not-a-real-value' user='app'"`,
+    `ARG PGCONNINFO="host=db ${WORD}=*** user='app'"`,
+  ],
+  [
+    `ONBUILD ENV PGCONNINFO="host=db ${WORD}='not-a-real-value' user='app'"`,
+    `ONBUILD ENV PGCONNINFO="host=db ${WORD}=*** user='app'"`,
+  ],
+  [
+    `ENV PGCONNINFO "host=db ${WORD}='not-a-real-value' user='app'"`,
+    `ENV PGCONNINFO "host=db ${WORD}=*** user='app'"`,
+  ],
+  [
+    `ENV PGCONNINFO='host=db ${WORD}="not-a-real-value" user="app" port="5432"'`,
+    `ENV PGCONNINFO='host=db ${WORD}=*** user="app" port="5432"'`,
+  ],
+  [
+    `ENV PGCONNINFO="host=db ${WORD}='not-a-real-value-1' user='app' token='not-a-real-value-2' port='5432'"`,
+    `ENV PGCONNINFO="host=db ${WORD}=*** user='app' token=*** port='5432'"`,
+  ],
+  [
+    `ENV PGCONNINFO="host=db ${WORD}='not-a-real-value' note=it's_ok host=prod"`,
+    `ENV PGCONNINFO="host=db ${WORD}=*** note=it's_ok host=prod"`,
+  ],
+  [
+    `ENV PGCONNINFO "host=db ${WORD}='not-a-real-value'"`,
+    `ENV PGCONNINFO "host=db ${WORD}=***"`,
+  ],
+  [
+    `ENV PGCONNINFO 'host=db ${WORD}="not-a-real-value"'`,
+    `ENV PGCONNINFO 'host=db ${WORD}=***'`,
+  ],
+] as const;
+
+describe("a quoted inner value ends at its closer", () => {
+  test.each(SIBLING_CASES)("%s", (line, expected) => {
+    expect(dockerfileFrame([line])).toEqual([expected]);
+    expect(redactDockerfileInstruction(line)).toBe(expected);
+  });
+
+  test("under a backtick escape", () => {
+    const [[line, expected]] = SIBLING_CASES;
+
+    expect(dockerfileFrame(["# escape=`", line])).toEqual([
+      "# escape=`",
+      expected,
+    ]);
+    expect(redactDockerfileInstruction(line, "`")).toBe(expected);
+  });
+});
+
 describe("text that is not an ENV or ARG instruction keeps the shell reading", () => {
   test("a heredoc body line that starts with env or ARG", () => {
     expect(
