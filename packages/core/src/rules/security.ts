@@ -18,7 +18,7 @@ import {
   resolveFromVariables,
   resolvesToNoReference,
 } from "../parsers/image-ref";
-import { splitShellWords } from "../parsers/shell-words";
+import { scanWords, splitShellWords } from "../parsers/shell-words";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -140,7 +140,7 @@ const secretWordKeys = (text: string): string[] =>
 // `ENV PGCONNINFO host=db password=...`, and those name the finding first.
 const secretKeysIn = (instruction: string, rawArgs: string): string[] => {
   const args = rawArgs.trim();
-  const [firstWord = ""] = splitShellWords(args);
+  const [firstWord = ""] = scanWords(args, "dockerfile").words;
 
   if (instruction === "ENV" && !firstWord.includes("=")) {
     const groups = /^(?<key>\S+)\s+(?<value>(?:\S.*)?)$/u.exec(args)?.groups;

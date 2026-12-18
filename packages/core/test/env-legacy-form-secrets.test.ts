@@ -61,4 +61,20 @@ describe("no-secrets-in-env on the legacy ENV KEY value form", () => {
     expect(messages).toHaveLength(1);
     expect(messages[0]).toContain("'JWT_SECRET'");
   });
+
+  test.each([
+    ["ENV #_SECRET=fakeSecret123", ["'#_SECRET'"]],
+    ["ENV #_SECRET=x JWT_SECRET=y", ["'#_SECRET'", "'JWT_SECRET'"]],
+  ])(
+    "%s keeps the modern form for a key that starts with #",
+    (instruction, keys) => {
+      const messages = check(instruction).map((d) => d.message);
+
+      expect(messages).toHaveLength(keys.length);
+
+      for (const [index, key] of keys.entries()) {
+        expect(messages[index]).toContain(key);
+      }
+    }
+  );
 });
