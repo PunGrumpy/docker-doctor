@@ -65,7 +65,7 @@ When an interactive scan finds issues, Docker Doctor asks what to do next:
   Skip
 ```
 
-- **&lt;agent name&gt;** — shown for each agent CLI found on your `PATH` (`claude`, `codex`, `cursor-agent`). Docker Doctor installs the skill for that agent, then launches it in your terminal, in the directory you scanned, with a prompt describing every issue, its fix, and the affected files. The agent runs in its auto-approve mode so it can fix the issues end-to-end. Before it launches, Docker Doctor names the flag and the directory and asks you to confirm.
+- **&lt;agent name&gt;** — shown for each agent CLI found on your `PATH` (`claude`, `codex`, `cursor-agent`). Docker Doctor installs the skill for that agent, then launches it in your terminal, in the directory you scanned, with a prompt describing every issue, its fix, and the affected files. The agent runs in its auto-approve mode so it can fix the issues end-to-end. Before it launches, Docker Doctor names the flag and the directory and asks you to confirm. After a scan with `--no-config`, no agent is offered, because that flag marks a repository you do not trust and the agent would work in it without asking for approval.
 - **Copy prompt to clipboard** — copies the same prompt so you can paste it into any agent or chat.
 - **Skip** — do nothing.
 
