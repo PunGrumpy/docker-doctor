@@ -10,7 +10,7 @@ const SHELL_NAME_RE = /(?:^|\/)(?:ba|da|a|z|mk|k)?sh$/u;
 
 // Words that open a command without being the command. In POSIX grammar the
 // word after one of them is in command position.
-const SHELL_KEYWORDS = new Set([
+export const SHELL_KEYWORDS: ReadonlySet<string> = new Set([
   "!",
   "{",
   "do",

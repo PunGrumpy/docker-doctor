@@ -8,7 +8,7 @@ import {
   resolveFromVariables,
   resolvesToNoReference,
 } from "../parsers/image-ref";
-import { runShellText } from "../parsers/run-commands";
+import { runShellText, SHELL_KEYWORDS } from "../parsers/run-commands";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellCommands, splitShellWords } from "../parsers/shell-words";
@@ -971,6 +971,12 @@ const BRANCHING_OPERATOR_RE = /\|\||(?<![&<>])&(?![&>])|[(){}`]/u;
 
 const DIRECTORY_COMMANDS = new Set(["cd", "pushd", "popd"]);
 
+const withoutLeadingKeywords = (words: string[]): string[] => {
+  const start = words.findIndex((word) => !SHELL_KEYWORDS.has(word));
+
+  return start === -1 ? [] : words.slice(start);
+};
+
 // An `export` earlier in the same RUN reaches every install after it. A plain
 // `NODE_ENV=production;` assignment does not, because the shell keeps it to
 // itself. A prune only removes what the installs before it brought in, so an
@@ -989,7 +995,8 @@ const installsDevDependencies = ({ env, inst }: StageRun): boolean => {
   let installed = false;
   let movedSinceInstall = false;
 
-  for (const tokens of commands) {
+  for (const words of commands) {
+    const tokens = withoutLeadingKeywords(words);
     const install = projectInstall(tokens, exported);
 
     if (tokens[0] === "export") {

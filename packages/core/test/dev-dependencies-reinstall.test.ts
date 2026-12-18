@@ -150,4 +150,12 @@ describe("avoidDevDependencies in a heredoc RUN", () => {
       ).toHaveLength(1);
     }
   );
+
+  test("an install in one branch of an if is flagged despite the other", () => {
+    expect(
+      check(
+        'FROM node:22\nRUN <<EOF\nif [ "$BUILD" = "1" ]; then npm ci; else npm ci --omit=dev; fi\nEOF\n'
+      )
+    ).toHaveLength(1);
+  });
 });
