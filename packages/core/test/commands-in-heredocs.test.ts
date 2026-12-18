@@ -69,6 +69,8 @@ describe("use-multi-stage", () => {
     "apk add make",
     "apk add --no-cache make cmake g++",
     'echo "make it so"',
+    '["make"]',
+    '["sh", "-c", "cd /x && make"]',
     "cat <<EOF > build.sh\nmake\nEOF",
   ])("one stage with RUN %s is not reported", (run) => {
     expect(multiStage(`RUN ${run}`)).toHaveLength(0);

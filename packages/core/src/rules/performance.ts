@@ -1,4 +1,5 @@
 import { parseCopyArgs } from "../parsers/add-args";
+import { parseExecForm } from "../parsers/exec-form";
 import { runCommandWords } from "../parsers/run-commands";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { isDefaultYarnInstall } from "../parsers/yarn-args";
@@ -228,15 +229,20 @@ const refetchesPackages = (
       !installsOnlyTheProject(pip3InstallWords(words), dependenciesInstalled)
   );
 
+const BUILD_TOOLS = new Set(["make", "cmake"]);
+
+const isShellForm = (inst: DockerfileInstruction): boolean =>
+  inst.heredocHeader !== undefined || parseExecForm(inst.args) === null;
+
 // A build script or a build tool command, whose toolchain a single-stage
-// image would ship. `apk add make` installs the tool and builds nothing.
+// image would ship. `apk add make` installs the tool and builds nothing. An
+// exec-form make has never been reported, so that stays as it was.
 const runsBuild = (inst: DockerfileInstruction): boolean =>
   BUILD_SCRIPTS.some((script) => inst.args.includes(script)) ||
-  runCommandWords(inst, ["make", "cmake", "go"]).some(
+  runCommandWords(inst, [...BUILD_TOOLS, "go"]).some(
     ([command, verb]) =>
-      command === "make" ||
-      command === "cmake" ||
-      (command === "go" && verb === "build")
+      (command === "go" && verb === "build") ||
+      (BUILD_TOOLS.has(command) && isShellForm(inst))
   );
 
 export const useMultiStage: DockerfileRule = {
