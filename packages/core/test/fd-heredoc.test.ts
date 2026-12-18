@@ -1,0 +1,76 @@
+import { describe, expect, test } from "bun:test";
+
+import { ParseError } from "../src/errors";
+import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+
+// The rules that read the commands of a RUN.
+const SHELL_RULES = [
+  "docker-doctor/avoid-run-cd",
+  "docker-doctor/clean-package-cache",
+  "docker-doctor/combine-apt-update-install",
+  "docker-doctor/use-pipefail",
+];
+
+const findings = (lines: string[]) =>
+  runDockerfileRules(parseDockerfile(lines.join("\n")), "Dockerfile", []).map(
+    ({ line, rule }) => `${line} ${rule}`
+  );
+
+describe("a heredoc on a file descriptor", () => {
+  const PYTHON = [
+    "FROM python:3.12-slim",
+    "RUN 3<<EOF python3 /dev/fd/3",
+    "from pathlib import Path",
+    "print(Path.cwd())",
+    "EOF",
+    "RUN cd /srv",
+    "USER app",
+  ];
+
+  test("keeps its body out of the instructions", () => {
+    expect(
+      parseDockerfile(PYTHON.join("\n")).map(
+        ({ instruction, line }) => `${line} ${instruction}`
+      )
+    ).toEqual(["1 FROM", "2 RUN", "6 RUN", "7 USER"]);
+  });
+
+  test("reports no base image for a Python import and keeps findings on their lines", () => {
+    const found = findings(PYTHON);
+
+    expect(found).not.toContain("3 docker-doctor/pin-image-version");
+    expect(found).toContain("6 docker-doctor/avoid-run-cd");
+  });
+
+  test("is data for the shell rules", () => {
+    expect(
+      findings([
+        "FROM debian:12-slim",
+        "RUN cat 3<<EOF",
+        "apt-get update",
+        "apt-get install -y curl",
+        "EOF",
+        "USER app",
+      ]).filter((finding) => SHELL_RULES.some((rule) => finding.endsWith(rule)))
+    ).toEqual([]);
+  });
+});
+
+describe("shell arithmetic with <<", () => {
+  test("$(( 1<<3 )) opens a heredoc that never closes, as BuildKit reads it", () => {
+    expect(() =>
+      parseDockerfile(
+        ["FROM alpine:3.21", "RUN echo $(( 1<<3 ))", "USER app"].join("\n")
+      )
+    ).toThrow(ParseError);
+  });
+
+  test("$((1<<3)) opens nothing, as the digits do not start a word", () => {
+    expect(
+      parseDockerfile(
+        ["FROM alpine:3.21", "RUN echo $((1<<3))", "USER app"].join("\n")
+      ).map(({ instruction }) => instruction)
+    ).toEqual(["FROM", "RUN", "USER"]);
+  });
+});
