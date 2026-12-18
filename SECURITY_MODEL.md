@@ -12,7 +12,7 @@ This file describes who and what docker-doctor trusts, so security reviews and s
 - **Scanned repository → scanner**: Dockerfiles, Compose files and config may come from an untrusted pull request. `config/loader.ts` `import()`s a JS/TS config, which is code execution from the scanned repository.
 - **Report → terminal and PR comment**: scanned file text is printed and posted, so escape sequences and markdown in it reach readers.
 - **Action → GitHub**: the sticky PR comment and commit status use `GITHUB_TOKEN`; the `version` input installs the CLI from npm.
-- **Agent handoff**: writes into the scanned checkout.
+- **Agent handoff**: writes into the scanned checkout, and is not offered after a `--no-config` scan.
 
 ## Attackers that matter
 
