@@ -64,4 +64,19 @@ describe("avoidDevDependencies in a heredoc RUN", () => {
       check("FROM node:22\nRUN cat <<EOF > notes.txt\nnpm ci\nEOF\n")
     ).toHaveLength(0);
   });
+
+  test("a heredoc whose command follows the opener is data for cat", () => {
+    expect(
+      check("FROM node:22\nRUN <<EOF cat > notes.txt\nnpm ci\nEOF\n")
+    ).toHaveLength(0);
+  });
+
+  test.each(["sh", "bash -e"])(
+    "a heredoc that `%s` after the opener reads is a script",
+    (shell) => {
+      expect(
+        check(`FROM node:22\nRUN <<EOF ${shell}\nnpm ci\nEOF\n`)
+      ).toHaveLength(1);
+    }
+  );
 });

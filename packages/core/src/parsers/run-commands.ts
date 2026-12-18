@@ -205,9 +205,16 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
 
   const body = lines.slice(opener + 1, closer === -1 ? undefined : closer);
 
-  const [command] = commandWords(
+  const before = commandWords(
     splitShellCommands(header.slice(0, heredoc.index)).at(-1) ?? ""
   );
+
+  // BuildKit runs the body itself only when the opener is the whole command.
+  // In `RUN <<EOF cat > notes.txt` the shell runs the words after it.
+  const [command] =
+    before.length > 0
+      ? before
+      : splitShellWords(header.slice(heredoc.index)).slice(1);
 
   const reader = command ?? shebangProgram(body[0] ?? "");
 
