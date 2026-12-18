@@ -1114,6 +1114,12 @@ describe("the .env file beside a Compose file", () => {
       },
     ],
     [
+      "a link to a file that does not exist",
+      (_: string, dotEnv: string) => {
+        fs.symlinkSync("missing.env", dotEnv);
+      },
+    ],
+    [
       "not a regular file",
       (_: string, dotEnv: string) => {
         fs.mkdirSync(dotEnv);

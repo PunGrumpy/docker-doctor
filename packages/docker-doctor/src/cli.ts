@@ -678,18 +678,36 @@ const readDotEnv = async (
   const file = path.posix.join(directory, ".env");
   const fullPath = path.join(rootDir, file);
 
+  const skip = (reason: string): void => {
+    printWarning(
+      `Warning: Skipped ${sanitizeTerminalLine(file)} for interpolation: ${reason}`
+    );
+  };
+
   try {
     await fs.lstat(fullPath);
   } catch {
     return undefined;
   }
 
+  // `lstat` sees a dangling link, which only following it shows.
+  try {
+    await fs.stat(fullPath);
+  } catch {
+    skip("a link to a file that does not exist");
+
+    return undefined;
+  }
+
   try {
     return parseDotEnv(await readScannedFile(realRootDir, fullPath));
   } catch (error: unknown) {
-    const msg = error instanceof Error ? error.message : String(error);
-    printWarning(
-      `Warning: Skipped ${sanitizeTerminalLine(file)} for interpolation: ${msg}`
+    // A file system error quotes the absolute path, which tells the reader
+    // nothing about the repository and shows the host's layout.
+    skip(
+      error instanceof Error && !("code" in error)
+        ? error.message
+        : "it cannot be read"
     );
 
     return undefined;
