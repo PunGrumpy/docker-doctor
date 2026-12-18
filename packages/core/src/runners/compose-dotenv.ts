@@ -1,5 +1,11 @@
 import { isComposeMapping, isComposeString } from "../parsers/compose-value";
-import type { ComposeValue, Diagnostic } from "../types/index";
+import { looksSecret } from "../rules/redact-secrets";
+import {
+  containsProviderToken,
+  isMaskedSecretValue,
+  URL_USERINFO_RE,
+} from "../rules/secret-keywords";
+import type { ComposeValue } from "../types/index";
 
 // Compose's variable names (compose-go template.go, `substitutionNamed`).
 const NAME = /^[A-Za-z_]\w*/u;
@@ -185,88 +191,31 @@ const interpolateValue = (
   );
 };
 
-// A value shorter than this can only be told apart from the words of a
-// message where it stands alone. A longer one is masked wherever it is.
-const MASK_ANYWHERE_LENGTH = 8;
-
-const REGEXP_SPECIAL = /[$()*+.?[\\\]^{|}]/gu;
-
-const escapeRegExp = (text: string): string =>
-  text.replaceAll(REGEXP_SPECIAL, String.raw`\$&`);
-
-// Each value of the `.env` file a finding can quote, shown as the variable
-// that holds it. A `.env` file holds secrets, and its values are not in the
-// file a finding points at.
-const maskFor = (env: DotEnv): ((text: string) => string) => {
-  const names = new Map<string, string>();
-
-  for (const [name, value] of env) {
-    if (value !== "") {
-      names.set(value, name);
-    }
-  }
-
-  if (names.size === 0) {
-    return (text) => text;
-  }
-
-  const values = [...names.keys()].toSorted((a, b) => b.length - a.length);
-
-  const pattern = new RegExp(
-    values
-      .map((value) =>
-        value.length < MASK_ANYWHERE_LENGTH
-          ? `(?<![\\p{L}\\p{N}])${escapeRegExp(value)}(?![\\p{L}\\p{N}])`
-          : escapeRegExp(value)
-      )
-      .join("|"),
-    "gu"
-  );
-
-  return (text) =>
-    text.replace(pattern, (value) => `\${${names.get(value) ?? ""}}`);
-};
-
-export interface DotEnvView {
-  interpolate: (value: ComposeValue) => ComposeValue;
-  // Hides the values the rules read from the `.env` file in a finding.
-  mask: (diagnostic: Diagnostic, ruleHelp: string) => Diagnostic;
-}
+// A variable whose name or value looks secret is never substituted, so no
+// rule can quote its value in any form. It reads as it does without the
+// `.env`.
+const looksSecretVariable = (name: string, value: string): boolean =>
+  (looksSecret(name) && isMaskedSecretValue(value)) ||
+  containsProviderToken(value) ||
+  value.search(URL_USERINFO_RE) !== -1;
 
 /**
- * How the rules read a Compose file with the `.env` file beside it: each
- * string with the variables the file sets replaced by their values, and
- * each of those values kept out of the findings.
+ * How the rules read a Compose value with the `.env` file beside it: each
+ * string with the variables the file sets replaced by their values, except
+ * a variable whose name or value looks secret.
  */
-export const withDotEnv = (env: DotEnv | undefined): DotEnvView => {
-  if (env === undefined || env.size === 0) {
-    return { interpolate: (value) => value, mask: (diagnostic) => diagnostic };
+export const withDotEnv = (
+  env: DotEnv | undefined
+): ((value: ComposeValue) => ComposeValue) => {
+  const usable = new Map(
+    [...(env ?? [])].filter(
+      ([name, value]) => !looksSecretVariable(name, value)
+    )
+  );
+
+  if (usable.size === 0) {
+    return (value) => value;
   }
 
-  const used = new Map<string, string>();
-
-  const lookup: Lookup = (name) => {
-    const value = env.get(name);
-
-    if (value !== undefined) {
-      used.set(name, value);
-    }
-
-    return value;
-  };
-
-  return {
-    interpolate: (value) => interpolateValue(value, lookup),
-    // A rule's own help names no value, and masking it could rewrite an
-    // example that happens to match one.
-    mask: (diagnostic, ruleHelp) => {
-      const hide = maskFor(used);
-
-      return {
-        ...diagnostic,
-        help: diagnostic.help === ruleHelp ? ruleHelp : hide(diagnostic.help),
-        message: hide(diagnostic.message),
-      };
-    },
-  };
+  return (value) => interpolateValue(value, (name) => usable.get(name));
 };

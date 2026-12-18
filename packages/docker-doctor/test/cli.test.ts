@@ -1016,14 +1016,15 @@ describe("the .env file beside a Compose file", () => {
 
   const scanWithDotEnv = async (
     writeDotEnv: (root: string, dotEnv: string) => void,
-    args: string[] = ["--json"]
+    args: string[] = ["--json"],
+    compose = COMPOSE
   ) => {
     const parent = fs.mkdtempSync(path.join(os.tmpdir(), "dd-dotenv-"));
     const root = path.join(parent, "repo");
 
     try {
       fs.mkdirSync(root);
-      fs.writeFileSync(path.join(root, "compose.yaml"), COMPOSE);
+      fs.writeFileSync(path.join(root, "compose.yaml"), compose);
       writeDotEnv(root, path.join(root, ".env"));
 
       return await runCli([root, ...args]);
@@ -1036,6 +1037,21 @@ describe("the .env file beside a Compose file", () => {
     fs.writeFileSync(dotEnv, `PG_TAG=17.2\nDB_PASSWORD=${SECRET}\n`);
   };
 
+  const writeSecrets = (_: string, dotEnv: string) => {
+    fs.writeFileSync(
+      dotEnv,
+      [
+        `DB_PASSWORD=/etc/${SECRET}:/mnt:rw`,
+        `CLIENT_SECRET='${SECRET}$1'`,
+        `WIN_PASSWORD="C:\\\\${SECRET}\\\\data"`,
+        "API_TOKEN=sec123",
+        `URL=postgres://u:pass@${SECRET}.internal/db`,
+        'PRIVATE_KEY="  SYS_ADMIN  "',
+        "",
+      ].join("\n")
+    );
+  };
+
   test("is read for interpolation, and its values stay out of the output", async () => {
     const json = await scanWithDotEnv(fileWith);
     const text = await scanWithDotEnv(fileWith, ["--verbose"]);
@@ -1046,6 +1062,37 @@ describe("the .env file beside a Compose file", () => {
     for (const { stderr, stdout } of [json, text]) {
       expect(stdout).not.toContain(SECRET);
       expect(stderr).not.toContain(SECRET);
+    }
+  });
+
+  test("never shows a secret-looking value, whatever a rule does with it", async () => {
+    const compose = [
+      "services:",
+      "  app:",
+      `    image: registry.example/app\${API_TOKEN}svc:latest`,
+      "    restart: unless-stopped",
+      "    mem_limit: 256m",
+      `    cap_add: ["\${PRIVATE_KEY}"]`,
+      `    models: ["\${URL}"]`,
+      "    volumes:",
+      `      - "\${DB_PASSWORD}"`,
+      `      - "/etc/\${CLIENT_SECRET}:/mnt"`,
+      `      - "\${WIN_PASSWORD}:/data"`,
+      "",
+    ].join("\n");
+
+    const runs = await Promise.all(
+      [["--json"], ["--verbose"]].map(
+        async (args) => await scanWithDotEnv(writeSecrets, args, compose)
+      )
+    );
+
+    for (const { stderr, stdout } of runs) {
+      for (const output of [stdout, stderr]) {
+        expect(output).not.toContain(SECRET);
+        expect(output).not.toContain("sec123");
+        expect(output).not.toContain("SYS_ADMIN");
+      }
     }
   });
 
@@ -1086,6 +1133,7 @@ describe("the .env file beside a Compose file", () => {
       `Warning: Skipped .env for interpolation: ${reason}`
     );
     expect(stderr).not.toContain(SECRET);
+    expect(stderr).not.toContain("dd-dotenv-");
     expect(stdout).not.toContain(SECRET);
     expect(exitCode).toBe(0);
     expect(report.failures).toEqual([]);

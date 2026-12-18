@@ -45,7 +45,6 @@ import type {
   RuleSeverity,
 } from "../types/index";
 import { isAnalyzableCompose } from "./analyzable";
-import type { DotEnvView } from "./compose-dotenv";
 import { withDotEnv } from "./compose-dotenv";
 import { resolveSeverity } from "./resolve-severity";
 
@@ -73,8 +72,7 @@ const ELSEWHERE = -1;
 const applyRules = (
   file: string,
   inputFor: InputFor,
-  { rulesConfig, categoriesConfig }: RuleSettings,
-  mask: DotEnvView["mask"]
+  { rulesConfig, categoriesConfig }: RuleSettings
 ): Diagnostic[] => {
   const diagnostics: Diagnostic[] = [];
 
@@ -89,9 +87,7 @@ const applyRules = (
       ({ content, locate, project }) =>
         rule
           .check(content, file, { locate, project })
-          .flatMap((diag) =>
-            diag.line === ELSEWHERE ? [] : [mask(diag, rule.help)]
-          )
+          .filter((diag) => diag.line !== ELSEWHERE)
     );
 
     for (const diag of ruleDiagnostics) {
@@ -256,8 +252,7 @@ export const runComposeRules = (
     return [];
   }
 
-  const dotEnv = withDotEnv(dotenv);
-  const content = dotEnv.interpolate(composeContent);
+  const content = withDotEnv(dotenv)(composeContent);
   const input = { content, locate: locateWriters(locate, content) };
 
   const written = {
@@ -268,8 +263,7 @@ export const runComposeRules = (
   return applyRules(
     file,
     (rule) => [AS_WRITTEN_RULES.has(rule) ? written : input],
-    { categoriesConfig, rulesConfig },
-    dotEnv.mask
+    { categoriesConfig, rulesConfig }
   );
 };
 
@@ -809,19 +803,19 @@ export const runComposeFiles = (
   onWarning?: (message: string) => void
 ): Map<string, Diagnostic[]> => {
   const reads = sources.map((written) => {
-    const dotEnv = withDotEnv(written.dotenv);
+    const interpolate = withDotEnv(written.dotenv);
     const { compose } = written;
 
     const source: ComposeSource = {
       ...written,
       compose: {
         ...compose,
-        document: dotEnv.interpolate(compose.document),
-        documents: compose.documents.map(dotEnv.interpolate),
+        document: interpolate(compose.document),
+        documents: compose.documents.map((document) => interpolate(document)),
       },
     };
 
-    return { dotEnv, source, written };
+    return { source, written };
   });
 
   const paired = pairedInputs(
@@ -831,7 +825,7 @@ export const runComposeFiles = (
 
   const results = new Map<string, Diagnostic[]>();
 
-  for (const { dotEnv, source, written } of reads) {
+  for (const { source, written } of reads) {
     const inputFor = paired.get(source.file) ?? ownInputs(source);
 
     results.set(
@@ -843,8 +837,7 @@ export const runComposeFiles = (
               AS_WRITTEN_RULES.has(rule)
                 ? documentInputs(written)
                 : inputFor(rule),
-            settings,
-            dotEnv.mask
+            settings
           )
         : []
     );

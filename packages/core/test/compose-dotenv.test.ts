@@ -178,9 +178,12 @@ describe("the Compose rules with a .env file beside the file", () => {
   });
 });
 
-// A `.env` file holds secrets. Rules see its values, but no finding may
-// quote one.
-describe("the values of a .env file", () => {
+const findingsText = (content: string, env: Map<string, string>): string =>
+  JSON.stringify(scan(content, env));
+
+// A `.env` file holds secrets. A variable whose name or value looks secret
+// is left as written, so no rule can quote its value in any form.
+describe("the secret values of a .env file", () => {
   const SECRET = "not-a-real-value";
 
   test("a reference to a secret in it is not a literal secret", () => {
@@ -199,23 +202,95 @@ describe("the values of a .env file", () => {
     expect(JSON.stringify(findings)).not.toContain(SECRET);
   });
 
-  test("a value a finding would quote is shown as its variable", () => {
+  test.each([
+    [
+      "a bind mount the rule splits",
+      `volumes: ["\${DB_PASSWORD}"]`,
+      `/etc/${SECRET}:/mnt:rw`,
+    ],
+    [
+      "a value with a dollar",
+      `volumes: ["/etc/\${DB_PASSWORD}:/mnt"]`,
+      `${SECRET}$1`,
+    ],
+    [
+      "a Windows path",
+      `volumes: ["\${DB_PASSWORD}:/mnt"]`,
+      `C:\\${SECRET}\\data`,
+    ],
+    [
+      "a short value inside a word",
+      `image: registry.example/app\${DB_PASSWORD}svc:latest`,
+      "sec123",
+    ],
+    ["a padded value", `cap_add: ["\${DB_PASSWORD}"]`, "  SYS_ADMIN  "],
+  ])(
+    "a secret-named variable in %s is not substituted",
+    (_, setting, value) => {
+      const content = setting.startsWith("image:")
+        ? service(setting)
+        : service("image: nginx:1.27", setting);
+
+      const text = findingsText(content, new Map([["DB_PASSWORD", value]]));
+
+      expect(text).toBe(JSON.stringify(scan(content)));
+      expect(text).not.toContain(value.trim());
+    }
+  );
+
+  test.each([
+    ["a URL with a password", `postgres://u:pass@${SECRET}.internal/db`],
+    ["a provider token", `ghp_${"a1".repeat(18)}`],
+  ])("a variable whose value is %s is not substituted", (_, value) => {
+    const content = service("image: nginx:1.27", `models: ["\${URL}"]`);
+    const text = findingsText(content, new Map([["URL", value]]));
+
+    expect(text).toBe(JSON.stringify(scan(content)));
+    expect(text).not.toContain(value);
+    expect(text).not.toContain(`${SECRET}.internal`);
+  });
+
+  test("a value that is not secret is substituted and may be quoted", () => {
     const findings = scan(
-      service(`image: \${IMAGE}`, "cap_add: [$CAPS]"),
-      new Map([
-        ["CAPS", "ALL"],
-        ["IMAGE", `registry.example/${SECRET}`],
-      ])
+      service(`image: nginx:\${TAG}`),
+      new Map([["TAG", "latest"]])
     );
 
-    const messages = findings.map((d) => d.message).join("\n");
+    expect(findings.map((d) => d.message).join("\n")).toContain(
+      "image 'nginx:latest' uses the mutable 'latest' tag"
+    );
+  });
+});
 
-    expect(rulesOf(findings)).toEqual([
-      "pin-service-image:5",
-      "no-privileged-service:6",
-    ]);
-    expect(JSON.stringify(findings)).not.toContain(SECRET);
-    expect(messages).toContain(`image '\${IMAGE}' does not specify a tag`);
-    expect(messages).toContain(`cap_add '\${CAPS}'`);
+describe("messages with a .env file", () => {
+  test.each([
+    [
+      "values used only in environment",
+      new Map([
+        ["X", "a"],
+        ["Y", "service"],
+        ["STAGE", "latest"],
+        ["WORD", "tag"],
+      ]),
+    ],
+  ])("are the same as without %s", (_, env) => {
+    const content = service(
+      "image: nginx:latest",
+      "privileged: true",
+      "environment:",
+      `  A: "\${X} \${Y}"`,
+      `  B: "\${STAGE} \${WORD}"`
+    );
+
+    expect(scan(content, env)).toEqual(scan(content));
+  });
+
+  test("a substituted value reads as the same value written", () => {
+    expect(
+      scan(
+        service("image: nginx:1.27", `pid: \${NS}`),
+        new Map([["NS", "host"]])
+      )
+    ).toEqual(scan(service("image: nginx:1.27", "pid: host")));
   });
 });
