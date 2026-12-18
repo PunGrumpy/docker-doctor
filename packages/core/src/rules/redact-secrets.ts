@@ -309,29 +309,217 @@ const maskConfigSet = (
   );
 };
 
-// The value of `ENV KEY value` runs to the end of the instruction, so it may
-// start or go on below a line continuation.
-const maskContinuedEnvSpaceForm = (
+// An `ENV` or `ARG` instruction, also as an `ONBUILD` trigger. A file read
+// as lines keeps its byte order mark on the first one.
+const ENV_ARG_LEAD_RE =
+  /^\uFEFF?[ \t]*(?:ONBUILD[ \t]+)?(?<keyword>ENV|ARG)(?=[ \t])/gimu;
+
+const BLANK_RE = /\s/u;
+const INNER_WORD_RE = /\s(?<word>\S+)/gu;
+
+// BuildKit removes a line continuation, so the halves of a word split by one
+// make one word. `origin` gives the index in the text of each character of
+// the copy. The `config set` pass keeps its own copy with spaces, which
+// reads the halves as two words.
+interface StrippedText {
+  origin: number[];
+  text: string;
+}
+
+const stripContinuations = (
+  text: string,
+  escapeCharacter: EscapeCharacter
+): StrippedText => {
+  const parts: string[] = [];
+  const origin: number[] = [];
+  let copied = 0;
+
+  const copyUpTo = (end: number): void => {
+    parts.push(text.slice(copied, end));
+
+    for (let index = copied; index < end; index += 1) {
+      origin.push(index);
+    }
+  };
+
+  for (const gap of text.matchAll(LINE_CONTINUATION_RE[escapeCharacter])) {
+    copyUpTo(gap.index);
+    copied = gap.index + gap[0].length;
+  }
+
+  copyUpTo(text.length);
+
+  return { origin, text: parts.join("") };
+};
+
+interface Word extends Span {
+  // The last character closes a quoted span.
+  closed: boolean;
+}
+
+// BuildKit's `parseWords`: a word ends at whitespace outside quotes, the
+// escape character keeps the next character in the word, and inside double
+// quotes it keeps an escaped quote in the span. `;`, `&` and `|` are text.
+const readWord = (
+  text: string,
+  { end, start }: Span,
+  escapeCharacter: EscapeCharacter
+): Word => {
+  let closed = false;
+  let index = start;
+  let quote = "";
+
+  while (index < end && (quote !== "" || !BLANK_RE.test(text[index]))) {
+    const character = text[index];
+
+    closed = quote !== "" && character === quote;
+
+    if (character === escapeCharacter && quote !== "'") {
+      index += 2;
+    } else {
+      if (quote === "" && (character === '"' || character === "'")) {
+        quote = character;
+      } else if (character === quote) {
+        quote = "";
+      }
+
+      index += 1;
+    }
+  }
+
+  return { closed, end: Math.min(index, end), start };
+};
+
+const readWords = (
+  text: string,
+  { end, start }: Span,
+  escapeCharacter: EscapeCharacter
+): Word[] => {
+  const words: Word[] = [];
+  let index = start;
+
+  while (index < end) {
+    if (BLANK_RE.test(text[index])) {
+      index += 1;
+    } else {
+      const word = readWord(text, { end, start: index }, escapeCharacter);
+
+      words.push(word);
+      index = word.end;
+    }
+  }
+
+  return words;
+};
+
+// The value is checked first because the key patterns cost more.
+const secretValueSpan = (key: string, value: string, end: number): Span[] =>
+  key.length > 0 && isMaskedSecretValue(value) && looksSecret(key)
+    ? [{ end, start: end - value.length }]
+    : [];
+
+// A `key=value` word masks its value up to the end of the word. A value
+// under a key that is not a secret can hold `key=value` words of its own,
+// as in `PGCONNINFO="host=db password=..."`, which the secrets rules find by
+// splitting at whitespace. Such a value ends at whitespace or at the quote
+// that closes the word.
+const findWordValues = (text: string, word: Word): Span[] => {
+  const body = text.slice(word.start, word.end);
+  const equals = body.indexOf("=");
+
+  const whole = secretValueSpan(
+    body.slice(0, Math.max(equals, 0)),
+    body.slice(equals + 1),
+    word.end
+  );
+
+  if (whole.length > 0) {
+    return whole;
+  }
+
+  return [...body.matchAll(INNER_WORD_RE)].flatMap((match) => {
+    const inner = match.groups?.word ?? "";
+    const innerEquals = inner.indexOf("=");
+    const innerEnd = match.index + match[0].length;
+    const atClose = word.closed && innerEnd === body.length ? 1 : 0;
+
+    return innerEquals > 0
+      ? secretValueSpan(
+          inner.slice(0, innerEquals),
+          inner.slice(innerEquals + 1, inner.length - atClose),
+          word.start + innerEnd - atClose
+        )
+      : [];
+  });
+};
+
+// `ENV KEY value` with no `=` in the first word is the old form, whose
+// value is the rest of the instruction.
+const findEnvArgValues = (
+  text: string,
+  keyword: string,
+  words: readonly Word[]
+): Span[] => {
+  const [first, second] = words;
+  const last = words.at(-1);
+
+  if (
+    first === undefined ||
+    keyword.toUpperCase() === "ARG" ||
+    text.slice(first.start, first.end).includes("=")
+  ) {
+    return words.flatMap((word) => findWordValues(text, word));
+  }
+
+  if (second === undefined || last === undefined) {
+    return [];
+  }
+
+  const rest = secretValueSpan(
+    text.slice(first.start, first.end),
+    text.slice(second.start, last.end),
+    last.end
+  );
+
+  return rest.length > 0
+    ? rest
+    : words.slice(1).flatMap((word) => findWordValues(text, word));
+};
+
+// The value of an `ENV` or `ARG` secret runs to the end of its word, or of
+// the instruction in the old `ENV KEY value` form, so it may start or go on
+// below a line continuation.
+const maskEnvArgValues = (
   text: string,
   escapeCharacter: EscapeCharacter
 ): string => {
-  const joined = joinContinuations(text, escapeCharacter);
+  const stripped = stripContinuations(text, escapeCharacter);
+
+  const spans = [...stripped.text.matchAll(ENV_ARG_LEAD_RE)].flatMap((lead) => {
+    const start = lead.index + lead[0].length;
+    const lineEnd = stripped.text.indexOf("\n", start);
+    const end = lineEnd === -1 ? stripped.text.length : lineEnd;
+
+    return findEnvArgValues(
+      stripped.text,
+      lead.groups?.keyword ?? "",
+      readWords(stripped.text, { end, start }, escapeCharacter)
+    );
+  });
 
   return maskSpans(
     text,
-    [...joined.matchAll(ENV_SPACE_FORM_RE)].flatMap((match) => {
-      const { key = "", value = "" } = match.groups ?? {};
-      const end = match.index + match[0].length;
-
-      return looksSecret(key) && isMaskedSecretValue(value.trimEnd())
-        ? [{ end, start: end - value.length }]
-        : [];
-    })
+    spans.map(({ end, start }) => ({
+      end: stripped.origin[end - 1] + 1,
+      start: stripped.origin[start],
+    }))
   );
 };
 
 const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
-  const flagsMasked = text
+  // The ENV and ARG pass reads the text as written, before a shell pattern
+  // masks part of a value and moves its quotes.
+  const flagsMasked = maskEnvArgValues(text, escapeCharacter)
     .replaceAll(URL_USERINFO_RE, `$<scheme>${REDACTED}@`)
     .replaceAll(URL_RE, maskQuery)
     .replaceAll(
@@ -353,11 +541,9 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
     );
 
   // The line pass still masks an `ENV` line that continues another
-  // instruction, which the joined copy reads as part of that instruction.
-  const masked = maskContinuedEnvSpaceForm(
-    maskConfigSet(flagsMasked, escapeCharacter),
-    escapeCharacter
-  )
+  // instruction, which the ENV and ARG pass reads as part of that
+  // instruction.
+  const masked = maskConfigSet(flagsMasked, escapeCharacter)
     .replaceAll(ENV_SPACE_FORM_RE, maskEnvSpaceForm)
     .replaceAll(MAPPING_LINE_RE, maskMapping);
 
