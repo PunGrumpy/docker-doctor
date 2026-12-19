@@ -192,11 +192,11 @@ const interpolate = (text: string, lookup: Lookup, depth = 0): string => {
 // the `.env`.
 const MAX_SUBSTITUTED = 65_536;
 
-const lookupWithin = (env: DotEnv): Lookup => {
+const lookupWithin = (source: Lookup): Lookup => {
   let budget = MAX_SUBSTITUTED;
 
   return (name) => {
-    const value = env.get(name);
+    const value = source(name);
     const fits = value !== undefined && value.length <= budget;
 
     if (value !== undefined) {
@@ -214,7 +214,10 @@ const lookupWithin = (env: DotEnv): Lookup => {
  * dollar.
  */
 export const interpolateDotEnv = (text: string, env: DotEnv): string =>
-  interpolate(text, lookupWithin(env));
+  interpolate(
+    text,
+    lookupWithin((name) => env.get(name))
+  );
 
 type Path = readonly (string | number)[];
 
@@ -340,13 +343,22 @@ const isUsable = (name: string, value: string): boolean =>
 export const withDotEnv = (
   env: DotEnv | undefined
 ): ((value: ComposeValue) => ComposeValue) => {
-  const usable = new Map(
-    [...(env ?? [])].filter(([name, value]) => isUsable(name, value))
-  );
-
-  if (usable.size === 0) {
+  if (env === undefined || env.size === 0) {
     return (value) => value;
   }
+
+  // Only the variables the file references are checked, once each.
+  const checked = new Map<string, boolean>();
+
+  const usable: Lookup = (name) => {
+    const value = env.get(name);
+
+    if (value !== undefined && !checked.has(name)) {
+      checked.set(name, isUsable(name, value));
+    }
+
+    return checked.get(name) === true ? value : undefined;
+  };
 
   return (value) => interpolateValue(value, lookupWithin(usable), []);
 };
