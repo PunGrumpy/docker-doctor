@@ -209,27 +209,31 @@ const headerWords = (
 interface ShellOptions {
   // The index of the first operand, such as a script path.
   operand: number;
+  // `-s`, which makes the shell read its stdin and take operands as `$1`.
+  readsStdin: boolean;
   // `-c`, which makes the shell run an argument instead of its stdin.
   runsArgument: boolean;
 }
 
 // Reads the options of a shell up to `--` or its first operand. A short
-// cluster may hold `c` anywhere (`-ec`), and `-o` or `-O` takes the next
+// cluster may hold `c` or `s` anywhere (`-ec`, `-es`), and `-o` or `-O` takes the next
 // word as its value, as in `bash -euo pipefail`.
 const readShellOptions = (words: string[]): ShellOptions => {
   let index = 0;
+  let readsStdin = false;
   let runsArgument = false;
 
   while (index < words.length) {
     const word = words[index];
 
     if (word === "--") {
-      return { operand: index + 1, runsArgument };
+      return { operand: index + 1, readsStdin, runsArgument };
     }
 
     if (word.startsWith("--")) {
       index += 1;
     } else if (SHORT_OPTIONS_RE.test(word)) {
+      readsStdin ||= word.startsWith("-") && word.includes("s");
       runsArgument ||= word.startsWith("-") && word.includes("c");
       index += /[oO]/u.test(word) ? 2 : 1;
     } else {
@@ -237,7 +241,7 @@ const readShellOptions = (words: string[]): ShellOptions => {
     }
   }
 
-  return { operand: index, runsArgument };
+  return { operand: index, readsStdin, runsArgument };
 };
 
 const DEV_FD_RE = /^\/dev\/fd\/(?<fd>\d+)$/u;
@@ -252,15 +256,13 @@ const commandDescriptorScript = (
   end: number
 ): HeredocOpener | undefined => {
   const [shell, ...rest] = commandWords(headerWords(header, own, start, end));
-  const { operand, runsArgument } = readShellOptions(rest);
-  const fd = DEV_FD_RE.exec(rest[operand] ?? "")?.groups?.fd;
+  const { operand, readsStdin, runsArgument } = readShellOptions(rest);
 
-  if (
-    shell === undefined ||
-    !SHELL_NAME_RE.test(shell) ||
-    runsArgument ||
-    fd === undefined
-  ) {
+  // `-c` runs an argument and `-s` reads stdin, so the operand is no script.
+  const script = runsArgument || readsStdin ? "" : (rest[operand] ?? "");
+  const fd = DEV_FD_RE.exec(script)?.groups?.fd;
+
+  if (shell === undefined || !SHELL_NAME_RE.test(shell) || fd === undefined) {
     return undefined;
   }
 

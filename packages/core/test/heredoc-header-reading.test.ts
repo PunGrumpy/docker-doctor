@@ -41,6 +41,7 @@ describe("a heredoc on stdin", () => {
     "<<EOF exec sh",
     "<<EOF busybox sh",
     "<<EOF timeout 5 sh",
+    "<<EOF sh -s",
     "<<EOF sh -s -- -c",
     "sh -s -- -c <<EOF",
     "<<EOF sh -s arg -c",
@@ -102,6 +103,10 @@ describe("a heredoc on a descriptor", () => {
     "3<<EOF cat /dev/fd/3",
     "3<<EOF sh /dev/fd/4 && sh /dev/fd/3",
     "sh /dev/fd/3 && 3<<EOF sh /dev/fd/4",
+    // With -s the shell reads stdin and /dev/fd/3 is only $1.
+    "3<<EOF sh -s /dev/fd/3",
+    "3<<EOF bash -s /dev/fd/3",
+    "3<<EOF sh -es /dev/fd/3",
   ])("is data after RUN %s", (run) => {
     expect(rulesOf(run)).toEqual([]);
   });
