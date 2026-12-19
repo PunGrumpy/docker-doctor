@@ -122,6 +122,14 @@ A finding on a key that comes from a YAML merge key (`<<: *base`) reports at the
 
 A `#` inside a block scalar or a quoted string is text, not a comment.
 
+## Compose `.env` files
+
+The Compose rules read the `.env` file in the same directory as a Compose file and use its values for `${VAR}` interpolation, as `docker compose` does. A variable it does not set keeps the default of `${VAR:-default}`. `--no-config` still reads it, as it holds data, not settings for docker-doctor. `env_file:` entries, `--env-file` and your shell's environment are not read. A `.env` that links outside the scanned directory, is not a regular file or does not parse is skipped with a warning. A file that another Compose file pulls in with `include` is read with the `.env` beside it, even where `docker compose` run from the including file's directory would let that directory's `.env` win.
+
+A variable with a secret name, such as `DB_PASSWORD` or `API_TOKEN`, is never substituted, whatever its value, so no finding can show it. Which names count as secret is the list the secrets rules use, so a name outside it, such as `SIGNING_SALT`, is substituted and a finding may quote its value. A name the rules skip only for the word `version`, such as `TOKEN_VERSION`, is still not substituted. Under any name, a value that holds a provider token or a URL with a user name, a password or a query is not substituted either. A finding may quote any other value from `.env`, as it would quote the same text written in the Compose file.
+
+A value that refers to another variable, such as `B=${A}-alpine`, is left out, so `${B:-latest}` keeps its default. A value longer than 4,096 characters is not substituted. Each YAML document in a Compose file takes at most 65,536 characters of `.env` values. Once the next value would pass that, it and every later reference stay as written. In a file with several documents, their merge, which the rules read as a whole, has a 65,536 limit of its own.
+
 ## YAML and JSON configs
 
 If you'd rather stay in YAML (you're writing Compose files anyway), the same shape works as `docker-doctor.config.yaml` — no `package.json` or `"type": "module"` required:

@@ -1000,6 +1000,255 @@ describe("files that link outside the scanned directory", () => {
   });
 });
 
+const noDotEnv = () => {
+  // The run without a `.env` file is the expected output.
+};
+
+const findingsOf = (stdout: string) =>
+  parseReport(stdout).diagnostics.map(({ line, message, rule }) => ({
+    line,
+    message,
+    rule,
+  }));
+
+describe("the .env file beside a Compose file", () => {
+  const SECRET = "not-a-real-value";
+
+  const COMPOSE = [
+    "services:",
+    "  db:",
+    `    image: postgres:\${PG_TAG:-latest}`,
+    "    restart: unless-stopped",
+    "    mem_limit: 256m",
+    "    environment:",
+    `      DB_PASSWORD: "\${DB_PASSWORD}"`,
+    "",
+  ].join("\n");
+
+  const scanWithDotEnv = async (
+    writeDotEnv: (root: string, dotEnv: string) => void,
+    args: string[] = ["--json"],
+    compose = COMPOSE
+  ) => {
+    const parent = fs.mkdtempSync(path.join(os.tmpdir(), "dd-dotenv-"));
+    const root = path.join(parent, "repo");
+
+    try {
+      fs.mkdirSync(root);
+      fs.writeFileSync(path.join(root, "compose.yaml"), compose);
+      writeDotEnv(root, path.join(root, ".env"));
+
+      return await runCli([root, ...args]);
+    } finally {
+      fs.rmSync(parent, { force: true, recursive: true });
+    }
+  };
+
+  const fileWith = (_: string, dotEnv: string) => {
+    fs.writeFileSync(dotEnv, `PG_TAG=17.2\nDB_PASSWORD=${SECRET}\n`);
+  };
+
+  const writeSecrets = (_: string, dotEnv: string) => {
+    fs.writeFileSync(
+      dotEnv,
+      [
+        `DB_PASSWORD=/etc/${SECRET}:/mnt:rw`,
+        `CLIENT_SECRET='${SECRET}$1'`,
+        `WIN_PASSWORD="C:\\\\${SECRET}\\\\data"`,
+        "API_TOKEN=sec123",
+        `URL=postgres://u:pass@${SECRET}.internal/db`,
+        'PRIVATE_KEY="  SYS_ADMIN  "',
+        "",
+      ].join("\n")
+    );
+  };
+
+  test("is read for interpolation, and its values stay out of the output", async () => {
+    const json = await scanWithDotEnv(fileWith);
+    const text = await scanWithDotEnv(fileWith, ["--verbose"]);
+
+    expect(json.exitCode).toBe(0);
+    expect(parseReport(json.stdout).diagnostics).toEqual([]);
+
+    for (const { stderr, stdout } of [json, text]) {
+      expect(stdout).not.toContain(SECRET);
+      expect(stderr).not.toContain(SECRET);
+    }
+  });
+
+  test("never shows a secret-looking value, whatever a rule does with it", async () => {
+    const compose = [
+      "services:",
+      "  app:",
+      `    image: registry.example/app\${API_TOKEN}svc:latest`,
+      "    restart: unless-stopped",
+      "    mem_limit: 256m",
+      `    cap_add: ["\${PRIVATE_KEY}"]`,
+      `    models: ["\${URL}"]`,
+      "    volumes:",
+      `      - "\${DB_PASSWORD}"`,
+      `      - "/etc/\${CLIENT_SECRET}:/mnt"`,
+      `      - "\${WIN_PASSWORD}:/data"`,
+      "",
+    ].join("\n");
+
+    const runs = await Promise.all(
+      [["--json"], ["--verbose"]].map(
+        async (args) => await scanWithDotEnv(writeSecrets, args, compose)
+      )
+    );
+
+    for (const { stderr, stdout } of runs) {
+      for (const output of [stdout, stderr]) {
+        expect(output).not.toContain(SECRET);
+        expect(output).not.toContain("sec123");
+        expect(output).not.toContain("SYS_ADMIN");
+      }
+    }
+  });
+
+  test("is still read under --no-config", async () => {
+    const { stdout } = await scanWithDotEnv(fileWith, [
+      "--json",
+      "--no-config",
+    ]);
+
+    expect(parseReport(stdout).diagnostics).toEqual([]);
+  });
+
+  test.each([
+    [
+      "links outside the scanned directory",
+      (root: string, dotEnv: string) => {
+        fileWith(root, path.join(root, "..", "outside.env"));
+        fs.symlinkSync(path.join("..", "outside.env"), dotEnv);
+      },
+    ],
+    [
+      "a link to a file that does not exist",
+      (_: string, dotEnv: string) => {
+        fs.symlinkSync("missing.env", dotEnv);
+      },
+    ],
+    [
+      "not a regular file",
+      (_: string, dotEnv: string) => {
+        fs.mkdirSync(dotEnv);
+      },
+    ],
+    [
+      "line 2: unterminated quoted value",
+      (_: string, dotEnv: string) => {
+        fs.writeFileSync(dotEnv, `PG_TAG=17.2\nDB_PASSWORD='${SECRET}\n`);
+      },
+    ],
+  ])("is skipped with a warning when it is %s", async (reason, write) => {
+    const { exitCode, stderr, stdout } = await scanWithDotEnv(write);
+    const report = parseReport(stdout);
+
+    expect(stderr).toContain(
+      `Warning: Skipped .env for interpolation: ${reason}`
+    );
+    expect(stderr).not.toContain(SECRET);
+    expect(stderr).not.toContain("dd-dotenv-");
+    expect(stdout).not.toContain(SECRET);
+    expect(exitCode).toBe(0);
+    expect(report.failures).toEqual([]);
+    expect(report.diagnostics.map(({ rule }) => rule)).toEqual([
+      "docker-doctor/pin-service-image",
+    ]);
+  });
+
+  test.each([
+    ["DB_PASSWORD", "'$not-a-real-value'"],
+    ["DB_PASSWORD", "$$not-a-real-value"],
+    ["DB_PASSWORD", String.raw`"\$not-a-real-value"`],
+    ["DB_PASSWORD", "'$2b$10$not-a-real-bcrypt'"],
+    ["DB_PASSWORD", `'"$not-a-real-value"'`],
+    [
+      "API_TOKEN",
+      "https://not-a-real-secret-url.example/hook/not-a-real-token",
+    ],
+    [
+      "API_TOKEN",
+      "https://not-a-real-host.example/secret-path?token=not-a-real-value",
+    ],
+  ])(
+    "never substitutes a variable with a secret name: %s=%s",
+    async (name, written) => {
+      const compose = [
+        "services:",
+        "  app:",
+        "    image: nginx:1.27",
+        "    restart: unless-stopped",
+        "    mem_limit: 256m",
+        `    volumes: ["/etc/\${${name}}:/mnt"]`,
+        `    models: ["\${${name}}"]`,
+        "",
+      ].join("\n");
+
+      const writeRow = (_: string, dotEnv: string) => {
+        fs.writeFileSync(dotEnv, `${name}=${written}\n`);
+      };
+
+      const [json, verbose, expected] = await Promise.all([
+        scanWithDotEnv(writeRow, ["--json"], compose),
+        scanWithDotEnv(writeRow, ["--verbose"], compose),
+        scanWithDotEnv(noDotEnv, ["--json"], compose),
+      ]);
+
+      for (const { stderr, stdout } of [json, verbose]) {
+        expect(stdout).not.toContain("not-a-real");
+        expect(stderr).not.toContain("not-a-real");
+      }
+
+      expect(findingsOf(json.stdout)).toEqual(findingsOf(expected.stdout));
+    }
+  );
+
+  test.each([100, 1000])(
+    "does not substitute a value of a million characters used %i times",
+    async (uses) => {
+      const compose = [
+        "services:",
+        "  app:",
+        "    image: nginx:1.27",
+        "    restart: unless-stopped",
+        "    mem_limit: 256m",
+        `    volumes: ["/etc/${"$BIG".repeat(uses)}:/mnt"]`,
+        "",
+      ].join("\n");
+
+      const [big, expected] = await Promise.all([
+        scanWithDotEnv(
+          (_, dotEnv) => {
+            fs.writeFileSync(dotEnv, `BIG=${"a".repeat(1_000_000)}\n`);
+          },
+          ["--json"],
+          compose
+        ),
+        scanWithDotEnv(noDotEnv, ["--json"], compose),
+      ]);
+
+      expect(big.exitCode).toBe(0);
+      expect(findingsOf(big.stdout)).toEqual(findingsOf(expected.stdout));
+    }
+  );
+
+  test("reads a value after 200,000 comment lines", async () => {
+    const { exitCode, stderr, stdout } = await scanWithDotEnv((_, dotEnv) => {
+      fs.writeFileSync(
+        dotEnv,
+        `${"# a comment\n".repeat(200_000)}PG_TAG=17.2\n`
+      );
+    });
+
+    expect(stderr).not.toContain("Skipped");
+    expect(exitCode).toBe(0);
+    expect(parseReport(stdout).diagnostics).toEqual([]);
+  });
+});
+
 describe("agent-stack fixture", () => {
   test("reports the interpolated socket mount and the provider-syntax model", async () => {
     const { exitCode, stdout } = await runCli([

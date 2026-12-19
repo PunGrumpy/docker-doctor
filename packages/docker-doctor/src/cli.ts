@@ -26,6 +26,7 @@ import {
   readComposeFile,
   readComposeIgnores,
   readDockerfileIgnores,
+  parseDotEnv,
   runDockerfileRules,
   runComposeFiles,
   applyIgnores,
@@ -673,6 +674,55 @@ const readScannedFile = async (
   return await fs.readFile(realPath, "utf-8");
 };
 
+type DotEnv = ReadonlyMap<string, string>;
+
+// Compose interpolates a Compose file with the `.env` file in its directory.
+// It is read like a Compose file, and a scan without one goes on. It holds
+// secrets, so a warning names it but never quotes it.
+const readDotEnv = async (
+  realRootDir: string,
+  rootDir: string,
+  directory: string
+): Promise<DotEnv | undefined> => {
+  const file = path.posix.join(directory, ".env");
+  const fullPath = path.join(rootDir, file);
+
+  const skip = (reason: string): void => {
+    printWarning(
+      `Warning: Skipped ${sanitizeTerminalLine(file)} for interpolation: ${reason}`
+    );
+  };
+
+  try {
+    await fs.lstat(fullPath);
+  } catch {
+    return undefined;
+  }
+
+  // `lstat` sees a dangling link, which only following it shows.
+  try {
+    await fs.stat(fullPath);
+  } catch {
+    skip("a link to a file that does not exist");
+
+    return undefined;
+  }
+
+  try {
+    return parseDotEnv(await readScannedFile(realRootDir, fullPath));
+  } catch (error: unknown) {
+    // A file system error quotes the absolute path, which tells the reader
+    // nothing about the repository and shows the host's layout.
+    skip(
+      error instanceof Error && !("code" in error)
+        ? error.message
+        : "it cannot be read"
+    );
+
+    return undefined;
+  }
+};
+
 const runRulesEngine = async (
   rootDir: string,
   project: { dockerfiles: string[]; composeFiles: string[] },
@@ -733,6 +783,22 @@ const runRulesEngine = async (
 
   setStatus(`Analyzing ${project.composeFiles.length} Compose file(s)...`);
 
+  // Each directory's `.env` is read once, however many files it serves.
+  const dotEnvs = new Map<string, Promise<DotEnv | undefined>>();
+
+  const dotEnvFor = async (
+    composeFile: string
+  ): Promise<DotEnv | undefined> => {
+    const directory = path.posix.dirname(composeFile);
+
+    const dotEnv =
+      dotEnvs.get(directory) ?? readDotEnv(realRootDir, rootDir, directory);
+
+    dotEnvs.set(directory, dotEnv);
+
+    return await dotEnv;
+  };
+
   const composeReads = await Promise.all(
     project.composeFiles.map(async (cf): Promise<ComposeRead | ScanFailure> => {
       const fullPath = path.join(rootDir, cf);
@@ -743,6 +809,7 @@ const runRulesEngine = async (
 
         return {
           compose: readComposeFile(content, cf),
+          dotenv: await dotEnvFor(cf),
           file: cf,
           ignores: readIgnores ? readComposeIgnores(content) : undefined,
           locate: createComposeLocator(content),
