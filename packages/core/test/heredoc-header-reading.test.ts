@@ -208,3 +208,24 @@ describe("a heredoc read by su", () => {
     expect(rulesOf(`<<EOF ${run}`)).toEqual([]);
   });
 });
+
+describe("a `--` after the opener", () => {
+  // It ends the launcher's options, and the shell after it reads the body.
+  test.each([
+    "<<EOF env -- sh",
+    "<<EOF nice -- sh",
+    "<<EOF exec -- sh",
+    "<<EOF sudo -- sh",
+    "<<EOF timeout -- 5 sh",
+  ])("is a script after RUN %s", (run) => {
+    expect(rulesOf(run)).toEqual(SCRIPT);
+  });
+
+  // After cat, `sh` and `su` are file names.
+  test.each(["<<EOF cat -- sh", "<<EOF cat -- su"])(
+    "is data after RUN %s",
+    (run) => {
+      expect(rulesOf(run)).toEqual([]);
+    }
+  );
+});

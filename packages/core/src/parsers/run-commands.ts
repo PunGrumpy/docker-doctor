@@ -403,26 +403,52 @@ const suReadsStdin = (words: string[]): boolean => {
   );
 };
 
+// Commands that start another command, whose own `--` ends their options
+// and not the search for a shell: `env -- sh`, `timeout -- 5 sh`.
+const LAUNCHERS = new Set([
+  "busybox",
+  "chroot",
+  "command",
+  "env",
+  "exec",
+  "nice",
+  "nohup",
+  "sudo",
+  "time",
+  "timeout",
+  "xargs",
+]);
+
 // Whether the command after the opener runs the body in a shell: one of its
-// words, before any `--`, names a shell that `-c` does not turn to an
-// argument. A wrapper such as `env`, `exec` or `timeout 5` may come first.
-// `su app` starts the user's shell on stdin unless it is given a command.
+// words names a shell that `-c` does not turn to an argument. A wrapper such
+// as `env`, `exec` or `timeout 5` may come first. A `--` stops the search
+// unless the command it belongs to is a launcher, so in `cat -- sh` the word
+// `sh` is only a file name. `su app` starts the user's shell on stdin unless
+// it is given a command.
 const shellAfterOpener = (words: string[]): boolean => {
-  const end = words.indexOf("--");
+  let owner = words[0] ?? "";
 
-  const shell = words
-    .slice(0, end === -1 ? undefined : end)
-    .findIndex((word) => SHELL_NAME_RE.test(word) || baseName(word) === "su");
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index];
 
-  if (shell === -1) {
-    return false;
+    if (SHELL_NAME_RE.test(word)) {
+      return !readShellOptions(words.slice(index + 1)).runsArgument;
+    }
+
+    if (baseName(word) === "su") {
+      return suReadsStdin(words.slice(index + 1));
+    }
+
+    if (word === "--") {
+      if (!LAUNCHERS.has(baseName(owner))) {
+        return false;
+      }
+
+      owner = words[index + 1] ?? "";
+    }
   }
 
-  const rest = words.slice(shell + 1);
-
-  return baseName(words[shell]) === "su"
-    ? suReadsStdin(rest)
-    : !readShellOptions(rest).runsArgument;
+  return false;
 };
 
 // Whether a shell runs the body of `heredoc`. A command before the opener
