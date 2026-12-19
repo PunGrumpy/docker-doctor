@@ -100,3 +100,22 @@ describe("avoidDevDependencies after a quoted keyword", () => {
     }
   );
 });
+
+// Thousands of keywords in front of one install, or thousands of commands
+// behind keywords, are read in linear time. The bound sits far above the
+// linear time and far below the quadratic one, so a slow runner passes.
+const KEYWORD_LIMIT_MS = 2000;
+
+describe("avoidDevDependencies on a RUN with many keywords", () => {
+  test.each([
+    `RUN ${"then ".repeat(40_000)}npm ci`,
+    `RUN ${"if a; then ".repeat(20_000)}npm ci --omit=dev`,
+  ])("scans a 200,000 character RUN of keywords quickly", (line) => {
+    const instructions = parseDockerfile(`FROM node:22\n${line}`);
+    const start = performance.now();
+
+    avoidDevDependencies.check(instructions, "Dockerfile");
+
+    expect(performance.now() - start).toBeLessThan(KEYWORD_LIMIT_MS);
+  });
+});

@@ -867,27 +867,36 @@ const segmentPrunesDevDependencies = (
   );
 };
 
-const KEYWORD_END_RE = /^(?:\s|$)/u;
+const BLANK_RE = /\s/u;
 
 // `then npm ci` and `! npm ci` run the install after the keyword. A quoted or
 // escaped word such as `"then"` is no keyword but a command of that name, so
-// a keyword counts only when it stands bare in the command as written.
+// a keyword counts only when it stands bare in the command as written. The
+// command is read by index, as a hostile RUN can hold thousands of them.
 const withoutLeadingKeywords = (segment: string): string[] => {
   const words = splitShellWords(segment);
-  let rest = segment.trimStart();
+  let at = 0;
   let start = 0;
 
-  while (
-    start < words.length &&
-    SHELL_KEYWORDS.has(words[start]) &&
-    rest.startsWith(words[start]) &&
-    KEYWORD_END_RE.test(rest.slice(words[start].length))
-  ) {
-    rest = rest.slice(words[start].length).trimStart();
+  while (start < words.length && SHELL_KEYWORDS.has(words[start])) {
+    while (at < segment.length && BLANK_RE.test(segment[at])) {
+      at += 1;
+    }
+
+    const end = at + words[start].length;
+
+    if (
+      !segment.startsWith(words[start], at) ||
+      (end < segment.length && !BLANK_RE.test(segment[end]))
+    ) {
+      break;
+    }
+
+    at = end;
     start += 1;
   }
 
-  return words.slice(start);
+  return start === 0 ? words : words.slice(start);
 };
 
 // An `export` earlier in the same RUN reaches every install after it. A plain
