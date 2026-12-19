@@ -9,6 +9,7 @@ import {
   isSeq,
   LineCounter,
   parseAllDocuments,
+  YAMLParseError,
 } from "yaml";
 
 import { ParseError } from "../errors";
@@ -431,14 +432,83 @@ const readDocument = (
 };
 
 // Compose files rely on YAML 1.1 merge keys (`<<: *anchor`); yaml's default
-// 1.2 schema leaves `<<` as a literal key without the merge option.
+// 1.2 schema leaves `<<` as a literal key without the merge option. yaml
+// checks a key against every earlier key of its mapping, which takes time
+// quadratic in the mapping's size, so readComposeFile checks keys itself.
 const parseDocuments = (
   content: string,
-  options: { customTags?: typeof COMPOSE_TAGS; lineCounter?: LineCounter }
+  options: {
+    customTags?: typeof COMPOSE_TAGS;
+    lineCounter?: LineCounter;
+    uniqueKeys?: boolean;
+  }
 ): Document[] => {
-  const parsed = parseAllDocuments(content, { ...options, merge: true });
+  const parsed = parseAllDocuments(content, {
+    uniqueKeys: false,
+    ...options,
+    merge: true,
+  });
 
   return "empty" in parsed ? [] : parsed;
+};
+
+// Records a key of a mapping and says whether the mapping had it already. A
+// NaN key equals no other, as NaN !== NaN.
+const isRepeated = (key: Scalar, keys: Set<unknown>): boolean => {
+  if (keys.has(key.value)) {
+    return true;
+  }
+
+  if (!Number.isNaN(key.value)) {
+    keys.add(key.value);
+  }
+
+  return false;
+};
+
+// The first key that repeats an earlier key of its mapping, at the later
+// key, in document order. yaml counts two scalar keys the same when their
+// values are strictly equal. Only a mapping is checked: a `!!pairs` list may
+// repeat a key. In a flow mapping yaml reported a repeat inside a value
+// before the repeated key that holds it. This reports the key, as Compose
+// does.
+const findDuplicateKey = (node: Node): Scalar | undefined => {
+  const keys = new Set<unknown>();
+  const items: unknown[] = isCollection(node) ? node.items : [];
+
+  for (const item of items) {
+    const key =
+      isMap(node) && isPair(item) && isScalar(item.key) ? item.key : undefined;
+
+    if (key !== undefined && isRepeated(key, keys)) {
+      return key;
+    }
+
+    for (const child of isPair(item) ? [item.key, item.value] : [item]) {
+      const found = isNode(child) ? findDuplicateKey(child) : undefined;
+
+      if (found !== undefined) {
+        return found;
+      }
+    }
+  }
+
+  return undefined;
+};
+
+// yaml's error for a duplicate key.
+const duplicateKeyError = (
+  key: Scalar,
+  lineCounter: LineCounter
+): YAMLParseError => {
+  const offset = key.range?.[0] ?? 0;
+  const { col, line } = lineCounter.linePos(offset);
+
+  return new YAMLParseError(
+    [offset, offset + 1],
+    "DUPLICATE_KEY",
+    `Map keys must be unique at line ${line}, column ${col}`
+  );
 };
 
 /**
@@ -458,9 +528,34 @@ export const readComposeFile = (
     replacedPaths: [],
   };
 
-  const docs = parseDocuments(content, { customTags: COMPOSE_TAGS });
+  const lineCounter = new LineCounter();
+
+  const docs = parseDocuments(content, {
+    customTags: COMPOSE_TAGS,
+    lineCounter,
+  });
 
   for (const [index, doc] of docs.entries()) {
+    const duplicate =
+      doc.contents === null ? undefined : findDuplicateKey(doc.contents);
+
+    // yaml places an empty key's error where the text before the key ends,
+    // which the key's node does not record.
+    const isEmpty = duplicate?.range?.[0] === duplicate?.range?.[1];
+
+    if (duplicate !== undefined && doc.errors.length === 0 && !isEmpty) {
+      doc.errors.push(duplicateKeyError(duplicate, lineCounter));
+    } else if (duplicate !== undefined) {
+      // Only yaml's own check puts the duplicate among its other errors in
+      // yaml's order, or places an empty key. The file is rejected either way.
+      const checked = parseDocuments(content, {
+        customTags: COMPOSE_TAGS,
+        uniqueKeys: true,
+      });
+
+      doc.errors = checked[index]?.errors ?? doc.errors;
+    }
+
     const next = readDocument(doc, filepath);
 
     // compose-go `loader/loader.go` `prepare`. An empty or comment-only
@@ -500,6 +595,43 @@ const mergedMappings = (value: Node, targets: AliasTargets): YAMLMap[] => {
   });
 };
 
+// A mapping's own keys, the first pair for each name, and its merge keys.
+interface KeyIndex {
+  merges: { key: Scalar; value: Node }[];
+  own: Map<string, { key: Scalar; value: Node | null }>;
+}
+
+// Built once per mapping, so finding each key of a large mapping takes
+// constant time, not time in its size.
+const keyIndexes = new WeakMap<YAMLMap, KeyIndex>();
+
+const keyIndexOf = (map: YAMLMap): KeyIndex => {
+  const cached = keyIndexes.get(map);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const index: KeyIndex = { merges: [], own: new Map() };
+
+  for (const { key, value } of map.items) {
+    if (isMergeKey(key)) {
+      if (isNode(value)) {
+        index.merges.push({ key, value });
+      }
+    } else if (isScalar(key) && !index.own.has(String(key.value))) {
+      index.own.set(String(key.value), {
+        key,
+        value: isNode(value) ? value : null,
+      });
+    }
+  }
+
+  keyIndexes.set(map, index);
+
+  return index;
+};
+
 // The key node and value that set a key, looked up as yaml merges: the
 // mapping's own keys first, then each merged mapping in order. `merge` is
 // the mapping's own merge key when the key came through one.
@@ -508,25 +640,14 @@ const findKey = (
   key: string,
   targets: AliasTargets
 ): { key: Scalar; merge: Scalar | null; value: Node | null } | null => {
-  for (const pair of map.items) {
-    if (
-      !isMergeKey(pair.key) &&
-      isScalar(pair.key) &&
-      String(pair.key.value) === key
-    ) {
-      return {
-        key: pair.key,
-        merge: null,
-        value: isNode(pair.value) ? pair.value : null,
-      };
-    }
+  const { merges, own } = keyIndexOf(map);
+  const pair = own.get(key);
+
+  if (pair !== undefined) {
+    return { ...pair, merge: null };
   }
 
-  for (const { key: mergeKey, value } of map.items) {
-    if (!isMergeKey(mergeKey) || !isNode(value)) {
-      continue;
-    }
-
+  for (const { key: mergeKey, value } of merges) {
     for (const mapping of mergedMappings(value, targets)) {
       const found = findKey(mapping, key, targets);
 

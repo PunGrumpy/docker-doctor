@@ -93,6 +93,31 @@ describe("a heredoc on a file descriptor", () => {
     ).toEqual(["2 docker-doctor/avoid-run-cd"]);
   });
 
+  test.each(["3<<EOF sh /dev/fd/3", "3<<EOF bash -e /dev/fd/3"])(
+    "is a script when RUN %s gives a shell its descriptor",
+    (run) => {
+      expect(
+        shellFindings([
+          "FROM debian:12-slim",
+          `RUN ${run}`,
+          "make; cd /srv",
+          "EOF",
+        ])
+      ).toEqual(["2 docker-doctor/avoid-run-cd"]);
+    }
+  );
+
+  test("is data when the shell reads another descriptor", () => {
+    expect(
+      shellFindings([
+        "FROM debian:12-slim",
+        "RUN 3<<EOF sh /dev/fd/4",
+        "make; cd /srv",
+        "EOF",
+      ])
+    ).toEqual([]);
+  });
+
   // BuildKit runs a RUN that is one heredoc word as a script, whatever its
   // descriptor.
   test("is a script when it is the whole command", () => {
@@ -128,6 +153,20 @@ describe("a script on stdin beside data on another descriptor", () => {
 
     expect(findings(lines)).not.toContain("3 docker-doctor/pin-image-version");
     expect(shellFindings(lines).toSorted()).toEqual(SCRIPT_FINDINGS);
+  });
+
+  test("the shell after two stdin openers reads the last body", () => {
+    expect(
+      shellFindings([
+        "FROM debian:12-slim",
+        "RUN <<A <<B sh",
+        "make; cd /x",
+        "A",
+        ...SCRIPT,
+        "B",
+        "USER app",
+      ]).toSorted()
+    ).toEqual(SCRIPT_FINDINGS);
   });
 
   test("the last of two stdin heredocs is the script, as a shell reads it", () => {
