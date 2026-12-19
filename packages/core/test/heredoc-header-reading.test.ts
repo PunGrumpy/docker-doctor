@@ -48,6 +48,10 @@ describe("a heredoc on stdin", () => {
     "<<EOF bash -euo pipefail",
     "<<EOF sh -o pipefail",
     "bash -euo pipefail <<EOF",
+    // su starts the user's shell, which reads the body on stdin.
+    "<<EOF su app",
+    "<<EOF su - app",
+    "<<EOF su -s /bin/sh app",
     // Not scripts, but read as such on main too.
     "<<EOF xargs sh",
     "<<EOF command -v sh",
@@ -56,6 +60,13 @@ describe("a heredoc on stdin", () => {
   });
 
   test.each([
+    "<<EOF su -c 'cat' app",
+    "<<EOF su -lc 'cat' app",
+    "<<EOF su --command=cat app",
+    "<<EOF su --command cat app",
+    "<<EOF su app -c 'cat'",
+    // As on main: the command before the opener is no shell.
+    "su app <<EOF",
     "<<EOF sh -ce 'cat'",
     "sh -ce 'cat' <<EOF",
     "<<EOF bash -ceu 'cat'",

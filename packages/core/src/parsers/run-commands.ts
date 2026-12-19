@@ -308,17 +308,36 @@ const descriptorScript = (
   return undefined;
 };
 
+const SU_COMMAND_OPTIONS = new Set(["--command", "--session-command"]);
+const SHORT_CLUSTER_RE = /^-[A-Za-z]+$/u;
+
+// `-c CMD`, `-lc CMD`, `--command=CMD` and the like make su run a command
+// in the shell instead of the shell reading its stdin. A word after the user
+// goes to the shell, so `su app -c CMD` counts too.
+const suRunsCommand = (word: string): boolean =>
+  SU_COMMAND_OPTIONS.has(word.split("=")[0]) ||
+  (SHORT_CLUSTER_RE.test(word) && word.includes("c"));
+
 // Whether the command after the opener runs the body in a shell: one of its
 // words, before any `--`, names a shell that `-c` does not turn to an
 // argument. A wrapper such as `env`, `exec` or `timeout 5` may come first.
+// `su app` starts the user's shell on stdin unless it is given a command.
 const shellAfterOpener = (words: string[]): boolean => {
   const end = words.indexOf("--");
 
   const shell = words
     .slice(0, end === -1 ? undefined : end)
-    .findIndex((word) => SHELL_NAME_RE.test(word));
+    .findIndex((word) => SHELL_NAME_RE.test(word) || baseName(word) === "su");
 
-  return shell !== -1 && !readShellOptions(words.slice(shell + 1)).runsArgument;
+  if (shell === -1) {
+    return false;
+  }
+
+  const rest = words.slice(shell + 1);
+
+  return baseName(words[shell]) === "su"
+    ? !rest.some(suRunsCommand)
+    : !readShellOptions(rest).runsArgument;
 };
 
 // Whether a shell runs the body of `heredoc`. A command before the opener
