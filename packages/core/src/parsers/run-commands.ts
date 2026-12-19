@@ -240,8 +240,36 @@ const readShellOptions = (words: string[]): ShellOptions => {
   return { operand: index, runsArgument };
 };
 
+const DEV_FD_RE = /^\/dev\/fd\/(?<fd>\d+)$/u;
+
+// The heredoc that the shell in one simple command runs as its script, as
+// in `3<<EOF sh /dev/fd/3`. A redirection reaches only its own command, and
+// of two openers on one descriptor the shell sees the last.
+const commandDescriptorScript = (
+  header: string,
+  own: HeredocOpener[],
+  start: number,
+  end: number
+): HeredocOpener | undefined => {
+  const [shell, ...rest] = commandWords(headerWords(header, own, start, end));
+  const { operand, runsArgument } = readShellOptions(rest);
+  const fd = DEV_FD_RE.exec(rest[operand] ?? "")?.groups?.fd;
+
+  if (
+    shell === undefined ||
+    !SHELL_NAME_RE.test(shell) ||
+    runsArgument ||
+    fd === undefined
+  ) {
+    return undefined;
+  }
+
+  return own.findLast((opener) => opener.fd === Number(fd));
+};
+
 // `RUN 3<<EOF sh /dev/fd/3`: a shell given a descriptor's heredoc as its
-// script, which BuildKit runs.
+// script, which BuildKit runs. Each command is matched only with the openers
+// inside it, which keeps the work linear in the length of the header.
 const descriptorScript = (
   header: string,
   openers: HeredocOpener[]
@@ -250,23 +278,29 @@ const descriptorScript = (
     return undefined;
   }
 
-  for (const command of splitShellCommands(
-    headerWords(header, openers, 0, header.length)
-  )) {
-    const [shell, ...rest] = command.includes("/dev/fd/")
-      ? commandWords(command)
-      : [];
+  let start = 0;
+  let next = 0;
 
-    const { operand, runsArgument } = readShellOptions(rest);
+  for (const command of splitShellCommands(header)) {
+    const end = start + command.length;
+    const own: HeredocOpener[] = [];
+
+    while (next < openers.length && openers[next].index < end) {
+      own.push(openers[next]);
+      next += 1;
+    }
 
     const opener =
-      shell !== undefined && SHELL_NAME_RE.test(shell) && !runsArgument
-        ? openers.find(({ fd }) => rest[operand] === `/dev/fd/${fd}`)
+      own.length > 0 && command.includes("/dev/fd/")
+        ? commandDescriptorScript(header, own, start, end)
         : undefined;
 
     if (opener !== undefined) {
       return opener;
     }
+
+    // Each separator is one character.
+    start = end + 1;
   }
 
   return undefined;

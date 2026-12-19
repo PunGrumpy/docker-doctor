@@ -14,13 +14,11 @@ const RUN_RULES = new Set([
 
 const BODY = ["apt-get update && apt-get install -y curl", "cd /srv", "npm ci"];
 
-const rulesOf = (run: string): string[] =>
+const rulesOfLines = (lines: string[]): string[] =>
   [
     ...new Set(
       runDockerfileRules(
-        parseDockerfile(
-          ["FROM node:22", `RUN ${run}`, ...BODY, "EOF", "USER app"].join("\n")
-        ),
+        parseDockerfile(["FROM node:22", ...lines, "USER app"].join("\n")),
         "Dockerfile",
         []
       )
@@ -28,6 +26,9 @@ const rulesOf = (run: string): string[] =>
         .filter((rule) => RUN_RULES.has(`docker-doctor/${rule}`))
     ),
   ].toSorted();
+
+const rulesOf = (run: string): string[] =>
+  rulesOfLines([`RUN ${run}`, ...BODY, "EOF"]);
 
 const SCRIPT = ["avoid-dev-dependencies", "clean-package-cache"];
 
@@ -89,14 +90,42 @@ describe("a heredoc on a descriptor", () => {
     "3<<EOF bash -euo pipefail /dev/fd/3",
     "3<<EOF sh -o pipefail /dev/fd/3",
     "echo /dev/fd/3 && 3<<EOF sh /dev/fd/3",
+    "echo a && 3<<EOF sh /dev/fd/3",
   ])("is a script after RUN %s", (run) => {
     expect(rulesOf(run)).toEqual(SCRIPT);
   });
 
-  test.each(["3<<EOF sh", "3<<EOF sh -c /dev/fd/3", "3<<EOF cat /dev/fd/3"])(
-    "is data after RUN %s",
-    (run) => {
-      expect(rulesOf(run)).toEqual([]);
-    }
-  );
+  // A redirection reaches only the simple command it stands in.
+  test.each([
+    "3<<EOF sh",
+    "3<<EOF sh -c /dev/fd/3",
+    "3<<EOF cat /dev/fd/3",
+    "3<<EOF sh /dev/fd/4 && sh /dev/fd/3",
+    "sh /dev/fd/3 && 3<<EOF sh /dev/fd/4",
+  ])("is data after RUN %s", (run) => {
+    expect(rulesOf(run)).toEqual([]);
+  });
+
+  // The shell applies redirections left to right, so fd 3 holds SECOND.
+  test("of two on one descriptor, the shell reads the last", () => {
+    expect(
+      rulesOfLines([
+        "RUN 3<<FIRST 3<<SECOND sh /dev/fd/3",
+        ...BODY,
+        "FIRST",
+        "true",
+        "SECOND",
+      ])
+    ).toEqual([]);
+
+    expect(
+      rulesOfLines([
+        "RUN 3<<FIRST 3<<SECOND sh /dev/fd/3",
+        "true",
+        "FIRST",
+        ...BODY,
+        "SECOND",
+      ])
+    ).toEqual(SCRIPT);
+  });
 });
