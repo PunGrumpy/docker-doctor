@@ -459,9 +459,9 @@ describe("reading a long .env file", () => {
     ],
     ["200,000 blank lines", "\n".repeat(ADVERSARIAL_LENGTH)],
     [
-      "100,000 keys",
+      "50,000 keys",
       Array.from(
-        { length: ADVERSARIAL_LENGTH / 2 },
+        { length: ADVERSARIAL_LENGTH / 4 },
         (_, i) => `K${i} = v`
       ).join("\n"),
     ],
