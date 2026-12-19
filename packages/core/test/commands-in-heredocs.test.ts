@@ -88,3 +88,32 @@ describe("use-multi-stage", () => {
     ).toHaveLength(0);
   });
 });
+
+const ruleIds = (run: string) =>
+  [avoidRunCd, useMultiStage].flatMap((rule) =>
+    rule
+      .check(
+        parseDockerfile(`FROM gcc:14\nRUN ${run}\ncd /srv\nmake\nEOF`),
+        "Dockerfile"
+      )
+      .map(({ rule: id }) => id)
+  );
+
+const BOTH = ["docker-doctor/avoid-run-cd", "docker-doctor/use-multi-stage"];
+
+describe("a heredoc body with cd and make", () => {
+  test.each(["<<EOF", "<<EOF sh", "<<EOF su app", "3<<EOF sh /dev/fd/3"])(
+    "run as a script by RUN %s is reported",
+    (run) => {
+      expect(ruleIds(run)).toEqual(BOTH);
+    }
+  );
+
+  test.each([
+    "<<EOF cat > s.sh",
+    "<<EOF su -c 'cat' app",
+    "3<<EOF sh -s /dev/fd/3",
+  ])("read as data by RUN %s is not reported", (run) => {
+    expect(ruleIds(run)).toEqual([]);
+  });
+});
