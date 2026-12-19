@@ -128,7 +128,7 @@ The Compose rules read the `.env` file in the same directory as a Compose file a
 
 A variable with a secret name, such as `DB_PASSWORD` or `API_TOKEN`, is never substituted, whatever its value, so no finding can show it. Which names count as secret is the list the secrets rules use, so a name outside it, such as `SIGNING_SALT`, is substituted and a finding may quote its value. A name the rules skip only for the word `version`, such as `TOKEN_VERSION`, is still not substituted. Under any name, a value that holds a provider token or a URL with a user name, a password or a query is not substituted either. A finding may quote any other value from `.env`, as it would quote the same text written in the Compose file.
 
-A value that refers to another variable, such as `B=${A}-alpine`, is left out, so `${B:-latest}` keeps its default. A value longer than 4,096 characters is not substituted. Each YAML document in a Compose file takes at most 65,536 characters of `.env` values. Once the next value would pass that, it and every later reference stay as written.
+A value that refers to another variable, such as `B=${A}-alpine`, is left out, so `${B:-latest}` keeps its default. A value longer than 4,096 characters is not substituted. Each YAML document in a Compose file takes at most 65,536 characters of `.env` values. Once the next value would pass that, it and every later reference stay as written. In a file with several documents, their merge, which the rules read as a whole, has a 65,536 limit of its own.
 
 ## YAML and JSON configs
 
