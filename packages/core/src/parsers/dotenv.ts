@@ -9,10 +9,12 @@
 // it, as a `.env` file holds secrets.
 
 const COMMENT = "#";
-const EXPORT_PREFIX = /^export[\t\n\f\r ]+/u;
-const KEY_END = /[=:\n]/u;
+const EXPORT = "export";
+const EXPORT_PREFIX = /export[\t\n\f\r ]+/uy;
+const KEY_END = /[=:\n]/gu;
 const KEY_TEXT = /^[\p{L}\p{N}_.[\]\t\v\f\r \u0085\u00A0-]*$/u;
-const LEADING_SPACE = /^[\t\v\f\r \u0085\u00A0]+/u;
+const LEADING_SPACE = /[\t\v\f\r \u0085\u00A0]*/uy;
+const NON_SPACE = /\S/gu;
 const ESCAPE_SEQUENCE = /\\(?:[abcfnrtv$"\\]|0\d{0,3})/gu;
 
 const ESCAPES = new Map([
@@ -69,29 +71,61 @@ const withLiteralDollars = (value: string): string | undefined => {
   return namesVariable ? undefined : resolved;
 };
 
+// The parser keeps its place as an index into the file, so no line copies
+// the rest of it.
 interface Cursor {
-  rest: string;
+  text: string;
+  at: number;
   line: number;
 }
 
-const countLines = (text: string): number => text.split("\n").length - 1;
+const countLines = (text: string, from: number, to: number): number => {
+  let count = 0;
+
+  for (
+    let newline = text.indexOf("\n", from);
+    newline !== -1 && newline < to;
+    newline = text.indexOf("\n", newline + 1)
+  ) {
+    count += 1;
+  }
+
+  return count;
+};
+
+// The first match of a global or sticky pattern from `from` on.
+const matchAt = (
+  pattern: RegExp,
+  text: string,
+  from: number
+): RegExpExecArray | null => {
+  pattern.lastIndex = from;
+
+  return pattern.exec(text);
+};
+
+const skipSpace = (cursor: Cursor): void => {
+  cursor.at += matchAt(LEADING_SPACE, cursor.text, cursor.at)?.[0].length ?? 0;
+};
 
 // Moves past blank space and comment lines. False at the end of the file.
 const toStatement = (cursor: Cursor): boolean => {
-  for (
-    let start = cursor.rest.search(/\S/u);
-    start !== -1;
-    start = cursor.rest.search(/\S/u)
-  ) {
-    cursor.line += countLines(cursor.rest.slice(0, start));
-    cursor.rest = cursor.rest.slice(start);
+  const { text } = cursor;
 
-    if (!cursor.rest.startsWith(COMMENT)) {
+  for (
+    let start = matchAt(NON_SPACE, text, cursor.at)?.index;
+    start !== undefined;
+    start = matchAt(NON_SPACE, text, cursor.at)?.index
+  ) {
+    cursor.line += countLines(text, cursor.at, start);
+    cursor.at = start;
+
+    if (!text.startsWith(COMMENT, start)) {
       return true;
     }
 
-    const end = cursor.rest.indexOf("\n");
-    cursor.rest = end === -1 ? "" : cursor.rest.slice(end);
+    const end = text.indexOf("\n", start);
+    cursor.at = end === -1 ? text.length : end;
   }
 
   return false;
@@ -104,30 +138,29 @@ interface Key {
 }
 
 const readKey = (cursor: Cursor): Key => {
-  const exported = EXPORT_PREFIX.exec(cursor.rest)?.[0];
+  const { text } = cursor;
 
-  const source =
-    exported === undefined
-      ? cursor.rest
-      : cursor.rest.slice("export".length).replace(LEADING_SPACE, "");
+  if (matchAt(EXPORT_PREFIX, text, cursor.at) !== null) {
+    cursor.at += EXPORT.length;
+    skipSpace(cursor);
+  }
 
-  const terminator = KEY_END.exec(source);
-  const end = terminator?.index ?? source.length;
-  const text = source.slice(0, end);
+  const terminator = matchAt(KEY_END, text, cursor.at);
+  const end = terminator?.index ?? text.length;
+  const written = text.slice(cursor.at, end);
 
-  if (!KEY_TEXT.test(text)) {
+  if (!KEY_TEXT.test(written)) {
     throw new Error(`line ${cursor.line}: unexpected character in a key`);
   }
 
-  const key = text.trimEnd();
+  const key = written.trimEnd();
 
   if (key.includes(" ")) {
     throw new Error(`line ${cursor.line}: key cannot contain a space`);
   }
 
-  cursor.rest = source
-    .slice(terminator === null ? end : end + 1)
-    .replace(LEADING_SPACE, "");
+  cursor.at = terminator === null ? end : end + 1;
+  skipSpace(cursor);
 
   return {
     inherited: terminator === null || terminator[0] === "\n",
@@ -137,27 +170,33 @@ const readKey = (cursor: Cursor): Key => {
 
 // A backslash escapes the next character. In single quotes it is kept
 // unless it escapes the quote. Returns the text between the quotes as
-// written and the length it took.
+// written and the index after the closing quote.
 const quotedText = (
   text: string,
-  quote: string
-): { value: string; length: number } | undefined => {
-  let value = "";
-  let escaped = false;
+  open: number
+): { value: string; end: number } | undefined => {
+  const quote = text.charAt(open);
+  const parts: string[] = [];
+  let from = open + 1;
+  let index = from;
 
-  for (let index = 1; index < text.length; index += 1) {
+  while (index < text.length) {
     const character = text.charAt(index);
 
-    if (escaped) {
-      value += character === quote ? character : `\\${character}`;
-      escaped = false;
-    } else if (character === "\\") {
-      escaped = true;
-    } else if (character === quote) {
-      return { length: index + 1, value };
-    } else {
-      value += character;
+    if (character === quote) {
+      parts.push(text.slice(from, index));
+
+      return { end: index + 1, value: parts.join("") };
     }
+
+    if (character === "\\") {
+      const next = text.charAt(index + 1);
+      parts.push(text.slice(from, index), next === quote ? next : `\\${next}`);
+      index += 1;
+      from = index + 1;
+    }
+
+    index += 1;
   }
 
   return undefined;
@@ -165,14 +204,14 @@ const quotedText = (
 
 // The value, or undefined when it depends on the environment.
 const readQuoted = (cursor: Cursor, quote: string): string | undefined => {
-  const quoted = quotedText(cursor.rest, quote);
+  const quoted = quotedText(cursor.text, cursor.at);
 
   if (quoted === undefined) {
     throw new Error(`line ${cursor.line}: unterminated quoted value`);
   }
 
-  cursor.line += countLines(cursor.rest.slice(0, quoted.length));
-  cursor.rest = cursor.rest.slice(quoted.length);
+  cursor.line += countLines(cursor.text, cursor.at, quoted.end);
+  cursor.at = quoted.end;
 
   if (quote === "'") {
     return quoted.value;
@@ -184,9 +223,11 @@ const readQuoted = (cursor: Cursor, quote: string): string | undefined => {
 };
 
 const readUnquoted = (cursor: Cursor): string | undefined => {
-  const end = cursor.rest.indexOf("\n");
-  const raw = end === -1 ? cursor.rest : cursor.rest.slice(0, end);
-  cursor.rest = end === -1 ? "" : cursor.rest.slice(end + 1);
+  const { text } = cursor;
+  const newline = text.indexOf("\n", cursor.at);
+  const end = newline === -1 ? text.length : newline;
+  const raw = text.slice(cursor.at, end);
+  cursor.at = newline === -1 ? end : end + 1;
   cursor.line += 1;
 
   const comment = raw.indexOf(" #");
@@ -202,11 +243,11 @@ const readUnquoted = (cursor: Cursor): string | undefined => {
  */
 export const parseDotEnv = (content: string): Map<string, string> => {
   const values = new Map<string, string>();
-  const cursor: Cursor = { line: 1, rest: content };
+  const cursor: Cursor = { at: 0, line: 1, text: content };
 
   while (toStatement(cursor)) {
     const { inherited, key } = readKey(cursor);
-    const quote = cursor.rest.charAt(0);
+    const quote = content.charAt(cursor.at);
 
     let value: string | undefined;
 
