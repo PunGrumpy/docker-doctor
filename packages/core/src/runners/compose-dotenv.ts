@@ -194,13 +194,16 @@ const MAX_SUBSTITUTED = 65_536;
 
 const lookupWithin = (source: Lookup): Lookup => {
   let budget = MAX_SUBSTITUTED;
+  let exhausted = false;
 
   return (name) => {
-    const value = source(name);
+    const value = exhausted ? undefined : source(name);
     const fits = value !== undefined && value.length <= budget;
 
-    if (value !== undefined) {
-      budget = fits ? budget - value.length : 0;
+    if (fits) {
+      budget -= value.length;
+    } else if (value !== undefined) {
+      exhausted = true;
     }
 
     return fits ? value : undefined;

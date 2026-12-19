@@ -437,6 +437,18 @@ describe("interpolating a long value with a .env file", () => {
     expect(result.length).toBeLessThan(text.length + 70_000);
     expect(result.endsWith("$TAG")).toBe(true);
   });
+
+  test("an empty value after the limit also stays as written", () => {
+    const result = interpolateDotEnv(
+      `${"$TAG".repeat(17)}\${EMPTY}`,
+      new Map([
+        ["EMPTY", ""],
+        ["TAG", "a".repeat(4096)],
+      ])
+    );
+
+    expect(result.endsWith(`$TAG\${EMPTY}`)).toBe(true);
+  });
 });
 
 describe("reading a long .env file", () => {
