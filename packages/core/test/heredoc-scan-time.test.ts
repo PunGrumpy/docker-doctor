@@ -44,3 +44,35 @@ describe("scan time on a RUN with many heredocs", () => {
     TIMEOUT_MS
   );
 });
+
+// Each opener is matched only with the shell in its own command, so many
+// openers beside many `sh /dev/fd/N` commands take linear time.
+const DESCRIPTOR_COMMANDS = 20_000;
+
+describe("scan time on a RUN with many descriptor heredocs", () => {
+  test(
+    "matches 20,000 openers with 20,000 sh /dev/fd/4 commands quickly",
+    () => {
+      const content = [
+        "FROM debian:12-slim",
+        `RUN ${"3<<E ".repeat(DESCRIPTOR_COMMANDS)}${"sh /dev/fd/4 && ".repeat(DESCRIPTOR_COMMANDS)}true`,
+        ...Array.from({ length: DESCRIPTOR_COMMANDS }, () => "E"),
+        "USER app",
+      ].join("\n");
+
+      const start = performance.now();
+
+      const rules = runDockerfileRules(
+        parseDockerfile(content),
+        "Dockerfile",
+        []
+      ).map(({ rule }) => rule);
+
+      const elapsed = performance.now() - start;
+
+      expect(rules).not.toContain("docker-doctor/clean-package-cache");
+      expect(elapsed).toBeLessThan(LIMIT_MS);
+    },
+    TIMEOUT_MS
+  );
+});

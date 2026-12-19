@@ -8,7 +8,7 @@ import {
   resolveFromVariables,
   resolvesToNoReference,
 } from "../parsers/image-ref";
-import { runShellText } from "../parsers/run-commands";
+import { runShellText, SHELL_KEYWORDS } from "../parsers/run-commands";
 import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellCommands, splitShellWords } from "../parsers/shell-words";
@@ -867,6 +867,38 @@ const segmentPrunesDevDependencies = (
   );
 };
 
+const BLANK_RE = /\s/u;
+
+// `then npm ci` and `! npm ci` run the install after the keyword. A quoted or
+// escaped word such as `"then"` is no keyword but a command of that name, so
+// a keyword counts only when it stands bare in the command as written. The
+// command is read by index, as a hostile RUN can hold thousands of them.
+const withoutLeadingKeywords = (segment: string): string[] => {
+  const words = splitShellWords(segment);
+  let at = 0;
+  let start = 0;
+
+  while (start < words.length && SHELL_KEYWORDS.has(words[start])) {
+    while (at < segment.length && BLANK_RE.test(segment[at])) {
+      at += 1;
+    }
+
+    const end = at + words[start].length;
+
+    if (
+      !segment.startsWith(words[start], at) ||
+      (end < segment.length && !BLANK_RE.test(segment[end]))
+    ) {
+      break;
+    }
+
+    at = end;
+    start += 1;
+  }
+
+  return start === 0 ? words : words.slice(start);
+};
+
 // An `export` earlier in the same RUN reaches every install after it. A plain
 // `NODE_ENV=production;` assignment does not, because the shell keeps it to
 // itself. A prune only removes what the installs before it brought in, so an
@@ -875,8 +907,8 @@ const installsDevDependencies = ({ env, inst }: StageRun): boolean => {
   let exported = env;
   let installed = false;
 
-  for (const segment of splitShellCommands(stripRunFlags(inst.args))) {
-    const tokens = splitShellWords(segment);
+  for (const segment of splitShellCommands(stripRunFlags(runShellText(inst)))) {
+    const tokens = withoutLeadingKeywords(segment);
 
     if (tokens[0] === "export") {
       exported = withAssignments(exported, tokens.slice(1));
