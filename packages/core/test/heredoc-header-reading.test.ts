@@ -145,3 +145,66 @@ describe("a heredoc on a descriptor", () => {
     ).toEqual(SCRIPT);
   });
 });
+
+describe("a heredoc read by su", () => {
+  test.each([
+    // Words after `--` go to the user's shell.
+    "su app -- -s -- -c",
+    "su - app -- -s -- -c",
+    "su - app -- -s arg -c",
+    "su -s /bin/sh app -- -s -- -c",
+    "su -s /bin/bash app",
+    "su --shell=/bin/ash app",
+    // The value of -w or -g is no option.
+    "su -w foo-c app",
+    "su -g custom app",
+    "su -l app",
+    "su -",
+    "su",
+    "/bin/su app",
+    "sudo su",
+    "sudo su -",
+    "su --login app",
+    "su -m app",
+    "su -p app",
+    "su -P app",
+    "su --preserve-environment app",
+    "su -- app",
+    "su app && echo -c",
+    "su --whitelist-environment=FOO app",
+    "sudo -u root su app",
+    "env su app",
+    "exec su app",
+    "su -s /bin/sh app -C",
+    "su -s /bin/sh app -o noclobber",
+  ])("is a script after RUN <<EOF %s", (run) => {
+    expect(rulesOf(`<<EOF ${run}`)).toEqual(SCRIPT);
+  });
+
+  test.each([
+    // A command attached to -c.
+    "su -c'cat > /tmp/x' app",
+    'su -c"cat > /tmp/x" app',
+    "su -c/bin/cat app",
+    "su -lc'cat > /tmp/x' app",
+    // -s or --shell names a program that is no shell.
+    "su -s /bin/cat app",
+    "su --shell=/bin/cat app",
+    "su --shell /bin/cat app",
+    "su -s/bin/cat app",
+    "su -s /usr/bin/python3 app",
+    "su app -- -c 'cat'",
+    "su --session-command=cat app",
+    "su --session-command cat app",
+    "su -lc cat app",
+    "su -s /bin/sh -c 'cat' app",
+    "su --login -c 'cat' app",
+    "sum",
+    "sudo",
+    "subversion",
+    "issue",
+    "cat -- su",
+  ])("is data after RUN <<EOF %s", (run) => {
+    expect(rulesOf(`<<EOF ${run}`)).toEqual([]);
+  });
+});

@@ -308,15 +308,100 @@ const descriptorScript = (
   return undefined;
 };
 
+// util-linux su's options that make it run a command, and those that take
+// a value. `-s` and `--shell` name the program su starts.
 const SU_COMMAND_OPTIONS = new Set(["--command", "--session-command"]);
-const SHORT_CLUSTER_RE = /^-[A-Za-z]+$/u;
+const SU_VALUE_LETTERS = new Set(["G", "g", "s", "w"]);
 
-// `-c CMD`, `-lc CMD`, `--command=CMD` and the like make su run a command
-// in the shell instead of the shell reading its stdin. A word after the user
-// goes to the shell, so `su app -c CMD` counts too.
-const suRunsCommand = (word: string): boolean =>
-  SU_COMMAND_OPTIONS.has(word.split("=")[0]) ||
-  (SHORT_CLUSTER_RE.test(word) && word.includes("c"));
+const SU_VALUE_OPTIONS = new Set([
+  "--group",
+  "--shell",
+  "--supp-group",
+  "--whitelist-environment",
+]);
+
+interface SuOption {
+  command: boolean;
+  shell?: string;
+  // How many words the option takes, itself included.
+  width: number;
+}
+
+const NO_SU_OPTION: SuOption = { command: false, width: 1 };
+
+// One short cluster, such as `-lc`, `-c'cat'` or `-s/bin/cat`. A letter
+// that takes a value ends the cluster, and the value is the rest of the word
+// or the next word.
+const readSuCluster = (word: string, next: string | undefined): SuOption => {
+  for (let index = 1; index < word.length; index += 1) {
+    const letter = word[index];
+
+    if (letter === "c") {
+      return { ...NO_SU_OPTION, command: true };
+    }
+
+    if (SU_VALUE_LETTERS.has(letter)) {
+      const attached = word.slice(index + 1);
+
+      return {
+        command: false,
+        shell: letter === "s" ? attached || next : undefined,
+        width: attached === "" ? 2 : 1,
+      };
+    }
+  }
+
+  return NO_SU_OPTION;
+};
+
+// One long option, such as `--command=cat` or `--shell /bin/sh`.
+const readSuLong = (word: string, next: string | undefined): SuOption => {
+  const equals = word.indexOf("=");
+  const name = equals === -1 ? word : word.slice(0, equals);
+  const value = equals === -1 ? next : word.slice(equals + 1);
+  const command = SU_COMMAND_OPTIONS.has(name);
+  const takesValue = command || SU_VALUE_OPTIONS.has(name);
+
+  return {
+    command,
+    shell: name === "--shell" ? value : undefined,
+    width: takesValue && equals === -1 ? 2 : 1,
+  };
+};
+
+const readSuWord = (word: string, next: string | undefined): SuOption => {
+  if (word.startsWith("--")) {
+    return readSuLong(word, next);
+  }
+
+  return word.length > 1 && word.startsWith("-")
+    ? readSuCluster(word, next)
+    : NO_SU_OPTION;
+};
+
+// Whether `su` with these words starts a shell that reads its stdin. su
+// takes its options anywhere before `--`, so `su app -c cat` runs a command,
+// and the words after `--` go to the shell, read as a shell's own options.
+const suReadsStdin = (words: string[]): boolean => {
+  let shell: string | undefined;
+  let index = 0;
+
+  while (index < words.length && words[index] !== "--") {
+    const option = readSuWord(words[index], words[index + 1]);
+
+    if (option.command) {
+      return false;
+    }
+
+    shell = option.shell ?? shell;
+    index += option.width;
+  }
+
+  return (
+    (shell === undefined || SHELL_NAME_RE.test(shell)) &&
+    !readShellOptions(words.slice(index + 1)).runsArgument
+  );
+};
 
 // Whether the command after the opener runs the body in a shell: one of its
 // words, before any `--`, names a shell that `-c` does not turn to an
@@ -336,7 +421,7 @@ const shellAfterOpener = (words: string[]): boolean => {
   const rest = words.slice(shell + 1);
 
   return baseName(words[shell]) === "su"
-    ? !rest.some(suRunsCommand)
+    ? suReadsStdin(rest)
     : !readShellOptions(rest).runsArgument;
 };
 
