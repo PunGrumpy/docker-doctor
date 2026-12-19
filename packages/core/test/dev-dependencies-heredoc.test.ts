@@ -90,3 +90,13 @@ describe("avoidDevDependencies after a shell keyword", () => {
     ).toHaveLength(0);
   });
 });
+
+describe("avoidDevDependencies after a quoted keyword", () => {
+  // The shell runs a command named `then`, not the install after it.
+  test.each(['"then"', "'then'", "'do'", "\\then", '"{"', '"!"'])(
+    "RUN %s npm ci is silent",
+    (word) => {
+      expect(check(`FROM node:22\nRUN ${word} npm ci\n`)).toHaveLength(0);
+    }
+  );
+});
