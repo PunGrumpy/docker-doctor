@@ -1,5 +1,52 @@
 # docker-doctor-kit
 
+## 0.2.5
+
+### Patch Changes
+
+- Updated dependencies [7e80184]
+- Updated dependencies [cdc7212]
+- Updated dependencies [67fa09e]
+- Updated dependencies [22ed04d]
+- Updated dependencies [67fa09e]
+- Updated dependencies [4b8fefd]
+- Updated dependencies [2ddeedb]
+- Updated dependencies [037edd7]
+- Updated dependencies [055053d]
+- Updated dependencies [d8b913e]
+- Updated dependencies [1bbb6af]
+- Updated dependencies [d6b5e13]
+- Updated dependencies [d6b5e13]
+- Updated dependencies [4fe5216]
+- Updated dependencies [4fe5216]
+- Updated dependencies [43a1fbe]
+- Updated dependencies [9e0ac65]
+- Updated dependencies [b43d550]
+- Updated dependencies [b80f19d]
+- Updated dependencies [232a58c]
+- Updated dependencies [5c4e7ad]
+- Updated dependencies [2b1e710]
+- Updated dependencies [4fe5216]
+- Updated dependencies [4fe5216]
+- Updated dependencies [5c4e7ad]
+- Updated dependencies [54dee7d]
+- Updated dependencies [88d4d8e]
+- Updated dependencies [8593af5]
+- Updated dependencies [cdc7212]
+- Updated dependencies [0e0fc8f]
+- Updated dependencies [0e0fc8f]
+- Updated dependencies [61be196]
+- Updated dependencies [f710773]
+- Updated dependencies [0e0fc8f]
+- Updated dependencies [2d56140]
+- Updated dependencies [232a58c]
+- Updated dependencies [6e6bf22]
+- Updated dependencies [8593af5]
+- Updated dependencies [b21bba6]
+- Updated dependencies [21a3791]
+- Updated dependencies [a8511d9]
+  - @docker-doctor/cli@0.13.0
+
 ## 0.2.4
 
 ### Patch Changes
