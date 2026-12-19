@@ -30,7 +30,11 @@ const rulesOfLines = (lines: string[]): string[] =>
 const rulesOf = (run: string): string[] =>
   rulesOfLines([`RUN ${run}`, ...BODY, "EOF"]);
 
-const SCRIPT = ["avoid-dev-dependencies", "clean-package-cache"];
+const SCRIPT = [
+  "avoid-dev-dependencies",
+  "avoid-run-cd",
+  "clean-package-cache",
+];
 
 describe("a heredoc on stdin", () => {
   test.each([

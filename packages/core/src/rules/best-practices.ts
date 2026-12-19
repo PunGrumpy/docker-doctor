@@ -7,7 +7,6 @@ import {
   resolveFromVariables,
 } from "../parsers/image-ref";
 import { runCommandWords, runShellText } from "../parsers/run-commands";
-import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellWords } from "../parsers/shell-words";
 import { hasText } from "../text";
@@ -431,10 +430,8 @@ export const useExecForm: DockerfileRule = {
   message: "Use exec form for CMD and ENTRYPOINT",
 };
 
-// `cd` only where a command can start: line start, or after a list/pipe
-// separator or a subshell open. Path segments (/opt/cd) and words never sit
-// in command position.
-const CD_COMMAND_RE = /(?:^|&&|\|\||;|\||\(|`|\$\()\s*cd(?=\s|$)/u;
+const runsCd = (inst: DockerfileInstruction): boolean =>
+  runCommandWords(inst, ["cd"]).some(([command]) => command === "cd");
 
 // SHELL takes exec form; joined, its argv is the prefix every shell-form RUN
 // is wrapped in (e.g. /bin/bash -o pipefail -c). Any other spelling is
@@ -579,12 +576,13 @@ export const avoidRunCd: DockerfileRule = {
     const diagnostics: Diagnostic[] = [];
 
     for (const inst of instructions) {
-      // Exec-form RUN ["sh", "-c", "cd /app && make"] keeps its whole
-      // command inside quotes and is intentionally not flagged: this rule is
-      // about shell-form layering.
+      // Exec-form RUN ["sh", "-c", "cd /app && make"] is intentionally not
+      // flagged: this rule is about shell-form layering.
       if (
         inst.instruction === "RUN" &&
-        CD_COMMAND_RE.test(maskQuotedText(stripRunFlags(runShellText(inst))))
+        (inst.heredocHeader !== undefined ||
+          parseExecForm(inst.args) === null) &&
+        runsCd(inst)
       ) {
         diagnostics.push(
           createDiagnostic(
