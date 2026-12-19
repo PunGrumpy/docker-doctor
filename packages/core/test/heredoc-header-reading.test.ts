@@ -82,3 +82,21 @@ describe("a heredoc on stdin", () => {
     }
   );
 });
+
+describe("a heredoc on a descriptor", () => {
+  test.each([
+    "3<<EOF sh /dev/fd/3",
+    "3<<EOF bash -euo pipefail /dev/fd/3",
+    "3<<EOF sh -o pipefail /dev/fd/3",
+    "echo /dev/fd/3 && 3<<EOF sh /dev/fd/3",
+  ])("is a script after RUN %s", (run) => {
+    expect(rulesOf(run)).toEqual(SCRIPT);
+  });
+
+  test.each(["3<<EOF sh", "3<<EOF sh -c /dev/fd/3", "3<<EOF cat /dev/fd/3"])(
+    "is data after RUN %s",
+    (run) => {
+      expect(rulesOf(run)).toEqual([]);
+    }
+  );
+});

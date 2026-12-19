@@ -250,16 +250,26 @@ const descriptorScript = (
     return undefined;
   }
 
-  const command = splitShellCommands(
+  for (const command of splitShellCommands(
     headerWords(header, openers, 0, header.length)
-  ).find((text) => text.includes("/dev/fd/"));
+  )) {
+    const [shell, ...rest] = command.includes("/dev/fd/")
+      ? commandWords(command)
+      : [];
 
-  const [shell, ...rest] = commandWords(command ?? "");
-  const script = rest.find((word) => !word.startsWith("-"));
+    const { operand, runsArgument } = readShellOptions(rest);
 
-  return shell !== undefined && SHELL_NAME_RE.test(shell)
-    ? openers.find(({ fd }) => script === `/dev/fd/${fd}`)
-    : undefined;
+    const opener =
+      shell !== undefined && SHELL_NAME_RE.test(shell) && !runsArgument
+        ? openers.find(({ fd }) => rest[operand] === `/dev/fd/${fd}`)
+        : undefined;
+
+    if (opener !== undefined) {
+      return opener;
+    }
+  }
+
+  return undefined;
 };
 
 // Whether the command after the opener runs the body in a shell: one of its
