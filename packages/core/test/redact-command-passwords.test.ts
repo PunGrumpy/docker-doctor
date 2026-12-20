@@ -61,6 +61,14 @@ describe("redactSecrets on a password a command takes as an argument", () => {
     ],
     [`mysql -p"fake value"1 app`, "mysql -p*** app"],
     [
+      String.raw`mysql -p"fake \" value1" -e "select 1"`,
+      'mysql -p*** -e "select 1"',
+    ],
+    [
+      'docker login -u me -p "fakevalue1">/dev/null 2>&1',
+      "docker login -u me -p ***>/dev/null 2>&1",
+    ],
+    [
       String.raw`mysql -p"fake\"value1" -e "select 1"`,
       'mysql -p*** -e "select 1"',
     ],
@@ -111,6 +119,9 @@ describe("redactSecrets on a password a command takes as an argument", () => {
     "sh -c 'mysql -u root -p' && echo 'hi'",
     "sh -c 'mysql -u root -p'",
     "cat /run/secrets/pw | sed 's/^/root:/' | chpasswd",
+    'docker login -u me -p "$REGISTRY_PASSWORD">/dev/null 2>&1',
+    'PONG=$(redis-cli -a "$REDIS_PASSWORD") && test "$PONG" = PONG',
+    String.raw`CMD ["sh", "-c", "redis-server --requirepass '$REDIS_PASSWORD'"]`,
   ])("leaves %s as written", (text) => {
     expect(redactSecrets(text)).toBe(text);
   });

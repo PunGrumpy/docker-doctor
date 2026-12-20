@@ -403,7 +403,14 @@ const isQuote = (character: string | undefined): boolean =>
   character === '"' || character === "'";
 
 // What a shell word still holds after a closing quote: `'two words'tail`.
-const REST_OF_WORD_RE = /[^\s;&|]*/uy;
+// It stops at a quote and at `(`, `)`, `<`, `>` and a backtick, so the `)`
+// of `$(redis-cli -a "$PW")` and a redirection stay out of the value.
+const REST_OF_WORD_RE = /[^\s;&|()<>`"']*/uy;
+
+// The rest of a quoted value that a word cut short, through its closing
+// quote on the same line.
+const REST_OF_DOUBLE_QUOTED_RE = /(?:[^"\\\n]|\\[^\n])*"/uy;
+const REST_OF_SINGLE_QUOTED_RE = /[^'\n]*'/uy;
 
 // `\"` inside double quotes is a character of the value, not its end.
 const ESCAPED_CHARACTER_RE = /\\./gu;
@@ -429,13 +436,18 @@ const valueEnd = (text: string, start: number, wordEnd: number): number => {
   let end = wordEnd;
 
   if (value.split(quote).length % 2 === 0) {
-    const close = text.indexOf(quote, wordEnd);
+    const rest =
+      quote === '"' ? REST_OF_DOUBLE_QUOTED_RE : REST_OF_SINGLE_QUOTED_RE;
 
-    if (close === -1 || text.slice(wordEnd, close).includes("\n")) {
+    rest.lastIndex = wordEnd;
+
+    const closed = rest.exec(text)?.[0];
+
+    if (closed === undefined) {
       return wordEnd;
     }
 
-    end = close + 1;
+    end = wordEnd + closed.length;
   }
 
   REST_OF_WORD_RE.lastIndex = end;
