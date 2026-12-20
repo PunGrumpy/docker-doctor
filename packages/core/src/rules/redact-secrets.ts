@@ -35,18 +35,85 @@ const SPACED_FLAG_RE =
 
 // `npm config set //registry.npmjs.org/:_authToken <value>`, and the same
 // form in yarn and pnpm. The lead is `config` at the start of a word, which
-// a tool named `foo-config` also has, or `npm` or `pnpm` for the short form
-// `npm set`, any run of whitespace, then `set`. The words after it are read
+// a tool named `foo-config` also has, or `configure` for
+// `aws configure set aws_secret_access_key <value>`, or `npm` or `pnpm` for
+// the short form `npm set`, any run of whitespace, then `set`. The words after it are read
 // one at a time, up to a newline, `;`, `&`, `|` or the word limit. A literal
 // value right after a secret key is masked wherever the pair sits, so
 // `--location project _authToken <value>` masks the value without knowing
 // which flags take a value. A key is neither a flag nor a `key=value`
 // assignment, a value is not a flag, and a quoted value is one word. A `--`
 // that ends the options may sit between the key and the value.
-const CONFIG_SET_LEAD_RE = /(?<!\w)(?:config|p?npm)\s+set\s/gu;
+const CONFIG_SET_LEAD_RE = /(?<!\w)(?:config(?:ure)?|p?npm)\s+set\s/gu;
 const CONFIG_SET_WORD_RE = /[ \t]*(?<word>"[^"]*"|'[^']*'|[^\s;&|]+)/uy;
 const CONFIG_SET_WORD_LIMIT = 8;
 const END_OF_OPTIONS = "--";
+
+// A password that a command takes as a plain argument. The secret-key
+// patterns read a name, and these commands name the password by a short flag
+// or by its place: `docker login -p <value>`, `sshpass -p <value>`,
+// `mysql -p<value>`, `redis-cli -a <value>`, `redis-server --requirepass
+// <value>`. `flag` is the option that takes the password, and no `flag` means
+// the first word after the lead is the password. `spaced` and `attached` say
+// whether the value may be the next word or may follow the flag in the same
+// word. `optionsWithValue` is set for a command that runs another command:
+// its own options come first, and these are the ones that take a value. The MySQL clients read `-p <word>` as a prompt and a database name,
+// and redis-cli reads `-a` only as a word of its own.
+interface PasswordArgument {
+  attached: boolean;
+  flag?: string;
+  lead: RegExp;
+  optionsWithValue?: ReadonlySet<string>;
+  spaced: boolean;
+}
+
+const PASSWORD_ARGUMENTS: readonly PasswordArgument[] = [
+  {
+    attached: true,
+    flag: "-p",
+    lead: /(?<![\w-])docker\s+login\s/gu,
+    spaced: true,
+  },
+  {
+    attached: true,
+    flag: "-p",
+    lead: /(?<![\w-])sshpass\s/gu,
+    optionsWithValue: new Set(["-f", "-d", "-P"]),
+    spaced: true,
+  },
+  {
+    attached: true,
+    flag: "-p",
+    lead: /(?<![\w-])(?:mysql(?:dump|admin)?|mariadb(?:-dump|-admin)?)\s/gu,
+    spaced: false,
+  },
+  {
+    attached: false,
+    flag: "-a",
+    lead: /(?<![\w-])redis-cli\s/gu,
+    spaced: true,
+  },
+  {
+    attached: false,
+    lead: /(?<![\w-])--(?:requirepass|masterauth)\s/gu,
+    spaced: true,
+  },
+];
+
+// One command holds one password, so the scan of a lead ends at the first
+// one. `sshpass -p <value> ssh -p 2222 host` keeps its port.
+const PASSWORD_ARGUMENT_WORD_LIMIT = 12;
+
+// `echo 'root:<value>' | chpasswd`, also with `printf` and through `sudo`.
+// The scan starts at the pipe and reads the word before it, within a fixed
+// window, so a line with many pipes or many words is read once.
+const CHPASSWD_PIPE_RE = /\|[ \t]*(?:sudo[ \t]+)?chpasswd(?![\w-])/gu;
+const CHPASSWD_WINDOW = 256;
+
+// The `user:<value>` word that ends the window, with its quotes and a
+// trailing `\n`. The user name holds no colon and the value no blank.
+const CHPASSWD_ENTRY_RE =
+  /(?:^|[\s"'])[^\s:"'|;&]+:(?<value>[^\s"'|;&\\]+)(?<tail>(?:\\n)?["']?[ \t]*)$/u;
 
 // BuildKit joins a line that ends in its escape character, then spaces or
 // tabs, to the next line, unless that escape character is escaped itself
@@ -309,6 +376,108 @@ const maskConfigSet = (
   );
 };
 
+const isPasswordArgument = (word: string): boolean =>
+  !word.startsWith("-") && isMaskedSecretValue(word);
+
+const isAttachedTo = (flag: string | undefined, word: string): boolean =>
+  flag !== undefined && word.startsWith(flag) && word.length > flag.length;
+
+// Like `findConfigSetValues`, each lead reads a bounded number of words.
+interface Word {
+  end: number;
+  text: string;
+}
+
+// The words from `from` to the end of the command, up to `limit` of them.
+const readWords = (text: string, from: number, limit: number): Word[] => {
+  const words: Word[] = [];
+
+  CONFIG_SET_WORD_RE.lastIndex = from;
+
+  while (words.length < limit) {
+    const word = CONFIG_SET_WORD_RE.exec(text)?.groups?.word;
+
+    if (word === undefined) {
+      break;
+    }
+
+    words.push({ end: CONFIG_SET_WORD_RE.lastIndex, text: word });
+  }
+
+  return words;
+};
+
+// Like `findConfigSetValues`, each lead reads a bounded number of words.
+const findPasswordArgument = (
+  text: string,
+  from: number,
+  { attached, flag, optionsWithValue, spaced }: PasswordArgument
+): Span[] => {
+  let afterFlag = flag === undefined;
+  let afterOption = false;
+
+  for (const word of readWords(text, from, PASSWORD_ARGUMENT_WORD_LIMIT)) {
+    const isAttached = attached && isAttachedTo(flag, word.text);
+
+    if (afterFlag || isAttached) {
+      const value = isAttached ? word.text.slice(flag?.length) : word.text;
+
+      return isPasswordArgument(value)
+        ? [{ end: word.end, start: word.end - value.length }]
+        : [];
+    }
+
+    // The first word that is neither an option nor an option's value is the
+    // command to run, and what follows it is that command's own.
+    if (
+      optionsWithValue !== undefined &&
+      !(afterOption || word.text.startsWith("-"))
+    ) {
+      return [];
+    }
+
+    afterOption = optionsWithValue?.has(word.text) ?? false;
+    afterFlag = spaced && word.text === flag;
+  }
+
+  return [];
+};
+
+const findChpasswdValues = (text: string): Span[] =>
+  [...text.matchAll(CHPASSWD_PIPE_RE)].flatMap((pipe) => {
+    const windowStart = Math.max(0, pipe.index - CHPASSWD_WINDOW);
+
+    const { tail = "", value = "" } =
+      CHPASSWD_ENTRY_RE.exec(text.slice(windowStart, pipe.index))?.groups ?? {};
+
+    const end = pipe.index - tail.length;
+
+    return isMaskedSecretValue(value)
+      ? [{ end, start: end - value.length }]
+      : [];
+  });
+
+const maskCommandPasswords = (
+  text: string,
+  escapeCharacter: EscapeCharacter
+): string => {
+  const joined = joinContinuations(text, escapeCharacter);
+
+  const spans = [
+    ...PASSWORD_ARGUMENTS.flatMap((argument) =>
+      [...joined.matchAll(argument.lead)].flatMap((lead) =>
+        findPasswordArgument(joined, lead.index + lead[0].length, argument)
+      )
+    ),
+    ...findChpasswdValues(joined),
+  ];
+
+  return maskSpans(
+    text,
+    spans.toSorted((a, b) => a.start - b.start)
+  );
+};
+
 // The value of `ENV KEY value` runs to the end of the instruction, so it may
 // start or go on below a line continuation.
 const maskContinuedEnvSpaceForm = (
@@ -355,7 +524,10 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
   // The line pass still masks an `ENV` line that continues another
   // instruction, which the joined copy reads as part of that instruction.
   const masked = maskContinuedEnvSpaceForm(
-    maskConfigSet(flagsMasked, escapeCharacter),
+    maskCommandPasswords(
+      maskConfigSet(flagsMasked, escapeCharacter),
+      escapeCharacter
+    ),
     escapeCharacter
   )
     .replaceAll(ENV_SPACE_FORM_RE, maskEnvSpaceForm)

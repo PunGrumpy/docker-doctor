@@ -1,0 +1,206 @@
+import { describe, expect, test } from "bun:test";
+
+import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+
+// The code frame of `--verbose` prints the lines around a finding, so a
+// password a command takes as a plain argument reached the terminal and the
+// CI log. These commands name the password by position or by a short flag,
+// which the secret-key patterns cannot see.
+const FAKE = "fakevaluefakevalue1";
+
+describe("redactSecrets on a password a command takes as an argument", () => {
+  test.each([
+    [
+      `docker login -u me -p ${FAKE} registry.test`,
+      "docker login -u me -p *** registry.test",
+    ],
+    [
+      `docker login -p${FAKE} registry.test`,
+      "docker login -p*** registry.test",
+    ],
+    [
+      `docker  login --username me -p '${FAKE}'`,
+      "docker  login --username me -p ***",
+    ],
+    [`sshpass -p ${FAKE} ssh host true`, "sshpass -p *** ssh host true"],
+    [`sshpass -p${FAKE} scp a host:`, "sshpass -p*** scp a host:"],
+    [
+      `mysql -uroot -p${FAKE} -e 'select 1'`,
+      "mysql -uroot -p*** -e 'select 1'",
+    ],
+    [
+      `mysqldump -h db -P 3306 -p${FAKE} app`,
+      "mysqldump -h db -P 3306 -p*** app",
+    ],
+    [`mariadb -p${FAKE}`, "mariadb -p***"],
+    [`redis-cli -h cache -a ${FAKE} ping`, "redis-cli -h cache -a *** ping"],
+    [`redis-server --requirepass ${FAKE}`, "redis-server --requirepass ***"],
+    [
+      `redis-server --masterauth ${FAKE} --port 6380`,
+      "redis-server --masterauth *** --port 6380",
+    ],
+    [`echo 'root:${FAKE}' | chpasswd`, "echo 'root:***' | chpasswd"],
+    [`echo "app:${FAKE}" | sudo chpasswd`, 'echo "app:***" | sudo chpasswd'],
+    [`echo root:${FAKE}|chpasswd`, "echo root:***|chpasswd"],
+    [
+      `printf 'root:${FAKE}\\n' | chpasswd -e`,
+      "printf 'root:***\\n' | chpasswd -e",
+    ],
+    [
+      `aws configure set aws_secret_access_key ${FAKE}`,
+      "aws configure set aws_secret_access_key ***",
+    ],
+  ])("masks %s", (text, masked) => {
+    expect(redactSecrets(text)).toBe(masked);
+  });
+
+  test("masks the password of each command on a line", () => {
+    expect(
+      redactSecrets(
+        `RUN sshpass -p ${FAKE} ssh host true && echo 'root:${FAKE}' | chpasswd`
+      )
+    ).toBe("RUN sshpass -p *** ssh host true && echo 'root:***' | chpasswd");
+  });
+
+  test("masks a Compose command", () => {
+    expect(
+      redactSecrets(`    command: redis-server --requirepass ${FAKE}`)
+    ).toBe("    command: redis-server --requirepass ***");
+  });
+
+  test.each([
+    "ssh -p 2222 host",
+    "docker run -p 8080:80 nginx",
+    "mkdir -p /app/data",
+    "docker login registry.test && mkdir -p /app",
+    "docker login -u me -p $REGISTRY_PASSWORD registry.test",
+    'sshpass -p "$SSH_PASSWORD" ssh host',
+    "sshpass -e ssh -p 2222 host",
+    "sshpass -f /run/secrets/pw ssh -p 2222 host",
+    "echo $REGISTRY_PASSWORD | docker login -u me --password-stdin",
+    "mysql -u root -p app",
+    "mysql -P 3306 -h db app",
+    "redis-cli -a $REDIS_PASSWORD ping",
+    'redis-server --requirepass "$REDIS_PASSWORD"',
+    'echo "root:$ROOT_PASSWORD" | chpasswd',
+    "echo 'key:value' | tee /etc/app.conf",
+    "echo host:8080 | xargs curl",
+    "aws configure set default.region eu-west-1",
+  ])("leaves %s as written", (text) => {
+    expect(redactSecrets(text)).toBe(text);
+  });
+
+  test("keeps the port of the ssh command sshpass runs", () => {
+    expect(redactSecrets(`sshpass -p ${FAKE} ssh -p 2222 host`)).toBe(
+      "sshpass -p *** ssh -p 2222 host"
+    );
+  });
+});
+
+describe("redactSecretLines on a command password below a continuation", () => {
+  test.each([
+    [
+      ["RUN docker login -u me -p \\", `    ${FAKE} registry.test`],
+      ["RUN docker login -u me -p \\", "    *** registry.test"],
+    ],
+    [
+      ["RUN redis-server --requirepass \\", `    ${FAKE}`],
+      ["RUN redis-server --requirepass \\", "    ***"],
+    ],
+    [
+      [`RUN echo 'root:${FAKE}' \\`, "    | chpasswd"],
+      ["RUN echo 'root:***' \\", "    | chpasswd"],
+    ],
+    [
+      ["RUN aws configure set \\", `    aws_secret_access_key ${FAKE}`],
+      ["RUN aws configure set \\", "    aws_secret_access_key ***"],
+    ],
+  ])("masks %j", (lines, masked) => {
+    expect(redactSecretLines(lines)).toEqual(masked);
+  });
+});
+
+// A seeded generator, so a failure names the seed that reproduces it.
+const random = (seed: number) => {
+  let state = seed;
+
+  return (): number => {
+    state = (Math.imul(state, 1_664_525) + 1_013_904_223) % 4_294_967_296;
+
+    return Math.abs(state) / 4_294_967_296;
+  };
+};
+
+const CANARY = "canaryvalue9canaryvalue9";
+
+const WITH_PASSWORD: readonly (readonly string[])[] = [
+  ["docker", "login", "-u", "me", "-p", CANARY, "registry.test"],
+  ["docker", "login", `-p${CANARY}`],
+  ["sshpass", "-p", CANARY, "ssh", "-p", "2222", "host"],
+  ["mysql", "-h", "db", "-uroot", `-p${CANARY}`, "app"],
+  ["redis-cli", "-a", CANARY, "ping"],
+  ["redis-server", "--requirepass", CANARY],
+  ["echo", `'root:${CANARY}'`, "|", "chpasswd"],
+  ["aws", "configure", "set", "aws_secret_access_key", CANARY],
+];
+
+const AROUND = [
+  "set -eux",
+  "apt-get update",
+  "mkdir -p /app",
+  "ssh -p 2222 host true",
+  "cd /tmp",
+  "true",
+];
+
+describe("a password argument in a generated RUN instruction", () => {
+  test("never survives the mask, on one line or continued", () => {
+    for (let seed = 1; seed <= 400; seed += 1) {
+      const next = random(seed);
+
+      const pick = <T>(items: readonly T[]): T =>
+        items[Math.floor(next() * items.length)];
+
+      const words = pick(WITH_PASSWORD);
+
+      // Each gap between two words is a space or a continuation.
+      const command = words
+        .map((word, index) => {
+          if (index === 0) {
+            return word;
+          }
+
+          return next() < 0.3 ? ` \\\n    ${word}` : ` ${word}`;
+        })
+        .join("");
+
+      const text = `RUN ${pick(AROUND)} && ${command} && ${pick(AROUND)}`;
+      const masked = redactSecretLines(text.split("\n")).join("\n");
+
+      expect({ masked: masked.includes(CANARY), seed, text }).toEqual({
+        masked: false,
+        seed,
+        text,
+      });
+      expect(masked.split("\n")).toHaveLength(text.split("\n").length);
+      expect(masked).toContain("RUN ");
+    }
+  });
+});
+
+describe("the command password scan on a long line", () => {
+  test.each([
+    ["sshpass with no flag", "sshpass "],
+    ["an entry that pipes nowhere", "echo a:b "],
+    ["a pipe to chpasswd with no entry", "| chpasswd "],
+    ["an entry piped to chpasswd", "echo a:$B | chpasswd; "],
+    ["docker login with an open quote", 'docker login "x '],
+  ])("reads %s 20,000 times in linear time", (_name, unit) => {
+    const text = unit.repeat(20_000);
+    const start = performance.now();
+
+    redactSecrets(text);
+
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+});
