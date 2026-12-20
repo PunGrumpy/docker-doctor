@@ -402,33 +402,51 @@ const isAttachedTo = (flag: string | undefined, word: string): boolean =>
 const isQuote = (character: string | undefined): boolean =>
   character === '"' || character === "'";
 
+// What a shell word still holds after a closing quote: `'two words'tail`.
+const REST_OF_WORD_RE = /[^\s;&|]*/uy;
+
+// `\"` inside double quotes is a character of the value, not its end.
+const ESCAPED_CHARACTER_RE = /\\./gu;
+
 // Where a value that starts at `start` ends, for a word that ends at
 // `wordEnd`. A word is cut at a blank, so `-p'two words'` ends inside its
-// quotes, and the value runs to the closing quote on the same line. A quote
-// alone, or a quote of the other kind after a closed value, closes a string
-// around the command, as in `sh -c 'mysql -p"$PW"'`, and is not part of it.
+// quotes, and the value runs to the closing quote on the same line and on to
+// the end of the shell word. A quote alone, or a quote of the other kind
+// after a closed value, closes a string around the command, as in
+// `sh -c 'mysql -p"$PW"'`, and is not part of it.
 const valueEnd = (text: string, start: number, wordEnd: number): number => {
   const quote = text[start];
-  const value = text.slice(start, wordEnd);
 
-  if (!isQuote(quote) || value.length === 1) {
+  if (!isQuote(quote) || wordEnd - start === 1) {
     return isQuote(quote) ? start : wordEnd;
   }
 
-  if (value.split(quote).length % 2 === 1) {
-    const last = value.at(-1);
+  const read = text.slice(start, wordEnd);
 
-    const closesOuter =
-      isQuote(last) && last !== quote && value.at(-2) === quote;
+  const value =
+    quote === '"' ? read.replaceAll(ESCAPED_CHARACTER_RE, "") : read;
 
-    return closesOuter ? wordEnd - 1 : wordEnd;
+  let end = wordEnd;
+
+  if (value.split(quote).length % 2 === 0) {
+    const close = text.indexOf(quote, wordEnd);
+
+    if (close === -1 || text.slice(wordEnd, close).includes("\n")) {
+      return wordEnd;
+    }
+
+    end = close + 1;
   }
 
-  const close = text.indexOf(quote, wordEnd);
+  REST_OF_WORD_RE.lastIndex = end;
+  end += REST_OF_WORD_RE.exec(text)?.[0].length ?? 0;
 
-  return close === -1 || text.slice(wordEnd, close).includes("\n")
-    ? wordEnd
-    : close + 1;
+  const last = text[end - 1];
+
+  const closesOuter =
+    isQuote(last) && last !== quote && text[end - 2] === quote;
+
+  return closesOuter ? end - 1 : end;
 };
 
 interface Word {

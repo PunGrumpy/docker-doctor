@@ -56,6 +56,15 @@ describe("redactSecrets on a password a command takes as an argument", () => {
     ],
     [`mysql -p'fake'value1 app`, "mysql -p*** app"],
     [
+      `docker login -p 'fake'value1 registry.test`,
+      "docker login -p *** registry.test",
+    ],
+    [`mysql -p"fake value"1 app`, "mysql -p*** app"],
+    [
+      String.raw`mysql -p"fake\"value1" -e "select 1"`,
+      'mysql -p*** -e "select 1"',
+    ],
+    [
       `aws configure set aws_secret_access_key ${FAKE}`,
       "aws configure set aws_secret_access_key ***",
     ],
