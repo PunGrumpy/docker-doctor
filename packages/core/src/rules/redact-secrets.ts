@@ -405,7 +405,8 @@ const isQuote = (character: string | undefined): boolean =>
 // What a shell word still holds after a closing quote: `'two words'tail`.
 // It stops at a quote and at `(`, `)`, `<`, `>` and a backtick, so the `)`
 // of `$(redis-cli -a "$PW")` and a redirection stay out of the value.
-const REST_OF_WORD_RE = /[^\s;&|()<>`"']*/uy;
+// An escaped one, `pa\>ss`, is a character of the value.
+const REST_OF_WORD_RE = /(?:[^\s;&|()<>`"'\\]|\\\S?)*/uy;
 
 // A quoted value from just after its opening quote through its closing
 // quote on the same line. `\"` inside double quotes is a character of the

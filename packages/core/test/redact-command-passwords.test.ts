@@ -70,6 +70,8 @@ describe("redactSecrets on a password a command takes as an argument", () => {
       String.raw`mysql -p"fake \" value1" -e "select 1"`,
       'mysql -p*** -e "select 1"',
     ],
+    [String.raw`mysql -pfake\>value1 app`, "mysql -p*** app"],
+    [String.raw`redis-cli -a fake\)value1 ping`, "redis-cli -a *** ping"],
     [
       'docker login -u me -p "fakevalue1">/dev/null 2>&1',
       "docker login -u me -p ***>/dev/null 2>&1",
