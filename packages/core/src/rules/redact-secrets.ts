@@ -574,7 +574,7 @@ const findChpasswdValues = (text: string): Span[] =>
       : [];
   });
 
-const maskCommandPasswords = (
+const maskCommandArguments = (
   text: string,
   escapeCharacter: EscapeCharacter
 ): string => {
@@ -645,7 +645,7 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
   // The line pass still masks an `ENV` line that continues another
   // instruction, which the joined copy reads as part of that instruction.
   const masked = maskContinuedEnvSpaceForm(
-    maskCommandPasswords(
+    maskCommandArguments(
       maskConfigSet(flagsMasked, escapeCharacter),
       escapeCharacter
     ),
