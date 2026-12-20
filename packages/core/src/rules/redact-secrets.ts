@@ -58,7 +58,8 @@ const END_OF_OPTIONS = "--";
 // whether the value may be the next word or may follow the flag in the same
 // word. `optionsWithValue` is set for a command that runs another command:
 // its own options come first, and these are the ones that take a value. The MySQL clients read `-p <word>` as a prompt and a database name,
-// and redis-cli reads `-a` only as a word of its own.
+// and redis-cli reads `-a` only as a word of its own. A lead ends in a blank
+// and never a line break, so a command on the next line is not read.
 interface PasswordArgument {
   attached: boolean;
   flag?: string;
@@ -71,34 +72,40 @@ const PASSWORD_ARGUMENTS: readonly PasswordArgument[] = [
   {
     attached: true,
     flag: "-p",
-    lead: /(?<![\w-])docker\s+login\s/gu,
+    lead: /(?<![\w-])docker[ \t]+login[ \t]/gu,
     spaced: true,
   },
   {
     attached: true,
     flag: "-p",
-    lead: /(?<![\w-])sshpass\s/gu,
+    lead: /(?<![\w-])sshpass[ \t]/gu,
     optionsWithValue: new Set(["-f", "-d", "-P"]),
     spaced: true,
   },
   {
     attached: true,
     flag: "-p",
-    lead: /(?<![\w-])(?:mysql(?:dump|admin)?|mariadb(?:-dump|-admin)?)\s/gu,
+    lead: /(?<![\w-])(?:mysql(?:dump|admin)?|mariadb(?:-dump|-admin)?)[ \t]/gu,
     spaced: false,
   },
   {
     attached: false,
     flag: "-a",
-    lead: /(?<![\w-])redis-cli\s/gu,
+    lead: /(?<![\w-])redis-cli[ \t]/gu,
     spaced: true,
   },
   {
     attached: false,
-    lead: /(?<![\w-])--(?:requirepass|masterauth)\s/gu,
+    lead: /(?<![\w-])--(?:requirepass|masterauth)[ \t]/gu,
     spaced: true,
   },
 ];
+
+// A name that every lead and the chpasswd pipe holds. Most lines hold none,
+// and a file is masked one joined run at a time, so this keeps the scans
+// below off them.
+const PASSWORD_COMMAND_RE =
+  /docker|sshpass|mysql|mariadb|redis-cli|requirepass|masterauth|chpasswd/u;
 
 // One command holds one password, so the scan of a lead ends at the first
 // one. `sshpass -p <value> ssh -p 2222 host` keeps its port.
@@ -110,10 +117,20 @@ const PASSWORD_ARGUMENT_WORD_LIMIT = 12;
 const CHPASSWD_PIPE_RE = /\|[ \t]*(?:sudo[ \t]+)?chpasswd(?![\w-])/gu;
 const CHPASSWD_WINDOW = 256;
 
-// The `user:<value>` word that ends the window, with its quotes and a
-// trailing `\n`. The user name holds no colon and the value no blank.
-const CHPASSWD_ENTRY_RE =
-  /(?:^|[\s"'])[^\s:"'|;&]+:(?<value>[^\s"'|;&\\]+)(?<tail>(?:\\n)?["']?[ \t]*)$/u;
+// What ends the window: entries inside quotes, or one unquoted
+// `user:<value>` word. Inside quotes a value may hold a blank or a `;`, and
+// `\n` parts one entry from the next.
+const CHPASSWD_QUOTED_RES: readonly RegExp[] = [
+  /'(?<inner>[^']+)'[ \t]*$/u,
+  /"(?<inner>[^"]+)"[ \t]*$/u,
+];
+
+const CHPASSWD_WORD_RE =
+  /(?:^|\s)[^\s:"'|;&/]+:(?<value>[^\s"'|;&\\]+)(?<tail>(?:\\n)?[ \t]*)$/u;
+
+// A user name holds no colon, and no `/`, which a `sed 's/^/root:/'` has.
+const CHPASSWD_USER_RE = /^[^\s:"'/]+$/u;
+const ESCAPED_LINE_BREAK = "\\n";
 
 // BuildKit joins a line that ends in its escape character, then spaces or
 // tabs, to the next line, unless that escape character is escaped itself
@@ -382,7 +399,38 @@ const isPasswordArgument = (word: string): boolean =>
 const isAttachedTo = (flag: string | undefined, word: string): boolean =>
   flag !== undefined && word.startsWith(flag) && word.length > flag.length;
 
-// Like `findConfigSetValues`, each lead reads a bounded number of words.
+const isQuote = (character: string | undefined): boolean =>
+  character === '"' || character === "'";
+
+// Where a value that starts at `start` ends, for a word that ends at
+// `wordEnd`. A word is cut at a blank, so `-p'two words'` ends inside its
+// quotes, and the value runs to the closing quote on the same line. A quote
+// alone, or a quote of the other kind after a closed value, closes a string
+// around the command, as in `sh -c 'mysql -p"$PW"'`, and is not part of it.
+const valueEnd = (text: string, start: number, wordEnd: number): number => {
+  const quote = text[start];
+  const value = text.slice(start, wordEnd);
+
+  if (!isQuote(quote) || value.length === 1) {
+    return isQuote(quote) ? start : wordEnd;
+  }
+
+  if (value.split(quote).length % 2 === 1) {
+    const last = value.at(-1);
+
+    const closesOuter =
+      isQuote(last) && last !== quote && value.at(-2) === quote;
+
+    return closesOuter ? wordEnd - 1 : wordEnd;
+  }
+
+  const close = text.indexOf(quote, wordEnd);
+
+  return close === -1 || text.slice(wordEnd, close).includes("\n")
+    ? wordEnd
+    : close + 1;
+};
+
 interface Word {
   end: number;
   text: string;
@@ -420,10 +468,13 @@ const findPasswordArgument = (
     const isAttached = attached && isAttachedTo(flag, word.text);
 
     if (afterFlag || isAttached) {
-      const value = isAttached ? word.text.slice(flag?.length) : word.text;
+      const start =
+        word.end - word.text.length + (isAttached ? (flag?.length ?? 0) : 0);
 
-      return isPasswordArgument(value)
-        ? [{ end: word.end, start: word.end - value.length }]
+      const end = valueEnd(text, start, word.end);
+
+      return end > start && isPasswordArgument(text.slice(start, end))
+        ? [{ end, start }]
         : [];
     }
 
@@ -443,12 +494,48 @@ const findPasswordArgument = (
   return [];
 };
 
+// The literal values of the `user:<value>` entries in `inner`, which starts
+// at `from` in the text.
+const findQuotedChpasswdValues = (inner: string, from: number): Span[] => {
+  const spans: Span[] = [];
+  let start = from;
+
+  for (const entry of inner.split(ESCAPED_LINE_BREAK)) {
+    const colon = entry.indexOf(":");
+    const value = entry.slice(colon + 1);
+
+    if (
+      CHPASSWD_USER_RE.test(entry.slice(0, Math.max(colon, 0))) &&
+      value !== "" &&
+      isMaskedSecretValue(value)
+    ) {
+      spans.push({ end: start + entry.length, start: start + colon + 1 });
+    }
+
+    start += entry.length + ESCAPED_LINE_BREAK.length;
+  }
+
+  return spans;
+};
+
 const findChpasswdValues = (text: string): Span[] =>
   [...text.matchAll(CHPASSWD_PIPE_RE)].flatMap((pipe) => {
     const windowStart = Math.max(0, pipe.index - CHPASSWD_WINDOW);
+    const entries = text.slice(windowStart, pipe.index);
+
+    const quoted = CHPASSWD_QUOTED_RES.map((regex) => regex.exec(entries)).find(
+      (match) => match !== null
+    );
+
+    if (quoted !== undefined && quoted !== null) {
+      return findQuotedChpasswdValues(
+        quoted.groups?.inner ?? "",
+        windowStart + quoted.index + 1
+      );
+    }
 
     const { tail = "", value = "" } =
-      CHPASSWD_ENTRY_RE.exec(text.slice(windowStart, pipe.index))?.groups ?? {};
+      CHPASSWD_WORD_RE.exec(entries)?.groups ?? {};
 
     const end = pipe.index - tail.length;
 
@@ -461,6 +548,10 @@ const maskCommandPasswords = (
   text: string,
   escapeCharacter: EscapeCharacter
 ): string => {
+  if (!PASSWORD_COMMAND_RE.test(text)) {
+    return text;
+  }
+
   const joined = joinContinuations(text, escapeCharacter);
 
   const spans = [

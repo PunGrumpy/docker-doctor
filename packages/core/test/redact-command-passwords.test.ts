@@ -46,6 +46,15 @@ describe("redactSecrets on a password a command takes as an argument", () => {
       `printf 'root:${FAKE}\\n' | chpasswd -e`,
       "printf 'root:***\\n' | chpasswd -e",
     ],
+    [`mysql -u root -p'fake value 1' app`, "mysql -u root -p*** app"],
+    [`sshpass -p"fake;value1" ssh host`, "sshpass -p*** ssh host"],
+    [`echo 'root:fake value 1' | chpasswd`, "echo 'root:***' | chpasswd"],
+    [`echo "root:fake;value1" | chpasswd`, 'echo "root:***" | chpasswd'],
+    [
+      String.raw`printf "root:$ROOT_PASSWORD\napp:fakevalue1\n" | chpasswd`,
+      String.raw`printf "root:$ROOT_PASSWORD\napp:***\n" | chpasswd`,
+    ],
+    [`mysql -p'fake'value1 app`, "mysql -p*** app"],
     [
       `aws configure set aws_secret_access_key ${FAKE}`,
       "aws configure set aws_secret_access_key ***",
@@ -86,6 +95,13 @@ describe("redactSecrets on a password a command takes as an argument", () => {
     "echo 'key:value' | tee /etc/app.conf",
     "echo host:8080 | xargs curl",
     "aws configure set default.region eu-west-1",
+    "RUN docker login\nRUN mkdir -p /app",
+    "RUN redis-cli\nRUN ls -a /tmp",
+    "sh -c 'mysql -p\"$DB_PASSWORD\" app'",
+    "sh -c 'mysql -p\"$DB_PASSWORD\"'",
+    "sh -c 'mysql -u root -p' && echo 'hi'",
+    "sh -c 'mysql -u root -p'",
+    "cat /run/secrets/pw | sed 's/^/root:/' | chpasswd",
   ])("leaves %s as written", (text) => {
     expect(redactSecrets(text)).toBe(text);
   });
@@ -194,9 +210,9 @@ describe("the command password scan on a long line", () => {
     ["an entry that pipes nowhere", "echo a:b "],
     ["a pipe to chpasswd with no entry", "| chpasswd "],
     ["an entry piped to chpasswd", "echo a:$B | chpasswd; "],
-    ["docker login with an open quote", 'docker login "x '],
+    ["docker login before one open quote", "docker login "],
   ])("reads %s 20,000 times in linear time", (_name, unit) => {
-    const text = unit.repeat(20_000);
+    const text = `${unit.repeat(20_000)}"${"x ".repeat(20_000)}`;
     const start = performance.now();
 
     redactSecrets(text);
