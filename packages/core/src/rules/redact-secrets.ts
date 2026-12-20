@@ -115,7 +115,7 @@ const PASSWORD_ARGUMENT_WORD_LIMIT = 12;
 // The scan starts at the pipe and reads the word before it, within a fixed
 // window, so a line with many pipes or many words is read once.
 const CHPASSWD_PIPE_RE = /\|[ \t]*(?:sudo[ \t]+)?chpasswd(?![\w-])/gu;
-const CHPASSWD_WINDOW = 256;
+const CHPASSWD_WINDOW = 1024;
 
 // What ends the window: entries inside quotes, or one unquoted
 // `user:<value>` word. Inside quotes a value may hold a blank or a `;`, and
@@ -407,58 +407,47 @@ const isQuote = (character: string | undefined): boolean =>
 // of `$(redis-cli -a "$PW")` and a redirection stay out of the value.
 const REST_OF_WORD_RE = /[^\s;&|()<>`"']*/uy;
 
-// The rest of a quoted value that a word cut short, through its closing
-// quote on the same line.
+// A quoted value from just after its opening quote through its closing
+// quote on the same line. `\"` inside double quotes is a character of the
+// value, not its end.
 const REST_OF_DOUBLE_QUOTED_RE = /(?:[^"\\\n]|\\[^\n])*"/uy;
 const REST_OF_SINGLE_QUOTED_RE = /[^'\n]*'/uy;
 
-// `\"` inside double quotes is a character of the value, not its end.
-const ESCAPED_CHARACTER_RE = /\\./gu;
+const restOfWord = (text: string, from: number): number => {
+  REST_OF_WORD_RE.lastIndex = from;
+
+  return from + (REST_OF_WORD_RE.exec(text)?.[0].length ?? 0);
+};
 
 // Where a value that starts at `start` ends, for a word that ends at
-// `wordEnd`. A word is cut at a blank, so `-p'two words'` ends inside its
-// quotes, and the value runs to the closing quote on the same line and on to
-// the end of the shell word. A quote alone, or a quote of the other kind
-// after a closed value, closes a string around the command, as in
-// `sh -c 'mysql -p"$PW"'`, and is not part of it.
+// `wordEnd`. A word is cut at a blank and runs through `>` and `)`, so the
+// value is read again from its start: through the closing quote when it
+// opens with one, as in `-p'two words'`, and on to the end of the shell
+// word. A quote alone closes a string around the command, as in
+// `sh -c 'mysql -p'`, and is no value.
 const valueEnd = (text: string, start: number, wordEnd: number): number => {
   const quote = text[start];
 
-  if (!isQuote(quote) || wordEnd - start === 1) {
-    return isQuote(quote) ? start : wordEnd;
+  if (!isQuote(quote)) {
+    const end = restOfWord(text, start);
+
+    return isQuote(text[end]) ? wordEnd : end;
   }
 
-  const read = text.slice(start, wordEnd);
-
-  const value =
-    quote === '"' ? read.replaceAll(ESCAPED_CHARACTER_RE, "") : read;
-
-  let end = wordEnd;
-
-  if (value.split(quote).length % 2 === 0) {
-    const rest =
-      quote === '"' ? REST_OF_DOUBLE_QUOTED_RE : REST_OF_SINGLE_QUOTED_RE;
-
-    rest.lastIndex = wordEnd;
-
-    const closed = rest.exec(text)?.[0];
-
-    if (closed === undefined) {
-      return wordEnd;
-    }
-
-    end = wordEnd + closed.length;
+  if (wordEnd - start === 1) {
+    return start;
   }
 
-  REST_OF_WORD_RE.lastIndex = end;
-  end += REST_OF_WORD_RE.exec(text)?.[0].length ?? 0;
+  const rest =
+    quote === '"' ? REST_OF_DOUBLE_QUOTED_RE : REST_OF_SINGLE_QUOTED_RE;
 
-  const last = text[end - 1];
+  rest.lastIndex = start + 1;
 
-  const closesOuter =
-    isQuote(last) && last !== quote && text[end - 2] === quote;
+  const closed = rest.exec(text)?.[0];
 
-  return closesOuter ? end - 1 : end;
+  return closed === undefined
+    ? wordEnd
+    : restOfWord(text, start + 1 + closed.length);
 };
 
 interface Word {
@@ -495,6 +484,13 @@ const findPasswordArgument = (
   let afterOption = false;
 
   for (const word of readWords(text, from, PASSWORD_ARGUMENT_WORD_LIMIT)) {
+    // The value of another option is not read as the flag, even when it
+    // looks like it: `sshpass -P -p: -p <value>`.
+    if (afterOption) {
+      afterOption = false;
+      continue;
+    }
+
     const isAttached = attached && isAttachedTo(flag, word.text);
 
     if (afterFlag || isAttached) {
@@ -510,10 +506,7 @@ const findPasswordArgument = (
 
     // The first word that is neither an option nor an option's value is the
     // command to run, and what follows it is that command's own.
-    if (
-      optionsWithValue !== undefined &&
-      !(afterOption || word.text.startsWith("-"))
-    ) {
+    if (optionsWithValue !== undefined && !word.text.startsWith("-")) {
       return [];
     }
 
