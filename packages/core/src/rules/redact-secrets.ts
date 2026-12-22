@@ -11,7 +11,8 @@ import {
 
 const REDACTED = "***";
 
-interface Span {
+/** Where a secret starts and ends in a text. */
+export interface Span {
   end: number;
   start: number;
 }
@@ -33,7 +34,8 @@ const hideValue = (value: string): string =>
     "*".repeat(character.length)
   );
 
-const inOrder = (spans: readonly Span[]): Span[] => {
+/** The spans by where they start, with those that overlap made one. */
+export const inOrder = (spans: readonly Span[]): Span[] => {
   const merged: Span[] = [];
 
   for (const { end, start } of spans.toSorted((a, b) => a.start - b.start)) {
@@ -71,7 +73,7 @@ const replaceSpans = (
   return parts.join("");
 };
 
-const maskSpans = (text: string, spans: readonly Span[]): string =>
+export const maskSpans = (text: string, spans: readonly Span[]): string =>
   replaceSpans(text, spans, maskValue);
 
 // Reads the text that a sticky pattern matches at `start`.
@@ -771,26 +773,33 @@ const findSecrets: FindSpans = (text) => {
   ];
 };
 
+/** The secrets in the words of a command line. */
+export const findCommandSecrets: FindSpans = (text) =>
+  findWith(COMMAND_FINDERS, text);
+
+const NOT_IN_A_WORD_RE = /[\s,;&|()<>"'`\\]/gu;
+
+/** The text as one word, with an underscore for each character that ends one. */
+export const asOneWord = (text: string): string =>
+  text.replaceAll(NOT_IN_A_WORD_RE, "_");
+
 const EXEC_FORM_RE = /\[\s*["']/u;
 
 // An escaped character is a match of its own, so the scan does not start
 // again at each escaped quote.
 const EXEC_ARGUMENT_RE = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'/gsu;
-const NOT_IN_A_WORD_RE = /[\s,;&|()<>"'`\\]/gu;
 
-const toWord = (argument: string): string =>
+const readArgument = (argument: string): string =>
   argument.startsWith("\\")
     ? argument
-    : ` ${argument.slice(1, -1).replaceAll(NOT_IN_A_WORD_RE, "_")} `;
+    : ` ${asOneWord(argument.slice(1, -1))} `;
 
 // `["login", "--password", "two words"]` is read as the words of a command
-// line, at the same places in the text. A character that would end a word
-// inside an argument is an underscore there.
+// line, at the same places in the text.
 const findExecFormSecrets: FindSpans = (text) =>
   EXEC_FORM_RE.test(text)
-    ? findWith(
-        COMMAND_FINDERS,
-        text.replaceAll(EXEC_ARGUMENT_RE, toWord).replaceAll(",", " ")
+    ? findCommandSecrets(
+        text.replaceAll(EXEC_ARGUMENT_RE, readArgument).replaceAll(",", " ")
       )
     : [];
 
@@ -827,24 +836,30 @@ const findJoinedSecrets = (text: string, continuation: RegExp): Span[] => {
   }));
 };
 
-// A continued line is read three ways: line by line, joined, and with each
-// continuation as a blank, for a break that its author took for a space. The
-// escape character is a blank in the first, so it is never read as a value.
-const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
+/**
+ * The secrets in a text. A continued line is read three ways: line by line,
+ * joined, and with each continuation as a blank, for a break that its author
+ * took for a space. The escape character is a blank in the first, so it is
+ * never read as a value.
+ */
+export const findTextSecrets = (
+  text: string,
+  escapeCharacter: EscapeCharacter = "\\"
+): Span[] => {
   const continuation = LINE_CONTINUATION_RE[escapeCharacter];
   const lines = text.replaceAll(continuation, (gap) => ` ${gap.slice(1)}`);
 
   if (lines === text) {
-    return maskSpans(text, findAllSecrets(text));
+    return findAllSecrets(text);
   }
 
   const spaced = text.replaceAll(continuation, (gap) => " ".repeat(gap.length));
 
-  return maskSpans(text, [
+  return [
     ...findSecrets(lines),
     ...findAllSecrets(spaced),
     ...findJoinedSecrets(text, continuation),
-  ]);
+  ];
 };
 
 /**
@@ -853,7 +868,8 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
  * keeps a value they would flag, or an absolute path under a secret key, out
  * of messages, reports and PR comments.
  */
-export const redactSecrets = (text: string): string => redactText(text, "\\");
+export const redactSecrets = (text: string): string =>
+  maskSpans(text, findTextSecrets(text));
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper
@@ -965,9 +981,11 @@ const redactJoinedRuns = (
   const masked = [...lines];
 
   for (const run of findJoinedRuns(lines, escapeCharacter)) {
-    const joined = redactText(
-      run.map((index) => lines[index]).join("\n"),
-      escapeCharacter
+    const text = run.map((index) => lines[index]).join("\n");
+
+    const joined = maskSpans(
+      text,
+      findTextSecrets(text, escapeCharacter)
     ).split("\n");
 
     for (const [position, index] of run.entries()) {

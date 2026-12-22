@@ -1,0 +1,316 @@
+import { describe, expect, test } from "bun:test";
+
+import { parseCompose } from "../src/parsers/compose-parser";
+import { redactComposeLines } from "../src/rules/redact-compose";
+import { runComposeRules } from "../src/runners/compose-runner";
+
+const redact = (text: string): string =>
+  redactComposeLines(text.split("\n")).join("\n");
+
+// A seeded generator, so a failure names the seed that reproduces it.
+const random = (seed: number) => {
+  let state = seed;
+
+  return (): number => {
+    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
+
+    return state / 2_147_483_648;
+  };
+};
+
+const LETTERS = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const LETTERS_AND_DIGITS = `${LETTERS}0123456789`;
+const ANY_CHARACTER = `${LETTERS_AND_DIGITS};&|,=(){}<>*?#@!%^~+:/.'"\\$`;
+
+// The text with each letter and digit changed to another one.
+const rotate = (text: string): string =>
+  text.replaceAll(/[a-z0-9]/giu, (character) =>
+    LETTERS_AND_DIGITS.charAt(
+      (LETTERS_AND_DIGITS.indexOf(character) + 13) % LETTERS_AND_DIGITS.length
+    )
+  );
+
+const inUnicode = (text: string): string =>
+  text.replaceAll(
+    /./gu,
+    (character) =>
+      `\\u${(character.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}`
+  );
+
+const inDoubleQuotes = (text: string): string =>
+  text.replaceAll(/["\\]/gu, (character) => `\\${character}`);
+
+const inSingleQuotes = (text: string): string => text.replaceAll("'", "''");
+
+// The ways to write a value of several words as one YAML scalar, with `gap`
+// as a line break and the indentation after it.
+type Spelling = (words: readonly string[], gap: string) => string;
+
+const fold = (words: readonly string[], end: string, gap: string): string =>
+  words.join(`${end}${gap}`);
+
+const FLOW_SPELLINGS: readonly Spelling[] = [
+  (words) => `"${inDoubleQuotes(words.join(" "))}"`,
+  (words) => `'${inSingleQuotes(words.join(" "))}'`,
+  (words) => `"${inUnicode(words.join(" "))}"`,
+  (words) => `!!str "${inDoubleQuotes(words.join(" "))}"`,
+  (words, gap) => `"${words.map(inDoubleQuotes).join(gap)}"`,
+  (words, gap) => `'${fold(words.map(inSingleQuotes), "\n", gap)}'`,
+  (words, gap) => `"${fold(words.map(inDoubleQuotes), " \\", gap)}\\${gap}"`,
+  (words, gap) => `${gap}"${inDoubleQuotes(words.join(" "))}"`,
+];
+
+const BLOCK_SPELLINGS: readonly Spelling[] = [
+  ...FLOW_SPELLINGS,
+  (words, gap) => `|${gap}${words.join(" ")}`,
+  (words, gap) => `|- # note${gap}${words.join(gap)}`,
+  (words, gap) => `>-${gap}${words.join(gap)}`,
+  (words, gap) => `!!str >+${gap}${fold(words, "\n", gap)}\n`,
+];
+
+const FLOW_KEYS = ["DB_PASSWORD", '"DB_PASSWORD"', "'DB_PASSWORD'"];
+
+const BLOCK_KEYS = [
+  ...FLOW_KEYS,
+  "DB_PASSWORD ",
+  '"\\u0044B_PASSWORD"',
+  "? DB_PASSWORD\n      ",
+  '? "DB_PASS\\\n         WORD"\n      ',
+];
+
+interface Entry {
+  key: string;
+  name: string;
+  // The value as one scalar, after `prefix`.
+  write: (key: string, value: (prefix?: string) => string) => string;
+}
+
+// The ways to give a service that value under a secret key.
+const BLOCK_ENTRIES: readonly Omit<Entry, "key">[] = [
+  {
+    name: "a block list",
+    write: (_key, value) =>
+      `    environment:\n      - ${value("DB_PASSWORD=")}`,
+  },
+  {
+    name: "a block mapping",
+    write: (key, value) => `    environment:\n      ${key}: ${value()}`,
+  },
+  {
+    name: "a build argument",
+    write: (key, value) => `    build:\n     args:\n      ${key}: ${value()}`,
+  },
+  {
+    name: "a value behind an alias",
+    write: (key, value) =>
+      `    labels:\n      first: &shared ${value()}\n    environment:\n      ${key}: *shared`,
+  },
+];
+
+const FLOW_ENTRIES: readonly Omit<Entry, "key">[] = [
+  {
+    name: "a flow list",
+    write: (_key, value) =>
+      `    environment: [A=b, ${value("DB_PASSWORD=")}, C=d]`,
+  },
+  {
+    name: "a flow mapping",
+    write: (key, value) => `    environment: {A: b, ${key}: ${value()}, C: d}`,
+  },
+  {
+    name: "a flow mapping over lines",
+    write: (key, value) =>
+      `    environment: {\n      ${key}: ${value()},\n      C: d\n    }`,
+  },
+];
+
+const isReported = (text: string): boolean =>
+  runComposeRules(parseCompose(text, "compose.yml"), "compose.yml").some(
+    ({ rule }) => rule === "docker-doctor/no-plaintext-secrets"
+  );
+
+const generateWord = (roll: () => number, characters: string): string => {
+  const pick = (from: string) => from.charAt(Math.floor(roll() * from.length));
+
+  // A letter at each end keeps YAML from reading the word as syntax.
+  return [
+    pick(LETTERS),
+    ...Array.from({ length: 6 }, () => pick(characters)),
+    pick(LETTERS),
+  ].join("");
+};
+
+describe("a secret in a Compose file, in any YAML spelling", () => {
+  // Two files that differ only in the secret have the same masked text.
+  test.each([
+    ...BLOCK_ENTRIES.map((entry) => ({
+      ...entry,
+      keys: BLOCK_KEYS,
+      spellings: BLOCK_SPELLINGS,
+    })),
+    ...FLOW_ENTRIES.map((entry) => ({
+      ...entry,
+      keys: FLOW_KEYS,
+      spellings: FLOW_SPELLINGS,
+    })),
+  ])("never shows in $name", ({ keys, spellings, write }) => {
+    for (let seed = 1; seed <= 300; seed += 1) {
+      const roll = random(seed);
+
+      const pick = <T>(items: readonly T[]): T =>
+        items[Math.floor(roll() * items.length)];
+
+      const characters = pick([LETTERS_AND_DIGITS, ANY_CHARACTER]);
+      const key = pick(keys);
+      const spell = pick(spellings);
+
+      const words = Array.from({ length: 1 + Math.floor(roll() * 3) }, () =>
+        generateWord(roll, characters)
+      );
+
+      const inService = ([first, ...rest]: readonly string[]): string => {
+        const entry = write(key, (prefix = "") =>
+          spell([prefix + first, ...rest], "\n          ")
+        );
+
+        return `services:\n  web:\n    image: nginx:1.27.3\n${entry}\n    init: true\n`;
+      };
+
+      const text = inService(words);
+      const shown = redact(text);
+
+      expect({ reported: isReported(text), seed, shown, text }).toEqual({
+        reported: true,
+        seed,
+        shown: redact(inService(words.map(rotate))),
+        text,
+      });
+      expect(shown.split("\n")).toHaveLength(text.split("\n").length);
+      expect(shown).toContain("\n    image: nginx:1.27.3\n");
+      expect(shown).toContain("\n    init: true\n");
+    }
+  });
+});
+
+const SECRET = "fakevalue1fakevalue1";
+const NUMBER = "918273645546372819";
+
+const inCompose = (lines: readonly string[]): string[] =>
+  redactComposeLines(["services:", "  web:", ...lines]).slice(2);
+
+describe("redactComposeLines", () => {
+  test.each([
+    ["is the next item", ["- --requirepass", `- ${SECRET}`]],
+    ["is the next item in quotes", ["- '--requirepass'", `- "${SECRET} a;b"`]],
+    ["runs over two lines", ["- --requirepass", `- ${SECRET}`, "  a"]],
+    ["shares the item with its flag", [`- "--requirepass ${SECRET}"`]],
+    ["is in a script", ["- |", "  true", `  redis-cli -a ${SECRET} ping`]],
+    ["is on a continued line", ["- |", "  redis-cli \\", `    -a ${SECRET}`]],
+    ["is a number", ["- --requirepass", `- ${NUMBER}`]],
+  ])("masks a password in a command list that %s", (_name, items) => {
+    const shown = inCompose([
+      "    command:",
+      ...items.map((item) => `      ${item}`),
+    ]);
+
+    expect(shown).toHaveLength(items.length + 1);
+    expect(shown.join("\n")).toContain("***");
+    expect(shown.join("\n")).not.toContain(SECRET);
+    expect(shown.join("\n")).not.toContain(NUMBER);
+  });
+
+  test("masks the value an alias names in a command", () => {
+    expect(
+      inCompose([
+        `    labels: { a: &pw ${SECRET}, b: &port 6379 }`,
+        "    command: [redis-server, --requirepass, *pw, --port, *port]",
+      ])
+    ).toEqual([
+      "    labels: { a: &pw ***, b: &port 6379 }",
+      "    command: [redis-server, --requirepass, *pw, --port, *port]",
+    ]);
+  });
+
+  test("keeps the rest of a quoted command around the secret", () => {
+    expect(
+      inCompose([
+        `    command: "sh -c \\"redis-server --requirepass ${SECRET} -v\\""`,
+        `    entrypoint: 'sh -c ''redis-server --requirepass ${SECRET} -v'''`,
+      ])
+    ).toEqual([
+      '    command: "sh -c \\"redis-server --requirepass *** -v\\""',
+      "    entrypoint: 'sh -c ''redis-server --requirepass *** -v'''",
+    ]);
+  });
+
+  test("masks a secret in a comment and after a byte order mark", () => {
+    expect(
+      redactComposeLines([
+        `\uFEFF{"environment": {"DB_PASSWORD": "${SECRET}"}}`,
+        `# DB_PASSWORD: ${SECRET}`,
+      ])
+    ).toEqual([
+      `\uFEFF{"environment": {"DB_PASSWORD": "***"}}`,
+      "# DB_PASSWORD: ***",
+    ]);
+  });
+
+  test("leaves a file without a literal secret as written", () => {
+    const lines = [
+      "x-env: &env",
+      `  "DB_PASSWORD": "\${DB_PASSWORD}"`,
+      "  DB_PASSWORD_FILE: /run/secrets/db",
+      "services:",
+      "  web:",
+      "    image: 'nginx:1.27.3'",
+      "    environment: { <<: *env, AUTH_ENABLED: true, LOG_LEVEL: debug }",
+      "    command: [redis-server, --port, '6379', --requirepass, $PASSWORD]",
+      "    configs: [{ source: a, target: /b }]",
+      "    healthcheck:",
+      "      test: >-",
+      "        curl -f http://localhost/",
+      "        || exit 1",
+    ];
+
+    expect(redactComposeLines(lines)).toEqual(lines);
+  });
+});
+
+const COUNT = 5000;
+
+const repeat = (unit: string): string => unit.repeat(COUNT);
+
+const LONG_ALIASED = `a: &a ${repeat("b")}\n`;
+
+const NESTED = `a: ${repeat("[")}${repeat("]")}`;
+
+describe("the masking of a long Compose file", () => {
+  test.each([
+    ["one long list", `a:\n${repeat("  - TOKEN=b1b1b1\n")}`],
+    ["one long flow list", `a: [${repeat("--password, b, ")}]`],
+    ["many secrets in one value", `a: "${repeat("TOKEN=b1 ")}"`],
+    ["many secrets in one escaped value", `a: "\\x41${repeat("TOKEN=b1 ")}"`],
+    [
+      "a value under many keys",
+      `${LONG_ALIASED}c:\n${repeat("- TOKEN: *a\n")}`,
+    ],
+    ["a value in many lists", `${LONG_ALIASED}c:\n${repeat("- [-a, *a]\n")}`],
+    ["a key of many values", `${LONG_ALIASED}c:\n${repeat("- *a : b\n")}`],
+    ["a value with many blanks", `a: "b${repeat(" ")}\n${repeat(" ")}c"`],
+    ["a list nested in lists", NESTED],
+  ])("reads %s in linear time", (_name, text) => {
+    const start = performance.now();
+    redact(text);
+
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+
+  test("masks a file nested too deep for yaml line by line", () => {
+    const nested = NESTED.repeat(4);
+
+    expect(redactComposeLines([`DB_PASSWORD: ${SECRET}`, nested])).toEqual([
+      "DB_PASSWORD: ***",
+      nested,
+    ]);
+  });
+});

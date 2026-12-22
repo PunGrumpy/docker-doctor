@@ -125,6 +125,44 @@ describe("verbose code frames", () => {
     },
     {
       content: [
+        "services:",
+        "  app:",
+        "    environment:",
+        '      "API_TOKEN":',
+        '        "FAKEtokenvalue123456"',
+      ].join("\n"),
+      file: "compose.yaml",
+      line: 4,
+      secret: "FAKEtokenvalue123456",
+    },
+    {
+      content: [
+        "services:",
+        "  app:",
+        "    environment:",
+        "      - >-",
+        "        API_TOKEN=first",
+        "        FAKEtokenvalue123456",
+      ].join("\n"),
+      file: "compose.yaml",
+      line: 5,
+      secret: "FAKEtokenvalue123456",
+    },
+    {
+      content: [
+        "services:",
+        "  app:",
+        "    image: redis",
+        "    command:",
+        "      - --requirepass",
+        "      - FAKEpass123",
+      ].join("\n"),
+      file: "compose.yaml",
+      line: 5,
+      secret: "FAKEpass123",
+    },
+    {
+      content: [
         "FROM alpine:3.20",
         "RUN login --password \\",
         "    FAKEpass123 && true",

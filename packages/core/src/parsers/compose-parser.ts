@@ -1,4 +1,12 @@
-import type { Document, Node, Pair, Scalar, YAMLMap, YAMLSeq } from "yaml";
+import type {
+  Document,
+  Node,
+  Pair,
+  Scalar,
+  Tags,
+  YAMLMap,
+  YAMLSeq,
+} from "yaml";
 import {
   isAlias,
   isCollection,
@@ -38,7 +46,7 @@ const describeYamlError = (cause: unknown): string => {
 const RESET_TAG = "!reset";
 const OVERRIDE_TAG = "!override";
 
-const COMPOSE_TAGS = [
+const COMPOSE_TAGS: Tags = [
   { resolve: (): null => null, tag: RESET_TAG },
   {
     resolve: (source: string): string | null => (source === "" ? null : source),
@@ -435,13 +443,13 @@ const readDocument = (
 // 1.2 schema leaves `<<` as a literal key without the merge option. yaml
 // checks a key against every earlier key of its mapping, which takes time
 // quadratic in the mapping's size, so readComposeFile checks keys itself.
-const parseDocuments = (
+export const parseDocuments = (
   content: string,
   options: {
-    customTags?: typeof COMPOSE_TAGS;
+    customTags?: Tags;
     lineCounter?: LineCounter;
     uniqueKeys?: boolean;
-  }
+  } = {}
 ): Document[] => {
   const parsed = parseAllDocuments(content, {
     uniqueKeys: false,

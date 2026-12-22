@@ -109,4 +109,6 @@ export {
   type ReportSuppressed,
 } from "./report";
 
+export { redactComposeLines } from "./rules/redact-compose";
+
 export { redactSecretLines, redactSecrets } from "./rules/redact-secrets";
