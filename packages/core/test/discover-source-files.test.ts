@@ -89,6 +89,21 @@ const sourceCases = [
     name: "dockerfile.json",
     title: "a grammar",
   },
+  {
+    content: "FROM alpine\n\nThis page explains the image.\n",
+    name: "Dockerfile.md",
+    title: "prose below a FROM",
+  },
+  {
+    content: "From scratch\n\nWe build the image in two steps.\n",
+    name: "Dockerfile.txt",
+    title: "prose below a line that reads as a FROM",
+  },
+  {
+    content: "FROM alpine\n-----------\n\nThe smallest base.\n",
+    name: "dockerfile.rst",
+    title: "a heading that reads as a FROM",
+  },
 ];
 
 const dockerfileCases = [
@@ -143,7 +158,17 @@ const dockerfileCases = [
     name: "Dockerfile.yml",
     title: "a FROM under a data extension",
   },
+  {
+    content: "FROM golang:1.25\nRN go build\n",
+    name: "Dockerfile.go",
+    title: "a misspelled keyword below a FROM",
+  },
 ];
+
+const OTHER_EXTENSIONS =
+  "bat cfg cmd conf diff env hcl ini json log mk nix patch ps1 rej snap sql tf toml vim xml yaml yml".split(
+    " "
+  );
 
 describe("discoverProject with names like dockerfile.<ext>", () => {
   test.each(sourceCases)("skips $name with $title", async (file) => {
@@ -167,6 +192,30 @@ describe("discoverProject with names like dockerfile.<ext>", () => {
       }
     );
   });
+
+  test.each(OTHER_EXTENSIONS)(
+    "dockerfile.%s is a Dockerfile only when it starts like one",
+    async (extension) => {
+      const file = `dockerfile.${extension}`;
+
+      await withProject(
+        (root) => {
+          fs.mkdirSync(path.join(root, "image"));
+          fs.writeFileSync(
+            path.join(root, "image", file),
+            "FROM nginx:1.29\nUSER nginx\n"
+          );
+          fs.writeFileSync(
+            path.join(root, file),
+            "user nginx;\nworker_processes 1;\n"
+          );
+        },
+        (dockerfiles) => {
+          expect(dockerfiles).toEqual([`image/${file}`]);
+        }
+      );
+    }
+  );
 
   test.skipIf(!canTestPermissions)(
     "keeps an unreadable file so the scan reports it",

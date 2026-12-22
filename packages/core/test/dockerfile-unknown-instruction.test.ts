@@ -186,4 +186,26 @@ describe("a file BuildKit does not read as it stands", () => {
   test("a file with no known instruction has nothing to scan", () => {
     expect(parseDockerfile("TODO: write this\nsoon\n")).toEqual([]);
   });
+
+  // Files of other programs, each with a line that starts with a keyword.
+  test.each([
+    ["user nginx;\nworker_processes 1;", "dockerfile.site"],
+    ["[section]\nenv = prod", "dockerfile.settings"],
+    ["from typing import Any\ndef parse(): ...", "dockerfile.pyi"],
+    ["arg = 1\nprint(arg)", "svc/Dockerfile.starlark"],
+    ["title\nFROM t\nselect 1", "Dockerfile.query"],
+  ])("%j in %s is not refused", (content, file) => {
+    expect(() => parseDockerfile(content, file)).not.toThrow();
+  });
+
+  test.each([
+    ["USER nginx\nworker_processes 1;", "Dockerfile"],
+    ["USER nginx\nworker_processes 1;", "svc/web.Dockerfile"],
+    ["FROM nginx\nworker_processes 1;", "svc/Dockerfile.web"],
+    ["ARG A\nworker_processes 1;", "DOCKERFILE.web.prod"],
+  ])("%j in %s is refused", (content, file) => {
+    expect(() => parseDockerfile(content, file)).toThrow(
+      "line 2 does not start with"
+    );
+  });
 });

@@ -10,6 +10,7 @@ import {
   parseFrontendImage,
   stripLeadingBom,
 } from "./dockerfile-directives";
+import { hasDockerfilePrefix, startsDockerfile } from "./dockerfile-start";
 import {
   holdsTemplateText,
   isPlaceholderLine,
@@ -391,40 +392,36 @@ const usesDockerfileSyntax = (content: string): boolean => {
   );
 };
 
-// Whether Docker's own frontend reads the file as it stands. A file with no
-// known instruction is not a Dockerfile, whatever its name.
-const isPlainDockerfile = (
-  { instructions, isTemplate }: ParserState,
-  content: string,
+// A file with no known instruction is not a Dockerfile, whatever its name. Nor
+// is `dockerfile.conf` with the line `user nginx;`, so a name with that prefix
+// needs a FROM or an ARG first.
+const looksLikeDockerfile = (
+  first: DockerfileInstruction | undefined,
+  unknownLine: number,
   file: string
 ): boolean =>
-  instructions.length > 0 &&
-  !(isTemplate || isTemplateName(file)) &&
-  usesDockerfileSyntax(content);
+  first !== undefined &&
+  (!hasDockerfilePrefix(file) ||
+    (first.line < unknownLine && startsDockerfile(first)));
 
-// Skipping an instruction BuildKit does not know would report on a part of
-// the file. The message does not quote the line, which may hold a secret.
-const rejectUnknownInstruction = (
-  state: ParserState,
+// The first line on which Docker's own frontend fails, or null when it knows
+// each instruction or does not read the file as it stands.
+const findRejectedLine = (
+  { instructions, isTemplate, unknownLine }: ParserState,
   content: string,
   file: string
-): void => {
-  const { unknownLine } = state;
-
-  if (unknownLine === null || !isPlainDockerfile(state, content, file)) {
-    return;
+): number | null => {
+  if (unknownLine === null || isTemplate || isTemplateName(file)) {
+    return null;
   }
 
-  throw new ParseError({
-    file,
-    message: `Unknown instruction: line ${unknownLine} does not start with a Dockerfile keyword. BuildKit rejects this Dockerfile too.`,
-  });
+  return looksLikeDockerfile(instructions[0], unknownLine, file) &&
+    usesDockerfileSyntax(content)
+    ? unknownLine
+    : null;
 };
 
-export const parseDockerfile = (
-  content: string,
-  file = "Dockerfile"
-): DockerfileInstruction[] => {
+const readInstructions = (content: string, file: string): ParserState => {
   const state = createParserState(getEscapeCharacter(content, file));
   const lines = content.split(/\r?\n/u);
 
@@ -471,7 +468,28 @@ export const parseDockerfile = (
     });
   }
 
-  rejectUnknownInstruction(state, content, file);
+  return state;
+};
+
+/** True when a line of a Dockerfile starts with no keyword BuildKit knows. */
+export const hasUnknownInstruction = (content: string, file: string): boolean =>
+  findRejectedLine(readInstructions(content, file), content, file) !== null;
+
+export const parseDockerfile = (
+  content: string,
+  file = "Dockerfile"
+): DockerfileInstruction[] => {
+  const state = readInstructions(content, file);
+  const line = findRejectedLine(state, content, file);
+
+  // Skipping the line would report on a part of the file. The message does not
+  // quote it, since it may hold a secret.
+  if (line !== null) {
+    throw new ParseError({
+      file,
+      message: `Unknown instruction: line ${line} does not start with a Dockerfile keyword. BuildKit rejects this Dockerfile too.`,
+    });
+  }
 
   return state.instructions;
 };

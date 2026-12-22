@@ -2,11 +2,16 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { getEscapeCharacter } from "../parsers/dockerfile-directives";
-import { parseDockerfile } from "../parsers/dockerfile-parser";
+import {
+  hasUnknownInstruction,
+  parseDockerfile,
+} from "../parsers/dockerfile-parser";
+import {
+  hasDockerfilePrefix,
+  startsDockerfile,
+} from "../parsers/dockerfile-start";
 
-// Program source, documents and data. Only the last extension counts, so
-// `dockerfile.test.ts` is source and `Dockerfile.web.prod` is not.
-const OTHER_FILE_EXTENSIONS = new Set([
+const DOCUMENT_EXTENSIONS = new Set([
   "adoc",
   "html",
   "markdown",
@@ -14,19 +19,33 @@ const OTHER_FILE_EXTENSIONS = new Set([
   "mdx",
   "rst",
   "txt",
+]);
+
+// Program source, documents and data. Only the last extension counts, so
+// `dockerfile.test.ts` is source and `Dockerfile.web.prod` is not.
+const OTHER_FILE_EXTENSIONS = new Set([
+  ...DOCUMENT_EXTENSIONS,
+  "cfg",
+  "conf",
   "diff",
+  "env",
   "hcl",
+  "ini",
   "json",
+  "log",
   "patch",
   "rej",
   "snap",
+  "sql",
   "toml",
   "vim",
   "xml",
   "yaml",
   "yml",
   "bash",
+  "bat",
   "c",
+  "cmd",
   "cjs",
   "cpp",
   "cs",
@@ -39,25 +58,24 @@ const OTHER_FILE_EXTENSIONS = new Set([
   "kt",
   "lua",
   "mjs",
+  "mk",
   "mts",
+  "nix",
   "php",
   "pl",
+  "ps1",
   "py",
   "rb",
   "rs",
   "scala",
   "sh",
   "swift",
+  "tf",
   "ts",
   "tsx",
 ]);
 
-const DOCKERFILE_PREFIX = "dockerfile.";
 const FIRST_KEYWORD_RE = /^(?:arg|from)\b/iu;
-
-// `arg = 1` is an assignment in another language, not an ARG.
-const ARG_ARGS_RE = /^[^=\s]/u;
-const FROM_ARGS_RE = /^(?:--\S+\s+)*(?!--)\S+(?:\s+as\s+\S+)?$/iu;
 
 const isCodeLine = (line: string): boolean => {
   const trimmed = line.trim();
@@ -84,14 +102,18 @@ const startsLikeDockerfile = (content: string, file: string): boolean => {
   const head = lastIndex === -1 ? lines : lines.slice(0, lastIndex + 1);
   const first = parseDockerfile(head.join("\n")).at(0);
 
-  if (first === undefined) {
-    return false;
-  }
-
-  return first.instruction === "ARG"
-    ? ARG_ARGS_RE.test(first.args)
-    : FROM_ARGS_RE.test(first.args);
+  return first !== undefined && startsDockerfile(first);
 };
+
+// A document may start with a line like `FROM alpine` too. A line of prose
+// further down tells it from a Dockerfile.
+const isDockerfileText = (
+  content: string,
+  file: string,
+  extension: string
+): boolean =>
+  startsLikeDockerfile(content, file) &&
+  !(DOCUMENT_EXTENSIONS.has(extension) && hasUnknownInstruction(content, file));
 
 /**
  * True for program source, a document or a data file named like a Dockerfile,
@@ -100,12 +122,9 @@ const startsLikeDockerfile = (content: string, file: string): boolean => {
  * Dockerfile for a Go service.
  */
 export const isSourceOrDocument = (file: string): boolean => {
-  const base = path.basename(file).toLowerCase();
+  const extension = path.extname(file).slice(1).toLowerCase();
 
-  if (
-    !base.startsWith(DOCKERFILE_PREFIX) ||
-    !OTHER_FILE_EXTENSIONS.has(path.extname(base).slice(1))
-  ) {
+  if (!hasDockerfilePrefix(file) || !OTHER_FILE_EXTENSIONS.has(extension)) {
     return false;
   }
 
@@ -115,7 +134,7 @@ export const isSourceOrDocument = (file: string): boolean => {
     // Synchronous reads keep one file open at a time.
     return (
       fs.lstatSync(file).isFile() &&
-      !startsLikeDockerfile(fs.readFileSync(file, "utf-8"), file)
+      !isDockerfileText(fs.readFileSync(file, "utf-8"), file, extension)
     );
   } catch {
     // The scan reads the file again and reports why it could not.
