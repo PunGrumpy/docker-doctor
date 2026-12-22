@@ -1,0 +1,5 @@
+---
+"@docker-doctor/cli": patch
+---
+
+Refuse a Compose file that some versions of Compose read in another way than docker-doctor does. `web: { image: nginx:1.27.0, ?privileged: true }` runs a privileged container under Docker Compose 2.40, and docker-doctor read a key named `?privileged` and scored the file 100. The same could be done with a tag that holds a comma (`cap_add: [!,x ALL]`), an anchor name that holds a colon (`API_TOKEN: &a:value`), a list item in brackets that ends in a colon, and a quoted value that ends its line in an escaped quote and goes on at the start of the next one. docker-doctor now stops at such a place and names its line.

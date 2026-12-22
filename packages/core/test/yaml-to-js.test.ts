@@ -170,6 +170,7 @@ const MODULUS = 2_147_483_647;
 const MULTIPLIER = 48_271;
 const WARM_UP_DRAWS = 5;
 
+// The parser refuses a tag that ends at a comma or a bracket.
 const SCALARS = [
   "x",
   "1",
@@ -184,10 +185,10 @@ const SCALARS = [
   "''",
   "'q s'",
   '"d\\tq"',
-  "!reset",
+  "!reset ",
   "!reset x",
   "!override v",
-  "!override",
+  "!override ",
   "007",
 ] as const;
 

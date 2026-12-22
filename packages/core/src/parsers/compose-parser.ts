@@ -23,7 +23,7 @@ import type { ComposeLocator, ComposeValue } from "../types/index";
 import type { MergeRule } from "./compose-overlay";
 import { mergeEntries, mergeRuleAt, overlayCompose } from "./compose-overlay";
 import { isComposeMapping, isComposeValue } from "./compose-value";
-import { parseComposeYaml } from "./go-yaml";
+import { findOtherReading, parseComposeYaml } from "./go-yaml";
 import type { AliasTargets } from "./yaml-to-js";
 import { findAliasTargets, isMergeKey, toJsValue } from "./yaml-to-js";
 
@@ -512,9 +512,20 @@ export const readComposeFile = (
     replacedPaths: [],
   };
 
-  const { documents: docs, lineCounter } = parseComposeYaml(content, {
-    customTags: COMPOSE_TAGS,
-  });
+  const {
+    documents: docs,
+    lineCounter,
+    text,
+  } = parseComposeYaml(content, { customTags: COMPOSE_TAGS });
+
+  // An error of the yaml package says more about a broken file.
+  const otherReading = docs.every((doc) => doc.errors.length === 0)
+    ? findOtherReading({ lineCounter, text })
+    : undefined;
+
+  if (otherReading !== undefined) {
+    throw new ParseError({ file: filepath, message: otherReading });
+  }
 
   for (const [index, doc] of docs.entries()) {
     const duplicate =

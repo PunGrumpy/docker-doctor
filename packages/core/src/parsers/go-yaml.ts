@@ -19,12 +19,42 @@ const DOCUMENT_MARK = "\u0002";
 const FLOW_END_MARK = "\u0018";
 const VALUE_MARK = "\u001F";
 
-const FLOW_DEPTH = new Map([
-  ["[", 1],
-  ["]", -1],
-  ["{", 1],
-  ["}", -1],
-]);
+interface YamlToken {
+  /** The bracket the token stands in. There is none in the block structure. */
+  bracket: string | undefined;
+  isValue: boolean;
+  start: number;
+  text: string;
+}
+
+// The tokens the yaml package cuts a text into, without the marks it adds.
+const readTokens = function* readTokens(text: string): Generator<YamlToken> {
+  const brackets: string[] = [];
+  let isValue = false;
+  let start = 0;
+
+  for (const token of new Lexer().lex(text)) {
+    if (!isValue && token === VALUE_MARK) {
+      isValue = true;
+    } else if (!isValue && token === FLOW_END_MARK) {
+      brackets.length = 0;
+    } else if (isValue || token !== DOCUMENT_MARK) {
+      yield { bracket: brackets.at(-1), isValue, start, text: token };
+
+      if (!isValue && (token === "[" || token === "{")) {
+        brackets.push(token);
+      } else if (!isValue && (token === "]" || token === "}")) {
+        brackets.pop();
+      }
+
+      start += token.length;
+      isValue = false;
+    }
+  }
+};
+
+const isQuoted = ({ isValue, text }: YamlToken): boolean =>
+  !isValue && (text.startsWith('"') || text.startsWith("'"));
 
 // The file with its lone line breaks as part of the values they stand in, or
 // undefined when one of them ends a comment or a line of the block structure.
@@ -33,38 +63,24 @@ const FLOW_DEPTH = new Map([
 // of these breaks both read a file alike, so where the lexer sees quotes or
 // brackets around it, go-yaml does too, and so on to the last one.
 const keepBreaksInValues = (source: string): string | undefined => {
-  const lexer = new Lexer();
-  let text = "";
-  let depth = 0;
-  let isValue = false;
+  let kept = "";
 
-  for (const token of lexer.lex(source.replaceAll(LONE_LINE_BREAKS, " "))) {
-    if (!isValue && token === VALUE_MARK) {
-      isValue = true;
-    } else if (!isValue && token === FLOW_END_MARK) {
-      depth = 0;
-    } else if (isValue || token !== DOCUMENT_MARK) {
-      const written = source.slice(text.length, text.length + token.length);
+  for (const token of readTokens(source.replaceAll(LONE_LINE_BREAKS, " "))) {
+    const { bracket, isValue, start, text } = token;
+    const written = source.slice(start, start + text.length);
+    const isOutside = bracket === undefined || text.startsWith("#");
 
-      const isQuoted =
-        !isValue && (token.startsWith('"') || token.startsWith("'"));
-
-      const isOutside = depth < 1 || token.startsWith("#");
-
-      if (!isQuoted && isOutside && LONE_LINE_BREAK.test(written)) {
-        return undefined;
-      }
-
-      text +=
-        isValue || isQuoted
-          ? written.replaceAll(FOLDED_LINE_BREAKS, " ")
-          : token;
-      depth += isValue ? 0 : (FLOW_DEPTH.get(token) ?? 0);
-      isValue = false;
+    if (!isQuoted(token) && isOutside && LONE_LINE_BREAK.test(written)) {
+      return undefined;
     }
+
+    kept +=
+      isValue || isQuoted(token)
+        ? written.replaceAll(FOLDED_LINE_BREAKS, " ")
+        : text;
   }
 
-  return text.length === source.length ? text : undefined;
+  return kept.length === source.length ? kept : undefined;
 };
 
 export interface YamlText {
@@ -101,6 +117,93 @@ export const toYamlText = (content: string): YamlText => {
   return { lineCounter, text };
 };
 
+// The yaml package cuts a quoted value where a line starts too far left. It
+// then takes the last quote of `'it''` or `"it\"` for the closing one, though
+// the quote is part of the value, and go-yaml reads on.
+const isClosed = (quoted: string): boolean => {
+  const inner = quoted.slice(1, -1);
+  const escapeCharacter = quoted.startsWith("'") ? "'" : "\\";
+  let end = inner.length;
+
+  while (inner[end - 1] === escapeCharacter) {
+    end -= 1;
+  }
+
+  return (inner.length - end) % 2 === 0;
+};
+
+const describeOtherReading = (
+  { bracket, isValue, text }: YamlToken,
+  before: YamlToken | undefined,
+  next = " "
+): string | undefined => {
+  if (isValue) {
+    return bracket !== undefined && text.startsWith("?")
+      ? 'A "?" in brackets starts a key in some versions of Compose'
+      : undefined;
+  }
+
+  switch (text[0]) {
+    case "'":
+    case '"': {
+      return isClosed(text) ? undefined : "Missing closing quote";
+    }
+
+    case "!": {
+      return next.trim() === ""
+        ? undefined
+        : "A tag ends only at a blank in some versions of Compose";
+    }
+
+    case "&":
+    case "*": {
+      return /^.[\w-]+[:?]/u.test(text)
+        ? 'An anchor name ends at a ":" or "?" in some versions of Compose'
+        : undefined;
+    }
+
+    case ":": {
+      const endsItem = next === "," || next === "]";
+
+      return bracket === "[" && endsItem && before?.isValue === true
+        ? 'A ":" at the end of a list item is part of it in some versions of Compose'
+        : undefined;
+    }
+
+    default: {
+      return undefined;
+    }
+  }
+};
+
+/**
+ * Says where Compose may read a file in another way than the yaml package,
+ * which would hide a setting from every rule. Except for the quotes, these
+ * are habits of go-yaml v3, which compose-go 2.9 reads with. compose-go 2.18
+ * reads with go-yaml v4, which dropped them, so the file has two meanings.
+ */
+export const findOtherReading = ({
+  lineCounter,
+  text,
+}: YamlText): string | undefined => {
+  let before: YamlToken | undefined;
+
+  for (const token of readTokens(text)) {
+    const next = text[token.start + token.text.length];
+    const said = describeOtherReading(token, before, next);
+
+    if (said !== undefined) {
+      const { col, line } = lineCounter.linePos(token.start);
+
+      return `${said} at line ${line}, column ${col}`;
+    }
+
+    before = token.text.trim() === "" ? before : token;
+  }
+
+  return undefined;
+};
+
 // go-yaml reads these collections as the list or mapping they are written as,
 // and it decodes bytes to text. The yaml package builds values for them that
 // no rule reads, so a tag hid what it stands on.
@@ -115,9 +218,8 @@ const GO_YAML_TAGS: Tags = [
   },
 ];
 
-interface YamlDocuments {
+interface YamlDocuments extends YamlText {
   documents: Document.Parsed[];
-  lineCounter: LineCounter;
 }
 
 /**
@@ -145,5 +247,5 @@ export const parseComposeYaml = (
     uniqueKeys,
   });
 
-  return { documents: "empty" in parsed ? [] : parsed, lineCounter };
+  return { documents: "empty" in parsed ? [] : parsed, lineCounter, text };
 };
