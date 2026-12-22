@@ -2,7 +2,7 @@ import { ParseError } from "../errors";
 import { hasText } from "../text";
 import type { DockerfileDirectives } from "../types/index";
 
-const DIRECTIVE_RE = /^#\s*(?<key>[a-zA-Z][a-zA-Z0-9]*)\s*=(?<value>.*)$/u;
+const DIRECTIVE_RE = /^#\s*(?<key>[a-zA-Z][a-zA-Z0-9]*)\s*=(?<value>.*)$/su;
 const LEADING_BOM = /^\uFEFF/u;
 const DIRECTIVE_KEYS = new Set(["check", "escape", "syntax"]);
 

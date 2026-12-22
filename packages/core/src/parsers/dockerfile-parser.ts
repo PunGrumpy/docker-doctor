@@ -130,6 +130,18 @@ const closeInstruction = (state: ParserState): void => {
   state.rawAccumulator = [];
 };
 
+// BuildKit drops every carriage return that ends a line, as in the `\r\r\n`
+// that converting line endings twice leaves.
+const withoutLineEnd = (rawLine: string): string => {
+  let end = rawLine.length;
+
+  while (rawLine[end - 1] === "\r") {
+    end -= 1;
+  }
+
+  return rawLine.slice(0, end);
+};
+
 const matchInstructionKeyword = (
   lineContent: string
 ): { instruction: string; args: string } | null => {
@@ -185,9 +197,13 @@ export const findHeredocOpeners = (line: string): HeredocOpener[] => {
 export const isHeredocEnd = (
   rawLine: string,
   delimiter: HeredocOpener
-): boolean =>
-  (delimiter.stripTabs ? rawLine.replace(/^\t+/u, "") : rawLine) ===
-  delimiter.name;
+): boolean => {
+  const line = withoutLineEnd(rawLine);
+
+  return (
+    (delimiter.stripTabs ? line.replace(/^\t+/u, "") : line) === delimiter.name
+  );
+};
 
 const processHeredocLine = (
   state: ParserState,
@@ -293,7 +309,7 @@ export const parseDockerfile = (
   const lines = content.split(/\r?\n/u);
 
   for (const [i, rawLine] of lines.entries()) {
-    const line = rawLine.replaceAll(NEXT_LINE, " ");
+    const line = withoutLineEnd(rawLine).replaceAll(NEXT_LINE, " ");
     const trimmed = line.trim();
     const lineNum = i + 1;
     const insideHeredoc = state.heredocQueue.length > 0;
