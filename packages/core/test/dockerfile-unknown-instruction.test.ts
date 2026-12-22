@@ -69,6 +69,11 @@ describe("an instruction BuildKit does not know", () => {
     `"USER" ${CANARY}`,
     `["${CANARY}"]`,
     `&& echo ${CANARY}`,
+    `$(echo ${CANARY})`,
+    `$CMD ${CANARY}`,
+    `@${CANARY}`,
+    `%${CANARY}`,
+    `__${CANARY}`,
   ])("the message does not quote the line %s", (line) => {
     for (let index = 0; index <= LINES.length; index += 1) {
       const message = parseErrorOf(withLine(index, line))?.message;
@@ -105,6 +110,11 @@ describe("a file BuildKit does not read as it stands", () => {
     "%%EXTRA_STEPS%%",
     "__EXTRA_STEPS__",
     "$EXTRA_STEPS",
+    `\${EXTRA_STEPS}`,
+    "%EXTRA_STEPS%",
+    "%{ if dev ~}",
+    "% if dev:",
+    "@[if DEV]@",
   ])("a template with the line %s keeps its other instructions", (line) => {
     for (let index = 0; index <= LINES.length; index += 1) {
       const template = `${withLine(index, line)}\nnpm run build`;
@@ -126,6 +136,11 @@ describe("a file BuildKit does not read as it stands", () => {
     ["a tag that an ENV leaves open", ['ENV A="{{', "  .version", '}}"']],
     ["a block that a RUN leaves open", ["RUN echo {%", "  if dev %} a"]],
     ["a tag that a LABEL leaves open", ["LABEL a=<%=", "version %>"]],
+    ["a comment that an ENV leaves open", ['ENV A="{#', "  why", '#}"']],
+    [
+      "a tag line of Terraform in a RUN",
+      ["RUN apk add \\", "%{ if dev ~}", "  curl \\", "%{ endif ~}", "  git"],
+    ],
     [
       "a name in percent signs",
       ["RUN set -x; \\", '  packages="%%PACKAGES%%', '  " \\', "  && ls"],
@@ -138,7 +153,7 @@ describe("a file BuildKit does not read as it stands", () => {
     }
   });
 
-  test.each(["template", "tmpl", "j2", "erb", "in", "TPL"])(
+  test.each(["template", "tmpl", "j2", "erb", "in", "TPL", "tftpl"])(
     "a file named Dockerfile.%s is a template whatever its lines hold",
     (extension) => {
       const file = `svc/Dockerfile.${extension}`;
@@ -160,6 +175,10 @@ describe("a file BuildKit does not read as it stands", () => {
     ["a tag in a comment", ["# {{ version }}", "# {% raw %}", "#{{"]],
     ["a shell line that starts with a dollar", ["RUN a && \\", "  $CMD b"]],
     ["a shell pattern", [`RUN echo \${A%%B} \${C%%D}`]],
+    ["a format in braces", ['RUN printf "{%s}" x', "RUN date +'<%Y'"]],
+    ["a format of Docker", ["RUN docker ps --format \\", "  {{.ID}}"]],
+    ["a format of curl", ["RUN curl -w \\", "  %{http_code} example.com"]],
+    ["two braces in quotes", ["RUN grep -q '{{' /a", "RUN sed 's/{{/</' /a"]],
   ])("%s makes no template", (_name, lines) => {
     const content = [...LINES, ...lines, "USR root"].join("\n");
 
