@@ -29,14 +29,16 @@ const OPENERS = [
 // A shell runs a line that only looks like the delimiter, as in `  EOF`, as a
 // command and goes on. The rules have to read what comes after it too.
 describe.each(OPENERS)("a script opened by $run", ({ decoys, end, run }) => {
-  const expected = rulesOf(`bash ${run}`, SCRIPT, end);
-
   test("is read to its end", () => {
-    expect(expected).toContain("docker-doctor/clean-package-cache");
-    expect(expected).toContain("docker-doctor/avoid-run-cd");
+    const rules = rulesOf(`bash ${run}`, SCRIPT, end);
+
+    expect(rules).toContain("docker-doctor/clean-package-cache");
+    expect(rules).toContain("docker-doctor/avoid-run-cd");
   });
 
   test.each(decoys)("does not end at %p", (decoy) => {
+    const expected = rulesOf(`bash ${run}`, SCRIPT, end);
+
     for (let at = 0; at <= SCRIPT.length; at += 1) {
       expect(
         rulesOf(`bash ${run}`, SCRIPT.toSpliced(at, 0, decoy), end)

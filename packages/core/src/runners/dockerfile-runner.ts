@@ -41,7 +41,6 @@ const withOnbuildTriggers = (
 
     if (heredocHeader !== undefined) {
       trigger.heredocHeader = heredocHeader;
-      trigger.heredocStart = inst.heredocStart;
     }
 
     return [inst, trigger];

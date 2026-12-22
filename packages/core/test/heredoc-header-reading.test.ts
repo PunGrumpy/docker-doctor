@@ -126,6 +126,25 @@ describe("a RUN that is one heredoc word", () => {
   });
 });
 
+describe("an opener with its delimiter in quotes", () => {
+  test("keeps every blank around a line break in the delimiter", () => {
+    expect(
+      rulesOfLines([
+        "RUN cat <<'a \\",
+        "  b' >/x && bash <<EOF",
+        "text",
+        "a   b",
+        ...BODY,
+        "EOF",
+      ])
+    ).toEqual(SCRIPT);
+  });
+
+  test("holds an operator that ends no redirection", () => {
+    expect(rulesOfLines(["RUN <<'a;b' bash", ...BODY, "a;b"])).toEqual(SCRIPT);
+  });
+});
+
 describe("an opener with a line break in or before it", () => {
   test.each(["\\\n<<EOF", "<\\\n<EOF", "<<\\\nEOF", "<<E\\\nOF"])(
     "RUN %j has its body below the whole opener",
