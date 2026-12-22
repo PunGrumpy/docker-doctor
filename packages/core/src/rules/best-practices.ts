@@ -150,7 +150,7 @@ export const requireLabels: DockerfileRule = {
     const argDefaults = collectGlobalArgDefaults(instructions);
     const namedStages = new Map<string, { hasLabel: boolean }>();
     let current = { hasLabel: false };
-    let fromLine = 1;
+    let fromLine = instructions[0]?.line ?? 1;
 
     for (const inst of instructions) {
       if (inst.instruction === "LABEL") {

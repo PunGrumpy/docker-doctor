@@ -62,7 +62,7 @@ export const noRootUser: DockerfileRule = {
     const argDefaults = collectGlobalArgDefaults(instructions);
     let currentStage: string | null = null;
     let lastUser = "root";
-    let lastUserLine = 1;
+    let lastUserLine = instructions[0]?.line ?? 1;
 
     for (const inst of instructions) {
       if (inst.instruction === "FROM") {
