@@ -2,6 +2,7 @@ import {
   matchParserDirective,
   stripLeadingBom,
 } from "../parsers/dockerfile-directives";
+import { findHeredocOpeners, isHeredocEnd } from "../parsers/dockerfile-parser";
 import {
   findProviderTokens,
   isMaskedSecretKey,
@@ -1294,13 +1295,105 @@ const redactJoinedRuns = (
   return masked;
 };
 
+const HEREDOC_INSTRUCTION_RE = new RegExp(
+  String.raw`${INSTRUCTION}(?:RUN|COPY|ADD)${BLANK}`,
+  "iu"
+);
+
+// Where a command of a script ends: a line break outside its strings and
+// comments that no backslash covers.
+const COMMAND_END_RE =
+  /\\.|'[^']*'|"(?:[^"\\]|\\.)*"|(?<![^\s;&|()])#[^\n]*|(?<end>\n)/gsu;
+
+const redactLongCommands = (script: string): string[] => {
+  const commands: string[] = [];
+  let from = 0;
+
+  for (const { groups, index } of script.matchAll(COMMAND_END_RE)) {
+    if (groups?.end !== undefined) {
+      commands.push(script.slice(from, index));
+      from = index + 1;
+    }
+  }
+
+  commands.push(script.slice(from));
+
+  return commands.flatMap((command) =>
+    command.includes("\n") ? redactSecrets(command).split("\n") : [command]
+  );
+};
+
+// The lines between a heredoc's opener and the line that ends it.
+const findHeredocs = (
+  lines: readonly string[],
+  escapeCharacter: EscapeCharacter
+): Span[] => {
+  const heredocs: Span[] = [];
+  let next = 0;
+
+  for (const run of findJoinedRuns(lines, escapeCharacter)) {
+    if (run[0] < next || !run.some((index) => lines[index].includes("<<"))) {
+      continue;
+    }
+
+    const header = run
+      .map((index) => lines[index])
+      .join("\n")
+      .replaceAll(LINE_CONTINUATION_RE[escapeCharacter], "");
+
+    const openers = HEREDOC_INSTRUCTION_RE.test(header)
+      ? findHeredocOpeners(header)
+      : [];
+
+    next = (run.at(-1) ?? 0) + 1;
+
+    for (const opener of openers) {
+      const start = next;
+
+      while (next < lines.length && !isHeredocEnd(lines[next], opener)) {
+        next += 1;
+      }
+
+      heredocs.push({ end: next, start });
+      next += 1;
+    }
+  }
+
+  return heredocs;
+};
+
+// A heredoc holds a script of its own, whose strings can span lines and whose
+// lines go on after a backslash, whatever the `escape` directive says.
+const redactHeredocs = (
+  lines: readonly string[],
+  escapeCharacter: EscapeCharacter
+): string[] => {
+  const masked = [...lines];
+
+  for (const { end, start } of findHeredocs(lines, escapeCharacter)) {
+    const script = redactLongCommands(lines.slice(start, end).join("\n"));
+
+    for (let index = start; index < end; index += 1) {
+      masked[index] = script[index - start];
+    }
+  }
+
+  return masked;
+};
+
 /**
  * Masks the lines of a file like `redactSecrets`, and also the lines of a
  * YAML block scalar under a secret key. Lines are joined as BuildKit joins
  * them, with the escape character a Dockerfile sets.
  */
 export const redactSecretLines = (lines: readonly string[]): string[] => {
-  const joinedRuns = redactJoinedRuns(lines, escapeCharacterOf(lines));
+  const escapeCharacter = escapeCharacterOf(lines);
+
+  const joinedRuns = redactJoinedRuns(
+    redactHeredocs(lines, escapeCharacter),
+    escapeCharacter
+  );
+
   let keyColumn: number | undefined;
 
   return lines.map((line, index) => {
