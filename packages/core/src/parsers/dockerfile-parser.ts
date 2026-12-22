@@ -8,7 +8,9 @@ import {
   getEscapeCharacter,
   parseDockerfileDirectives,
   parseFrontendImage,
+  stripLeadingBom,
 } from "./dockerfile-directives";
+import { trimGoSpace } from "./go-space";
 import { maskQuotedText } from "./shell-quotes";
 
 const DOCKERFILE_KEYWORDS = new Set([
@@ -49,10 +51,13 @@ const SHELL_OPERATOR_RE = /[;&|()>]/u;
 // as `{% if dev %}`, `<% end %>`, `@BASE@`, `%%FROM%%` and `$EXTRA_STEPS`.
 const TEMPLATE_LINE_RE = /^(?:\{[#%{]|<%|__|[$%@])/u;
 
-const WHITESPACE_RE = /\s/u;
+// The blanks that may stand between `<<` and its delimiter.
+const PLAIN_BLANKS_RE = /^[\t\r ]+$/u;
 
-// Go counts this as a space and JavaScript does not.
+// Go counts this as a space and `\s` does not. A vertical tab stands in for it
+// in the arguments, as BuildKit treats the two alike there.
 const NEXT_LINE = "\u0085";
+const VERTICAL_TAB = "\v";
 
 // BuildKit ends a heredoc only on a line that is exactly the delimiter.
 // With `<<-` it strips leading tabs (not spaces) before comparing.
@@ -71,8 +76,8 @@ interface ParserState {
   instructions: DockerfileInstruction[];
   // The instruction's lines read so far, joined, without a heredoc body.
   header: string;
-  // Whether a blank came before the escape character of the last line.
-  headerEndsInBlank: boolean;
+  // The blanks read since the last text of the header.
+  headerBlanks: string;
   currentInstruction: string;
   currentArgs: string;
   startLine: number;
@@ -91,7 +96,7 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   escapeCharacter,
   hasTemplateLine: false,
   header: "",
-  headerEndsInBlank: false,
+  headerBlanks: "",
   heredocHeader: null,
   heredocQueue: [],
   instructions: [],
@@ -117,7 +122,7 @@ const closeInstruction = (state: ParserState): void => {
   }
 
   state.header = "";
-  state.headerEndsInBlank = false;
+  state.headerBlanks = "";
   state.currentInstruction = "";
   state.currentArgs = "";
   state.heredocHeader = null;
@@ -136,14 +141,17 @@ const withoutLineEnd = (rawLine: string): string => {
   return rawLine.slice(0, end);
 };
 
-const matchInstructionKeyword = (
-  lineContent: string
-): { instruction: string; args: string } | null => {
+interface Header {
+  instruction: string;
+  args: string;
+}
+
+const matchInstructionKeyword = (lineContent: string): Header | null => {
   const groups = INSTRUCTION_RE.exec(lineContent)?.groups;
   const instruction = groups?.inst.toUpperCase();
 
   return hasText(instruction) && DOCKERFILE_KEYWORDS.has(instruction)
-    ? { args: groups?.args?.trim() ?? "", instruction }
+    ? { args: trimGoSpace(groups?.args ?? ""), instruction }
     : null;
 };
 
@@ -173,7 +181,9 @@ export const findHeredocOpeners = (line: string): HeredocOpener[] =>
       fd,
     } = HEREDOC_WORD_RE.exec(word.text)?.groups ?? {};
 
-    const [name, ...rest] = splitBuildKitWords(delimiter, false) ?? [];
+    // Go's scanner drops a byte order mark in front, and so does trimStart.
+    const [name, ...rest] =
+      splitBuildKitWords(delimiter.trimStart(), false) ?? [];
 
     return name === undefined || rest.length > 0
       ? []
@@ -215,27 +225,30 @@ const processHeredocLine = (
   }
 };
 
-const canOpenHeredoc = (state: ParserState): boolean => {
-  const instruction =
-    state.currentInstruction === "ONBUILD"
-      ? matchInstructionKeyword(state.currentArgs)?.instruction
-      : state.currentInstruction;
+const canOpenHeredoc = ({ args, instruction }: Header): boolean => {
+  const keyword =
+    instruction === "ONBUILD"
+      ? matchInstructionKeyword(args)?.instruction
+      : instruction;
 
-  return instruction !== undefined && HEREDOC_INSTRUCTIONS.has(instruction);
+  return keyword !== undefined && HEREDOC_INSTRUCTIONS.has(keyword);
 };
 
 const finishHeader = (state: ParserState): void => {
-  const matched = matchInstructionKeyword(state.header);
+  const header = matchInstructionKeyword(state.header);
 
-  if (matched === null) {
+  if (header === null) {
     state.unknownLine ??= state.startLine;
     state.hasTemplateLine ||= TEMPLATE_LINE_RE.test(state.header);
+    closeInstruction(state);
+
+    return;
   }
 
-  state.currentInstruction = matched?.instruction ?? "";
-  state.currentArgs = matched?.args ?? "";
+  state.currentInstruction = header.instruction;
+  state.currentArgs = header.args.replaceAll(NEXT_LINE, VERTICAL_TAB);
 
-  if (canOpenHeredoc(state) && state.currentArgs.includes("<<")) {
+  if (canOpenHeredoc(header) && state.currentArgs.includes("<<")) {
     state.heredocQueue = findHeredocOpeners(state.currentArgs);
 
     if (state.heredocQueue.length > 0) {
@@ -267,11 +280,16 @@ const textBeforeEscape = (
     : null;
 };
 
-const isBlank = (char: string | undefined): boolean =>
-  char !== undefined && WHITESPACE_RE.test(char);
+const joinBlanks = (blanks: string): string => {
+  if (blanks === "") {
+    return "";
+  }
+
+  return PLAIN_BLANKS_RE.test(blanks) ? " " : VERTICAL_TAB;
+};
 
 // BuildKit joins the lines of an instruction with nothing between them, so a
-// word may go on in the next line. The blanks around a break become one space.
+// word may go on in the next line. The blanks around a break become one.
 const processInstructionLine = (
   state: ParserState,
   line: string,
@@ -279,20 +297,19 @@ const processInstructionLine = (
 ): void => {
   const continued = textBeforeEscape(line, state.escapeCharacter);
   const part = continued ?? line;
-  const text = part.trim();
+  const text = trimGoSpace(part);
+  const textStart = part.indexOf(text);
 
   if (state.header === "") {
     state.startLine = lineNum;
-  }
-
-  const separatesWords =
-    state.header !== "" && (state.headerEndsInBlank || isBlank(part[0]));
-
-  if (text === "") {
-    state.headerEndsInBlank = separatesWords;
+    state.header = text;
+    state.headerBlanks = part.slice(textStart + text.length);
+  } else if (text === "") {
+    state.headerBlanks += part;
   } else {
-    state.header += (separatesWords ? " " : "") + text;
-    state.headerEndsInBlank = isBlank(part.at(-1));
+    state.header +=
+      joinBlanks(state.headerBlanks + part.slice(0, textStart)) + text;
+    state.headerBlanks = part.slice(textStart + text.length);
   }
 
   if (continued === null) {
@@ -341,8 +358,8 @@ export const parseDockerfile = (
   const lines = content.split(/\r?\n/u);
 
   for (const [i, rawLine] of lines.entries()) {
-    const line = withoutLineEnd(rawLine).replaceAll(NEXT_LINE, " ");
-    const trimmed = line.trim();
+    const line = withoutLineEnd(i === 0 ? stripLeadingBom(rawLine) : rawLine);
+    const trimmed = trimGoSpace(line);
     const lineNum = i + 1;
     const insideHeredoc = state.heredocQueue.length > 0;
 
