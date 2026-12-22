@@ -4,14 +4,66 @@ interface BuilderFlags {
   // What stands behind the flags.
   command: string;
   flags: string[];
-  // The flags as the text has them, up to the command or the `--` before it.
+  // The flags as the text has them, up to the command or the `--` before it,
+  // with a blank behind each letter that BuildKit takes for one.
   written: string;
 }
 
-// BuildKit reads the flags byte by byte. No blank outside ASCII ends one but
-// U+0085 and U+00A0, whose first byte stays in the flag.
+interface Flag {
+  end: number;
+  flag: string;
+  // The character that ends the flag, or nothing at the end of the text.
+  last: string;
+}
+
 const BLANKS = new Set(["\t", "\n", "\v", "\f", "\r", " "]);
-const FLAG_ENDS = new Set([...BLANKS, "\u0085", "\u00A0"]);
+
+// BuildKit reads the flags byte by byte and takes these two for blanks as well.
+// So a letter such as `à`, which is the bytes 0xC3 and 0xA0, ends a flag.
+const BLANK_BYTES = new Set([0x85, 0xa0]);
+
+const isAscii = (char: string): boolean => char <= "\u007F";
+
+const endsFlag = (char: string): boolean =>
+  isAscii(char)
+    ? BLANKS.has(char)
+    : Buffer.from(char).some((byte) => BLANK_BYTES.has(byte));
+
+const endsInBlank = (char: string): boolean =>
+  isAscii(char) || BLANK_BYTES.has(Buffer.from(char).at(-1) ?? 0);
+
+const charAt = (text: string, at: number): string =>
+  at < text.length ? String.fromCodePoint(text.codePointAt(at) ?? 0) : "";
+
+// The first byte of a letter that ends a flag stays in the flag.
+const readFlag = (
+  text: string,
+  start: number,
+  escapeCharacter: string
+): Flag => {
+  let end = start;
+  let flag = "";
+  let last = charAt(text, end);
+  let quote = "";
+
+  while (last !== "" && (quote !== "" || !endsFlag(last))) {
+    const opensQuote = quote === "" && (last === "'" || last === '"');
+
+    if (opensQuote || last === quote) {
+      quote = opensQuote ? last : "";
+    } else if (last !== escapeCharacter) {
+      flag += last;
+    } else if (isAscii(text.charAt(end + 1))) {
+      end += 1;
+      flag += text.charAt(end);
+    }
+
+    end += last.length;
+    last = charAt(text, end);
+  }
+
+  return { end, flag: BLANKS.has(last) ? flag : flag + last, last };
+};
 
 /**
  * Splits the flags from the arguments of an instruction. This follows
@@ -25,6 +77,7 @@ export const splitBuilderFlags = (
 ): BuilderFlags => {
   const flags: string[] = [];
   let at = 0;
+  let written = "";
 
   const skipBlanks = (): void => {
     while (BLANKS.has(text[at])) {
@@ -34,44 +87,22 @@ export const splitBuilderFlags = (
 
   skipBlanks();
 
-  const start = at;
-  let flagsEnd = at;
-
   while (text.startsWith("--", at)) {
-    let flag = "";
-    let quote = "";
+    const start = at;
+    const { end, flag, last } = readFlag(text, at, escapeCharacter);
 
-    while (at < text.length && (quote !== "" || !FLAG_ENDS.has(text[at]))) {
-      const char = text[at];
-      const opensQuote = quote === "" && (char === "'" || char === '"');
-
-      if (opensQuote || char === quote) {
-        quote = opensQuote ? char : "";
-      } else if (char === escapeCharacter) {
-        at += 1;
-        flag += text.charAt(at);
-      } else {
-        flag += char;
-      }
-
-      at += 1;
-    }
-
-    flag += BLANKS.has(text[at]) ? "" : text.charAt(at);
+    at = end;
 
     if (flag === "--") {
       break;
     }
 
     flags.push(flag);
-    at += 1;
+    // The bytes of a letter behind the one that ends the flag start the command.
+    at += endsInBlank(last) ? last.length : 0;
     skipBlanks();
-    flagsEnd = at;
+    written += text.slice(start, at) + (isAscii(last) ? "" : " ");
   }
 
-  return {
-    command: trimGoSpace(text.slice(at)),
-    flags,
-    written: text.slice(start, flagsEnd),
-  };
+  return { command: trimGoSpace(text.slice(at)), flags, written };
 };

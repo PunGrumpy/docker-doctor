@@ -115,6 +115,30 @@ describe("a `--` that ends the flags of an instruction", () => {
     expect(parseDockerfile(instruction)[0]?.args).toBe(args);
   });
 
+  // BuildKit reads bytes, and takes 0x85 and 0xA0 for blanks. These end in one.
+  test.each(["\u00E0", "\u0420", "\u{1F605}", "\\\u00E0"])(
+    "%j ends a flag",
+    (letter) => {
+      const lines = [
+        "FROM node:22",
+        `COPY --chown=\${V:-\\ <<#x}${letter}["a", "/b"]`,
+        `RUN --mount=type=cache,target=/${letter}--network=host make`,
+        "USER root",
+      ];
+
+      expect(rulesOnLine(lines, 3)).toContain(
+        "docker-doctor/no-unsafe-build-features"
+      );
+      expect(rulesOnLine(lines, 4)).toContain("docker-doctor/no-root-user");
+    }
+  );
+
+  test("a letter with such a byte in its middle starts the command", () => {
+    expect(parseDockerfile('CMD --x=\u2140["a"]')[0]?.args).toBe(
+      '--x= \u2140["a"]'
+    );
+  });
+
   // The command is `--network=host`, which is no flag there.
   test.each(["RUN -- --network=host make", "RUN \u00A0--network=host make"])(
     "%j passes no flag to BuildKit",
