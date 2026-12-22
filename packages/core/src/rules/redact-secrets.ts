@@ -158,9 +158,15 @@ const QUOTED_ASSIGNMENT: AssignmentForm = {
 };
 
 // BuildKit drops every blank in front of an instruction, and a byte order mark
-// in front of the file. Only the five blanks after a keyword end it.
-const PAIRS_RE =
-  /(?<![^\n])(?:(?!\n)[\p{White_Space}\uFEFF])*(?:ONBUILD[\t\v\f\r ]+)*(?:ENV|ARG|LABEL)[\t\v\f\r ]+(?<pairs>[^\n]+)/giu;
+// in front of the file. After a keyword it takes five of them, and the secrets
+// rule takes any.
+const BLANK = String.raw`(?:(?!\n)[\p{White_Space}\uFEFF])`;
+const INSTRUCTION = String.raw`(?<![^\n])${BLANK}*(?:ONBUILD${BLANK}+)*`;
+
+const PAIRS_RE = new RegExp(
+  String.raw`${INSTRUCTION}(?:ENV|ARG|LABEL)${BLANK}+(?<pairs>[^\n]+)`,
+  "giu"
+);
 
 const PAIR_KEY_RE = /(?<!\P{White_Space})(?<key>[^\p{White_Space}=]+)=/gu;
 
@@ -340,8 +346,10 @@ const MAPPING_LINE_RE =
 // The old `ENV KEY value` form of a Dockerfile, without an equals sign, also
 // as an `ONBUILD` trigger. Docker still accepts it and `no-secrets-in-env`
 // flags it. The value is the rest of the line.
-const ENV_SPACE_FORM_RE =
-  /(?<![^\n])(?:(?!\n)[\p{White_Space}\uFEFF])*(?:ONBUILD[\t\v\f\r ]+)*ENV[\t\v\f\r ]+(?<key>[^\t\v\f\r\n =]+)[\t\v\f\r ]+(?<value>[^\n]+)/giu;
+const ENV_SPACE_FORM_RE = new RegExp(
+  String.raw`${INSTRUCTION}ENV${BLANK}+(?<key>[^\p{White_Space}\uFEFF=]+)${BLANK}+(?<value>[^\n]+)`,
+  "giu"
+);
 
 const COMMENT_START_RE = /[ \t]#/u;
 
