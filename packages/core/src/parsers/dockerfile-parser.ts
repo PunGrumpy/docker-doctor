@@ -91,7 +91,9 @@ interface ParserState {
   currentArgs: string;
   startLine: number;
   rawAccumulator: string[];
-  heredocQueue: HeredocOpener[];
+  heredocs: HeredocOpener[];
+  // How many of the heredocs have ended.
+  heredocsEnded: number;
   heredocHeader: string | null;
   heredocStart: number;
   escapeCharacter: string;
@@ -108,14 +110,20 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   header: "",
   headerBlanks: "",
   heredocHeader: null,
-  heredocQueue: [],
   heredocStart: 0,
+  heredocs: [],
+  heredocsEnded: 0,
   instructions: [],
   rawAccumulator: [],
   startLine: 0,
   unknownLine: null,
   written: "",
 });
+
+const openHeredoc = ({
+  heredocs,
+  heredocsEnded,
+}: ParserState): HeredocOpener | undefined => heredocs[heredocsEnded];
 
 const closeInstruction = (state: ParserState): void => {
   if (state.currentInstruction) {
@@ -140,6 +148,8 @@ const closeInstruction = (state: ParserState): void => {
   state.currentInstruction = "";
   state.currentArgs = "";
   state.heredocHeader = null;
+  state.heredocs = [];
+  state.heredocsEnded = 0;
   state.rawAccumulator = [];
 };
 
@@ -232,16 +242,17 @@ export const isHeredocEnd = (
 
 const processHeredocLine = (
   state: ParserState,
+  heredoc: HeredocOpener,
   rawLine: string,
   trimmed: string
 ): void => {
-  if (isHeredocEnd(rawLine, state.heredocQueue[0])) {
-    state.heredocQueue.shift();
+  if (isHeredocEnd(rawLine, heredoc)) {
+    state.heredocsEnded += 1;
   } else {
     state.currentArgs += (state.currentArgs ? " " : "") + trimmed;
   }
 
-  if (state.heredocQueue.length === 0) {
+  if (openHeredoc(state) === undefined) {
     closeInstruction(state);
   }
 };
@@ -286,13 +297,13 @@ const finishHeader = (state: ParserState): void => {
   state.currentArgs = header.args.replaceAll(NEXT_LINE, VERTICAL_TAB);
 
   if (canOpenHeredoc(written)) {
-    state.heredocQueue = findHeredocOpeners(written.args);
+    state.heredocs = findHeredocOpeners(written.args);
 
-    if (state.heredocQueue.length > 0) {
+    if (state.heredocs.length > 0) {
       const openers = findHeredocOpeners(state.currentArgs);
 
       // A delimiter in quotes holds its blanks, those around a break included.
-      if (!hasSameNames(openers, state.heredocQueue)) {
+      if (!hasSameNames(openers, state.heredocs)) {
         state.currentArgs = written.args;
       }
 
@@ -409,7 +420,7 @@ export const parseDockerfile = (
     const line = withoutLineEnd(i === 0 ? stripLeadingBom(rawLine) : rawLine);
     const trimmed = trimGoSpace(line);
     const lineNum = i + 1;
-    const insideHeredoc = state.heredocQueue.length > 0;
+    const heredoc = openHeredoc(state);
 
     // Comment lines are dropped by Docker's parser even mid-continuation, so
     // keep them out of args AND `raw` — raw-based rules must not see them.
@@ -417,31 +428,33 @@ export const parseDockerfile = (
     // Blank lines never carry instruction text. Outside a heredoc they are
     // skipped even mid-continuation. BuildKit does the same (with a
     // deprecation warning) instead of ending the instruction there.
-    if (!insideHeredoc && (trimmed.startsWith("#") || trimmed === "")) {
+    if (heredoc === undefined && (trimmed.startsWith("#") || trimmed === "")) {
       continue;
     }
 
     state.rawAccumulator.push(rawLine);
 
-    if (insideHeredoc) {
-      processHeredocLine(state, rawLine, trimmed);
-    } else {
+    if (heredoc === undefined) {
       processInstructionLine(state, line, lineNum);
+    } else {
+      processHeredocLine(state, heredoc, rawLine, trimmed);
     }
   }
 
   // The last line of the file may end in an escape character.
-  if (state.header !== "" && state.heredocQueue.length === 0) {
+  if (state.header !== "" && openHeredoc(state) === undefined) {
     finishHeader(state);
   }
+
+  const unterminated = openHeredoc(state);
 
   // A heredoc that never closed swallowed every following instruction, so
   // the rules would scan a truncated file and report it clean. BuildKit
   // rejects this Dockerfile too, so fail it rather than scan a fiction.
-  if (state.heredocQueue.length > 0) {
+  if (unterminated !== undefined) {
     throw new ParseError({
       file,
-      message: `Unterminated heredoc: delimiter "${state.heredocQueue[0].name}" (opened on line ${state.startLine}) never closed. BuildKit rejects this Dockerfile too.`,
+      message: `Unterminated heredoc: delimiter "${unterminated.name}" (opened on line ${state.startLine}) never closed. BuildKit rejects this Dockerfile too.`,
     });
   }
 
