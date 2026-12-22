@@ -17,12 +17,7 @@ import {
   looksMisspelled,
   startsDockerfile,
 } from "./dockerfile-start";
-import {
-  holdsTemplateText,
-  isPlaceholderLine,
-  isTagLine,
-  isTemplateName,
-} from "./dockerfile-template";
+import { isTemplateName, isTemplateText } from "./dockerfile-template";
 import { parseExecForm } from "./exec-form";
 import { trimGoSpace } from "./go-space";
 import { maskQuotedText } from "./shell-quotes";
@@ -110,8 +105,6 @@ interface ParserState {
   // What stands where an instruction should start and is none that BuildKit
   // knows.
   unknownLines: UnknownLine[];
-  // Whether a program replaces parts of the file before BuildKit reads it.
-  isTemplate: boolean;
 }
 
 const createParserState = (escapeCharacter: string): ParserState => ({
@@ -125,7 +118,6 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   heredocs: [],
   heredocsEnded: 0,
   instructions: [],
-  isTemplate: false,
   rawAccumulator: [],
   startLine: 0,
   unknownLines: [],
@@ -323,11 +315,8 @@ const finishHeader = (state: ParserState): void => {
   const written = readHeader(line, escapeCharacter);
   const header = readHeader(state.header, escapeCharacter);
 
-  state.isTemplate ||= holdsTemplateText(state.header);
-
   if (written === null || header === null) {
     state.unknownLines.push({ line: state.startLine, text: state.header });
-    state.isTemplate ||= isPlaceholderLine(state.header);
     closeInstruction(state);
 
     return;
@@ -444,7 +433,7 @@ const isMistake = (
 // each instruction or does not read the file as it stands. A file with no known
 // instruction is not a Dockerfile, whatever its name.
 const findRejectedLine = (
-  { instructions, isTemplate, unknownLines }: ParserState,
+  { instructions, unknownLines }: ParserState,
   content: string,
   file: string
 ): number | null => {
@@ -455,8 +444,11 @@ const findRejectedLine = (
     return null;
   }
 
-  const isReadAsItStands =
-    !(isTemplate || isTemplateName(file)) && usesDockerfileSyntax(content);
+  const isTemplate =
+    isTemplateName(file) ||
+    unknownLines.some(({ text }) => isTemplateText(text));
+
+  const isReadAsItStands = !isTemplate && usesDockerfileSyntax(content);
 
   return isReadAsItStands && isMistake(first, unknown, file)
     ? unknown.line
@@ -488,7 +480,6 @@ const processLine = (
   state.rawAccumulator.push(rawLine);
 
   if (heredoc === undefined) {
-    state.isTemplate ||= isTagLine(trimmed);
     processInstructionLine(state, line, lineNum);
   } else {
     processHeredocLine(state, heredoc, rawLine, trimmed);

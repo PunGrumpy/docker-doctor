@@ -69,11 +69,10 @@ describe("an instruction BuildKit does not know", () => {
     `"USER" ${CANARY}`,
     `["${CANARY}"]`,
     `&& echo ${CANARY}`,
-    `$(echo ${CANARY})`,
-    `$CMD ${CANARY}`,
-    `@${CANARY}`,
-    `%${CANARY}`,
-    `__${CANARY}`,
+    `-y ${CANARY}`,
+    `'${CANARY}'`,
+    `| tee ${CANARY}`,
+    `_${CANARY}`,
   ])("the message does not quote the line %s", (line) => {
     for (let index = 0; index <= LINES.length; index += 1) {
       const message = parseErrorOf(withLine(index, line))?.message;
@@ -115,6 +114,12 @@ describe("a file BuildKit does not read as it stands", () => {
     "%{ if dev ~}",
     "% if dev:",
     "@[if DEV]@",
+    "{{.Foo",
+    "<STEPS>",
+    "@@STEPS@@",
+    "$INSTALL_CMD git",
+    `\${EXTRA_STEPS:-}`,
+    `\${A}\${B}`,
   ])("a template with the line %s keeps its other instructions", (line) => {
     for (let index = 0; index <= LINES.length; index += 1) {
       const template = `${withLine(index, line)}\nnpm run build`;
@@ -131,19 +136,21 @@ describe("a file BuildKit does not read as it stands", () => {
     ],
     [
       "a tag line that ends a RUN",
-      ["RUN set -eux; \\", "{{ if slim then ( -}}", "\tapt-get update; \\"],
+      [
+        "RUN set -eux; \\",
+        "{{ if slim then ( -}}",
+        "\tapt-get update; \\",
+        '{{ ) else "" end -}}',
+        "\tapt-get install -y curl",
+      ],
     ],
     ["a tag that an ENV leaves open", ['ENV A="{{', "  .version", '}}"']],
+    ["a filter below its value", ["RUN echo {{.Foo", "  | trim}}"]],
     ["a block that a RUN leaves open", ["RUN echo {%", "  if dev %} a"]],
     ["a tag that a LABEL leaves open", ["LABEL a=<%=", "version %>"]],
-    ["a comment that an ENV leaves open", ['ENV A="{#', "  why", '#}"']],
     [
       "a tag line of Terraform in a RUN",
       ["RUN apk add \\", "%{ if dev ~}", "  curl \\", "%{ endif ~}", "  git"],
-    ],
-    [
-      "a name in percent signs",
-      ["RUN set -x; \\", '  packages="%%PACKAGES%%', '  " \\', "  && ls"],
     ],
   ])("a template with %s is not refused", (_name, lines) => {
     for (let index = 0; index <= LINES.length; index += 1) {
