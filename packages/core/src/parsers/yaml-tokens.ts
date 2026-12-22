@@ -24,8 +24,31 @@ export interface YamlToken {
   text: string;
 }
 
+export const isComment = ({ isValue, text }: YamlToken): boolean =>
+  !isValue && text.startsWith("#");
+
 export const isQuoted = ({ isValue, text }: YamlToken): boolean =>
   !isValue && (text.startsWith('"') || text.startsWith("'"));
+
+/**
+ * Whether a quoted value ends in its closing quote. The yaml package cuts one
+ * where a line starts too far left, and the last quote of `'it''` or `"it\"`
+ * is a part of the value.
+ */
+export const isClosed = (quoted: string): boolean => {
+  const quote = quoted.slice(0, 1);
+  const inner = quoted.slice(1, -1);
+  const escapeCharacter = quote === "'" ? quote : "\\";
+  let end = inner.length;
+
+  while (inner[end - 1] === escapeCharacter) {
+    end -= 1;
+  }
+
+  const isWhole = quoted.length > 1 && quoted.endsWith(quote);
+
+  return isWhole && (inner.length - end) % 2 === 0;
+};
 
 // The colon of `[user:]` or `[user :, b]`. go-yaml v3, which Compose 2.40 reads
 // with, takes it for the end of the text. The yaml package reads a mapping

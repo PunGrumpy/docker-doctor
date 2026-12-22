@@ -9,6 +9,7 @@ import {
 import { applyIgnores } from "../src/runners/apply-ignores";
 import { runComposeRules } from "../src/runners/compose-runner";
 import { fingerprintDiagnostics } from "../src/runners/fingerprint";
+import type { ComposeValue } from "../src/types/index";
 
 const FILE = "compose.yaml";
 const PRIVILEGED = "docker-doctor/no-privileged-service";
@@ -44,6 +45,10 @@ const BREAKS = [
   ["a line separator", "\u2028"],
   ["a paragraph separator", "\u2029"],
 ] as const;
+
+// What a value holds for a line break inside quotes or brackets.
+const foldedAs = (lineBreak: string): string =>
+  lineBreak < "\u2028" ? " " : lineBreak;
 
 describe.each(BREAKS)("a Compose line that ends in %s", (_name, lineBreak) => {
   test("hides no setting behind a comment", () => {
@@ -136,6 +141,30 @@ describe.each(BREAKS)("%s inside a value", (_name, lineBreak) => {
   });
 });
 
+// The text behind the break inside the quotes stands at the left margin, where
+// no value goes on after a newline.
+describe.each(BREAKS)("%s inside quotes ends no line", (_name, lineBreak) => {
+  test.each([
+    ["a comment", `# it's${lineBreak}    # "note`],
+    ["a plain value", `restart: always${lineBreak}    init: true`],
+    ["a quoted value", `restart: "always"${lineBreak}    init: true`],
+    ["a block of text", `command: |\n      a "${lineBreak}      b [`],
+    ["a comment in a list", `cap_drop: [A, # it's${lineBreak}      B]`],
+  ])("and one behind %s does", (_place, setting) => {
+    const quoted = `labels: ["a${lineBreak}b"]`;
+
+    for (const settings of [
+      [quoted, setting],
+      [setting, quoted],
+    ]) {
+      const yaml = `services:\n  web:\n    ${settings.join("\n    ")}\n    privileged: true\n`;
+      const line = yaml.slice(0, yaml.indexOf("privileged")).split("\n").length;
+
+      expect(linesOf(yaml, PRIVILEGED)).toEqual([line]);
+    }
+  });
+});
+
 // In double quotes, a backslash takes the break behind it and the blanks after
 // that out of the value. `docker compose config` 2.40.3 prints ALL for each
 // `cap_add` here.
@@ -159,10 +188,8 @@ describe.each(BREAKS)("a backslash in front of %s", (_name, lineBreak) => {
   });
 
   test("is text of its own behind another backslash", () => {
-    const folded = lineBreak < "\u2028" ? " " : lineBreak;
-
     expect(parseCompose(`x-a: "a\\\\${lineBreak}b"\n`, FILE)).toEqual({
-      "x-a": `a\\${folded}b`,
+      "x-a": `a\\${foldedAs(lineBreak)}b`,
     });
   });
 });
@@ -205,6 +232,54 @@ test("reads any mix of escapes and line breaks in quotes as go-yaml does", () =>
     expect(parseCompose(`x-a: "${written}"\n`, FILE)).toEqual({
       "x-a": value,
     });
+  }
+});
+
+// Settings with the line break `inside` in a value and `end` behind it, and the
+// value go-yaml reads. Each goes on at the left margin where go-yaml allows it.
+const settingsWith = (
+  inside: string,
+  end: string
+): readonly (readonly [string, ComposeValue])[] => [
+  [`plain # it's${end}`, "plain"],
+  [`"one${inside}two"${end}`, `one${foldedAs(inside)}two`],
+  [`'it''${inside}s'${end}`, `it'${foldedAs(inside)}s`],
+  [`"say \\"${inside}x\\"" # "${end}`, `say "${foldedAs(inside)}x"`],
+  [`[a${inside}b,${inside}"c"]${end}`, [`a${foldedAs(inside)}b`, "c"]],
+  [
+    `{a: b,${inside}c: 'd${inside}e'}${end}`,
+    { a: "b", c: `d${foldedAs(inside)}e` },
+  ],
+  [`[a, # [it's${end} b]${end}`, ["a", "b"]],
+  [`|\r  one "\r  two [\r`, 'one "\ntwo [\n'],
+  [`${end}  - "a${inside}b"${end}  - c${end}`, [`a${foldedAs(inside)}b`, "c"]],
+];
+
+test("reads any mix of line breaks inside and behind values as go-yaml does", () => {
+  let state = 5;
+
+  const draw = <Item>(items: readonly Item[]): Item | undefined => {
+    state = (state * 48_271) % 2_147_483_647;
+
+    return items[state % items.length];
+  };
+
+  const breaks = BREAKS.map(([, lineBreak]) => lineBreak);
+
+  for (let round = 0; round < 500; round += 1) {
+    const values = new Map<string, ComposeValue>();
+    let yaml = "";
+
+    for (let index = 0; index < 6; index += 1) {
+      const inside = draw(breaks) ?? "\n";
+      const end = draw([...breaks, "\n"]) ?? "\n";
+      const [written, value] = draw(settingsWith(inside, end)) ?? ["", null];
+
+      yaml += `x-${index}: ${written}`;
+      values.set(`x-${index}`, value);
+    }
+
+    expect(parseCompose(yaml, FILE)).toEqual(Object.fromEntries(values));
   }
 });
 
@@ -286,3 +361,23 @@ test("names the line of a mistake whose text goes on in the next line", () => {
     "Invalid escape sequence \\u12 at line 2, column 5"
   );
 });
+
+// What each line break stands in is known once those before it are.
+const closingLate = (count: number): string =>
+  `x-a:\n${'  - "a\r" # it\'s\r'.repeat(count)}`;
+
+test("refuses a file with too many quotes that close behind a line break", () => {
+  expect(parseCompose(closingLate(4), FILE)).toEqual({
+    "x-a": ["a ", "a ", "a ", "a "],
+  });
+  expect(() => parseCompose(closingLate(40), FILE)).toThrow(ParseError);
+});
+
+test("reads 20,000 such quotes in linear time", () => {
+  const yaml = closingLate(20_000);
+  const start = performance.now();
+
+  readComposeIgnores(yaml);
+
+  expect(performance.now() - start).toBeLessThan(5000);
+}, 60_000);

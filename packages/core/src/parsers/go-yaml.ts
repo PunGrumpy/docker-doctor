@@ -2,7 +2,14 @@ import type { Document, Scalar, Tags } from "yaml";
 import { Composer, LineCounter } from "yaml";
 
 import { stripLeadingBom } from "./dockerfile-directives";
-import { isQuoted, parseTokens, readTokens } from "./yaml-tokens";
+import type { YamlToken } from "./yaml-tokens";
+import {
+  isClosed,
+  isComment,
+  isQuoted,
+  parseTokens,
+  readTokens,
+} from "./yaml-tokens";
 
 // go-yaml, which reads the files for Compose, ends a line at these too
 // (`yamlprivateh.go` `is_break`). The yaml package takes them for text.
@@ -31,28 +38,76 @@ const foldLineBreaks = (value: string): string =>
     ? value.replaceAll(ESCAPES_AND_FOLDED_LINE_BREAKS, foldEscape)
     : value.replaceAll(FOLDED_LINE_BREAKS, " ");
 
-// The file with its lone line breaks as part of the values they stand in, or
-// undefined when one of them ends a comment or a line of the block structure.
-// go-yaml asks for no indentation after a break inside quotes or brackets.
-// The yaml package does, and refuses a file that Compose runs. Up to the first
-// of these breaks both read a file alike, so where the lexer sees quotes or
-// brackets around it, go-yaml does too, and so on to the last one.
-const keepBreaksInValues = (source: string): string | undefined => {
-  let kept = "";
+// Whether the line breaks of a token stand inside quotes or brackets. Where a
+// newline must not stand in a value, the yaml package cuts the value short and
+// gives the newline a token of its own.
+const isInsideValue = (token: YamlToken, previous?: YamlToken): boolean => {
+  const isCut =
+    previous !== undefined && isQuoted(previous) && !isClosed(previous.text);
 
-  for (const token of readTokens(source.replaceAll(LONE_LINE_BREAKS, " "))) {
-    const { bracket, isValue, start, text } = token;
-    const written = source.slice(start, start + text.length);
-    const isOutside = bracket === undefined || text.startsWith("#");
-
-    if (!isQuoted(token) && isOutside && LONE_LINE_BREAK.test(written)) {
-      return undefined;
-    }
-
-    kept += isValue || isQuoted(token) ? foldLineBreaks(written) : text;
+  if (isCut || isQuoted(token)) {
+    return true;
   }
 
-  return kept.length === source.length ? kept : undefined;
+  const endsComment =
+    isComment(token) || (previous !== undefined && isComment(previous));
+
+  return token.bracket !== undefined && !endsComment;
+};
+
+// Reads `text`, which is the file with a blank or a newline for each lone line
+// break. Gives the file with a blank for each break that stands inside a value
+// there and a newline for the others, and the same file with the values as
+// go-yaml reads them.
+const placeLineBreaks = (source: string, text: string) => {
+  let placed = "";
+  let values = "";
+  let previous: YamlToken | undefined;
+
+  for (const token of readTokens(text)) {
+    const written = source.slice(token.start, token.start + token.text.length);
+
+    if (LONE_LINE_BREAK.test(written)) {
+      const isInside = isInsideValue(token, previous);
+      const piece = written.replaceAll(LONE_LINE_BREAKS, isInside ? " " : "\n");
+      const isText = isInside && (token.isValue || isQuoted(token));
+
+      placed += piece;
+      values += isText ? foldLineBreaks(written) : piece;
+    } else {
+      placed += written;
+      values += written;
+    }
+
+    previous = token;
+  }
+
+  return { placed, values };
+};
+
+const MAX_READINGS = 10;
+
+// go-yaml asks for no indentation after a line break inside quotes or brackets.
+// The yaml package does, and refuses a file that Compose runs. So a lone line
+// break there becomes a blank, and any other one a newline. What a break stands
+// in depends on the breaks before it. Each reading starts from what the last
+// one found and gets at least one more of them right, until nothing changes.
+const readLineBreaks = (source: string): string => {
+  let text = source.replaceAll(LONE_LINE_BREAKS, " ");
+
+  for (let count = 0; count < MAX_READINGS; count += 1) {
+    const { placed, values } = placeLineBreaks(source, text);
+
+    if (placed === text) {
+      return values;
+    }
+
+    text = placed;
+  }
+
+  // With newlines alone, the yaml package reads the file as go-yaml does or
+  // refuses it.
+  return source.replaceAll(LONE_LINE_BREAKS, "\n");
 };
 
 export interface YamlText {
@@ -78,9 +133,7 @@ export const toYamlText = (content: string): YamlText => {
     lineCounter.addNewLine(index + 1);
   }
 
-  const text = LONE_LINE_BREAK.test(source)
-    ? (keepBreaksInValues(source) ?? source.replaceAll(LONE_LINE_BREAKS, "\n"))
-    : source;
+  const text = LONE_LINE_BREAK.test(source) ? readLineBreaks(source) : source;
 
   return { lineCounter, text };
 };

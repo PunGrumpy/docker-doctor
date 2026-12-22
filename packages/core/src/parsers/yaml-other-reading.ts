@@ -1,6 +1,6 @@
 import type { YamlText } from "./go-yaml";
 import type { YamlToken } from "./yaml-tokens";
-import { isQuoted, readTokens } from "./yaml-tokens";
+import { isClosed, isQuoted, readTokens } from "./yaml-tokens";
 
 const DOCUMENT_MARKERS = new Set(["---", "..."]);
 const KEY_INDICATORS = new Set(["-", ":", "?"]);
@@ -81,21 +81,6 @@ class KeyColumn {
   }
 }
 
-// The yaml package cuts a quoted value where a line starts too far left. It
-// then takes the last quote of `'it''` or `"it\"` for the closing one, though
-// the quote is part of the value, and go-yaml reads on.
-const isClosed = (quoted: string): boolean => {
-  const inner = quoted.slice(1, -1);
-  const escapeCharacter = quoted.startsWith("'") ? "'" : "\\";
-  let end = inner.length;
-
-  while (inner[end - 1] === escapeCharacter) {
-    end -= 1;
-  }
-
-  return (inner.length - end) % 2 === 0;
-};
-
 const TAG_END_RE = /[ \t\r\n]|$/uy;
 
 // go-yaml v3 reads a comma or a `]` behind a tag as a part of the tag, up to
@@ -151,6 +136,8 @@ const describeOtherReading = (
   token: YamlToken,
   source: string
 ): string | undefined => {
+  // The yaml package takes any quote at the end for the closing one. go-yaml
+  // reads on.
   if (isQuoted(token)) {
     return isClosed(token.text) ? undefined : "Missing closing quote";
   }
