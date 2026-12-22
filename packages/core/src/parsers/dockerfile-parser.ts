@@ -116,15 +116,21 @@ interface ParserState {
   heredocHeader: string | null;
   heredocStart: number;
   escapeCharacter: string;
+  // Whether text stands between the instructions, as in a document.
+  hasText: boolean;
   // What stands where an instruction should start and is none that BuildKit
   // knows.
   unknownLines: UnknownLine[];
 }
 
-const createParserState = (escapeCharacter: string): ParserState => ({
+const createParserState = (
+  escapeCharacter: string,
+  hasText: boolean
+): ParserState => ({
   currentArgs: "",
   currentInstruction: "",
   escapeCharacter,
+  hasText,
   header: "",
   headerBlanks: "",
   heredocHeader: null,
@@ -430,9 +436,11 @@ const processInstructionLine = (
     state.headerBlanks = part.slice(textStart + text.length);
   }
 
-  // A line of a document or a template may end in a backslash too. It is
-  // dropped, and the instruction below it is not.
-  if (continued === null || (keywordWasOpen && isUnknown(state))) {
+  // A line of text may end in a backslash too. It is dropped, and the
+  // instruction below it is not.
+  const isText = state.hasText && keywordWasOpen && isUnknown(state);
+
+  if (continued === null || isText) {
     finishHeader(state);
   }
 };
@@ -525,18 +533,28 @@ const processLine = (
   }
 };
 
+interface ReadingOptions {
+  /**
+   * Whether text stands between the instructions, as in a document. A backslash
+   * at the end of such a line continues nothing. BuildKit knows no text, so a
+   * line with an unknown instruction goes on in the next one by default.
+   */
+  hasText?: boolean;
+  /** Stops after as many instructions, known or not. */
+  limit?: number;
+}
+
 /**
  * Reads text that may be no Dockerfile. A line that starts no instruction and
  * a heredoc that never closes are no error here, as they are for
- * parseDockerfile. It stops after as many instructions, known or not, as the
- * limit says.
+ * parseDockerfile.
  */
 export const readInstructions = (
   content: string,
   escapeCharacter: string,
-  limit: number = Number.POSITIVE_INFINITY
+  { hasText = false, limit = Number.POSITIVE_INFINITY }: ReadingOptions = {}
 ): ParserState => {
-  const state = createParserState(escapeCharacter);
+  const state = createParserState(escapeCharacter, hasText);
 
   for (const [index, rawLine] of content.split(/\r?\n/u).entries()) {
     if (state.instructions.length + state.unknownLines.length >= limit) {
@@ -559,7 +577,15 @@ export const parseDockerfile = (
   content: string,
   file = "Dockerfile"
 ): DockerfileInstruction[] => {
-  const state = readInstructions(content, getEscapeCharacter(content, file));
+  const escapeCharacter = getEscapeCharacter(content, file);
+  let state = readInstructions(content, escapeCharacter);
+  let rejectedLine = findRejectedLine(state, content, file);
+
+  // Each unknown line is text now, and an instruction may stand below it.
+  if (rejectedLine === null && state.unknownLines.length > 0) {
+    state = readInstructions(content, escapeCharacter, { hasText: true });
+    rejectedLine = findRejectedLine(state, content, file);
+  }
 
   const unterminated = openHeredoc(state);
 
@@ -573,14 +599,12 @@ export const parseDockerfile = (
     });
   }
 
-  const line = findRejectedLine(state, content, file);
-
   // Skipping the line would report on a part of the file. The message does not
   // quote it, since it may hold a secret.
-  if (line !== null) {
+  if (rejectedLine !== null) {
     throw new ParseError({
       file,
-      message: `Unknown instruction: line ${line} does not start with a Dockerfile keyword. BuildKit rejects this Dockerfile too.`,
+      message: `Unknown instruction: line ${rejectedLine} does not start with a Dockerfile keyword. BuildKit rejects this Dockerfile too.`,
     });
   }
 

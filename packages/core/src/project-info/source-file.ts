@@ -84,11 +84,9 @@ const startsLikeDockerfile = (content: string, file: string): boolean => {
     return true;
   }
 
-  const [first] = readInstructions(
-    content,
-    escapeCharacterOf(content, file),
-    1
-  ).instructions;
+  const [first] = readInstructions(content, escapeCharacterOf(content, file), {
+    limit: 1,
+  }).instructions;
 
   return first !== undefined && startsDockerfile(first);
 };

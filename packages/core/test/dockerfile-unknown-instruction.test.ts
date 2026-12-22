@@ -121,6 +121,22 @@ describe("an instruction BuildKit does not know", () => {
       "line 2 does not start with"
     );
   });
+
+  // A line that starts with one of these words is a line of a template. It is
+  // none when it goes on from the line above it.
+  test.each(["@types/node", "$HOME", "<a.txt", "{a,b}", "%s", "__init__.py"])(
+    "a continued unknown instruction may have %s in its second line",
+    (word) => {
+      for (const lines of [
+        ["RN npm ci \\", `  ${word}`],
+        ["USR root", "RN npm ci \\", `  ${word}`],
+      ]) {
+        expect(
+          parseErrorOf([...LINES, ...lines].join("\n"))?.message
+        ).toContain(`line ${LINES.length + 1} does not start with`);
+      }
+    }
+  );
 });
 
 describe("a file BuildKit does not read as it stands", () => {
@@ -355,6 +371,10 @@ describe("a file BuildKit does not read as it stands", () => {
     ["FORM --platform=$P a/b\nUSER root", "Dockerfile.prod", 1],
     ["AG BASE=nginx\nFROM $BASE", "Dockerfile.prod", 1],
     ["ARGS BASE=nginx\nFROM $BASE", "Dockerfile.prod", 1],
+    ["FRMO \\\n  nginx:1.27\nUSER root", "Dockerfile.prod", 1],
+    ["FRMO --platform=$P \\\n  a/b\nUSER root", "Dockerfile.prod", 1],
+    ["AG \\\n  BASE=nginx\nFROM $BASE", "Dockerfile.prod", 1],
+    ["USR app \\\nUSER root", "Dockerfile", 1],
   ])("%j in %s is refused", (content, file, line) => {
     expect(() => parseDockerfile(content, file)).toThrow(
       `line ${line} does not start with`
