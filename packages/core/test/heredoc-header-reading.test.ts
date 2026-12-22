@@ -100,6 +100,32 @@ describe("a heredoc on stdin", () => {
   );
 });
 
+describe("a RUN that is one heredoc word", () => {
+  test.each(["EOF)", "EOF;true", "A&B", "EOF|cat", "EOF>f"])(
+    "runs the body that ends at %s",
+    (delimiter) => {
+      expect(rulesOfLines([`RUN <<${delimiter}`, ...BODY, delimiter])).toEqual(
+        SCRIPT
+      );
+      expect(
+        rulesOfLines([
+          `RUN --network=default 3<<-${delimiter}`,
+          ...BODY,
+          `\t${delimiter}`,
+        ])
+      ).toEqual(SCRIPT);
+    }
+  );
+
+  test.each([
+    ["<<EOF; true", "EOF;"],
+    ["<<EOF) true", "EOF)"],
+    [`\${V:-a <<EOF}`, "EOF}"],
+  ])("is not RUN %s, so its body is data", (run, delimiter) => {
+    expect(rulesOfLines([`RUN ${run}`, ...BODY, delimiter])).toEqual([]);
+  });
+});
+
 describe("an opener with a line break in or before it", () => {
   test.each(["\\\n<<EOF", "<\\\n<EOF", "<<\\\nEOF", "<<E\\\nOF"])(
     "RUN %j has its body below the whole opener",

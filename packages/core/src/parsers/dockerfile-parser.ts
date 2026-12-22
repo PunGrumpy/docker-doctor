@@ -187,8 +187,10 @@ const redirectionLength = (
 // The heredocs that a RUN, COPY or ADD line opens, as BuildKit finds them. On a
 // line its lexer cannot read, such as one with an apostrophe in a comment, it
 // opens none and reads the next line as an instruction.
-export const findHeredocOpeners = (line: string): HeredocOpener[] =>
-  (splitBuildKitWords(line, true) ?? []).flatMap((word) => {
+export const findHeredocOpeners = (line: string): HeredocOpener[] => {
+  const words = splitBuildKitWords(line, true) ?? [];
+
+  return words.flatMap((word) => {
     const {
       dash,
       delimiter = "",
@@ -199,11 +201,15 @@ export const findHeredocOpeners = (line: string): HeredocOpener[] =>
       splitBuildKitWords(delimiter.replace(BEFORE_DELIMITER_RE, ""), false) ??
       [];
 
+    // No shell reads a RUN of one heredoc word. BuildKit runs its body.
+    const length =
+      words.length === 1 ? word.text.length : redirectionLength(line, word);
+
     return name === undefined
       ? []
       : [
           {
-            end: word.start + redirectionLength(line, word),
+            end: word.start + length,
             fd: Number(fd),
             index: word.start,
             name: name.text,
@@ -211,6 +217,7 @@ export const findHeredocOpeners = (line: string): HeredocOpener[] =>
           },
         ];
   });
+};
 
 export const isHeredocEnd = (
   rawLine: string,
