@@ -27,8 +27,8 @@ export const startsDockerfile = ({
   (instruction === "ARG" && ARG_ARGS_RE.test(args)) ||
   (instruction === "FROM" && FROM_ARGS_RE.test(args));
 
-// What a slip makes of the two keywords: a letter left out, doubled or added,
-// or two letters swapped. `FOR` and `OR` are further away.
+// What a slip makes of the two keywords: a letter left out or doubled, two
+// letters swapped, or an S at the end. `FOR` and `OR` are further away.
 const MISSPELLED_FROM = new Set([
   "FFROM",
   "FOM",
