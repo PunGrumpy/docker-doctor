@@ -113,6 +113,8 @@ const indexFile = (
 ): IndexedFile => {
   const ignores: FileRuleIgnores = new Map();
   const fileWarnings = warnings.map((warning) => ({ file, ...warning }));
+  // Masking is slow, and a file often repeats one comment many times.
+  const messages = new Map<string, string>();
 
   for (const directive of directives) {
     let hasUnknownName = false;
@@ -128,11 +130,13 @@ const indexFile = (
     }
 
     if (hasUnknownName) {
-      fileWarnings.push({
-        file,
-        line: directive.line,
-        message: describeUnknownNames(directive.namesText),
-      });
+      const { line, namesText } = directive;
+
+      const message =
+        messages.get(namesText) ?? describeUnknownNames(namesText);
+
+      messages.set(namesText, message);
+      fileWarnings.push({ file, line, message });
     }
   }
 
