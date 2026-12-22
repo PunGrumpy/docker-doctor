@@ -12,6 +12,9 @@ const LONE_LINE_BREAKS = new RegExp(LONE_LINE_BREAK, "gu");
 // the others as they are.
 const FOLDED_LINE_BREAKS = /\r(?!\n)|\u0085/gu;
 
+// The same in double quotes, where a backslash takes the next character with it.
+const ESCAPES_AND_FOLDED_LINE_BREAKS = /\\(?:\r\n|[\s\S])|\r(?!\n)|\u0085/gu;
+
 // What the lexer of the yaml package adds between the pieces of a text: the
 // start of a document, the end of a flow collection it gives up on, and, in
 // front of an unquoted or a block value, the start of a value.
@@ -56,6 +59,21 @@ const readTokens = function* readTokens(text: string): Generator<YamlToken> {
 const isQuoted = ({ isValue, text }: YamlToken): boolean =>
   !isValue && (text.startsWith('"') || text.startsWith("'"));
 
+// Behind a backslash go-yaml drops each of the four breaks and the blanks after
+// it. The yaml package does so for a newline.
+const foldEscape = (found: string): string => {
+  if (!found.startsWith("\\")) {
+    return " ";
+  }
+
+  return LONE_LINE_BREAK.test(found) ? "\\\n" : found;
+};
+
+const foldLineBreaks = (value: string): string =>
+  value.startsWith('"')
+    ? value.replaceAll(ESCAPES_AND_FOLDED_LINE_BREAKS, foldEscape)
+    : value.replaceAll(FOLDED_LINE_BREAKS, " ");
+
 // The file with its lone line breaks as part of the values they stand in, or
 // undefined when one of them ends a comment or a line of the block structure.
 // go-yaml asks for no indentation after a break inside quotes or brackets.
@@ -74,10 +92,7 @@ const keepBreaksInValues = (source: string): string | undefined => {
       return undefined;
     }
 
-    kept +=
-      isValue || isQuoted(token)
-        ? written.replaceAll(FOLDED_LINE_BREAKS, " ")
-        : text;
+    kept += isValue || isQuoted(token) ? foldLineBreaks(written) : text;
   }
 
   return kept.length === source.length ? kept : undefined;

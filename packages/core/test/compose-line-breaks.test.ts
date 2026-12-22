@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { ParseError } from "../src/errors";
 import { readComposeIgnores } from "../src/parsers/compose-ignores";
 import {
   createComposeLocator,
@@ -133,6 +134,78 @@ describe.each(BREAKS)("%s inside a value", (_name, lineBreak) => {
 
     expect(linesOf(yaml, PRIVILEGED)).toEqual([4]);
   });
+});
+
+// In double quotes, a backslash takes the break behind it and the blanks after
+// that out of the value. `docker compose config` 2.40.3 prints ALL for each
+// `cap_add` here.
+describe.each(BREAKS)("a backslash in front of %s", (_name, lineBreak) => {
+  test("hides no capability", () => {
+    const yaml = `services:\n  web:\n    cap_add: ["A\\${lineBreak}      LL"]\n`;
+
+    expect(linesOf(yaml, PRIVILEGED)).toEqual([3]);
+  });
+
+  test("hides no key", () => {
+    const yaml = `services:\n  web:\n    ? "privi\\${lineBreak}      leged"\n    : true\n`;
+
+    expect(linesOf(yaml, PRIVILEGED)).toEqual([3]);
+  });
+
+  test("makes a file unreadable that goes on without a blank", () => {
+    const yaml = `services:\n  web:\n    cap_add: ["A\\${lineBreak}LL"]\n`;
+
+    expect(() => parseCompose(yaml, FILE)).toThrow(ParseError);
+  });
+
+  test("is text of its own behind another backslash", () => {
+    const folded = lineBreak < "\u2028" ? " " : lineBreak;
+
+    expect(parseCompose(`x-a: "a\\\\${lineBreak}b"\n`, FILE)).toEqual({
+      "x-a": `a\\${folded}b`,
+    });
+  });
+});
+
+// Each piece of a text in double quotes, and what go-yaml reads it as.
+const QUOTED_PIECES = [
+  ["a", "a"],
+  ["b c", "b c"],
+  ["\\\\", "\\"],
+  ['\\"', '"'],
+  ["\\t", "\t"],
+  ["d\re", "d e"],
+  ["f\u0085g", "f g"],
+  ["h\u2028i", "h\u2028i"],
+  ["\\\r  j", "j"],
+  ["\\\u0085 k", "k"],
+  ["\\\u2028  l", "l"],
+  ["\\\u2029 m", "m"],
+] as const;
+
+test("reads any mix of escapes and line breaks in quotes as go-yaml does", () => {
+  let state = 7;
+
+  for (let round = 0; round < 500; round += 1) {
+    let written = "";
+    let value = "";
+
+    for (let length = 0; length < 6; length += 1) {
+      state = (state * 48_271) % 2_147_483_647;
+
+      const [piece, read] = QUOTED_PIECES[state % QUOTED_PIECES.length] ?? [
+        "",
+        "",
+      ];
+
+      written += piece;
+      value += read;
+    }
+
+    expect(parseCompose(`x-a: "${written}"\n`, FILE)).toEqual({
+      "x-a": value,
+    });
+  }
 });
 
 // The values are those `docker compose config` 2.40.3 prints.
