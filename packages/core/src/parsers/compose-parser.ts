@@ -451,9 +451,10 @@ const readDocument = (
   return { document, replacedPaths };
 };
 
-// Records a key of a mapping and says whether the mapping had it already.
-// go-yaml compares keys before it decodes one, so a `!!binary` key can set a
-// plain key again. A NaN key equals no other, as NaN !== NaN.
+// Records a key of a mapping and says whether the mapping had it already. A
+// `!!binary` key counts as it is written, because go-yaml looks for repeats
+// before it decodes a key, so it can set a plain key again. Any other key counts
+// by its value, and a NaN key equals no other, as NaN !== NaN.
 const isRepeated = (key: Scalar, keys: Set<unknown>): boolean => {
   const compared = isBinary(key) ? key.source : key.value;
 
