@@ -70,7 +70,12 @@ describe("a `--` that ends the flags of an instruction", () => {
     `ONBUILD -- ENV API_TOKEN=${SECRET}`,
     `ONBUILD ENV -- API_TOKEN ${SECRET}`,
     `ONBUILD -- ENV -- API_TOKEN ${SECRET}`,
-  ])("%s sets a secret, which no reader sees", (env) => {
+    `ENV --"" API_TOKEN ${SECRET}`,
+    `ENV --''""\vAPI_TOKEN ${SECRET}`,
+    `ENV --\fAPI_TOKEN ${SECRET}`,
+    `ONBUILD --"" ENV --'' API_TOKEN ${SECRET}`,
+    `ENV -- --API_TOKEN ${SECRET}`,
+  ])("%j sets a secret, which no reader sees", (env) => {
     expect(rulesOnLine(["FROM node:22", env], 2)).toContain(
       "docker-doctor/no-secrets-in-env"
     );
@@ -97,6 +102,17 @@ describe("a `--` that ends the flags of an instruction", () => {
     expect(
       findings(asTriggers("ONBUILD --", triggers.map(withFlagEnd)))
     ).toEqual(findings(asTriggers("ONBUILD", triggers)));
+  });
+
+  // BuildKit has no flags for these, so no rule has to know where flags end.
+  test.each([
+    ["WORKDIR -- --app", "--app"],
+    ["WORKDIR \u00A0--app", "--app"],
+    ["USER -- --root", "--root"],
+    ["ENV \u00A0--API_TOKEN x", "--API_TOKEN x"],
+    ["ONBUILD WORKDIR -- --app", "WORKDIR --app"],
+  ])("%j has the argument %j", (instruction, args) => {
+    expect(parseDockerfile(instruction)[0]?.args).toBe(args);
   });
 
   // The command is `--network=host`, which is no flag there.

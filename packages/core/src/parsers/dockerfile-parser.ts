@@ -46,6 +46,15 @@ const DOCKERFILE_KEYWORDS = new Set([
 // The only instructions BuildKit supports heredocs on.
 const HEREDOC_INSTRUCTIONS = new Set(["ADD", "COPY", "RUN"]);
 
+// BuildKit has flags for these, and the rules look for them in the arguments.
+const FLAG_INSTRUCTIONS = new Set([
+  "ADD",
+  "COPY",
+  "FROM",
+  "HEALTHCHECK",
+  "RUN",
+]);
+
 // BuildKit ends the keyword at one of these blanks (`reWhitespace` in its
 // parser.go). The arguments may hold any character, a lone carriage return
 // and U+2028 included.
@@ -174,9 +183,17 @@ const matchInstruction = (
   const { args = "", inst = "" } = INSTRUCTION_RE.exec(line)?.groups ?? {};
   const instruction = inst.toUpperCase();
 
-  return DOCKERFILE_KEYWORDS.has(instruction)
-    ? { ...splitBuilderFlags(args, escapeCharacter), instruction }
-    : null;
+  if (!DOCKERFILE_KEYWORDS.has(instruction)) {
+    return null;
+  }
+
+  const { command, written } = splitBuilderFlags(args, escapeCharacter);
+
+  // The command of `RUN -- --network=host make` starts with no flag.
+  const flagEnd =
+    command.startsWith("--") && FLAG_INSTRUCTIONS.has(instruction) ? "-- " : "";
+
+  return { args: written + flagEnd + command, command, instruction };
 };
 
 const readHeader = (line: string, escapeCharacter: string): Header | null => {

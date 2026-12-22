@@ -1,12 +1,11 @@
 import { trimGoSpace } from "./go-space";
 
 interface BuilderFlags {
-  // The flags and the command. A `--` stands between them only when the command
-  // starts with `--` too.
-  args: string;
   // What stands behind the flags.
   command: string;
   flags: string[];
+  // The flags as the text has them, up to the command or the `--` before it.
+  written: string;
 }
 
 // BuildKit reads the flags byte by byte. No blank outside ASCII ends one but
@@ -70,12 +69,9 @@ export const splitBuilderFlags = (
     flagsEnd = at;
   }
 
-  const command = trimGoSpace(text.slice(at));
-  const separator = command.startsWith("--") ? "-- " : "";
-
   return {
-    args: text.slice(start, flagsEnd) + separator + command,
-    command,
+    command: trimGoSpace(text.slice(at)),
     flags,
+    written: text.slice(start, flagsEnd),
   };
 };

@@ -185,11 +185,16 @@ const HEADER_RE =
 const MAPPING_LINE_RE =
   /^(?<lead>[ \t]*(?:[-#][ \t]+)?)(?<key>[\w.-]+)(?<sep>:[ \t]+)(?<value>\S[^\r\n]*)/gmu;
 
+// The `--` behind a keyword that BuildKit drops. It may hold empty quotes.
+const FLAG_END = `(?:--(?:""|'')*[ \\t\\v\\f]+)?`;
+
 // The old `ENV KEY value` form of a Dockerfile, without an equals sign, also
 // as an `ONBUILD` trigger. Docker still accepts it and `no-secrets-in-env`
-// flags it. A `--` may follow each keyword. The value is the rest of the line.
-const ENV_SPACE_FORM_RE =
-  /^(?<lead>[ \t]*(?:ONBUILD[ \t-]+)?ENV[ \t-]+)(?<key>[^\s=-][^\s=]*)(?<sep>[ \t]+)(?<value>\S[^\r\n]*)/gimu;
+// flags it. The value is the rest of the line.
+const ENV_SPACE_FORM_RE = new RegExp(
+  `^(?<lead>[ \\t]*(?:ONBUILD[ \\t]+${FLAG_END})?ENV[ \\t]+${FLAG_END})(?<key>[^\\s=]+)(?<sep>[ \\t]+)(?<value>\\S[^\\r\\n]*)`,
+  "gimu"
+);
 
 const TRAILING_COMMENT_RE = /[ \t]#.*$/u;
 
