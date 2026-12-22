@@ -709,7 +709,7 @@ const readDotEnv = async (
   }
 
   try {
-    return parseDotEnv(await readScannedFile(realRootDir, fullPath));
+    return parseDotEnv(await readScannedFile(realRootDir, fullPath), file);
   } catch (error: unknown) {
     // A file system error quotes the absolute path, which tells the reader
     // nothing about the repository and shows the host's layout.
