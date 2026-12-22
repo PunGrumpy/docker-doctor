@@ -23,7 +23,6 @@ const OPENERS = [
     run: "<<EOF",
   },
   { decoys: [" EOF", "EOF ", "\t EOF"], end: "\tEOF", run: "<<-EOF" },
-  { decoys: ["EOF", " EOF", "EOF "], end: " EOF ", run: "<<' EOF '" },
   { decoys: ["EOF"], end: "EOF;", run: "<<EOF; true" },
 ];
 

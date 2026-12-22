@@ -4,10 +4,6 @@ import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import type { DockerfileInstruction } from "../src/types/index";
 
-// BuildKit drops the escape character and the line break after it and puts
-// nothing in their place (`trimContinuationCharacter` in
-// frontend/dockerfile/parser/parser.go), so a break inside a word leaves the
-// word whole.
 const DIGEST = `sha256:${"a".repeat(64)}`;
 
 const read = (content: string): string[] =>
@@ -23,6 +19,10 @@ const rulesOf = (instructions: DockerfileInstruction[]): string[] =>
     ({ rule }) => (rule === LAYOUT_RULE ? [] : [rule])
   );
 
+// BuildKit drops the escape character and the line break after it and puts
+// nothing in their place (`trimContinuationCharacter` in
+// frontend/dockerfile/parser/parser.go), so a break inside a word leaves the
+// word whole.
 describe("a word that continues on the next line", () => {
   test.each([
     {

@@ -21,6 +21,8 @@ describe("a line that only looks like a heredoc opener", () => {
     `RUN true <<#x\${V:-b}`,
     "RUN true x<<#x",
     "RUN true <<#x <<${V",
+    `RUN true \${V:#a} <<#x`,
+    `RUN true \${V:%a} <<#x`,
   ])("%s leaves the USER below it in the image", (run) => {
     expect(
       runsAsRoot(["FROM node:22", "USER node", run, "USER root", "#x"])
@@ -30,15 +32,12 @@ describe("a line that only looks like a heredoc opener", () => {
     ).toBe(false);
   });
 
-  test("an empty delimiter opens nothing", () => {
+  test.each([
+    ["RUN true <<''", ""],
+    [`RUN true <<#\${}`, `#\${}`],
+  ])("%s opens nothing", (run, delimiter) => {
     expect(
-      runsAsRoot([
-        "FROM node:22",
-        "USER node",
-        "RUN true <<''",
-        "USER root",
-        "",
-      ])
+      runsAsRoot(["FROM node:22", "USER node", run, "USER root", delimiter])
     ).toBe(true);
   });
 });
@@ -84,6 +83,19 @@ describe("a heredoc opener that is easy to miss", () => {
     { delimiter: "#x>/y", run: "RUN cat <<#x>/y" },
     { delimiter: "#x}", run: `RUN echo \${V:-a <<#x}` },
     { delimiter: "#$V", run: "RUN cat <<#$V" },
+    { delimiter: `#\${@}`, run: `RUN cat <<#\${@}` },
+    { delimiter: `#\${1}`, run: `RUN cat <<#\${1}` },
+    { delimiter: "#$x", run: String.raw`RUN cat <<"#\$x"` },
+    { delimiter: "a\\b", run: String.raw`RUN cat <<"a\\b"` },
+    // Quotes and backslashes in the word behind a variable's name.
+    { delimiter: `\${V/x/$}}`, run: `RUN echo \${V:-a <<\${V//x/'$'}}` },
+    { delimiter: `\${V/x/a\\b}}`, run: `RUN echo \${V:-a <<\${V//x/'a\\b'}}` },
+    { delimiter: "a\\\\b}", run: `RUN echo \${V#x <<'a\\b'}` },
+    { delimiter: "a\\\\b}", run: `RUN echo \${V%x <<'a\\b'}` },
+    { delimiter: "a\\b}", run: `RUN echo \${V#x <<a\\\\b}` },
+    { delimiter: "a\\\\b/y}", run: `RUN echo \${V/x <<'a\\b'/y}` },
+    { delimiter: "a\\b/y}", run: `RUN echo \${V/x <<a\\\\b/y}` },
+    { delimiter: `\${W#a\\\\b}}`, run: `RUN echo \${V:-a <<\${W#"a\\b"}}` },
   ])("$run takes the USER below it as data", ({ delimiter, run }) => {
     expect(
       runsAsRoot(["FROM node:22", "USER root", run, "USER node", delimiter])
