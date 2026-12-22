@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { ParseError } from "../src/errors";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import { GO_SPACES } from "./go-spaces";
 
 const BYTE_ORDER_MARK = "\uFEFF";
@@ -56,6 +57,35 @@ describe("the blanks around a line break", () => {
     expect(() =>
       parseDockerfile(content.replace("USER", `${BYTE_ORDER_MARK}USER`))
     ).toThrow(ParseError);
+  });
+});
+
+// JSON allows these between two values, and no control character in a string.
+const JSON_BLANKS = new Set(["\t", "\r", " "]);
+const LAST_CONTROL_CHARACTER = "\u001F";
+
+const isShellForm = (args: string): boolean =>
+  runDockerfileRules(
+    parseDockerfile(`FROM a\nCMD ${args}`),
+    "Dockerfile",
+    []
+  ).some(({ rule }) => rule === "docker-doctor/use-exec-form");
+
+describe("the blanks in a command that is a JSON array", () => {
+  test.each(GO_SPACES)("$code in a string", ({ blank }) => {
+    const isAllowed = blank > LAST_CONTROL_CHARACTER;
+
+    expect(isShellForm(`["a${blank}b"]`)).toBe(!isAllowed);
+    expect(isShellForm(`["a${blank}\\\nb"]`)).toBe(!isAllowed);
+    expect(isShellForm(`["a\\\n${blank}b"]`)).toBe(!isAllowed);
+  });
+
+  test.each(GO_SPACES)("$code between two strings", ({ blank }) => {
+    const isAllowed = JSON_BLANKS.has(blank);
+
+    expect(isShellForm(`["a",${blank}"b"]`)).toBe(!isAllowed);
+    expect(isShellForm(`["a",${blank}\\\n"b"]`)).toBe(!isAllowed);
+    expect(isShellForm(`["a",\\\n${blank}"b"]`)).toBe(!isAllowed);
   });
 });
 

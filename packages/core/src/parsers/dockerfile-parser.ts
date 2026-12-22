@@ -296,6 +296,17 @@ const hasSameNames = (left: HeredocOpener[], right: HeredocOpener[]): boolean =>
   left.length === right.length &&
   left.every(({ name }, index) => name === right[index].name);
 
+const isExecForm = (args: string): boolean => parseExecForm(args) !== null;
+
+// The arguments as rules read them. A string in a JSON array can hold U+0085
+// but not the tab around a line break, so the text as written says whether the
+// command is in exec form.
+const readArgs = (written: Header, header: Header): string => {
+  const args = header.args.replaceAll(NEXT_LINE, VERTICAL_TAB);
+
+  return isExecForm(args) === isExecForm(written.args) ? args : written.args;
+};
+
 const finishHeader = (state: ParserState): void => {
   const written = matchInstructionKeyword(trimGoSpace(state.written));
   const header = matchInstructionKeyword(state.header);
@@ -311,7 +322,7 @@ const finishHeader = (state: ParserState): void => {
   }
 
   state.currentInstruction = header.instruction;
-  state.currentArgs = header.args.replaceAll(NEXT_LINE, VERTICAL_TAB);
+  state.currentArgs = readArgs(written, header);
 
   if (canOpenHeredoc(written, state.escapeCharacter)) {
     state.heredocs = findHeredocOpeners(written.args);
