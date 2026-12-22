@@ -232,6 +232,11 @@ describe("a file BuildKit does not read as it stands", () => {
     ["title\nFROM t\nselect 1", "Dockerfile.query"],
     [`snippet from\n\tFROM \${1:image}`, "dockerfile.snippets"],
     ["IMAGE = node\nENV = prod", "dockerfile.vars"],
+    ["user nginx;\nSSL on;", "dockerfile.site"],
+    ["USAGE\n  run make image", "dockerfile.usage"],
+    ["NAME\n  dockerfile - build\nCOPY src dest", "Dockerfile.help"],
+    ["AS\nADD\nARG\nCMD", "dockerfile.words"],
+    ["for f in *; do\nrun $f\ndone", "dockerfile.inc"],
   ])("%j in %s is not refused", (content, file) => {
     expect(() => parseDockerfile(content, file)).not.toThrow();
   });

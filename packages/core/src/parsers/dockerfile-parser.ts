@@ -435,10 +435,9 @@ const isMistake = (
     return false;
   }
 
-  return (
-    looksMisspelled(unknown.text) ||
-    (first.line < unknown.line && startsDockerfile(first))
-  );
+  return first.line < unknown.line
+    ? startsDockerfile(first)
+    : looksMisspelled(unknown.text);
 };
 
 // The first line on which Docker's own frontend fails, or null when it knows
@@ -504,10 +503,10 @@ const processLine = (
  */
 export const readInstructions = (
   content: string,
-  file: string,
+  escapeCharacter: string,
   limit: number = Number.POSITIVE_INFINITY
 ): ParserState => {
-  const state = createParserState(getEscapeCharacter(content, file));
+  const state = createParserState(escapeCharacter);
 
   for (const [index, rawLine] of content.split(/\r?\n/u).entries()) {
     if (state.instructions.length + state.unknownLines.length >= limit) {
@@ -529,7 +528,7 @@ export const parseDockerfile = (
   content: string,
   file = "Dockerfile"
 ): DockerfileInstruction[] => {
-  const state = readInstructions(content, file);
+  const state = readInstructions(content, getEscapeCharacter(content, file));
   const unterminated = openHeredoc(state);
 
   // A heredoc that never closed swallowed every following instruction, so

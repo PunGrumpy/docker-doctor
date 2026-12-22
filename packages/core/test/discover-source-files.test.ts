@@ -89,6 +89,16 @@ const sourceCases = [
     name: "dockerfile.json",
     title: "a grammar",
   },
+  {
+    content: "# syntax=bash\necho hello\n",
+    name: "dockerfile.sh",
+    title: "a syntax hint for an editor",
+  },
+  {
+    content: "# escape=none\necho hello\n",
+    name: "dockerfile.sh",
+    title: "a comment that reads as an escape directive",
+  },
 ];
 
 const dockerfileCases = [
@@ -214,6 +224,11 @@ const dockerfileCases = [
     content: "# syntax=example.com/frontend:1\nINCLUDE ./common\n",
     name: "Dockerfile.cs",
     title: "an instruction of another frontend first",
+  },
+  {
+    content: "# escape=none\nFROM node:22\nUSER root\n",
+    name: "Dockerfile.go",
+    title: "an escape directive that BuildKit rejects",
   },
 ];
 

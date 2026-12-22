@@ -114,7 +114,7 @@ export const parseFrontendImage = (syntax: string): ImageRef => {
   return parseImageRef(image);
 };
 
-const DEFAULT_ESCAPE = "\\";
+export const DEFAULT_ESCAPE = "\\";
 const BACKTICK_ESCAPE = "`";
 
 // BuildKit accepts one escape directive, set to a backslash or a backtick,

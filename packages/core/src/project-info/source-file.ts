@@ -1,6 +1,10 @@
 import fs from "node:fs";
 
-import { parseDockerfileDirectives } from "../parsers/dockerfile-directives";
+import {
+  DEFAULT_ESCAPE,
+  getEscapeCharacter,
+  parseDockerfileDirectives,
+} from "../parsers/dockerfile-directives";
 import { readInstructions } from "../parsers/dockerfile-parser";
 import {
   DOCUMENT_EXTENSIONS,
@@ -63,13 +67,28 @@ const OTHER_FILE_EXTENSIONS = new Set([
   "tsx",
 ]);
 
+// Whether a directive is valid is for the scan to say, once the file is known
+// to be a Dockerfile.
+const escapeCharacterOf = (content: string, file: string): string => {
+  try {
+    return getEscapeCharacter(content, file);
+  } catch {
+    return DEFAULT_ESCAPE;
+  }
+};
+
 const startsLikeDockerfile = (content: string, file: string): boolean => {
-  // No other kind of file names a Dockerfile frontend.
-  if (parseDockerfileDirectives(content).syntax !== undefined) {
+  // The image of a frontend has a `/` in its name. `# syntax=bash` in a script
+  // is a hint for an editor.
+  if (parseDockerfileDirectives(content).syntax?.value.includes("/") === true) {
     return true;
   }
 
-  const [first] = readInstructions(content, file, 1).instructions;
+  const [first] = readInstructions(
+    content,
+    escapeCharacterOf(content, file),
+    1
+  ).instructions;
 
   return first !== undefined && startsDockerfile(first);
 };

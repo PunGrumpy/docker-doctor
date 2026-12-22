@@ -27,12 +27,11 @@ export const startsDockerfile = ({
   (instruction === "ARG" && ARG_ARGS_RE.test(args)) ||
   (instruction === "FROM" && FROM_ARGS_RE.test(args));
 
-const MISSPELLED_RE = /^[A-Z]{2,}(?:\s+[^\s=]|$)/u;
+// FROM or ARG with its letters swapped, doubled or left out. In capitals, as
+// `for` and `rag` are words.
+const MISSPELLED_RE = /^(?:[FROM]{2,6}|[ARG]{2,5})\s+\S/u;
 
-/**
- * True for a line like `FRMO node:22`, whose first word is in capitals as a
- * keyword is. `NAME = value` belongs to another kind of file.
- */
+/** True for a line like `FRMO node:22` or `AG BASE=node`. */
 export const looksMisspelled = (line: string): boolean =>
   MISSPELLED_RE.test(line);
 
