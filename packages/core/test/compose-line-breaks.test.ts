@@ -269,3 +269,20 @@ test("reads many comments between carriage returns in linear time", () => {
 
   expect(performance.now() - start).toBeLessThan(3000);
 }, 60_000);
+
+// Compose reads 20,001 lines here. An editor shows one.
+test("names the first of 20,000 mistakes in one line in linear time", () => {
+  const yaml = `services:\n  web:\n    image: a\nx-a:${"\r  k: @".repeat(20_000)}\n`;
+  const start = performance.now();
+
+  expect(() => parseCompose(yaml, FILE)).toThrow(
+    "Plain value cannot start with reserved character @ at line 4, column 11"
+  );
+  expect(performance.now() - start).toBeLessThan(5000);
+}, 60_000);
+
+test("names the line of a mistake whose text goes on in the next line", () => {
+  expect(() => parseCompose('a: b\nc: "\\u12\n  34"\n', FILE)).toThrow(
+    "Invalid escape sequence \\u12 at line 2, column 5"
+  );
+});

@@ -278,6 +278,9 @@ export const parseComposeYaml = (
     customTags: (tags) => [...GO_YAML_TAGS, ...customTags, ...tags],
     lineCounter,
     merge: true,
+    // Each message would quote its lines, which takes time quadratic in the
+    // number of errors. No reader sees more than the first message.
+    prettyErrors: false,
     uniqueKeys,
   });
 

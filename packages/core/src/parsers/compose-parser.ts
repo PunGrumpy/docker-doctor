@@ -27,14 +27,22 @@ import { findOtherReading, isBinary, parseComposeYaml } from "./go-yaml";
 import type { AliasTargets } from "./yaml-to-js";
 import { findAliasTargets, isMergeKey, toJsValue } from "./yaml-to-js";
 
-// yaml appends the offending source lines to its error message. Those lines
-// can hold a secret, and the message reaches --json output and PR comments.
-// Only the first line is kept. It still names the line and column.
-const describeYamlError = (cause: unknown): string => {
+// What is wrong, and where. An error of the yaml package holds the offset. Its
+// message can go on in another line when it quotes the file.
+const describeYamlError = (
+  cause: unknown,
+  lineCounter: LineCounter
+): string => {
   const text = cause instanceof Error ? cause.message : String(cause);
   const firstLine = text.split("\n", 1)[0] ?? "";
 
-  return firstLine.endsWith(":") ? firstLine.slice(0, -1) : firstLine;
+  if (!(cause instanceof YAMLParseError)) {
+    return firstLine;
+  }
+
+  const { col, line } = lineCounter.linePos(cause.pos[0]);
+
+  return `${firstLine} at line ${line}, column ${col}`;
 };
 
 // Compose's merge tags (compose-go `loader/reset.go:111-118`). `!reset`
@@ -398,7 +406,8 @@ const scanTags = (node: Node | undefined, scan: TagScan): ComposePath[] => {
 // One YAML document of a Compose file, read as compose-go reads it.
 const readDocument = (
   doc: Document,
-  filepath: string
+  filepath: string,
+  lineCounter: LineCounter
 ): Omit<ComposeFile, "documents"> => {
   let document: unknown;
   let replacedPaths: ComposePath[];
@@ -423,7 +432,10 @@ const readDocument = (
     checkAliasing(doc, targets);
     document = toJsValue(doc, targets);
   } catch (error: unknown) {
-    throw new ParseError({ file: filepath, message: describeYamlError(error) });
+    throw new ParseError({
+      file: filepath,
+      message: describeYamlError(error, lineCounter),
+    });
   }
 
   // The document holds only scalar values, arrays and objects, so no YAML
@@ -484,17 +496,13 @@ const findDuplicateKey = (node: Node): Scalar | undefined => {
 };
 
 // yaml's error for a duplicate key.
-const duplicateKeyError = (
-  key: Scalar,
-  lineCounter: LineCounter
-): YAMLParseError => {
+const duplicateKeyError = (key: Scalar): YAMLParseError => {
   const offset = key.range?.[0] ?? 0;
-  const { col, line } = lineCounter.linePos(offset);
 
   return new YAMLParseError(
     [offset, offset + 1],
     "DUPLICATE_KEY",
-    `Map keys must be unique at line ${line}, column ${col}`
+    "Map keys must be unique"
   );
 };
 
@@ -539,7 +547,7 @@ export const readComposeFile = (
     const isEmpty = duplicate?.range?.[0] === duplicate?.range?.[1];
 
     if (duplicate !== undefined && doc.errors.length === 0 && !isEmpty) {
-      doc.errors.push(duplicateKeyError(duplicate, lineCounter));
+      doc.errors.push(duplicateKeyError(duplicate));
     } else if (duplicate !== undefined) {
       // Only yaml's own check puts the duplicate among its other errors in
       // yaml's order, or places an empty key. The file is rejected either way.
@@ -551,7 +559,7 @@ export const readComposeFile = (
       doc.errors = checked[index]?.errors ?? doc.errors;
     }
 
-    const next = readDocument(doc, filepath);
+    const next = readDocument(doc, filepath, lineCounter);
 
     // compose-go `loader/loader.go` `prepare`. An empty or comment-only
     // document, such as one a trailing `---` opens, is not one either.
