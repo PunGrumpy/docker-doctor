@@ -23,7 +23,7 @@ import type { ComposeLocator, ComposeValue } from "../types/index";
 import type { MergeRule } from "./compose-overlay";
 import { mergeEntries, mergeRuleAt, overlayCompose } from "./compose-overlay";
 import { isComposeMapping, isComposeValue } from "./compose-value";
-import { findOtherReading, parseComposeYaml } from "./go-yaml";
+import { findOtherReading, isBinary, parseComposeYaml } from "./go-yaml";
 import type { AliasTargets } from "./yaml-to-js";
 import { findAliasTargets, isMergeKey, toJsValue } from "./yaml-to-js";
 
@@ -438,15 +438,18 @@ const readDocument = (
   return { document, replacedPaths };
 };
 
-// Records a key of a mapping and says whether the mapping had it already. A
-// NaN key equals no other, as NaN !== NaN.
+// Records a key of a mapping and says whether the mapping had it already.
+// go-yaml compares keys before it decodes one, so a `!!binary` key can set a
+// plain key again. A NaN key equals no other, as NaN !== NaN.
 const isRepeated = (key: Scalar, keys: Set<unknown>): boolean => {
-  if (keys.has(key.value)) {
+  const compared = isBinary(key) ? key.source : key.value;
+
+  if (keys.has(compared)) {
     return true;
   }
 
-  if (!Number.isNaN(key.value)) {
-    keys.add(key.value);
+  if (!Number.isNaN(compared)) {
+    keys.add(compared);
   }
 
   return false;
@@ -587,7 +590,7 @@ const mergedMappings = (value: Node, targets: AliasTargets): YAMLMap[] => {
   });
 };
 
-// A mapping's own keys, the first pair for each name, and its merge keys.
+// A mapping's own keys, the last pair for each name, and its merge keys.
 interface KeyIndex {
   merges: { key: Scalar; value: Node }[];
   own: Map<string, { key: Scalar; value: Node | null }>;
@@ -611,7 +614,7 @@ const keyIndexOf = (map: YAMLMap): KeyIndex => {
       if (isNode(value)) {
         index.merges.push({ key, value });
       }
-    } else if (isScalar(key) && !index.own.has(String(key.value))) {
+    } else if (isScalar(key)) {
       index.own.set(String(key.value), {
         key,
         value: isNode(value) ? value : null,

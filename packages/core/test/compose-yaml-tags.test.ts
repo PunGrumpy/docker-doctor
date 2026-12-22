@@ -55,6 +55,8 @@ describe("a YAML tag that Compose reads past", () => {
     ],
     ["image: !!binary bmdpbng6bGF0ZXN0", "image: nginx:latest"],
     ["privileged: !!binary dHJ1ZQ==", "privileged: 'true'"],
+    ["privileged: !!binary |\n      dHJ1\n      ZQ==", "privileged: 'true'"],
+    ["!!binary cHJpdmlsZWdlZA==: true", "privileged: true"],
     ["<<: !!set {privileged: true}", "<<: {privileged: true}"],
     ["<<: !!omap [{privileged: true}]", "<<: [{privileged: true}]"],
   ])("leaves %s judged as %s", (tagged, plain) => {
@@ -70,6 +72,57 @@ describe("a YAML tag that Compose reads past", () => {
     );
   });
 });
+
+test("a !!binary text is read as UTF-8", () => {
+  expect(parseCompose("x-name: !!binary w6k=\n", FILE)).toEqual({
+    "x-name": "é",
+  });
+});
+
+// go-yaml compares the keys as they are written, and the last pair of a name
+// sets it.
+const BINARY_KEY = "!!binary cHJpdmlsZWdlZA==";
+
+const privilegedLines = (...settings: string[]): (number | undefined)[] =>
+  scan(
+    ["services:", "  web:", ...settings.map((line) => `    ${line}`), ""].join(
+      "\n"
+    )
+  )
+    .filter(({ rule }) => rule === "docker-doctor/no-privileged-service")
+    .map(({ line }) => line);
+
+describe("a !!binary key beside a plain key of the same name", () => {
+  test("sets the key again", () => {
+    expect(privilegedLines("privileged: false", `${BINARY_KEY}: true`)).toEqual(
+      [4]
+    );
+  });
+
+  test("is set again by a plain key below it", () => {
+    expect(privilegedLines(`${BINARY_KEY}: true`, "privileged: false")).toEqual(
+      []
+    );
+  });
+
+  test("repeats a key that is written the same", () => {
+    expect(() =>
+      privilegedLines(
+        `${BINARY_KEY}: true`,
+        `!!binary "cHJpdmlsZWdlZA==": false`
+      )
+    ).toThrow("Map keys must be unique at line 4, column 14");
+  });
+});
+
+test.each(["'@@@@'", "YWI", "'YWI_'", "'YW I='", "w6k=w6k=", "'YWI=\\n'"])(
+  "a !!binary value of %s is refused",
+  (value) => {
+    expect(() => parseCompose(`x-name: !!binary ${value}\n`, FILE)).toThrow(
+      "!!binary value contains invalid base64 data"
+    );
+  }
+);
 
 test("every finding in a tagged list gets a fingerprint of its own", () => {
   const yaml = `services:\n  web:\n    volumes: !!omap\n      - /etc:/a\n      - /root:/b\n`;

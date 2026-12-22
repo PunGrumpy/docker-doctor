@@ -1,4 +1,4 @@
-import type { Document, Tags } from "yaml";
+import type { Document, Scalar, Tags } from "yaml";
 import { Lexer, LineCounter, parseAllDocuments } from "yaml";
 
 import { stripLeadingBom } from "./dockerfile-directives";
@@ -204,6 +204,18 @@ export const findOtherReading = ({
   return undefined;
 };
 
+const BINARY_TAG = "tag:yaml.org,2002:binary";
+
+const LINE_BREAKS = /[\r\n]/gu;
+const BASE64_RE = /^[A-Za-z0-9+/]*={0,2}$/u;
+
+// Go needs the padding and skips line breaks. Node decodes any text.
+const isBase64 = (source: string): boolean => {
+  const text = source.replaceAll(LINE_BREAKS, "");
+
+  return text.length % 4 === 0 && BASE64_RE.test(text);
+};
+
 // go-yaml reads these collections as the list or mapping they are written as,
 // and it decodes bytes to text. The yaml package builds values for them that
 // no rule reads, so a tag hid what it stands on.
@@ -212,11 +224,18 @@ const GO_YAML_TAGS: Tags = [
   { collection: "seq", tag: "tag:yaml.org,2002:pairs" },
   { collection: "map", tag: "tag:yaml.org,2002:set" },
   {
-    resolve: (source: string): string =>
-      Buffer.from(source, "base64").toString(),
-    tag: "tag:yaml.org,2002:binary",
+    resolve: (source: string, onError: (message: string) => void): string => {
+      if (!isBase64(source)) {
+        onError("!!binary value contains invalid base64 data");
+      }
+
+      return Buffer.from(source, "base64").toString();
+    },
+    tag: BINARY_TAG,
   },
 ];
+
+export const isBinary = ({ tag }: Scalar): boolean => tag === BINARY_TAG;
 
 interface YamlDocuments extends YamlText {
   documents: Document.Parsed[];
