@@ -225,12 +225,14 @@ describe("redactComposeLines", () => {
         "    environment:",
         `      - "API_KEY=https://example.com ${SECRET}"`,
         "      - A=b",
+        `    build: { args: { API_KEY: " $${SECRET}" } }`,
         `    command: [curl, "-ume:two ${SECRET}", https://example.com]`,
       ])
     ).toEqual([
       "    environment:",
       '      - "API_KEY=***',
       "      - A=b",
+      '    build: { args: { API_KEY: " ***" } }',
       '    command: [curl, "-u***", https://example.com]',
     ]);
   });

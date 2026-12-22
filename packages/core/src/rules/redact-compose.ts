@@ -187,6 +187,11 @@ const wholeValue = (scalar: Scalar): FoundSecrets => ({
   spans: [{ end: scalar.source?.length ?? 0, start: 0 }],
 });
 
+// The secrets rule reads a value with the blanks around it, so ` $abc` is a
+// literal and names no variable.
+const isSecretValue = ({ source = "" }: Scalar): boolean =>
+  isMaskedSecretValue(source) || isMaskedSecretValue(source.trim());
+
 // The values under a secret key. Each name and each value is judged once, so
 // a long one with many aliases is not read again for each.
 const findSecretValues = (
@@ -211,7 +216,7 @@ const findSecretValues = (
   }
 
   return [...values].flatMap((value) =>
-    isMaskedSecretValue(value.source?.trim() ?? "") ? [wholeValue(value)] : []
+    isSecretValue(value) ? [wholeValue(value)] : []
   );
 };
 
