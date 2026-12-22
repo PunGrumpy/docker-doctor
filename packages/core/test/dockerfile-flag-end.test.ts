@@ -155,6 +155,22 @@ describe("a `--` that ends the flags of an instruction", () => {
     }
   );
 
+  test.each(["\\", "\\\\\\", "x\\"])(
+    "%j before such a letter joins no flag with the command",
+    (before) => {
+      const letter = `${before}\u2140`;
+
+      const lines = [
+        "FROM node:22",
+        `ADD --chown=1${letter} --checksum=sha256:${"0".repeat(64)} https://example.com/a /b`,
+        `RUN --mount=type=cache,target=/${letter} --network=host make`,
+      ];
+
+      expect(rulesOnLine(lines, 2)).toEqual(["docker-doctor/no-add-remote"]);
+      expect(rulesOnLine(lines, 3)).toEqual([]);
+    }
+  );
+
   // The command is `--network=host`, which is no flag there.
   test.each(["RUN -- --network=host make", "RUN \u00A0--network=host make"])(
     "%j passes no flag to BuildKit",

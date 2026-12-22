@@ -38,6 +38,18 @@ const endsInBlanks = (char: string): boolean => {
   return bytes.slice(first).every((byte) => BLANK_BYTES.has(byte));
 };
 
+// The rules take a backslash for the escape character, and one at the end would
+// take the blank behind the text along.
+const withoutOpenBackslash = (text: string): string => {
+  let end = text.length;
+
+  while (text[end - 1] === "\\") {
+    end -= 1;
+  }
+
+  return (text.length - end) % 2 === 0 ? text : text.slice(0, -1);
+};
+
 const charAt = (text: string, at: number): string =>
   at < text.length ? String.fromCodePoint(text.codePointAt(at) ?? 0) : "";
 
@@ -106,7 +118,9 @@ export const splitBuilderFlags = (
     flags.push(flag);
     at += isAscii(last) || endsInBlanks(last) ? last.length : 0;
     skipBlanks();
-    written += text.slice(start, at) + (isAscii(last) ? "" : " ");
+    written += isAscii(last)
+      ? text.slice(start, at)
+      : `${withoutOpenBackslash(text.slice(start, at))} `;
   }
 
   return { command: trimGoSpace(text.slice(at)), flags, written };
