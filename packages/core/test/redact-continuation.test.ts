@@ -100,7 +100,7 @@ describe("redactSecretLines on lines BuildKit joins", () => {
         "    # note",
         `    ${FAKE_TOKEN} && true`,
       ])
-    ).toEqual(["RUN login --password ***  ", "    # note", "    *** && true"]);
+    ).toEqual(["RUN login --password \\  ", "    # note", "    *** && true"]);
   });
 
   test("joins lines with the escape character a Dockerfile sets", () => {

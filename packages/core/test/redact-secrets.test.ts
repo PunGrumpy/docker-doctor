@@ -407,7 +407,7 @@ describe("redactSecretLines", () => {
         "    FAKEpass123 && true",
         "RUN echo done",
       ])
-    ).toEqual(["RUN login --password ***", "    *** && true", "RUN echo done"]);
+    ).toEqual(["RUN login --password \\", "    *** && true", "RUN echo done"]);
   });
 
   test("leaves the next line after a flag that is not secret", () => {
@@ -419,10 +419,7 @@ describe("redactSecretLines", () => {
   test("leaves a variable on the next line after a secret flag", () => {
     const lines = ["RUN login --password \\", '    "$PASSWORD"'];
 
-    expect(redactSecretLines(lines)).toEqual([
-      "RUN login --password ***",
-      '    "$PASSWORD"',
-    ]);
+    expect(redactSecretLines(lines)).toEqual(lines);
   });
 
   test("masks a config set value on a line joined to its key", () => {

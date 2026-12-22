@@ -208,7 +208,7 @@ export const isLiteralComposeSecretValue = (value: string): boolean =>
 // tried once, not once per character. The pattern is global, so use it with
 // `matchAll` or `replaceAll`.
 export const URL_USERINFO_RE =
-  /(?<![a-z0-9+.-])(?<scheme>[0-9+.-]*[a-z][a-z0-9+.-]*:\/\/)(?<userinfo>[^\s/?#]+)@/giu;
+  /(?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*:\/\/(?<userinfo>[^\s/?#]+)@/giu;
 
 // A password that names a variable or a template slot holds no literal:
 // `$PW`, `${PW}`, `#{pw}`, `{{pw}}`, `%s` and `%(pw)s`.
@@ -262,19 +262,15 @@ const RANDOM_RUN = /[A-Za-z0-9]{16}/u;
 const isRealToken = (match: string): boolean =>
   DIGIT.test(match) && RANDOM_RUN.test(match) && !match.endsWith("EXAMPLE");
 
-export const containsProviderToken = (value: string): boolean =>
-  PROVIDER_TOKEN_PATTERNS.some((regex) =>
-    [...value.matchAll(regex)].some(([match]) => isRealToken(match))
+/** Where each provider token starts and ends in the text. */
+export const findProviderTokens = (
+  text: string
+): { end: number; start: number }[] =>
+  PROVIDER_TOKEN_PATTERNS.flatMap((regex) =>
+    [...text.matchAll(regex)].flatMap(({ 0: match, index }) =>
+      isRealToken(match) ? [{ end: index + match.length, start: index }] : []
+    )
   );
 
-export const maskProviderTokens = (text: string, mask: string): string => {
-  let masked = text;
-
-  for (const regex of PROVIDER_TOKEN_PATTERNS) {
-    masked = masked.replaceAll(regex, (match) =>
-      isRealToken(match) ? mask : match
-    );
-  }
-
-  return masked;
-};
+export const containsProviderToken = (value: string): boolean =>
+  findProviderTokens(value).length > 0;
