@@ -30,8 +30,10 @@ const QUOTED_VALUE_RE = /^(?<quote>["'])(?<inner>[\s\S]*)\k<quote>$/u;
 
 const QUOTED_WORD_RE = /(?<!\S)(?<key>[^\s=]+)=(?<value>"[^"]*"|'[^']*'|\S+)/gu;
 
+// A flag starts a word, so a long word such as `--a--a--a` is read once and
+// not again from each of its dashes.
 const SPACED_FLAG_RE =
-  /(?<flag>--[a-z][\w-]*)(?<gap>\s+)(?<value>[^\s;&|-][^\s;&|]*)/giu;
+  /(?<![\w-])(?<flag>--[a-z][\w-]*)(?<gap>\s+)(?<value>[^\s;&|-][^\s;&|]*)/giu;
 
 // `npm config set //registry.npmjs.org/:_authToken <value>`, and the same
 // form in yarn and pnpm. The lead is `config` at the start of a word, which
