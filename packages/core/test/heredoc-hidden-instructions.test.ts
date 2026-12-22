@@ -94,6 +94,10 @@ describe("a heredoc opener that is easy to miss", () => {
     { delimiter: "a\\\\b}", run: `RUN echo \${V%x <<'a\\b'}` },
     { delimiter: "a\\b}", run: `RUN echo \${V#x <<a\\\\b}` },
     { delimiter: "a\\\\b/y}", run: `RUN echo \${V/x <<'a\\b'/y}` },
+    { delimiter: "#a\\b", run: `RUN echo \${V#"x <<#a\\b"" y"}` },
+    { delimiter: "#a\\b", run: `RUN echo \${V%"x <<#a\\b"" y"}` },
+    { delimiter: "#a\\b", run: `RUN echo \${V/"x <<#a\\b"" y"/z}` },
+    { delimiter: "#a\\b", run: `RUN echo \${V//"x <<#a\\b"" y"/z}` },
     { delimiter: "a\\b/y}", run: `RUN echo \${V/x <<a\\\\b/y}` },
     { delimiter: `\${W#a\\\\b}}`, run: `RUN echo \${V:-a <<\${W#"a\\b"}}` },
   ])("$run takes the USER below it as data", ({ delimiter, run }) => {

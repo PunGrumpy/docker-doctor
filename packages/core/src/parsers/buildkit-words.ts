@@ -18,7 +18,7 @@ interface Frame {
   start: number;
   text: string;
   keepsEscapes: boolean;
-  // Whether a backslash in single quotes is written twice, as in a pattern.
+  // Whether a backslash inside quotes is written twice, as it is in a pattern.
   doublesEscapes: boolean;
 }
 
@@ -199,7 +199,10 @@ const readInDoubleQuotes = (lexer: Lexer, frame: Frame): void => {
   } else if (QUOTED_ESCAPES.has(lexer.line.charAt(lexer.at))) {
     frame.text += (frame.keepsEscapes ? ESCAPE : "") + readChar(lexer);
   } else {
-    frame.text += frame.keepsEscapes && !lexer.raw ? ESCAPE + ESCAPE : ESCAPE;
+    const isDoubled =
+      frame.keepsEscapes && (!lexer.raw || frame.doublesEscapes);
+
+    frame.text += isDoubled ? ESCAPE + ESCAPE : ESCAPE;
   }
 };
 
