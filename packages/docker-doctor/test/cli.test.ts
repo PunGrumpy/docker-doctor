@@ -528,6 +528,41 @@ describe("--baseline", () => {
     });
   });
 
+  test("fails on a new finding beside a value that is written twice", async () => {
+    await withBaselineProject(async ({ baseline, project }) => {
+      const scan = async (settings: string, ...flags: string[]) => {
+        fs.writeFileSync(
+          path.join(project, "compose.yaml"),
+          `services:\n  web: { image: "nginx:1.27", ${settings} }\n`
+        );
+
+        return await runCli([project, "--json", ...flags]);
+      };
+
+      const twice = "cap_add: [ALL, ALL]";
+      const saved = await scan(twice);
+
+      fs.writeFileSync(baseline, saved.stdout);
+
+      const same = await scan(twice, "--baseline", baseline);
+
+      const more = await scan(
+        `${twice}, privileged: true`,
+        "--baseline",
+        baseline
+      );
+
+      const lines = parseReport(saved.stdout).diagnostics.flatMap(
+        ({ line, rule }) =>
+          rule === "docker-doctor/no-privileged-service" ? [line] : []
+      );
+
+      expect(lines).toEqual([2]);
+      expect(same.exitCode).toBe(0);
+      expect(more.exitCode).toBe(1);
+    });
+  });
+
   test("still exits 2 when a file could not be analyzed", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-baseline-broken-"));
     const baseline = path.join(root, "baseline.json");

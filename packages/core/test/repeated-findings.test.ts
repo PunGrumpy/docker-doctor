@@ -7,25 +7,41 @@ import {
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { runComposeRules } from "../src/runners/compose-runner";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+import { dropRepeats } from "../src/runners/drop-repeats";
+import { fingerprintDiagnostics } from "../src/runners/fingerprint";
+import type { FingerprintedDiagnostic } from "../src/types/index";
 
-const scanDockerfile = (instruction: string) =>
-  runDockerfileRules(
-    parseDockerfile(`FROM node:22-slim\n${instruction}\n`),
-    "Dockerfile",
-    []
-  );
+const findInDockerfile = (instruction: string): FingerprintedDiagnostic[] => {
+  const content = `FROM node:22-slim\n${instruction}\n`;
 
-const scanService = (setting: string) => {
-  const yaml = `services:\n  web:\n    image: nginx:1.27\n    ${setting}\n`;
-
-  return runComposeRules(
-    parseCompose(yaml, "compose.yaml"),
-    "compose.yaml",
-    undefined,
-    undefined,
-    createComposeLocator(yaml)
+  return fingerprintDiagnostics(
+    runDockerfileRules(parseDockerfile(content), "Dockerfile", []),
+    { Dockerfile: content }
   );
 };
+
+const findInCompose = (yaml: string): FingerprintedDiagnostic[] =>
+  fingerprintDiagnostics(
+    runComposeRules(
+      parseCompose(yaml, "compose.yaml"),
+      "compose.yaml",
+      undefined,
+      undefined,
+      createComposeLocator(yaml)
+    ),
+    { "compose.yaml": yaml }
+  );
+
+const findInService = (setting: string): FingerprintedDiagnostic[] =>
+  findInCompose(`services:\n  web:\n    image: nginx:1.27\n    ${setting}\n`);
+
+const linesOf = (
+  diagnostics: readonly FingerprintedDiagnostic[],
+  rule: string
+): (number | undefined)[] =>
+  dropRepeats(diagnostics)
+    .filter((diagnostic) => diagnostic.rule === `docker-doctor/${rule}`)
+    .map(({ line }) => line);
 
 describe("a value written twice on one line", () => {
   test.each([
@@ -36,11 +52,7 @@ describe("a value written twice on one line", () => {
       "RUN --security=insecure --security=insecure make",
     ],
   ])("gives one %s finding for %s", (rule, instruction) => {
-    const lines = scanDockerfile(instruction)
-      .filter((diagnostic) => diagnostic.rule === `docker-doctor/${rule}`)
-      .map(({ line }) => line);
-
-    expect(lines).toEqual([2]);
+    expect(linesOf(findInDockerfile(instruction), rule)).toEqual([2]);
   });
 
   test.each([
@@ -57,33 +69,90 @@ describe("a value written twice on one line", () => {
       "environment: [TOKEN=fakevalue1, TOKEN=fakevalue2]",
     ],
   ])("gives one %s finding for %s", (rule, setting) => {
-    const lines = scanService(setting)
-      .filter((diagnostic) => diagnostic.rule === `docker-doctor/${rule}`)
-      .map(({ line }) => line);
-
-    expect(lines).toEqual([4]);
+    expect(linesOf(findInService(setting), rule)).toEqual([4]);
   });
 });
 
 test("two values of one rule on a line are two findings", () => {
   const setting = 'security_opt: ["seccomp:unconfined", "apparmor:unconfined"]';
 
-  const lines = scanService(setting)
-    .filter(
-      (diagnostic) =>
-        diagnostic.rule === "docker-doctor/no-weakened-confinement"
-    )
-    .map(({ line }) => line);
-
-  expect(lines).toEqual([4, 4]);
+  expect(linesOf(findInService(setting), "no-weakened-confinement")).toEqual([
+    4, 4,
+  ]);
 });
 
 test("the same value on two lines is two findings", () => {
-  const lines = scanService("cap_add:\n      - ALL\n      - ALL")
-    .filter(
-      (diagnostic) => diagnostic.rule === "docker-doctor/no-privileged-service"
-    )
-    .map(({ line }) => line);
+  const setting = "cap_add:\n      - ALL\n      - ALL";
 
-  expect(lines).toEqual([5, 6]);
+  expect(linesOf(findInService(setting), "no-privileged-service")).toEqual([
+    5, 6,
+  ]);
+});
+
+const CAPABILITIES = ["DAC_READ_SEARCH", "SYS_MODULE", "SYS_RAWIO"];
+const ADDED_CAPABILITY = "SYS_ADMIN";
+const SEEDS = Array.from({ length: 200 }, (_, seed) => seed + 1);
+
+const createRandom = (seed: number) => {
+  let state = seed;
+
+  return (limit: number): number => {
+    state = (state * 48_271) % 2_147_483_647;
+
+    return state % limit;
+  };
+};
+
+const pickCapabilities = (random: (limit: number) => number): string[] =>
+  Array.from(
+    { length: 1 + random(6) },
+    () => CAPABILITIES[random(CAPABILITIES.length)]
+  );
+
+const findInOneLine = (
+  capabilities: readonly string[]
+): FingerprintedDiagnostic[] =>
+  findInCompose(
+    `services:\n  web: { image: "nginx:1.27", cap_add: [${capabilities.join(", ")}] }\n`
+  ).filter(({ rule }) => rule === "docker-doctor/no-weakened-confinement");
+
+const countNew = (
+  baseline: readonly FingerprintedDiagnostic[],
+  diagnostics: readonly FingerprintedDiagnostic[]
+): number => {
+  const known = new Set(baseline.map(({ fingerprint }) => fingerprint));
+
+  return diagnostics.filter(({ fingerprint }) => !known.has(fingerprint))
+    .length;
+};
+
+describe("a baseline that holds a finding for each repeat", () => {
+  test("knows the finding that is left of them", () => {
+    for (const seed of SEEDS) {
+      const baseline = findInOneLine(pickCapabilities(createRandom(seed)));
+      const now = dropRepeats(baseline);
+
+      expect(now.length).toBeGreaterThan(0);
+      expect(countNew(baseline, now)).toBe(0);
+    }
+  });
+
+  test("does not know another risky value on the line", () => {
+    for (const seed of SEEDS) {
+      const random = createRandom(seed);
+      const capabilities = pickCapabilities(random);
+
+      const added = capabilities.toSpliced(
+        random(capabilities.length + 1),
+        0,
+        ADDED_CAPABILITY
+      );
+
+      const baseline = findInOneLine(capabilities);
+      const now = dropRepeats(findInOneLine(added));
+
+      expect(countNew(baseline, now)).toBe(1);
+      expect(countNew(dropRepeats(baseline), now)).toBeGreaterThan(0);
+    }
+  });
 });

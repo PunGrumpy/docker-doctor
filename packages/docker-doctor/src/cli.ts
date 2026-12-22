@@ -20,6 +20,7 @@ import type {
 } from "@docker-doctor/core";
 import {
   discoverProject,
+  dropRepeats,
   parseDockerfile,
   parseDockerfileDirectives,
   createComposeLocator,
@@ -1412,7 +1413,7 @@ program
         // Fingerprinted before the ignore comments split the list, so an
         // ignore on one of two identical findings renumbers neither.
         const { diagnostics, suppressed, warnings } = applyIgnores(
-          fingerprintDiagnostics(engine.diagnostics, fileContents),
+          dropRepeats(fingerprintDiagnostics(engine.diagnostics, fileContents)),
           engine.ignores
         );
 
