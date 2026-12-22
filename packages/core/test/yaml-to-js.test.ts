@@ -33,12 +33,6 @@ type ObjectValue = Extract<YamlValue, object>;
 const isObjectValue = (value: YamlValue): value is ObjectValue =>
   value !== null && typeof value === "object";
 
-// Sets, maps and bytes, which compare by their members in order.
-const hasMembers = (
-  value: ObjectValue
-): value is Set<YamlValue> | Map<YamlValue, YamlValue> | Uint8Array =>
-  value instanceof Set || value instanceof Map || value instanceof Uint8Array;
-
 type Compare = (left: YamlValue, right: YamlValue) => boolean;
 
 const isSameContent = (
@@ -46,12 +40,6 @@ const isSameContent = (
   right: ObjectValue,
   compare: Compare
 ): boolean => {
-  if (hasMembers(left) || hasMembers(right)) {
-    return (
-      hasMembers(left) && hasMembers(right) && compare([...left], [...right])
-    );
-  }
-
   if (left instanceof Date || right instanceof Date) {
     return (
       left instanceof Date &&
@@ -476,14 +464,8 @@ describe("toJsValue", () => {
     expect(isSameOutcome(viaTargets(text), viaYaml(text))).toBe(true);
   });
 
-  test.each([
-    ["a binary value", "!!binary SGVsbG8="],
-    ["a timestamp", "!!timestamp 2001-12-14T21:59:43Z"],
-    ["a set", "!!set {a, b}"],
-    ["an ordered map", "!!omap [a: 1, b: 2]"],
-    ["pairs", "!!pairs [a: 1, a: 2, <<: {k: v}]"],
-  ])("builds %s as yaml does", (_name, value) => {
-    const text = taggedDocument(value);
+  test("builds a timestamp as yaml does", () => {
+    const text = taggedDocument("!!timestamp 2001-12-14T21:59:43Z");
 
     expect(viaYaml(text).kind).toBe("value");
     expect(isSameOutcome(viaTargets(text), viaYaml(text))).toBe(true);
@@ -510,63 +492,6 @@ describe("toJsValue", () => {
       kind: "value",
       value: { "x-k": { "[ a ]": 1 } },
     });
-  });
-
-  // yaml reads a merged set with the loop it reads a merged map's entries
-  // with, so each member comes apart as a [key, value] pair.
-  test("a merged set comes apart into keys and values as in yaml", () => {
-    const text = [
-      "x-set: &s !!set {ab, cd, e}",
-      "services:",
-      "  web:",
-      "    image: alpine:3.21",
-      "    <<: *s",
-      "",
-    ].join("\n");
-
-    expect(viaYaml(text)).toMatchObject({
-      kind: "value",
-      value: { services: { web: { a: "b", c: "d" } } },
-    });
-
-    const built = viaTargets(text);
-
-    expect(isSameOutcome(built, viaYaml(text))).toBe(true);
-
-    if (built.kind !== "value" || !isObjectValue(built.value)) {
-      throw new TypeError("the builder produced no document");
-    }
-
-    const document = built.value;
-
-    if (!("services" in document)) {
-      throw new TypeError("the document has no services entry");
-    }
-
-    const { services } = document;
-
-    if (!isObjectValue(services) || !("web" in services)) {
-      throw new TypeError("the services entry has no web service");
-    }
-
-    const { web } = services;
-
-    if (!isObjectValue(web)) {
-      throw new TypeError("the web service is not a mapping");
-    }
-
-    const member = Object.getOwnPropertyDescriptor(web, "e");
-
-    expect(member).toBeDefined();
-    expect(member?.value).toBeUndefined();
-  });
-
-  // The engines word the error differently, so only the refusal is compared.
-  test("a merged set with a member that is not a pair is refused as in yaml", () => {
-    const text = "x-set: &s !!set {1, 2}\nx-merge: {<<: *s}\n";
-
-    expect(viaYaml(text).kind).toBe("error");
-    expect(viaTargets(text).kind).toBe("error");
   });
 
   test.each([

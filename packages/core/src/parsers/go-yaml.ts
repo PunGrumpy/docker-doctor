@@ -36,6 +36,20 @@ export const toYamlText = (content: string): YamlText => {
   return { lineCounter, text: source.replaceAll(GO_YAML_LINE_BREAK, "\n") };
 };
 
+// go-yaml reads these collections as the list or mapping they are written as,
+// and it decodes bytes to text. The yaml package builds values for them that
+// no rule reads, so a tag hid what it stands on.
+const GO_YAML_TAGS: Tags = [
+  { collection: "seq", tag: "tag:yaml.org,2002:omap" },
+  { collection: "seq", tag: "tag:yaml.org,2002:pairs" },
+  { collection: "map", tag: "tag:yaml.org,2002:set" },
+  {
+    resolve: (source: string): string =>
+      Buffer.from(source, "base64").toString(),
+    tag: "tag:yaml.org,2002:binary",
+  },
+];
+
 interface YamlDocuments {
   documents: Document.Parsed[];
   lineCounter: LineCounter;
@@ -48,17 +62,22 @@ interface YamlDocuments {
  */
 export const parseComposeYaml = (
   content: string,
-  options: { customTags?: Tags; uniqueKeys?: boolean } = {}
+  {
+    customTags = [],
+    uniqueKeys = false,
+  }: { customTags?: Tags; uniqueKeys?: boolean } = {}
 ): YamlDocuments => {
   const { lineCounter, text } = toYamlText(content);
 
   // yaml checks a key against every earlier key of its mapping, which takes
-  // time quadratic in the mapping's size, so it is off unless asked for.
+  // time quadratic in the mapping's size, so it is off unless asked for. A
+  // file with a `%YAML 1.1` line has tags of its own, and the first one with
+  // a name counts.
   const parsed = parseAllDocuments(text, {
-    uniqueKeys: false,
-    ...options,
+    customTags: (tags) => [...GO_YAML_TAGS, ...customTags, ...tags],
     lineCounter,
     merge: true,
+    uniqueKeys,
   });
 
   return { documents: "empty" in parsed ? [] : parsed, lineCounter };
