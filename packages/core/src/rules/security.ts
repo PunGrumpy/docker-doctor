@@ -143,7 +143,7 @@ const secretKeysIn = (instruction: string, rawArgs: string): string[] => {
   const [firstWord = ""] = scanWords(args, "dockerfile").words;
 
   if (instruction === "ENV" && !firstWord.includes("=")) {
-    const groups = /^(?<key>\S+)\s+(?<value>(?:\S.*)?)$/u.exec(args)?.groups;
+    const groups = /^(?<key>\S+)\s+(?<value>(?:\S.*)?)$/su.exec(args)?.groups;
 
     if (groups === undefined) {
       return [];

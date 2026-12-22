@@ -28,7 +28,10 @@ const DOCKERFILE_KEYWORDS = new Set([
 // The only instructions BuildKit supports heredocs on.
 const HEREDOC_INSTRUCTIONS = new Set(["ADD", "COPY", "RUN"]);
 
-const INSTRUCTION_LINE_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>(?:\S.*)?)$/u;
+// BuildKit ends the keyword at one of these blanks (`reWhitespace` in its
+// parser.go). The arguments may hold any character, a lone carriage return
+// and U+2028 included.
+const INSTRUCTION_RE = /^(?<inst>[A-Za-z]+)(?<args>[\t\v\f\r ][\s\S]*)?$/u;
 
 // A heredoc opener as BuildKit's line lexer finds one. It splits the line into
 // words, keeps any blanks after `<<` in the same word, and takes a word that
@@ -58,6 +61,9 @@ const DELIMITER_PART_RE =
 const QUOTE_RE = /['"]/u;
 const DIGIT_RE = /\d/u;
 const WHITESPACE_RE = /\s/u;
+
+// Go counts this as a space and JavaScript does not.
+const NEXT_LINE = "\u0085";
 
 // BuildKit ends a heredoc only on a line that is exactly the delimiter.
 // With `<<-` it strips leading tabs (not spaces) before comparing.
@@ -119,20 +125,12 @@ const closeInstruction = (state: ParserState): void => {
 const matchInstructionKeyword = (
   lineContent: string
 ): { instruction: string; args: string } | null => {
-  const match = INSTRUCTION_LINE_RE.exec(lineContent);
-  const matchedWord = match?.groups?.inst.toUpperCase();
+  const groups = INSTRUCTION_RE.exec(lineContent)?.groups;
+  const instruction = groups?.inst.toUpperCase();
 
-  if (hasText(matchedWord) && DOCKERFILE_KEYWORDS.has(matchedWord)) {
-    return { args: match?.groups?.args ?? "", instruction: matchedWord };
-  }
-
-  const word = lineContent.trim().toUpperCase();
-
-  if (DOCKERFILE_KEYWORDS.has(word)) {
-    return { args: "", instruction: word };
-  }
-
-  return null;
+  return hasText(instruction) && DOCKERFILE_KEYWORDS.has(instruction)
+    ? { args: groups?.args?.trim() ?? "", instruction }
+    : null;
 };
 
 // Where the word that holds the `<<` at `index` starts, when only a run of
@@ -265,7 +263,7 @@ export const parseDockerfile = (
   const lines = content.split(/\r?\n/u);
 
   for (const [i, rawLine] of lines.entries()) {
-    const trimmed = rawLine.trim();
+    const trimmed = rawLine.replaceAll(NEXT_LINE, " ").trim();
     const lineNum = i + 1;
     const insideHeredoc = state.heredocQueue.length > 0;
 
