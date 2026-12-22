@@ -1,7 +1,9 @@
 import type { Document, Scalar, Tags } from "yaml";
-import { Lexer, LineCounter, parseAllDocuments } from "yaml";
+import { Composer, LineCounter } from "yaml";
 
 import { stripLeadingBom } from "./dockerfile-directives";
+import type { YamlToken } from "./yaml-tokens";
+import { isQuoted, parseTokens, readTokens } from "./yaml-tokens";
 
 // go-yaml, which reads the files for Compose, ends a line at these too
 // (`yamlprivateh.go` `is_break`). The yaml package takes them for text.
@@ -14,50 +16,6 @@ const FOLDED_LINE_BREAKS = /\r(?!\n)|\u0085/gu;
 
 // The same in double quotes, where a backslash takes the next character with it.
 const ESCAPES_AND_FOLDED_LINE_BREAKS = /\\(?:\r\n|[\s\S])|\r(?!\n)|\u0085/gu;
-
-// What the lexer of the yaml package adds between the pieces of a text: the
-// start of a document, the end of a flow collection it gives up on, and, in
-// front of an unquoted or a block value, the start of a value.
-const DOCUMENT_MARK = "\u0002";
-const FLOW_END_MARK = "\u0018";
-const VALUE_MARK = "\u001F";
-
-interface YamlToken {
-  /** The bracket the token stands in. There is none in the block structure. */
-  bracket: string | undefined;
-  isValue: boolean;
-  start: number;
-  text: string;
-}
-
-// The tokens the yaml package cuts a text into, without the marks it adds.
-const readTokens = function* readTokens(text: string): Generator<YamlToken> {
-  const brackets: string[] = [];
-  let isValue = false;
-  let start = 0;
-
-  for (const token of new Lexer().lex(text)) {
-    if (!isValue && token === VALUE_MARK) {
-      isValue = true;
-    } else if (!isValue && token === FLOW_END_MARK) {
-      brackets.length = 0;
-    } else if (isValue || token !== DOCUMENT_MARK) {
-      yield { bracket: brackets.at(-1), isValue, start, text: token };
-
-      if (!isValue && (token === "[" || token === "{")) {
-        brackets.push(token);
-      } else if (!isValue && (token === "]" || token === "}")) {
-        brackets.pop();
-      }
-
-      start += token.length;
-      isValue = false;
-    }
-  }
-};
-
-const isQuoted = ({ isValue, text }: YamlToken): boolean =>
-  !isValue && (text.startsWith('"') || text.startsWith("'"));
 
 // Behind a backslash go-yaml drops each of the four breaks and the blanks after
 // it. The yaml package does so for a newline.
@@ -121,10 +79,6 @@ export const toYamlText = (content: string): YamlText => {
     lineCounter.addNewLine(index + 1);
   }
 
-  // The parser reports each line break it reads, and an editor does not show
-  // all of them.
-  lineCounter.addNewLine = (offset) => offset;
-
   const text = LONE_LINE_BREAK.test(source)
     ? (keepBreaksInValues(source) ?? source.replaceAll(LONE_LINE_BREAKS, "\n"))
     : source;
@@ -149,7 +103,6 @@ const isClosed = (quoted: string): boolean => {
 
 const describeOtherReading = (
   { bracket, isValue, text }: YamlToken,
-  before: YamlToken | undefined,
   next = " "
 ): string | undefined => {
   if (isValue) {
@@ -177,14 +130,6 @@ const describeOtherReading = (
         : undefined;
     }
 
-    case ":": {
-      const endsItem = next === "," || next === "]";
-
-      return bracket === "[" && endsItem && before?.isValue === true
-        ? 'A ":" at the end of a list item is part of it in some versions of Compose'
-        : undefined;
-    }
-
     default: {
       return undefined;
     }
@@ -201,19 +146,15 @@ export const findOtherReading = ({
   lineCounter,
   text,
 }: YamlText): string | undefined => {
-  let before: YamlToken | undefined;
-
   for (const token of readTokens(text)) {
     const next = text[token.start + token.text.length];
-    const said = describeOtherReading(token, before, next);
+    const said = describeOtherReading(token, next);
 
     if (said !== undefined) {
       const { col, line } = lineCounter.linePos(token.start);
 
       return `${said} at line ${line}, column ${col}`;
     }
-
-    before = token.text.trim() === "" ? before : token;
   }
 
   return undefined;
@@ -274,15 +215,13 @@ export const parseComposeYaml = (
   // time quadratic in the mapping's size, so it is off unless asked for. A
   // file with a `%YAML 1.1` line has tags of its own, and the first one with
   // a name counts.
-  const parsed = parseAllDocuments(text, {
+  const composer = new Composer({
     customTags: (tags) => [...GO_YAML_TAGS, ...customTags, ...tags],
-    lineCounter,
     merge: true,
-    // Each message would quote its lines, which takes time quadratic in the
-    // number of errors. No reader sees more than the first message.
-    prettyErrors: false,
     uniqueKeys,
   });
 
-  return { documents: "empty" in parsed ? [] : parsed, lineCounter, text };
+  const documents = [...composer.compose(parseTokens(text))];
+
+  return { documents, lineCounter, text };
 };

@@ -1,7 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import { ParseError } from "../src/errors";
-import { parseCompose } from "../src/parsers/compose-parser";
+import { readComposeIgnores } from "../src/parsers/compose-ignores";
+import {
+  createComposeLocator,
+  parseCompose,
+} from "../src/parsers/compose-parser";
+import { applyIgnores } from "../src/runners/apply-ignores";
+import { runComposeRules } from "../src/runners/compose-runner";
 
 const FILE = "compose.yaml";
 
@@ -53,16 +59,6 @@ const HIDDEN = [
     service("    environment:\n      API_TOKEN: &a?Hunter2Hunter2\n"),
     5,
   ],
-  [
-    "a token in brackets that ends in a colon",
-    service("    environment: [API_TOKEN=Hunter2Hunter2:]\n"),
-    4,
-  ],
-  [
-    "a token in brackets with a colon after a blank",
-    service("    environment: [API_TOKEN=Hunter2Hunter2 :, A=b]\n"),
-    4,
-  ],
 ] as const;
 
 describe("a Compose file that two readers understand in two ways", () => {
@@ -81,10 +77,11 @@ describe("a Compose file that two readers understand in two ways", () => {
     expect(String(error)).toContain(" at line 4, column 9");
   });
 
-  test("keeps the error of a broken file", () => {
-    const { error } = read("a: {?b: c}\nd: [\n");
-
-    expect(String(error)).toContain("Flow sequence");
+  test.each([
+    ["a: {?b: c}\nd: [\n", "Flow sequence"],
+    ["a: [b\n  :, c]\n", "need to be on a single line"],
+  ])("keeps the error of the broken file %j", (yaml, message) => {
+    expect(String(read(yaml).error)).toContain(message);
   });
 });
 
@@ -111,6 +108,55 @@ const PLAIN = [
 
 test.each(PLAIN)("reads %j", (yaml, value) => {
   expect(read(yaml)).toEqual({ value });
+});
+
+// The last colon of these is a part of the item in Compose 2.40. Later versions
+// read a mapping there, and Compose then refuses the file.
+test.each([
+  ["[redis-cli, user:]", ["redis-cli", "user:"]],
+  ["[x::, 'b']", ["x::", "b"]],
+  ["[A=b :, c d:]", ["A=b :", "c d:"]],
+  ["[a:, b: c, d:e:, {f: [g:]}]", ["a:", { b: "c" }, "d:e:", { f: ["g:"] }]],
+  ["['a':, b: ]", [{ a: null }, { b: null }]],
+])("reads the items of %s", (list, items) => {
+  expect(read(`a: ${list}\n`)).toEqual({ value: { a: items } });
+  expect(read(`a:\n  - ${list}\nb: c\n`)).toEqual({
+    value: { a: [items], b: "c" },
+  });
+});
+
+describe("a secret in brackets that ends in a colon", () => {
+  const RULE = "docker-doctor/no-plaintext-secrets";
+
+  const linesOf = (yaml: string) =>
+    applyIgnores(
+      runComposeRules(
+        parseCompose(yaml, FILE),
+        FILE,
+        undefined,
+        undefined,
+        createComposeLocator(yaml)
+      ),
+      new Map([[FILE, readComposeIgnores(yaml)]])
+    )
+      .diagnostics.filter(({ rule }) => rule === RULE)
+      .map(({ line }) => line);
+
+  const yaml = service(
+    "    environment: [A=b:,\n      API_TOKEN=Hunter2Hunter2:,\n      C=d]\n"
+  );
+
+  test("is reported on its line", () => {
+    expect(linesOf(yaml)).toEqual([5]);
+  });
+
+  test("is silenced by a comment above it", () => {
+    const comment = "      # docker-doctor-ignore no-plaintext-secrets\n";
+
+    expect(linesOf(yaml.replace("      API", `${comment}      API`))).toEqual(
+      []
+    );
+  });
 });
 
 const SEEDS = 400;
@@ -143,15 +189,16 @@ const writeCase = (seed: number, tricks: boolean) => {
   const items = Array.from({ length: 1 + draw(4) }, word);
 
   const list = items.map((item) => {
-    if (!isTrick()) {
-      return { text: write(item), value: item };
+    if (isTrick()) {
+      return {
+        text: `${["!,a", "!x,b", "!!y[]"][draw(3)]} ${item}`,
+        value: item,
+      };
     }
 
-    const tag = ["!,a", "!x,b", "!!y[]"][draw(3)];
-
-    return draw(2) === 0
-      ? { text: `${tag} ${item}`, value: item }
-      : { text: `${item}:`, value: `${item}:` };
+    return draw(4) === 0
+      ? { text: `${item}:`, value: `${item}:` }
+      : { text: write(item), value: item };
   });
 
   const entries = items.map((item, index) => ({
@@ -181,7 +228,7 @@ const writeCase = (seed: number, tricks: boolean) => {
 };
 
 describe("a mapping written in many ways", () => {
-  test("is read when every version of Compose reads it alike", () => {
+  test("is read when no version of Compose reads something else", () => {
     for (let seed = 1; seed <= SEEDS; seed += 1) {
       const { value, yaml } = writeCase(seed, false);
 

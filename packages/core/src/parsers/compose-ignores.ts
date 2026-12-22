@@ -1,11 +1,11 @@
 import type { CST } from "yaml";
-import { Parser } from "yaml";
 
 import type { FileIgnores } from "../types/index";
 import type { YamlText } from "./go-yaml";
 import { toYamlText } from "./go-yaml";
 import type { IgnoreComment, IgnorePlacement } from "./ignore-comment";
 import { parseIgnoreComment, recordIgnore } from "./ignore-comment";
+import { parseTokens } from "./yaml-tokens";
 
 interface Branch {
   // Tokens that carry no value, where comments live.
@@ -70,7 +70,7 @@ const branchOf = (token: CST.Token): Branch => {
 // limit.
 const collectComments = (text: string): CST.SourceToken[] => {
   const comments: CST.SourceToken[] = [];
-  const pending = [...new Parser().parse(text)];
+  const pending = [...parseTokens(text)];
 
   for (let token = pending.pop(); token; token = pending.pop()) {
     const { children, trivia } = branchOf(token);
