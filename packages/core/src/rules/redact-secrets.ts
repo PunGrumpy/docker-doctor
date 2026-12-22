@@ -54,6 +54,10 @@ const replaceSpans = (
   spans: readonly Span[],
   replace: (value: string) => string
 ): string => {
+  if (spans.length === 0) {
+    return text;
+  }
+
   const parts: string[] = [];
   let copied = 0;
 
@@ -70,24 +74,94 @@ const replaceSpans = (
 const maskSpans = (text: string, spans: readonly Span[]): string =>
   replaceSpans(text, spans, maskValue);
 
-// `KEY=value` as a shell assignment or a flag (`--password=value`). A value
-// in quotes may contain spaces.
-const ASSIGNMENT_RE =
-  /(?<![^\s=;&|'"`])(?<key>[^\s=;&|'"`]+)=(?<value>"[^"]*"|'[^']*'|[^\s;&|]+)/gu;
+// Reads the text that a sticky pattern matches at `start`.
+const readAt = (regex: RegExp, text: string, start: number): string => {
+  regex.lastIndex = start;
+
+  return regex.exec(text)?.[0] ?? "";
+};
+
+const QUOTED_STRING_RE = /"(?:[^"\\]|\\.)*"|'[^']*'/suy;
+
+// A quote later in the word can close a string around the command, so it
+// ends a value that began with a quote of its own.
+const REST_OF_QUOTED_VALUE_RE = /(?:[^\s;&|)"'`\\]|\\.)*/suy;
+const BARE_VALUE_RE = /(?:[^\s;&|\\]|\\.)*/suy;
+
+// A value in quotes may contain blanks and separators, and so may one that
+// escapes them.
+const readShellValue = (text: string, start: number): string => {
+  const quoted = readAt(QUOTED_STRING_RE, text, start);
+
+  return quoted === ""
+    ? readAt(BARE_VALUE_RE, text, start)
+    : quoted + readAt(REST_OF_QUOTED_VALUE_RE, text, start + quoted.length);
+};
+
+const PAIR_QUOTED_PART_RE = /"(?:[^"\\`]|[\\`].)*"?|'[^']*'?/suy;
+const PAIR_BARE_PART_RE = /(?:[^\s"'\\`]|[\\`].?)+/suy;
+
+// BuildKit ends a word of an ENV, ARG or LABEL only at a blank outside
+// quotes that no escape character covers, so `;`, `&` and `|` belong to the
+// value. The backslash and the backtick both count as the escape character.
+const readPairValue = (text: string, start: number): string => {
+  let end = start;
+  let part: string;
+
+  do {
+    part =
+      readAt(PAIR_QUOTED_PART_RE, text, end) +
+      readAt(PAIR_BARE_PART_RE, text, end);
+
+    end += part.length;
+  } while (part !== "");
+
+  return text.slice(start, end);
+};
+
+// The `KEY=` of an assignment and how the value after it is read.
+interface AssignmentForm {
+  key: RegExp;
+  readValue: (text: string, start: number) => string;
+}
+
+// `KEY=value` in a shell, as a flag (`--password=value`) or in a list of
+// options (`-o username=me,password=value`).
+const KEY_RE = /(?<![^\s=;&|,('"`])(?<key>[^\s=;&|,('"`]+)["'`]?=/gu;
+
+// The secrets rules split a value at whitespace and read each word, so a key
+// here is any run up to `=`.
+const WORD_KEY_RE = /(?<!\S)(?<key>[^\s=]+)=/gu;
+
+const SHELL_ASSIGNMENT: AssignmentForm = {
+  key: KEY_RE,
+  readValue: readShellValue,
+};
 
 // A quoted value can hold `key=value` words of its own, as in
-// `PGCONNINFO="host=db password=..."`. The secrets rules split the value at
-// whitespace and read each word, so a key here is any run up to `=`.
-const QUOTED_VALUE_RE = /^(?<quote>["'])(?<inner>[\s\S]*)\k<quote>$/u;
+// `PGCONNINFO="host=db password=..."`.
+const QUOTED_WORD_RE = /"[^"]*"|'[^']*'|\S+/uy;
 
-const QUOTED_WORD_RE = /(?<!\S)(?<key>[^\s=]+)=(?<value>"[^"]*"|'[^']*'|\S+)/gu;
+const QUOTED_ASSIGNMENT: AssignmentForm = {
+  key: WORD_KEY_RE,
+  readValue: (text, start) => readAt(QUOTED_WORD_RE, text, start),
+};
+
+const PAIRS_RE =
+  /^[ \t]*(?:ONBUILD[ \t]+)*(?:ENV|ARG|LABEL)[ \t]+(?<pairs>\S[^\r\n]*)/gimu;
+
+const PAIR_ASSIGNMENTS: readonly AssignmentForm[] = [
+  { key: WORD_KEY_RE, readValue: readPairValue },
+  { key: KEY_RE, readValue: readPairValue },
+];
+
+const QUOTING_RE = /["'\\`]/gu;
 
 // `--password value`, or `-password value` as Go and Java tools spell it. A
 // flag starts a word, so a long word such as `--a--a--a` is read once and
-// not again from each of its dashes. The value has its own pattern, because
-// the value of one flag can hold another: `sh -c 'login --password value'`.
-const SPACED_FLAG_RE = /(?<![\w-])--?[a-z][\w-]*(?=\s)/giu;
-const FLAG_VALUE_RE = /\s+(?<value>"[^"]*"|'[^']*'|[^\s;&|-][^\s;&|]*)/uy;
+// not again from each of its dashes. The value is read apart, because the
+// value of one flag can hold another: `sh -c 'login --password value'`.
+const SPACED_FLAG_RE = /(?<![\w-])(?<flag>--?[a-z][\w-]*)\s+(?!-)/giu;
 
 // `npm config set //registry.npmjs.org/:_authToken <value>`, and the same
 // form in yarn and pnpm. The lead is `config` at the start of a word, which
@@ -216,8 +290,7 @@ const URL_RE =
   /(?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*:\/\/(?:&(?!&)|[^\s&#'"`;|<>])*/giu;
 
 // `curl -u user:password`, `--user name:password`, `--proxy-user ...`.
-const USER_FLAG_RE =
-  /(?<![\w-])(?:--proxy-user|--user|-u)(?:\s+|=)(?<value>"[^"]*"|'[^']*'|[^\s;&|]+)/gu;
+const USER_FLAG_RE = /(?<![\w-])(?:--proxy-user|--user|-u)(?:\s+|=)/gu;
 
 // Only the short option takes its value attached: `curl -uuser:password`.
 // An unquoted value stops before a quote, a backtick or a closing parenthesis,
@@ -288,7 +361,7 @@ const isLiteralCookie = (value: string): boolean => {
 
 type Groups = Partial<Record<string, string>>;
 
-const isUserCredential = ({ value = "" }: Groups): boolean => {
+const isUserCredential = (value: string): boolean => {
   const unquoted = value.replaceAll(QUOTE_EDGES_RE, "");
 
   return unquoted.includes(":") && !UID_GID_RE.test(unquoted);
@@ -352,39 +425,73 @@ const findQueries: FindSpans = (text) =>
       : [{ end: index + url.length, start: index + query }];
   });
 
-const findFlagValues: FindSpans = (text) =>
-  [...text.matchAll(SPACED_FLAG_RE)].flatMap(({ 0: flag, index }) => {
-    if (!looksSecret(flag)) {
+// For a pattern that ends where a shell value starts.
+const findShellValues =
+  (
+    lead: RegExp,
+    isSecret: (value: string, groups: Groups) => boolean
+  ): FindSpans =>
+  (text) =>
+    [...text.matchAll(lead)].flatMap((match) => {
+      const start = match.index + match[0].length;
+      const value = readShellValue(text, start);
+
+      return isSecret(value, match.groups ?? {})
+        ? [{ end: start + value.length, start }]
+        : [];
+    });
+
+const isQuote = (character: string | undefined): boolean =>
+  character === '"' || character === "'";
+
+// Under a key that is not a secret, only a quoted value is read, for the
+// `key=value` words it may hold. A chain such as `a=b=c=d` is scanned once.
+const findAssignedValues = (
+  text: string,
+  { key: keyRegex, readValue }: AssignmentForm,
+  from = 0
+): Span[] => {
+  let read = 0;
+
+  return [...text.matchAll(keyRegex)].flatMap((match) => {
+    if (match.index < read) {
       return [];
     }
 
-    FLAG_VALUE_RE.lastIndex = index + flag.length;
+    const start = match.index + match[0].length;
 
-    const value = FLAG_VALUE_RE.exec(text)?.groups?.value;
-    const end = FLAG_VALUE_RE.lastIndex;
+    const isSecret = looksSecret(
+      (match.groups?.key ?? "").replaceAll(QUOTING_RE, "")
+    );
 
-    return value !== undefined && isMaskedSecretValue(value)
-      ? [{ end, start: end - value.length }]
-      : [];
-  });
+    const value = isSecret
+      ? readValue(text, start)
+      : readAt(QUOTED_STRING_RE, text, start);
 
-// A value in quotes is read word by word when the key around it is not a
-// secret.
-const findAssignedValues = (text: string, regex: RegExp, from = 0): Span[] =>
-  [...text.matchAll(regex)].flatMap((match) => {
-    const { key = "", value = "" } = match.groups ?? {};
-    const end = from + match.index + match[0].length;
-    const start = end - value.length;
+    read = start + value.length;
 
-    if (looksSecret(key) && isMaskedSecretValue(value)) {
-      return [{ end, start }];
+    if (isSecret && isMaskedSecretValue(value)) {
+      return [{ end: from + read, start: from + start }];
     }
 
-    const inner = QUOTED_VALUE_RE.exec(value)?.groups?.inner;
+    return isQuote(value.at(0)) && value.at(0) === value.at(-1)
+      ? findAssignedValues(
+          value.slice(1, -1),
+          QUOTED_ASSIGNMENT,
+          from + start + 1
+        )
+      : [];
+  });
+};
 
-    return inner === undefined
-      ? []
-      : findAssignedValues(inner, QUOTED_WORD_RE, start + 1);
+const findPairValues: FindSpans = (text) =>
+  [...text.matchAll(PAIRS_RE)].flatMap((match) => {
+    const pairs = match.groups?.pairs ?? "";
+    const from = match.index + match[0].length - pairs.length;
+
+    return PAIR_ASSIGNMENTS.flatMap((form) =>
+      findAssignedValues(pairs, form, from)
+    );
   });
 
 const isConfigSetKey = (word: string): boolean =>
@@ -429,9 +536,6 @@ const isPasswordArgument = (word: string): boolean =>
 
 const isAttachedTo = (flag: string | undefined, word: string): boolean =>
   flag !== undefined && word.startsWith(flag) && word.length > flag.length;
-
-const isQuote = (character: string | undefined): boolean =>
-  character === '"' || character === "'";
 
 // What a shell word still holds after a closing quote: `'two words'tail`.
 // It stops at a quote and at `(`, `)`, `<`, `>` and a backtick, so the `)`
@@ -611,18 +715,35 @@ const findCommandPasswords: FindSpans = (text) =>
       ]
     : [];
 
-const SECRET_FINDERS: readonly FindSpans[] = [
-  findQueries,
-  findValues(USER_FLAG_RE, isUserCredential),
-  findValues(ATTACHED_USER_RE, isUserCredential),
-  findValues(HEADER_RE, isSecretHeader),
-  (text) => findAssignedValues(text, ASSIGNMENT_RE),
-  findFlagValues,
-  findConfigSetValues,
-  findCommandPasswords,
-  findValues(ENV_SPACE_FORM_RE, isSecretEnv),
-  findValues(MAPPING_LINE_RE, isSecretMapping),
-  findProviderTokens,
+// `needs` is a text that every match of the finder holds. A file is masked
+// one line at a time and most lines hold few of them, so most scans end here.
+const SECRET_FINDERS: readonly { find: FindSpans; needs: string }[] = [
+  { find: findQueries, needs: "?" },
+  { find: findShellValues(USER_FLAG_RE, isUserCredential), needs: "-" },
+  {
+    find: findValues(ATTACHED_USER_RE, ({ value = "" }) =>
+      isUserCredential(value)
+    ),
+    needs: "-u",
+  },
+  { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
+  {
+    find: (text) => findAssignedValues(text, SHELL_ASSIGNMENT),
+    needs: "=",
+  },
+  { find: findPairValues, needs: "=" },
+  {
+    find: findShellValues(
+      SPACED_FLAG_RE,
+      (value, { flag = "" }) => looksSecret(flag) && isMaskedSecretValue(value)
+    ),
+    needs: "-",
+  },
+  { find: findConfigSetValues, needs: "set" },
+  { find: findCommandPasswords, needs: "" },
+  { find: findValues(ENV_SPACE_FORM_RE, isSecretEnv), needs: "" },
+  { find: findValues(MAPPING_LINE_RE, isSecretMapping), needs: ":" },
+  { find: findProviderTokens, needs: "" },
 ];
 
 // The password of a URL may hold a quote or a `;`, which would end the URL
@@ -631,7 +752,12 @@ const findSecrets: FindSpans = (text) => {
   const userinfo = findUserinfo(text);
   const rest = replaceSpans(text, userinfo, hideValue);
 
-  return [...userinfo, ...SECRET_FINDERS.flatMap((find) => find(rest))];
+  return [
+    ...userinfo,
+    ...SECRET_FINDERS.flatMap(({ find, needs }) =>
+      rest.includes(needs) ? find(rest) : []
+    ),
+  ];
 };
 
 // The text as BuildKit and a shell join it, with each continuation taken
