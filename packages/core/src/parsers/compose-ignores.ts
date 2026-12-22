@@ -7,8 +7,6 @@ import { toYamlText } from "./go-yaml";
 import type { IgnoreComment, IgnorePlacement } from "./ignore-comment";
 import { parseIgnoreComment, recordIgnore } from "./ignore-comment";
 
-const LINE_BREAK = /\r?\n/u;
-
 interface Branch {
   // Tokens that carry no value, where comments live.
   trivia: CST.SourceToken[];
@@ -93,31 +91,27 @@ const collectComments = (text: string): CST.SourceToken[] => {
   return comments.toSorted((a, b) => a.offset - b.offset);
 };
 
-interface LocatedComment {
-  line: number;
-  source: string;
-  // True when the line holds other text. It can follow the comment, as only
-  // some of the line breaks Compose knows start a line in an editor.
-  sharesLine: boolean;
-}
+// What each line of the file holds besides its comments. Some of the line
+// breaks Compose knows start no line in an editor, so a comment can have text
+// after it here, or another comment beside it.
+const linesWithoutComments = (
+  { lineCounter, text }: YamlText,
+  comments: CST.SourceToken[]
+): string[] => {
+  let kept = "";
+  let end = 0;
 
-const locateComments = ({ lineCounter, text }: YamlText): LocatedComment[] =>
-  collectComments(text).map(({ offset, source }) => {
-    const { line } = lineCounter.linePos(offset);
-    const lineStart = lineCounter.lineStarts[line - 1] ?? 0;
-    const before = text.slice(lineStart, offset);
+  for (const { offset, source } of comments) {
+    kept += text.slice(end, offset) + " ".repeat(source.length);
+    end = offset + source.length;
+  }
 
-    const after = text.slice(
-      offset + source.length,
-      lineCounter.lineStarts[line]
-    );
+  kept += text.slice(end);
 
-    return {
-      line,
-      sharesLine: before.trim() !== "" || after.trim() !== "",
-      source,
-    };
-  });
+  return lineCounter.lineStarts.map((start, index) =>
+    kept.slice(start, lineCounter.lineStarts[index + 1]).trim()
+  );
+};
 
 interface LineMap {
   // The first line below line n that holds content, at index n.
@@ -129,12 +123,9 @@ interface LineMap {
 // A line of the document prologue. `---` and the `%YAML` and `%TAG`
 // directives sit before the first mapping, like the comments in the top
 // block, so they must not end it.
-const PROLOGUE_LINE = /^(?:---(?:[ \t]+#.*)?|%(?:YAML|TAG)[ \t].*)$/u;
+const PROLOGUE_LINE = /^(?:---|%(?:YAML|TAG)[ \t].*)$/u;
 
-const mapContentLines = (
-  lines: string[],
-  commentOnlyLines: Set<number>
-): LineMap => {
+const mapContentLines = (lines: string[]): LineMap => {
   const contentAfter: (number | undefined)[] = [];
   let firstContent = lines.length + 1;
   let below: number | undefined;
@@ -142,9 +133,9 @@ const mapContentLines = (
   for (let line = lines.length; line >= 1; line -= 1) {
     contentAfter[line] = below;
 
-    const text = (lines[line - 1] ?? "").trim();
+    const text = lines[line - 1] ?? "";
 
-    if (text !== "" && !commentOnlyLines.has(line)) {
+    if (text !== "") {
       below = line;
 
       if (!PROLOGUE_LINE.test(text)) {
@@ -156,9 +147,15 @@ const mapContentLines = (
   return { contentAfter, firstContent };
 };
 
+interface CommentPlace {
+  line: number;
+  /** The line holds other text. */
+  sharesLine: boolean;
+}
+
 const placeComment = (
   comment: IgnoreComment,
-  { line, sharesLine }: LocatedComment,
+  { line, sharesLine }: CommentPlace,
   { contentAfter, firstContent }: LineMap
 ): IgnorePlacement => {
   if (comment.form === "file") {
@@ -185,27 +182,24 @@ const placeComment = (
  * Reads the ignore comments of one Compose file from its YAML comments.
  */
 export const readComposeIgnores = (content: string): FileIgnores => {
-  const located = locateComments(toYamlText(content));
-  const commentOnlyLines = new Set<number>();
-
-  for (const { line, sharesLine } of located) {
-    if (!sharesLine) {
-      commentOnlyLines.add(line);
-    }
-  }
-
-  const lineMap = mapContentLines(content.split(LINE_BREAK), commentOnlyLines);
+  const yaml = toYamlText(content);
+  const comments = collectComments(yaml.text);
+  const lines = linesWithoutComments(yaml, comments);
+  const lineMap = mapContentLines(lines);
   const ignores: FileIgnores = { directives: [], warnings: [] };
 
-  for (const site of located) {
-    const comment = parseIgnoreComment(site.source);
+  for (const { offset, source } of comments) {
+    const comment = parseIgnoreComment(source);
 
     if (comment !== null) {
+      const { line } = yaml.lineCounter.linePos(offset);
+      const place = { line, sharesLine: lines[line - 1] !== "" };
+
       recordIgnore(
         ignores,
         comment,
-        site.line,
-        placeComment(comment, site, lineMap)
+        line,
+        placeComment(comment, place, lineMap)
       );
     }
   }

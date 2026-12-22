@@ -74,6 +74,18 @@ describe.each(BREAKS)("a Compose line that ends in %s", (_name, lineBreak) => {
     expect(linesOf(above, PRIVILEGED)).toEqual([4]);
   });
 
+  test("keeps two comments on one line above the setting they stand on", () => {
+    const yaml = `services:\n  web:\n    # docker-doctor-ignore no-privileged-service${lineBreak}    # note\n    privileged: true\n`;
+
+    expect(linesOf(yaml, PRIVILEGED)).toEqual([]);
+  });
+
+  test("leaves a line blank that holds nothing else", () => {
+    const yaml = `services:\n  web:\n    # docker-doctor-ignore no-privileged-service\n${lineBreak}\n    privileged: true\n`;
+
+    expect(linesOf(yaml, PRIVILEGED)).toEqual([]);
+  });
+
   test("gives an error the line an editor shows", () => {
     const yaml = `services:${lineBreak}  web:${lineBreak}    image: a\n    image: b\n`;
 
@@ -173,3 +185,14 @@ test.each([">-", "|-", ">", "|"])(
     );
   }
 );
+
+// All of it is one line in an editor.
+test("reads many comments between carriage returns in linear time", () => {
+  const count = 80_000;
+  const yaml = "\r".repeat(count) + "#\r".repeat(count);
+  const start = performance.now();
+
+  readComposeIgnores(yaml);
+
+  expect(performance.now() - start).toBeLessThan(3000);
+}, 60_000);
