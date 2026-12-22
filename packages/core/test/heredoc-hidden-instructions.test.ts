@@ -60,17 +60,47 @@ describe("an opener in a flag", () => {
     }
   );
 
-  test("opens a heredoc when the rest is no JSON array", () => {
+  test.each(['[a, "/b"]', '\uFEFF["a", "/b"]'])(
+    "opens a heredoc before %s, which is no JSON array",
+    (rest) => {
+      expect(
+        runsAsRoot([
+          "FROM node:22",
+          "USER node",
+          `COPY ${FLAG} ${rest}`,
+          "USER root",
+          "#x}",
+        ])
+      ).toBe(false);
+    }
+  );
+
+  // The escape character takes the blank behind it into the flag.
+  test("opens nothing when a backtick escapes a blank in the flag", () => {
     expect(
       runsAsRoot([
+        "# escape=`",
         "FROM node:22",
         "USER node",
-        `COPY ${FLAG} [a, "/b"]`,
+        `COPY --chown=\${V:-\` <<#x} ["a", "/b"]`,
         "USER root",
-        "#x}",
       ])
-    ).toBe(false);
+    ).toBe(true);
   });
+
+  test.each([" \u0085", "\u0085", "\u00A0"])(
+    "opens nothing when %j stands before the JSON array",
+    (blank) => {
+      expect(
+        runsAsRoot([
+          "FROM node:22",
+          "USER node",
+          `COPY ${FLAG}${blank}["a", "/b"]`,
+          "USER root",
+        ])
+      ).toBe(true);
+    }
+  );
 });
 
 describe("a heredoc opener that is easy to miss", () => {
