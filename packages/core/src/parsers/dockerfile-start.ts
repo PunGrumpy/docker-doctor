@@ -27,17 +27,51 @@ export const startsDockerfile = ({
   (instruction === "ARG" && ARG_ARGS_RE.test(args)) ||
   (instruction === "FROM" && FROM_ARGS_RE.test(args));
 
-// FROM or ARG with its letters swapped, doubled or left out, or with an S. The
-// image needs a tag or a path and the argument a default, since `FORM action`
-// and `FOR building:` are lines of another file.
-const MISSPELLED_FROM_RE =
-  /^[FROM]{2,6}S?\s+[^\s:/@]+[:/@]\S+(?:\s+[Aa][Ss]\s+\S+)?$/u;
+// What a slip makes of the two keywords: a letter left out, doubled or added,
+// or two letters swapped. `FOR` and `OR` are further away.
+const MISSPELLED_FROM = new Set([
+  "FFROM",
+  "FOM",
+  "FORM",
+  "FRM",
+  "FRMO",
+  "FRO",
+  "FROMM",
+  "FROMS",
+  "FROOM",
+  "FRROM",
+  "RFOM",
+  "ROM",
+]);
 
-const MISSPELLED_ARG_RE = /^[ARG]{2,5}S?\s+\w+=/u;
+const MISSPELLED_ARG = new Set([
+  "AARG",
+  "AG",
+  "AGR",
+  "AR",
+  "ARGG",
+  "ARGS",
+  "ARRG",
+  "RAG",
+  "RG",
+]);
+
+// The image needs a tag or a path, since `FORM action` is a line of another
+// file.
+const IMAGE_ARGS_RE = /^(?:--\S+\s+)*[^\s:/@]+[:/@]\S+(?:\s+[Aa][Ss]\s+\S+)?$/u;
+
+const DEFAULT_ARGS_RE = /^\w+=/u;
 
 /** True for a line like `FRMO node:22` or `AG BASE=node`. */
-export const looksMisspelled = (line: string): boolean =>
-  MISSPELLED_FROM_RE.test(line) || MISSPELLED_ARG_RE.test(line);
+export const looksMisspelled = (line: string): boolean => {
+  const [word = ""] = line.split(/\s/u, 1);
+  const args = line.slice(word.length).trim();
+
+  return (
+    (MISSPELLED_FROM.has(word) && IMAGE_ARGS_RE.test(args)) ||
+    (MISSPELLED_ARG.has(word) && DEFAULT_ARGS_RE.test(args))
+  );
+};
 
 /**
  * True for a name like `Dockerfile.web`. A file with such a name may be no

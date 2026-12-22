@@ -274,6 +274,8 @@ describe("a file BuildKit does not read as it stands", () => {
     ["FOR building:\n  run make image", "dockerfile.usage"],
     ["FORM action\nuser nginx;", "dockerfile.site"],
     ["OR active = 1\nFROM users", "dockerfile.query"],
+    ["FOR https://example.com\nrun make", "dockerfile.usage"],
+    ["OR key:value\nFROM users", "dockerfile.query"],
   ])("%j in %s is not refused", (content, file) => {
     expect(() => parseDockerfile(content, file)).not.toThrow();
   });
@@ -285,6 +287,8 @@ describe("a file BuildKit does not read as it stands", () => {
     ["ARG A\nworker_processes 1;", "DOCKERFILE.web.prod", 2],
     ["FRMO nginx:1.27\nRUN true\nUSER root", "Dockerfile.prod", 1],
     ["FROMS a/b as c\nUSER root", "Dockerfile.prod", 1],
+    ["FRMO --platform=linux/amd64 a:1 AS b\nUSER root", "Dockerfile.prod", 1],
+    ["FORM --platform=$P a/b\nUSER root", "Dockerfile.prod", 1],
     ["AG BASE=nginx\nFROM $BASE", "Dockerfile.prod", 1],
     ["ARGS BASE=nginx\nFROM $BASE", "Dockerfile.prod", 1],
   ])("%j in %s is refused", (content, file, line) => {
