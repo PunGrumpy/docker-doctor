@@ -22,7 +22,7 @@ import { parseExecForm } from "./exec-form";
 import { trimGoSpace } from "./go-space";
 import { maskQuotedText } from "./shell-quotes";
 
-const DOCKERFILE_KEYWORDS = new Set([
+const KEYWORDS = [
   "ADD",
   "ARG",
   "CMD",
@@ -41,7 +41,17 @@ const DOCKERFILE_KEYWORDS = new Set([
   "USER",
   "VOLUME",
   "WORKDIR",
-]);
+];
+
+const DOCKERFILE_KEYWORDS = new Set(KEYWORDS);
+const LONGEST_KEYWORD = Math.max(...KEYWORDS.map(({ length }) => length));
+
+// The letters a keyword can start with, up to the whole word.
+const KEYWORD_STARTS = new Set(
+  KEYWORDS.flatMap((keyword) =>
+    Array.from(keyword, (_letter, index) => keyword.slice(0, index + 1))
+  )
+);
 
 // The only instructions BuildKit supports heredocs on.
 const HEREDOC_INSTRUCTIONS = new Set(["ADD", "COPY", "RUN"]);
@@ -111,17 +121,12 @@ interface ParserState {
   heredocHeader: string | null;
   heredocStart: number;
   escapeCharacter: string;
-  // Whether the instructions stand between lines of other text.
-  isDocument: boolean;
   // What stands where an instruction should start and is none that BuildKit
   // knows.
   unknownLines: UnknownLine[];
 }
 
-const createParserState = (
-  escapeCharacter: string,
-  file: string
-): ParserState => ({
+const createParserState = (escapeCharacter: string): ParserState => ({
   currentArgs: "",
   currentInstruction: "",
   escapeCharacter,
@@ -132,7 +137,6 @@ const createParserState = (
   heredocs: [],
   heredocsEnded: 0,
   instructions: [],
-  isDocument: isDocument(file),
   rawAccumulator: [],
   startLine: 0,
   unknownLines: [],
@@ -336,7 +340,9 @@ const finishHeader = (state: ParserState): void => {
   const { escapeCharacter } = state;
   const line = trimGoSpace(state.written);
   const written = readHeader(line, escapeCharacter);
-  const header = readHeader(state.header, escapeCharacter);
+
+  const header =
+    state.header === line ? written : readHeader(state.header, escapeCharacter);
 
   if (written === null || header === null) {
     state.unknownLines.push({ line: state.startLine, text: state.header });
@@ -388,6 +394,18 @@ export const textBeforeEscape = (
     : null;
 };
 
+// Whether the next line can still complete a keyword, as `ER root` does below
+// `US\`.
+const canBecomeKeyword = ({ header, headerBlanks }: ParserState): boolean =>
+  header === "" ||
+  (headerBlanks === "" &&
+    header.length <= LONGEST_KEYWORD &&
+    KEYWORD_STARTS.has(header.toUpperCase()));
+
+const isUnknown = (state: ParserState): boolean =>
+  !canBecomeKeyword(state) &&
+  readHeader(state.header, state.escapeCharacter) === null;
+
 // BuildKit joins the lines of an instruction with nothing between them, so a
 // word may go on in the next line. The blanks around a break stay there, and
 // the text the rules read has one for them.
@@ -400,6 +418,7 @@ const processInstructionLine = (
   const part = continued ?? line;
   const text = trimGoSpace(part);
   const textStart = part.indexOf(text);
+  const keywordWasOpen = canBecomeKeyword(state);
 
   state.written += part;
 
@@ -416,14 +435,9 @@ const processInstructionLine = (
     state.headerBlanks = part.slice(textStart + text.length);
   }
 
-  // A line of prose may end in a backslash. The instruction below it is none
-  // of its text.
-  const isProse =
-    state.isDocument &&
-    state.startLine === lineNum &&
-    readHeader(text, state.escapeCharacter) === null;
-
-  if (continued === null || isProse) {
+  // A line of a document or a template may end in a backslash too. It is
+  // dropped, and the instruction below it is not.
+  if (continued === null || (keywordWasOpen && isUnknown(state))) {
     finishHeader(state);
   }
 };
@@ -524,11 +538,10 @@ const processLine = (
  */
 export const readInstructions = (
   content: string,
-  file: string,
   escapeCharacter: string,
   limit: number = Number.POSITIVE_INFINITY
 ): ParserState => {
-  const state = createParserState(escapeCharacter, file);
+  const state = createParserState(escapeCharacter);
 
   for (const [index, rawLine] of content.split(/\r?\n/u).entries()) {
     if (state.instructions.length + state.unknownLines.length >= limit) {
@@ -550,11 +563,7 @@ export const parseDockerfile = (
   content: string,
   file = "Dockerfile"
 ): DockerfileInstruction[] => {
-  const state = readInstructions(
-    content,
-    file,
-    getEscapeCharacter(content, file)
-  );
+  const state = readInstructions(content, getEscapeCharacter(content, file));
 
   const unterminated = openHeredoc(state);
 

@@ -15,8 +15,8 @@ const FILE_TIME_LIMIT_MS = 1000;
 const WIDE_MAPPING_KEYS = 100_000;
 const HOSTILE_LENGTH = 200_000;
 
-const readDockerfile = (content: string) =>
-  readDockerfileIgnores(content, parseDockerfile(content));
+const readDockerfile = (content: string, file = "Dockerfile") =>
+  readDockerfileIgnores(content, parseDockerfile(content, file));
 
 const lineScopes = (content: string) =>
   readDockerfile(content).directives.map(({ line, scope }) => [line, scope]);
@@ -468,7 +468,7 @@ describe("hostile Dockerfiles", () => {
     ).join("\n");
 
     const start = performance.now();
-    readDockerfile(content);
+    readDockerfile(content, "Dockerfile.md");
     expect(performance.now() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
   });
 });

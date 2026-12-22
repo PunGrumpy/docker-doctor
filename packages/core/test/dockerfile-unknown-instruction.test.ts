@@ -236,13 +236,42 @@ describe("a file BuildKit does not read as it stands", () => {
     }
   );
 
-  test("prose that ends in a backslash takes no instruction with it", () => {
-    const lines = ["FROM node:22", "", "It runs as root:\\", "USER root"];
+  test.each([
+    ["It runs as root:\\", "Dockerfile.md"],
+    ["US \\", "Dockerfile.md"],
+    ["%%PACKAGES%%\\", "Dockerfile.debian-template"],
+    ["include(`base.m4')\\", "Dockerfile.m4"],
+    ["{{ extra }}\\", "Dockerfile"],
+    ["listen 80;\\", "dockerfile.site"],
+  ])("%j in %s takes no instruction with it", (line, file) => {
+    const content = `USER node\n${line}\nUSER root`;
 
-    expect(parseDockerfile(lines.join("\n"), "Dockerfile.md")).toEqual([
-      { args: "node:22", instruction: "FROM", line: 1, raw: "FROM node:22" },
-      { args: "root", instruction: "USER", line: 4, raw: "USER root" },
+    expect(parseDockerfile(content, file)).toEqual([
+      { args: "node", instruction: "USER", line: 1, raw: "USER node" },
+      { args: "root", instruction: "USER", line: 3, raw: "USER root" },
     ]);
+  });
+
+  test("a frontend's own instruction takes no instruction with it", () => {
+    const content = "# syntax=a/b\nFROM a\nINCLUDE x\\\nUSER root";
+
+    expect(parseDockerfile(content).at(-1)?.instruction).toBe("USER");
+  });
+
+  test.each([
+    ["\\\nFROM a\nUSER root", 3],
+    ["FR\\\nOM a\nUSER root", 3],
+    ["FROM a\nUS\\\nER root", 2],
+    ["FROM a\n\\\nU\\\nse\\\nr\\\n root", 3],
+  ])("%j in a document has its split keyword", (content, line) => {
+    const instructions = parseDockerfile(content, "Dockerfile.txt");
+
+    expect(instructions.map(({ instruction }) => instruction)).toEqual([
+      "FROM",
+      "USER",
+    ]);
+    expect(instructions[1]?.args).toBe("root");
+    expect(instructions[1]?.line).toBe(line);
   });
 
   test("an instruction in a document goes on after a backslash", () => {

@@ -201,9 +201,19 @@ const dockerfileCases = [
     title: "a lone backslash above the FROM",
   },
   {
+    content: "\\\nFROM node:22\nUSER root\n",
+    name: "Dockerfile.txt",
+    title: "a lone backslash above the FROM of a document",
+  },
+  {
     content: "FR\\\nOM node:22\nUSER root\n",
     name: "Dockerfile.go",
     title: "a FROM split over two lines",
+  },
+  {
+    content: "FR\\\nOM node:22\nUSER root\n",
+    name: "Dockerfile.md",
+    title: "a FROM split over two lines of a document",
   },
   {
     content: "\u0085FROM node:22\nUSER root\n",
