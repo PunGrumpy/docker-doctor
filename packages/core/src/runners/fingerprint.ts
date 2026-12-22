@@ -89,7 +89,8 @@ const spelledText = (
     })
     .join(" ");
 
-  return header + args.slice(heredocHeader.length);
+  // The keyword may stand below a line that holds only the escape character.
+  return header.trimStart() + args.slice(heredocHeader.length);
 };
 
 const KEYWORD_RE = /^[a-z]+/iu;

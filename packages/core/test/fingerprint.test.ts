@@ -233,6 +233,14 @@ describe("fingerprintDiagnostics on an instruction over several lines", () => {
       fingerprint: "34f161ab8c3f9106",
       lines: ["RUN -- apt-get install -y curl"],
     },
+    {
+      fingerprint: "38d6e2494be668eb",
+      lines: ["\\", "run apt-get install -y curl"],
+    },
+    {
+      fingerprint: "38d6e2494be668eb",
+      lines: ["\\", "# why", " \\ ", "\tRun apt-get install -y curl"],
+    },
   ])("gives $fingerprint to $lines", ({ fingerprint, lines }) => {
     const content = ["FROM node:22-slim", ...lines, "USER node"].join("\n");
 
