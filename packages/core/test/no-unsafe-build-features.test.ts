@@ -55,6 +55,16 @@ describe("no-unsafe-build-features frontends", () => {
     expect(diagnostics.map((d) => d.line)).toEqual([2]);
   });
 
+  test("reports a frontend named behind two slashes", () => {
+    const diagnostics = check(
+      "// syntax=attacker.example/frontend\nFROM alpine:3.20"
+    );
+
+    expect(diagnostics).toHaveLength(1);
+    expect(diagnostics[0]?.line).toBe(1);
+    expect(diagnostics[0]?.message).toContain("'attacker.example/frontend'");
+  });
+
   test("reports nothing without a directive", () => {
     expect(check("FROM alpine:3.20")).toHaveLength(0);
   });

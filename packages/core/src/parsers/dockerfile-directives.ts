@@ -8,7 +8,7 @@ import { parseImageRef } from "./image-ref";
 // U+FEFF. Before the `=` BuildKit's regex matches only these four. One blank
 // after it is a value, and the carriage returns that end the line are none.
 const DIRECTIVE_RE =
-  /^#\p{White_Space}*(?<key>[a-zA-Z][a-zA-Z0-9]*)[\t\f\r ]*=(?<value>\r*[^\r].*)$/su;
+  /^\p{White_Space}*(?<key>[a-zA-Z][a-zA-Z0-9]*)[\t\f\r ]*=(?<value>\r*[^\r].*)$/su;
 
 const LEADING_BLANKS_RE = /^\p{White_Space}+/u;
 const LEADING_BOM = /^\uFEFF/u;
@@ -18,11 +18,17 @@ export const stripLeadingBom = (content: string): string =>
   content.replace(LEADING_BOM, "");
 
 // A parser directive is a `# key=value` comment with a key BuildKit knows. The
-// value is empty when only blanks stand there.
+// value is empty when only blanks stand there. In `// syntax=image` the prefix
+// is `//`.
 export const matchParserDirective = (
-  line: string
+  line: string,
+  prefix = "#"
 ): { key: string; value: string } | null => {
-  const groups = DIRECTIVE_RE.exec(line)?.groups;
+  if (!line.startsWith(prefix)) {
+    return null;
+  }
+
+  const groups = DIRECTIVE_RE.exec(line.slice(prefix.length))?.groups;
   const key = groups?.key?.toLowerCase();
   const value = groups?.value?.trim();
 
@@ -46,12 +52,13 @@ const splitLines = (content: string): string[] =>
 // reading directives at the first line that is not one.
 const readDirectiveBlock = (
   lines: string[],
-  firstIndex: number
+  firstIndex: number,
+  prefix = "#"
 ): ParserDirective[] => {
   const block: ParserDirective[] = [];
 
   for (const [index, line] of lines.slice(firstIndex).entries()) {
-    const directive = matchParserDirective(line);
+    const directive = matchParserDirective(line, prefix);
 
     if (directive === null) {
       break;
@@ -69,9 +76,10 @@ export const parseDockerfileDirectives = (
   const lines = splitLines(content);
   const skipped = lines[0]?.startsWith("#!") ? 1 : 0;
 
-  const syntax = readDirectiveBlock(lines, skipped).find(
-    (directive) => directive.key === "syntax"
-  );
+  // BuildKit looks for `// syntax=` when no `# syntax=` names a frontend.
+  const syntax = ["#", "//"]
+    .flatMap((prefix) => readDirectiveBlock(lines, skipped, prefix))
+    .find((directive) => directive.key === "syntax");
 
   return hasText(syntax?.value)
     ? { syntax: { line: syntax.line, value: syntax.value } }

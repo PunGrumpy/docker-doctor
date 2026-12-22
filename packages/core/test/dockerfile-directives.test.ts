@@ -101,6 +101,32 @@ describe("parseDockerfileDirectives", () => {
       expected: null,
       name: "a shebang that is not the first line ends the run",
     },
+    {
+      content: "// syntax=example.com/frontend:1\nFROM alpine",
+      expected: { line: 1, value: "example.com/frontend:1" },
+      name: "behind two slashes",
+    },
+    {
+      content:
+        "#!/usr/bin/env buildctl\n//check=skip=all\n//  SYNTAX = a/b\nFROM alpine",
+      expected: { line: 3, value: "a/b" },
+      name: "behind two slashes after a shebang and another directive",
+    },
+    {
+      content: "# check=skip=all\n// syntax=example.com/frontend\nFROM alpine",
+      expected: null,
+      name: "two slashes below a hash",
+    },
+    {
+      content: "// check=skip=all\n# syntax=example.com/frontend\nFROM alpine",
+      expected: null,
+      name: "a hash below two slashes",
+    },
+    {
+      content: "/ syntax=example.com/frontend\nFROM alpine",
+      expected: null,
+      name: "behind one slash",
+    },
   ];
 
   test.each(cases)("$name", ({ content, expected }) => {

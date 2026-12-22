@@ -180,6 +180,9 @@ describe("a file BuildKit does not read as it stands", () => {
       const content = `# syntax=${syntax}\n${withLine(2, "INCLUDE ./common")}`;
 
       expect(parseErrorOf(content) === null).toBe(ok);
+      expect(
+        parseErrorOf(`// syntax=${syntax}\n${LINES.join("\n")}`) === null
+      ).toBe(ok);
     }
   );
 
