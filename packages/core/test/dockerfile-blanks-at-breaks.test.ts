@@ -19,6 +19,10 @@ const BYTE_ORDER_MARK = "\uFEFF";
 // the word at `<<`, which opens nothing.
 const HEREDOC_BLANKS = new Set(["\t", "\r", " "]);
 
+// BuildKit ends a keyword at these. Any other blank is a part of the keyword,
+// which it then does not know.
+const KEYWORD_BLANKS = new Set(["\t", "\v", "\f", "\r", " "]);
+
 const read = (lines: string[]): string[] =>
   parseDockerfile(lines.join("\n")).map(
     ({ args, instruction }) => `${instruction} ${args.replaceAll(/\s/gu, " ")}`
@@ -71,4 +75,52 @@ describe("the blanks between << and a delimiter", () => {
     expect(heredocAfter(blank).includes("USER root")).toBe(!opens);
     expect(heredocAfter(`\\\n${blank}`).includes("USER root")).toBe(!opens);
   });
+});
+
+describe("the blanks inside a quoted delimiter", () => {
+  test.each(GO_SPACES)("$code stays around a line break", ({ blank }) => {
+    const lines = [
+      "FROM a",
+      `RUN true <<'#a${blank}\\`,
+      `${blank}b'`,
+      "USER root",
+      `#a${blank}${blank}b`,
+      "USER app",
+    ];
+
+    expect(read(lines).slice(2)).toEqual(["USER app"]);
+  });
+
+  test("the scan drops one byte order mark in front of a delimiter", () => {
+    const lines = [
+      "FROM a",
+      `RUN true <<-${BYTE_ORDER_MARK}${BYTE_ORDER_MARK}#x`,
+      "USER root",
+      `${BYTE_ORDER_MARK}#x`,
+      "USER app",
+    ];
+
+    expect(read(lines).slice(2)).toEqual(["USER app"]);
+  });
+});
+
+describe("the blanks between a keyword and the next line", () => {
+  test.each(GO_SPACES.filter(({ blank }) => KEYWORD_BLANKS.has(blank)))(
+    "$code ends the keyword",
+    ({ blank }) => {
+      expect(read(["FROM a", "RUN\\", `${blank}true`])).toEqual([
+        "FROM a",
+        "RUN true",
+      ]);
+    }
+  );
+
+  test.each(GO_SPACES.filter(({ blank }) => !KEYWORD_BLANKS.has(blank)))(
+    "$code is a part of the keyword",
+    ({ blank }) => {
+      expect(() => read(["FROM a", "RUN\\", `${blank}true`])).toThrow(
+        ParseError
+      );
+    }
+  );
 });

@@ -45,6 +45,10 @@ const INSTRUCTION_RE = /^(?<inst>[A-Za-z]+)(?<args>[\t\v\f\r ][\s\S]*)?$/u;
 // A word that opens a heredoc. BuildKit takes the rest of the word as the
 // delimiter, so `<<EOF;` ends at a line `EOF;`, and `$((1 << 3))` at `3))`.
 const HEREDOC_WORD_RE = /^(?<fd>\d*)<<(?<dash>-?)(?<delimiter>[^<]*)$/u;
+
+// BuildKit drops the blanks after `<<`, and then Go's scanner drops one byte
+// order mark.
+const BEFORE_DELIMITER_RE = /^[\t\r ]*\uFEFF?/u;
 const SHELL_OPERATOR_RE = /[;&|()>]/u;
 
 // A line that a template engine replaces before BuildKit reads the file, such
@@ -74,7 +78,10 @@ export interface HeredocOpener {
 
 interface ParserState {
   instructions: DockerfileInstruction[];
-  // The instruction's lines read so far, joined, without a heredoc body.
+  // The instruction's lines read so far as BuildKit joins them, without a
+  // heredoc body.
+  written: string;
+  // The same with one blank for those around a line break, as rules read it.
   header: string;
   // The blanks read since the last text of the header.
   headerBlanks: string;
@@ -103,6 +110,7 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   rawAccumulator: [],
   startLine: 0,
   unknownLine: null,
+  written: "",
 });
 
 const closeInstruction = (state: ParserState): void => {
@@ -123,6 +131,7 @@ const closeInstruction = (state: ParserState): void => {
 
   state.header = "";
   state.headerBlanks = "";
+  state.written = "";
   state.currentInstruction = "";
   state.currentArgs = "";
   state.heredocHeader = null;
@@ -181,11 +190,11 @@ export const findHeredocOpeners = (line: string): HeredocOpener[] =>
       fd,
     } = HEREDOC_WORD_RE.exec(word.text)?.groups ?? {};
 
-    // Go's scanner drops a byte order mark in front, and so does trimStart.
-    const [name, ...rest] =
-      splitBuildKitWords(delimiter.trimStart(), false) ?? [];
+    const [name] =
+      splitBuildKitWords(delimiter.replace(BEFORE_DELIMITER_RE, ""), false) ??
+      [];
 
-    return name === undefined || rest.length > 0
+    return name === undefined
       ? []
       : [
           {
@@ -234,10 +243,15 @@ const canOpenHeredoc = ({ args, instruction }: Header): boolean => {
   return keyword !== undefined && HEREDOC_INSTRUCTIONS.has(keyword);
 };
 
+const hasSameNames = (left: HeredocOpener[], right: HeredocOpener[]): boolean =>
+  left.length === right.length &&
+  left.every(({ name }, index) => name === right[index].name);
+
 const finishHeader = (state: ParserState): void => {
+  const written = matchInstructionKeyword(trimGoSpace(state.written));
   const header = matchInstructionKeyword(state.header);
 
-  if (header === null) {
+  if (written === null || header === null) {
     state.unknownLine ??= state.startLine;
     state.hasTemplateLine ||= TEMPLATE_LINE_RE.test(state.header);
     closeInstruction(state);
@@ -248,10 +262,17 @@ const finishHeader = (state: ParserState): void => {
   state.currentInstruction = header.instruction;
   state.currentArgs = header.args.replaceAll(NEXT_LINE, VERTICAL_TAB);
 
-  if (canOpenHeredoc(header) && state.currentArgs.includes("<<")) {
-    state.heredocQueue = findHeredocOpeners(state.currentArgs);
+  if (canOpenHeredoc(written) && written.args.includes("<<")) {
+    state.heredocQueue = findHeredocOpeners(written.args);
 
     if (state.heredocQueue.length > 0) {
+      const openers = findHeredocOpeners(state.currentArgs);
+
+      // A delimiter in quotes holds its blanks, those around a break included.
+      if (!hasSameNames(openers, state.heredocQueue)) {
+        state.currentArgs = written.args;
+      }
+
       state.heredocHeader = state.currentArgs;
 
       return;
@@ -289,7 +310,8 @@ const joinBlanks = (blanks: string): string => {
 };
 
 // BuildKit joins the lines of an instruction with nothing between them, so a
-// word may go on in the next line. The blanks around a break become one.
+// word may go on in the next line. The blanks around a break stay there, and
+// the text the rules read has one for them.
 const processInstructionLine = (
   state: ParserState,
   line: string,
@@ -299,6 +321,8 @@ const processInstructionLine = (
   const part = continued ?? line;
   const text = trimGoSpace(part);
   const textStart = part.indexOf(text);
+
+  state.written += part;
 
   if (state.header === "") {
     state.startLine = lineNum;
