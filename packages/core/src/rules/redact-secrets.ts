@@ -287,7 +287,7 @@ const CHPASSWD_WINDOW = 1024;
 
 // What ends the window: entries inside quotes, or one unquoted
 // `user:<value>` word. Inside quotes a value may hold a blank or a `;`, and
-// `\n` parts one entry from the next.
+// a line break or `\n` parts one entry from the next.
 const CHPASSWD_QUOTED_RES: readonly RegExp[] = [
   /'(?<inner>[^']+)'[ \t]*$/u,
   /"(?<inner>[^"]+)"[ \t]*$/u,
@@ -303,7 +303,7 @@ const CHPASSWD_WORD_RE =
 
 // A user name holds no colon, and no `/`, which a `sed 's/^/root:/'` has.
 const CHPASSWD_USER_RE = /^[^\s:"'/]+$/u;
-const ESCAPED_LINE_BREAK = "\\n";
+const CHPASSWD_ENTRY_RE = /(?:(?!\\n)[^\n])+/gu;
 
 // BuildKit joins a line that ends in its escape character, then spaces or
 // tabs, to the next line, unless that escape character is escaped itself
@@ -371,6 +371,26 @@ const DOUBLE_QUOTED_VARIABLE_RE =
 
 const SINGLE_QUOTED_VARIABLE_RE =
   /(?<![\w-])(?:export|env|-e|--env|--build-arg)[\s=]+'(?<key>[^\s="'\\]+)=(?<value>[^']+)/gu;
+
+// A Dockerfile also writes credential files, with `echo` or a heredoc: JSON
+// such as `~/.docker/config.json`, XML such as Maven's `settings.xml`, and
+// `key = value` lines such as `~/.aws/credentials`.
+const JSON_PAIR_RE = /"(?<key>[\w.-]+)"\s*:\s*"(?<value>(?:[^"\\]|\\.)+)/gsu;
+const XML_ELEMENT_RE = /<(?<key>[\w.-]+)>(?<value>[^<]+)/gu;
+
+const SETTING_LINE_RE =
+  /(?<![^\s"'])(?<key>[\w.-]+)[ \t]+=[ \t]*(?<value>"[^"\n]*"|'[^'\n]*'|[^\n"']+)/gu;
+
+// `machine <host> login <name> password <value>` in `~/.netrc`, where the
+// password can stand on a line of its own.
+const NETRC_RE = /(?<![\w-])login\s+\S+\s+password\s+(?<value>[^\s"']+)/gu;
+
+const NETRC_LINE_RE = /^[ \t]*password[ \t]+(?<value>[^\s"']+)(?=[ \t]*$)/gmu;
+
+const PRIVATE_KEY_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----\s*(?<value>(?:(?!-----)[\s\S])+)/gu;
+
+const KEY_MATERIAL_RE = /[\w+/]{16}/u;
 
 const COMMENT_START_RE = /[ \t]#/u;
 
@@ -447,6 +467,18 @@ const isSecretMapping = ({
 
 const isSecretEnv = ({ key = "", value = "" }: Groups): boolean =>
   looksSecret(key) && isMaskedSecretValue(value.trimEnd());
+
+// Docker names two tokens in one word each.
+const DOCKER_TOKEN_RE = /^(?:identity|registry)token$/u;
+
+const isSecretJson = ({ key = "", value = "" }: Groups): boolean =>
+  (looksSecret(key) || DOCKER_TOKEN_RE.test(key)) && isMaskedSecretValue(value);
+
+const isLiteralValue = ({ value = "" }: Groups): boolean =>
+  isMaskedSecretValue(value);
+
+const isKeyMaterial = ({ value = "" }: Groups): boolean =>
+  KEY_MATERIAL_RE.test(value);
 
 // For a pattern whose match ends with its `value` group.
 const findValues =
@@ -718,22 +750,15 @@ const findPasswordArgument = (
 
 // The values of the `user:<value>` entries in `inner`, which starts
 // at `from` in the text.
-const findQuotedChpasswdValues = (inner: string, from: number): Span[] => {
-  const spans: Span[] = [];
-  let start = from;
-
-  for (const entry of inner.split(ESCAPED_LINE_BREAK)) {
+const findQuotedChpasswdValues = (inner: string, from: number): Span[] =>
+  findMatches(inner, CHPASSWD_ENTRY_RE).flatMap(({ 0: entry, index }) => {
     const colon = entry.indexOf(":");
+    const start = from + index;
 
-    if (CHPASSWD_USER_RE.test(entry.slice(0, Math.max(colon, 0)))) {
-      spans.push({ end: start + entry.length, start: start + colon + 1 });
-    }
-
-    start += entry.length + ESCAPED_LINE_BREAK.length;
-  }
-
-  return spans;
-};
+    return CHPASSWD_USER_RE.test(entry.slice(0, Math.max(colon, 0)))
+      ? [{ end: start + entry.length, start: start + colon + 1 }]
+      : [];
+  });
 
 const findChpasswdValues = (text: string): Span[] =>
   findMatches(text, CHPASSWD_PIPE_RE).flatMap((pipe) => {
@@ -824,6 +849,12 @@ const TEXT_FINDERS: readonly Finder[] = [
   { find: findValues(ENV_SPACE_FORM_RE, isSecretEnv), needs: "" },
   { find: findValues(MAPPING_LINE_RE, isSecretMapping), needs: ":" },
   { find: findProviderTokens, needs: "" },
+  { find: findValues(JSON_PAIR_RE, isSecretJson), needs: '"' },
+  { find: findValues(XML_ELEMENT_RE, isSecretEnv), needs: "</" },
+  { find: findValues(SETTING_LINE_RE, isSecretEnv), needs: "=" },
+  { find: findValues(NETRC_RE, isLiteralValue), needs: "password" },
+  { find: findValues(NETRC_LINE_RE, isLiteralValue), needs: "password" },
+  { find: findValues(PRIVATE_KEY_RE, isKeyMaterial), needs: "PRIVATE KEY" },
 ];
 
 const findWith = (
@@ -1081,11 +1112,19 @@ const omit = (text: string, gaps: Iterable<Span>): Joined => {
 };
 
 const QUOTING_IN_STRING_RE = /["'\\]/u;
-const ESCAPE_IN_QUOTES_RE = /\\(?=["\\])["\\]/gu;
+
+// `printf` and `echo` print `\n` as a line break and `\t` as a tab.
+const PRINTED_ESCAPES = new Map([
+  [String.raw`\n`, "\\\n"],
+  [String.raw`\t`, "\\\t"],
+]);
+
+const ESCAPES_IN_DOUBLE_QUOTES_RE = /\\(?=["\\nt])["\\nt]/gu;
+const ESCAPES_IN_SINGLE_QUOTES_RE = /\\(?=[nt])[nt]/gu;
 
 // A string can hold a command with quotes of its own, as in
-// `sh -c 'curl -u me:"two words"'`, or an array in JSON. It is read again by
-// itself, and double quotes without one level of escapes.
+// `sh -c 'curl -u me:"two words"'`, or an array in JSON, or the lines of a
+// file. It is read again by itself and without one level of escapes.
 const findNestedSecrets = (
   text: string,
   find: (command: string) => Span[]
@@ -1099,11 +1138,21 @@ const findNestedSecrets = (
       return [];
     }
 
-    const backslashes = findMatches(double, ESCAPE_IN_QUOTES_RE).map(
-      ({ index }) => ({ end: index + 1, start: index })
-    );
+    const escapes =
+      single === "" ? ESCAPES_IN_DOUBLE_QUOTES_RE : ESCAPES_IN_SINGLE_QUOTES_RE;
 
-    const { joined, places } = omit(script, backslashes);
+    const backslashes = findMatches(script, escapes).map(({ index }) => ({
+      end: index + 1,
+      start: index,
+    }));
+
+    const { joined, places } = omit(
+      script.replaceAll(
+        escapes,
+        (escaped) => PRINTED_ESCAPES.get(escaped) ?? escaped
+      ),
+      backslashes
+    );
 
     // A backslash goes with the character it escapes.
     return find(joined).map(({ end, start }) => ({
@@ -1300,9 +1349,18 @@ const HEREDOC_INSTRUCTION_RE = new RegExp(
 );
 
 // Where a command of a script ends: a line break outside its strings and
-// comments that no backslash covers.
-const COMMAND_END_RE =
-  /\\.|'[^']*'|"(?:[^"\\]|\\.)*"|(?<![^\s;&|()])#[^\n]*|(?<end>\n)/gsu;
+// comments that no backslash covers. A private key is one text as well.
+const COMMAND_END_RE = new RegExp(
+  [
+    String.raw`\\.`,
+    "'[^']*'",
+    String.raw`"(?:[^"\\]|\\.)*"`,
+    String.raw`(?<![^\s;&|()])#[^\n]*`,
+    "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?:(?!-----END).)*",
+    String.raw`(?<end>\n)`,
+  ].join("|"),
+  "gsu"
+);
 
 const redactLongCommands = (script: string): string[] => {
   const commands: string[] = [];

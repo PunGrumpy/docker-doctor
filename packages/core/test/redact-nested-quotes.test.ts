@@ -112,6 +112,10 @@ describe("a password in any quotes, in part or as a whole", () => {
       `curl https://x.test/get?*** -o out`,
     ],
     [`echo root:"a fakevalue1" | chpasswd`, `echo root:*** | chpasswd`],
+    [
+      `echo "root:a fakevalue1\nme:fakevalue1" | chpasswd`,
+      `echo "root:***\nme:***" | chpasswd`,
+    ],
     [`export "API_KEY=a fakevalue1" && ./run`, `export "API_KEY=***" && ./run`],
     [
       `docker run -e 'API_KEY=a fakevalue1' app`,
