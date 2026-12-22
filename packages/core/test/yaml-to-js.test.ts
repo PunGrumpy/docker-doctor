@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { Glob } from "bun";
-import { parseDocument } from "yaml";
+import { isAlias, isCollection, isPair, parseDocument, visit } from "yaml";
 
 import { readComposeFile } from "../src/parsers/compose-parser";
 import { composeField } from "../src/parsers/compose-value";
@@ -30,13 +30,17 @@ const isYamlValue = (value: unknown): value is YamlValue =>
 
 type ObjectValue = Extract<YamlValue, object>;
 
+type SetValue = Extract<YamlValue, Set<unknown>>;
+
+type MapValue = Extract<YamlValue, Map<unknown, unknown>>;
+
 const isObjectValue = (value: YamlValue): value is ObjectValue =>
   value !== null && typeof value === "object";
 
 // Sets, maps and bytes, which compare by their members in order.
 const hasMembers = (
   value: ObjectValue
-): value is Set<YamlValue> | Map<YamlValue, YamlValue> | Uint8Array =>
+): value is SetValue | MapValue | Uint8Array =>
   value instanceof Set || value instanceof Map || value instanceof Uint8Array;
 
 type Compare = (left: YamlValue, right: YamlValue) => boolean;
@@ -154,6 +158,22 @@ const viaTargets = (text: string): Outcome =>
 
     return toJsValue(doc, findAliasTargets(doc));
   });
+
+// Whether a mapping has a key that is a list or a mapping, or an alias to one.
+const hasCollectionKey = (text: string): boolean => {
+  const doc = parseDocument(text, PARSE_OPTIONS);
+  let isFound = false;
+
+  visit(doc, (_, node) => {
+    if (isPair(node)) {
+      const { key } = node;
+
+      isFound ||= isCollection(isAlias(key) ? key.resolve(doc) : key);
+    }
+  });
+
+  return isFound;
+};
 
 const isSameOutcome = (left: Outcome, right: Outcome): boolean => {
   if (left.kind === "value" && right.kind === "value") {
@@ -401,12 +421,11 @@ const ODD_NUMBERS =
   "[!!float .inf, !!float .nan, -.inf, !!int 123456789012345678901234567890]";
 
 // A tagged value in extension fields and in a service, alone, behind an
-// alias, behind a merge key and as a mapping key.
+// alias and behind a merge key.
 const taggedDocument = (value: string): string =>
   [
     `x-value: &v ${value}`,
     "x-alias: *v",
-    `x-key: {? ${value} : 1}`,
     `x-numbers: &n ${ODD_NUMBERS}`,
     `x-base: &base {merged: ${value}, numbers: *n}`,
     "services:",
@@ -489,27 +508,14 @@ describe("toJsValue", () => {
     expect(isSameOutcome(viaTargets(text), viaYaml(text))).toBe(true);
   });
 
-  // A document that ends with `...` must not leave the marker in the names
-  // of its collection keys.
-  test("names a collection key without the document's end marker, as yaml does", () => {
-    const text = [
-      "x-k:",
-      "  ? [a]",
-      "  : 1",
-      "services:",
-      "  web:",
-      "    image: alpine:3.21",
-      "...",
-      "",
-    ].join("\n");
+  test.each([
+    ["a binary value", "!!binary SGVsbG8="],
+    ["a timestamp", "!!timestamp 2001-12-14T21:59:43Z"],
+  ])("names a property after %s as yaml does", (_name, value) => {
+    const text = `x-value: &v ${value}\nx-key: {? ${value} : 1, *v : 2}\n`;
 
-    const built = viaTargets(text);
-
-    expect(isSameOutcome(built, viaYaml(text))).toBe(true);
-    expect(built).toMatchObject({
-      kind: "value",
-      value: { "x-k": { "[ a ]": 1 } },
-    });
+    expect(viaYaml(text).kind).toBe("value");
+    expect(isSameOutcome(viaTargets(text), viaYaml(text))).toBe(true);
   });
 
   // yaml reads a merged set with the loop it reads a merged map's entries
@@ -602,17 +608,22 @@ describe("toJsValue", () => {
     "builds generated documents %s as yaml does",
     (_name, withAliases) => {
       let built = 0;
+      let refused = 0;
 
       for (const text of generatedDocuments(SEEDS, withAliases)) {
         const expected = viaYaml(text, -1);
 
-        if (expected.kind === "value" || !expected.overflowed) {
+        if (hasCollectionKey(text)) {
+          expect(viaTargets(text).kind).toBe("error");
+          refused += 1;
+        } else if (expected.kind === "value" || !expected.overflowed) {
           expect(isSameOutcome(viaTargets(text), expected)).toBe(true);
           built += expected.kind === "value" ? 1 : 0;
         }
       }
 
       expect(built).toBeGreaterThan(SEEDS / 2);
+      expect(refused).toBeGreaterThan(SEEDS / 20);
     },
     GENERATED_TIMEOUT_MS
   );
