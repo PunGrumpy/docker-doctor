@@ -770,27 +770,17 @@ export const sortMultilineArgs: DockerfileRule = {
     const diagnostics: Diagnostic[] = [];
 
     for (const inst of instructions) {
-      if (inst.instruction === "RUN") {
-        const { raw } = inst;
-
-        const isPackageInstall =
-          hasAptGetInstall(raw) ||
-          raw.includes("apk add") ||
-          raw.includes("yum install") ||
-          raw.includes("dnf install");
-
-        if (isPackageInstall && hasUnsortedMultilineList(raw)) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              "Multi-line package arguments are not sorted alphanumerically. Keeping them sorted makes maintenance easier and prevents duplicates.",
-              this.help,
-              inst.line
-            )
-          );
-        }
+      if (inst.instruction === "RUN" && hasUnsortedMultilineList(inst.raw)) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            "Multi-line package arguments are not sorted alphanumerically. Keeping them sorted makes maintenance easier and prevents duplicates.",
+            this.help,
+            inst.line
+          )
+        );
       }
     }
 

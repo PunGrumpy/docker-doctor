@@ -36,10 +36,11 @@ const LEADING_INSTALL_RE =
 
 const LEADING_INSTALLERS = ["pip3", "npm", "yarn", "go", "bundle"];
 
-const PIP_INSTALL_RE = /pip install(?<pipArgs>.*)/isu;
+const PIP_INSTALL_RE = /pip\s+install(?<pipArgs>.*)/isu;
 const NO_DEPS_FLAGS = new Set(["--no-deps", "--no-dependencies"]);
 const SHELL_SEPARATOR_RE = /&&|\|\||[;|]/gu;
 const WHITESPACE_RE = /\s+/u;
+const WHITESPACE_RUNS_RE = /\s+/gu;
 const QUOTE_RE = /["']/gu;
 const LEADING_DOT_SLASH_RE = /^\.\//u;
 
@@ -101,8 +102,12 @@ const startsWithInstall = (words: string[]): boolean =>
   (words[0] === "yarn" && isDefaultYarnInstall(words.slice(1))) ||
   LEADING_INSTALL_RE.test(words.join(" "));
 
+// Two words of a command can stand any run of blanks apart.
+const singleSpaced = (command: string): string =>
+  command.replaceAll(WHITESPACE_RUNS_RE, " ");
+
 const matchedInstallCommands = (command: string): string[] => {
-  const lowered = command.toLowerCase();
+  const lowered = singleSpaced(command).toLowerCase();
 
   return INSTALL_COMMANDS.filter((install) => lowered.includes(install));
 };
@@ -238,7 +243,7 @@ const isShellForm = (inst: DockerfileInstruction): boolean =>
 // image would ship. `apk add make` installs the tool and builds nothing. An
 // exec-form make has never been reported, so that stays as it was.
 const runsBuild = (inst: DockerfileInstruction): boolean =>
-  BUILD_SCRIPTS.some((script) => inst.args.includes(script)) ||
+  BUILD_SCRIPTS.some((script) => singleSpaced(inst.args).includes(script)) ||
   runCommandWords(inst, [...BUILD_TOOLS, "go"]).some(
     ([command, verb]) =>
       (command === "go" && verb === "build") ||
