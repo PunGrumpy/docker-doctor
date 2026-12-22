@@ -236,6 +236,23 @@ describe("a file BuildKit does not read as it stands", () => {
     }
   );
 
+  test("prose that ends in a backslash takes no instruction with it", () => {
+    const lines = ["FROM node:22", "", "It runs as root:\\", "USER root"];
+
+    expect(parseDockerfile(lines.join("\n"), "Dockerfile.md")).toEqual([
+      { args: "node:22", instruction: "FROM", line: 1, raw: "FROM node:22" },
+      { args: "root", instruction: "USER", line: 4, raw: "USER root" },
+    ]);
+  });
+
+  test("an instruction in a document goes on after a backslash", () => {
+    const content = "FROM node:22\nRUN npm ci && \\\n  USR x && \\\n  ls";
+
+    expect(parseDockerfile(content, "Dockerfile.md")[1]?.args).toBe(
+      "npm ci && USR x && ls"
+    );
+  });
+
   test("a file with no known instruction has nothing to scan", () => {
     expect(parseDockerfile("TODO: write this\nsoon\n")).toEqual([]);
   });

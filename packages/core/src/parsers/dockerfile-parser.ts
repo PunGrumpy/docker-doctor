@@ -111,12 +111,17 @@ interface ParserState {
   heredocHeader: string | null;
   heredocStart: number;
   escapeCharacter: string;
+  // Whether the instructions stand between lines of other text.
+  isDocument: boolean;
   // What stands where an instruction should start and is none that BuildKit
   // knows.
   unknownLines: UnknownLine[];
 }
 
-const createParserState = (escapeCharacter: string): ParserState => ({
+const createParserState = (
+  escapeCharacter: string,
+  file: string
+): ParserState => ({
   currentArgs: "",
   currentInstruction: "",
   escapeCharacter,
@@ -127,6 +132,7 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   heredocs: [],
   heredocsEnded: 0,
   instructions: [],
+  isDocument: isDocument(file),
   rawAccumulator: [],
   startLine: 0,
   unknownLines: [],
@@ -410,7 +416,14 @@ const processInstructionLine = (
     state.headerBlanks = part.slice(textStart + text.length);
   }
 
-  if (continued === null) {
+  // A line of prose may end in a backslash. The instruction below it is none
+  // of its text.
+  const isProse =
+    state.isDocument &&
+    state.startLine === lineNum &&
+    readHeader(text, state.escapeCharacter) === null;
+
+  if (continued === null || isProse) {
     finishHeader(state);
   }
 };
@@ -511,10 +524,11 @@ const processLine = (
  */
 export const readInstructions = (
   content: string,
+  file: string,
   escapeCharacter: string,
   limit: number = Number.POSITIVE_INFINITY
 ): ParserState => {
-  const state = createParserState(escapeCharacter);
+  const state = createParserState(escapeCharacter, file);
 
   for (const [index, rawLine] of content.split(/\r?\n/u).entries()) {
     if (state.instructions.length + state.unknownLines.length >= limit) {
@@ -536,7 +550,12 @@ export const parseDockerfile = (
   content: string,
   file = "Dockerfile"
 ): DockerfileInstruction[] => {
-  const state = readInstructions(content, getEscapeCharacter(content, file));
+  const state = readInstructions(
+    content,
+    file,
+    getEscapeCharacter(content, file)
+  );
+
   const unterminated = openHeredoc(state);
 
   // A heredoc that never closed swallowed every following instruction, so
