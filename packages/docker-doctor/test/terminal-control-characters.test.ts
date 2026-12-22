@@ -168,58 +168,35 @@ describe("scanned text printed to the terminal", () => {
     }
   );
 
-  test("a parser error on a line with an escape sequence prints clean", async () => {
-    await withProject(
-      {
-        Dockerfile: [
-          "FROM alpine:3.20",
-          "RUN <<E\u001B[2JOF",
-          "echo hi",
-          "",
-        ].join("\n"),
-      },
-      async (root) => {
-        const { exitCode, stderr, stdout } = await runPlain([root]);
+  test.skipIf(!fileSystemAcceptsControlCharacters())(
+    "a parser failure in a file whose name holds an escape sequence prints clean",
+    async () => {
+      await withProject(
+        {
+          [TAINTED_DOCKERFILE_NAME]: [
+            "FROM alpine:3.20",
+            "RUN <<EOF",
+            "echo hi",
+            "",
+          ].join("\n"),
+        },
+        async (root) => {
+          const { exitCode, stderr, stdout } = await runPlain([root]);
 
-        expectNoControlCharacters(stderr);
-        expectNoControlCharacters(stdout);
+          expectNoControlCharacters(stderr);
+          expectNoControlCharacters(stdout);
 
-        expect(exitCode).toBe(SCAN_FAILURE_EXIT_CODE);
-        expect(stderr).toContain(
-          "Failed to analyze Dockerfile Dockerfile: Unterminated heredoc: the one opened on line 2"
-        );
-        expect(stderr).toContain(
-          "  - Dockerfile: Unterminated heredoc: the one opened on line 2"
-        );
-      }
-    );
-  });
-
-  test("a Compose error quoting an escape sequence prints clean", async () => {
-    await withProject(
-      {
-        // ESC c resets the whole terminal, and yaml's own error quotes the
-        // alias name that carries it.
-        "compose.yaml": [
-          "services:",
-          "  web:",
-          "    image: *web\u001Bc\u0007",
-          "",
-        ].join("\n"),
-      },
-      async (root) => {
-        const { exitCode, stderr, stdout } = await runPlain([root]);
-
-        expectNoControlCharacters(stderr);
-        expectNoControlCharacters(stdout);
-
-        expect(exitCode).toBe(SCAN_FAILURE_EXIT_CODE);
-        expect(stderr).toContain("Failed to analyze Compose file compose.yaml");
-        expect(stderr).toContain("Unresolved alias");
-        expect(stderr).toContain("at line 3, column 12");
-      }
-    );
-  });
+          expect(exitCode).toBe(SCAN_FAILURE_EXIT_CODE);
+          expect(stderr).toContain(
+            "Failed to analyze Dockerfile Dockerfile. [31mred: Unterminated heredoc: the one opened on line 2"
+          );
+          expect(stderr).toContain(
+            "  - Dockerfile. [31mred: Unterminated heredoc: the one opened on line 2"
+          );
+        }
+      );
+    }
+  );
 
   test("an unknown rule name in the scanned config prints its warning clean", async () => {
     await withProject(

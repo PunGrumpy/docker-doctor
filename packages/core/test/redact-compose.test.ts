@@ -199,24 +199,46 @@ const inCompose = (lines: readonly string[]): string[] =>
   redactComposeLines(["services:", "  web:", ...lines]).slice(2);
 
 describe("redactComposeLines", () => {
+  // Each `·` is where the secret goes.
   test.each([
-    ["is the next item", ["- --requirepass", `- ${SECRET}`]],
-    ["is the next item in quotes", ["- '--requirepass'", `- "${SECRET} a;b"`]],
-    ["runs over two lines", ["- --requirepass", `- ${SECRET}`, "  a"]],
-    ["shares the item with its flag", [`- "--requirepass ${SECRET}"`]],
-    ["is in a script", ["- |", "  true", `  redis-cli -a ${SECRET} ping`]],
-    ["is on a continued line", ["- |", "  redis-cli \\", `    -a ${SECRET}`]],
-    ["is a number", ["- --requirepass", `- ${NUMBER}`]],
-  ])("masks a password in a command list that %s", (_name, items) => {
-    const shown = inCompose([
+    ["is the next item", SECRET, ["- --requirepass", "- ·"]],
+    ["is a number", NUMBER, ["- --requirepass", "- ·"]],
+    ["is in quotes", `${SECRET} a;b`, ["- '--requirepass'", '- "·"']],
+    ["is in a script", SECRET, ["- |", "  true", "  redis-cli -a · ping"]],
+    ["is on a continued line", SECRET, ["- |", "  redis-cli \\", "    -a ·"]],
+  ])("masks a password in a command list that %s", (_name, secret, items) => {
+    const linesWith = (value: string): string[] =>
+      ["    command:", ...items.map((item) => `      ${item}`)].map((line) =>
+        line.replace("·", value)
+      );
+
+    expect(inCompose(linesWith(secret))).toEqual(linesWith("***"));
+  });
+
+  test("masks a password that shares an item with its flag", () => {
+    const [, item] = inCompose([
       "    command:",
-      ...items.map((item) => `      ${item}`),
+      `      - "--requirepass ${SECRET}"`,
     ]);
 
-    expect(shown).toHaveLength(items.length + 1);
-    expect(shown.join("\n")).toContain("***");
-    expect(shown.join("\n")).not.toContain(SECRET);
-    expect(shown.join("\n")).not.toContain(NUMBER);
+    expect(item).toStartWith('      - "--requirepass ***');
+    expect(item).not.toContain(SECRET);
+  });
+
+  test("masks each line of a password in a command list", () => {
+    expect(
+      inCompose([
+        "    command:",
+        "      - --requirepass",
+        `      - ${SECRET}`,
+        "        a",
+      ])
+    ).toEqual([
+      "    command:",
+      "      - --requirepass",
+      "      - ***",
+      "        ***",
+    ]);
   });
 
   test("masks a value as the secrets rule reads it", () => {

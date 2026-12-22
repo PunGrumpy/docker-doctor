@@ -50,8 +50,8 @@ const REFUSED: [string, string[], string][] = [
 
 const NESTED_KEYS = 400;
 
-// The code before took 8 seconds, and seven times longer each time the depth
-// doubled. This code takes a few milliseconds.
+// Naming a property after such a key takes seconds at this depth. Refusing it
+// takes milliseconds.
 const LIMIT_MS = 2000;
 const TIMEOUT_MS = 120_000;
 

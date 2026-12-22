@@ -242,9 +242,7 @@ describe("Compose aliases", () => {
     expect(() => readComposeFile(content, "compose.yaml")).not.toThrow();
   });
 
-  // `docker compose config` 2.40.3 refuses each of these. The code before read
-  // all but the merges, and a scan that compared such a list item with another
-  // stopped with a TypeError and no report.
+  // `docker compose config` 2.40.3 refuses each of these.
   test.each(CYCLES)(
     "an alias to a value that contains it is refused: %s",
     (_name, lines, place) => {

@@ -12,8 +12,8 @@ const DEPTH = 1000;
 // a few thousand levels. A file can hold many of them.
 const VALUES = 40;
 
-// The old code takes 5 to 20 seconds for these files, and the new code about
-// one.
+// A walk that is quadratic in the depth takes 5 seconds or more here, a linear
+// one about one.
 const LIMIT_MS = 3000;
 const TIMEOUT_MS = 60_000;
 

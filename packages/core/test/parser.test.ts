@@ -321,7 +321,7 @@ USER node
       }
 
       expect(error.file).toBe("svc/Dockerfile");
-      expect(error.message).toContain("line 2");
+      expect(error.message).toContain("the one opened on line 2 never closes");
     }
   });
 
