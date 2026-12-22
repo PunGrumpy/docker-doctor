@@ -534,7 +534,7 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
 
   // Bodies follow in opener order, so skip those of the earlier openers.
   // Each search starts where the last body ended, to read every line once.
-  let start = lines.findIndex((line) => line.includes("<<")) + 1;
+  let start = inst.heredocStart ?? 0;
 
   for (const opener of earlier) {
     while (start < lines.length && !isHeredocEnd(lines[start], opener)) {

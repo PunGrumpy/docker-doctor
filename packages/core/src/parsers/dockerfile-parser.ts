@@ -93,6 +93,7 @@ interface ParserState {
   rawAccumulator: string[];
   heredocQueue: HeredocOpener[];
   heredocHeader: string | null;
+  heredocStart: number;
   escapeCharacter: string;
   // The first line that starts an instruction BuildKit does not know.
   unknownLine: number | null;
@@ -108,6 +109,7 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   headerBlanks: "",
   heredocHeader: null,
   heredocQueue: [],
+  heredocStart: 0,
   instructions: [],
   rawAccumulator: [],
   startLine: 0,
@@ -126,6 +128,7 @@ const closeInstruction = (state: ParserState): void => {
 
     if (state.heredocHeader !== null) {
       instruction.heredocHeader = state.heredocHeader;
+      instruction.heredocStart = state.heredocStart;
     }
 
     state.instructions.push(instruction);
@@ -287,6 +290,7 @@ const finishHeader = (state: ParserState): void => {
       }
 
       state.heredocHeader = state.currentArgs;
+      state.heredocStart = state.rawAccumulator.length;
 
       return;
     }

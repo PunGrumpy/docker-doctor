@@ -100,6 +100,18 @@ describe("a heredoc on stdin", () => {
   );
 });
 
+describe("an opener with a line break in or before it", () => {
+  test.each(["\\\n<<EOF", "<\\\n<EOF", "<<\\\nEOF", "<<E\\\nOF"])(
+    "RUN %j has its body below the whole opener",
+    (run) => {
+      expect(rulesOf(run)).toEqual(SCRIPT);
+      expect(
+        rulesOfLines([`RUN ${run}`, "#!/usr/bin/env python3", ...BODY, "EOF"])
+      ).toEqual([]);
+    }
+  );
+});
+
 describe("a heredoc on a descriptor", () => {
   test.each([
     "3<<EOF sh /dev/fd/3",
