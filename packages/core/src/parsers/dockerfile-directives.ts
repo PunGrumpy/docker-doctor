@@ -4,7 +4,12 @@ import type { DockerfileDirectives } from "../types/index";
 import type { ImageRef } from "./image-ref";
 import { parseImageRef } from "./image-ref";
 
-const DIRECTIVE_RE = /^#\s*(?<key>[a-zA-Z][a-zA-Z0-9]*)\s*=(?<value>.*)$/su;
+// \p{White_Space} is what Go calls a space. Unlike \s it has U+0085 and not
+// U+FEFF. Before the `=` BuildKit's regex matches only these four.
+const DIRECTIVE_RE =
+  /^#\p{White_Space}*(?<key>[a-zA-Z][a-zA-Z0-9]*)[\t\f\r ]*=(?<value>.*)$/su;
+
+const LEADING_BLANKS_RE = /^\p{White_Space}+/u;
 const LEADING_BOM = /^\uFEFF/u;
 const DIRECTIVE_KEYS = new Set(["check", "escape", "syntax"]);
 
@@ -93,9 +98,14 @@ const BACKTICK_ESCAPE = "`";
 // BuildKit accepts one escape directive, set to a backslash or a backtick,
 // and rejects any other Dockerfile, so this does too. It skips a shebang only
 // when it looks for `syntax`: the instruction parser reads `escape` from the
-// first line, so a shebang there ends the directive block.
+// first line, so a shebang there ends the directive block. That parser also
+// drops the blanks in front of a line first, and the one for `syntax` does not.
 export const getEscapeCharacter = (content: string, file: string): string => {
-  const [first, repeated] = readDirectiveBlock(splitLines(content), 0).filter(
+  const lines = splitLines(content).map((line) =>
+    line.replace(LEADING_BLANKS_RE, "")
+  );
+
+  const [first, repeated] = readDirectiveBlock(lines, 0).filter(
     (directive) => directive.key === "escape"
   );
 
