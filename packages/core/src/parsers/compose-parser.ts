@@ -590,35 +590,44 @@ const mergedMappings = (value: Node, targets: AliasTargets): YAMLMap[] => {
   });
 };
 
-// A mapping's own keys, the last pair for each name, and its merge keys.
+interface WrittenPair {
+  key: Scalar;
+  value: Node | null;
+}
+
+// A mapping's merge keys and its own keys, the last pair for each name. Compose
+// drops a pair with a `!reset` value, so those stand apart.
 interface KeyIndex {
+  kept: Map<string, WrittenPair>;
   merges: { key: Scalar; value: Node }[];
-  own: Map<string, { key: Scalar; value: Node | null }>;
+  reset: Map<string, WrittenPair>;
 }
 
 // Built once per mapping, so finding each key of a large mapping takes
 // constant time, not time in its size.
 const keyIndexes = new WeakMap<YAMLMap, KeyIndex>();
 
-const keyIndexOf = (map: YAMLMap): KeyIndex => {
+const keyIndexOf = (map: YAMLMap, targets: AliasTargets): KeyIndex => {
   const cached = keyIndexes.get(map);
 
   if (cached !== undefined) {
     return cached;
   }
 
-  const index: KeyIndex = { merges: [], own: new Map() };
+  const index: KeyIndex = { kept: new Map(), merges: [], reset: new Map() };
 
   for (const { key, value } of map.items) {
+    const node = isNode(value) ? value : null;
+
     if (isMergeKey(key)) {
-      if (isNode(value)) {
-        index.merges.push({ key, value });
+      if (node !== null) {
+        index.merges.push({ key, value: node });
       }
     } else if (isScalar(key)) {
-      index.own.set(String(key.value), {
-        key,
-        value: isNode(value) ? value : null,
-      });
+      const isReset = node !== null && tagOf(node, targets) === RESET_TAG;
+      const pairs = isReset ? index.reset : index.kept;
+
+      pairs.set(String(key.value), { key, value: node });
     }
   }
 
@@ -633,18 +642,19 @@ const keyIndexOf = (map: YAMLMap): KeyIndex => {
 const findKey = (
   map: YAMLMap,
   key: string,
-  targets: AliasTargets
-): { key: Scalar; merge: Scalar | null; value: Node | null } | null => {
-  const { merges, own } = keyIndexOf(map);
-  const pair = own.get(key);
+  targets: AliasTargets,
+  kind: "kept" | "reset"
+): (WrittenPair & { merge: Scalar | null }) | null => {
+  const index = keyIndexOf(map, targets);
+  const pair = index[kind].get(key);
 
   if (pair !== undefined) {
     return { ...pair, merge: null };
   }
 
-  for (const { key: mergeKey, value } of merges) {
+  for (const { key: mergeKey, value } of index.merges) {
     for (const mapping of mergedMappings(value, targets)) {
-      const found = findKey(mapping, key, targets);
+      const found = findKey(mapping, key, targets, kind);
 
       if (found !== null) {
         return { ...found, merge: mergeKey };
@@ -750,7 +760,9 @@ const findWritten = (
   let found: { at: Node; value: Node | null; via: number | null } | null = null;
 
   if (isMap(value.node)) {
-    const pair = findKey(value.node, key, value.targets);
+    const pair =
+      findKey(value.node, key, value.targets, "kept") ??
+      findKey(value.node, key, value.targets, "reset");
 
     found = pair && {
       at: pair.key,

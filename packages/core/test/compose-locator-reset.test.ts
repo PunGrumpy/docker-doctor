@@ -74,3 +74,64 @@ describe("createComposeLocator with !reset", () => {
     expect(locate(["services", "web", "ports", 0])).toBe(4);
   });
 });
+
+const NAME_RE = /"cap_add":\["(?<name>[A-D])"\]/u;
+
+// Four lists can set `cap_add` here: C, D under the same name in base64, and A
+// and B through the merge key. Compose drops each one with a `!reset` tag.
+test("the line is that of the list Compose keeps, in any order of the keys", () => {
+  let state = 11;
+  let found = 0;
+
+  const random = (limit: number): number => {
+    state = (state * 48_271) % 2_147_483_647;
+
+    return state % limit;
+  };
+
+  const listOf = (name: string) =>
+    random(2) === 0 ? `[${name}]` : "!reset []";
+
+  for (let round = 0; round < 500; round += 1) {
+    const left = [
+      `cap_add: ${listOf("C")}`,
+      `!!binary Y2FwX2FkZA==: ${listOf("D")}`,
+      `<<: ${["*a", "[*a, *b]", "[*b, *a]"][random(3)]}`,
+    ].filter(() => random(4) > 0);
+
+    const keys: string[] = [];
+
+    while (left.length > 0) {
+      keys.push(...left.splice(random(left.length), 1));
+    }
+
+    const rows = [
+      `x-a: &a { cap_add: ${listOf("A")} }`,
+      `x-b: &b { cap_add: ${listOf("B")} }`,
+      "services:",
+      "  web:",
+      "    image: nginx",
+      ...keys.map((key) => `    ${key}`),
+    ];
+
+    const source = `${rows.join("\n")}\n`;
+    const { document } = readComposeFile(source, "compose.yml");
+    const read = JSON.stringify(document).split('"services"')[1] ?? "";
+    const name = NAME_RE.exec(read)?.groups?.name;
+
+    if (name !== undefined) {
+      const mark = name < "C" ? "<<" : `[${name}]`;
+      const line = rows.findIndex((row) => row.includes(mark)) + 1;
+      const locate = createComposeLocator(source);
+
+      expect({
+        line: locate(["services", "web", "cap_add", 0]),
+        source,
+      }).toEqual({ line, source });
+
+      found += 1;
+    }
+  }
+
+  expect(found).toBeGreaterThan(250);
+});

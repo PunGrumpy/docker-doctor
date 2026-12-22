@@ -15,9 +15,11 @@ export const dropRepeats = (
   const kept = new Map<string, FingerprintedDiagnostic>();
 
   for (const diagnostic of diagnostics) {
-    const { file, line, message, rule } = diagnostic;
+    const { file, fingerprint, line, message, rule } = diagnostic;
+    // Nothing says that two findings without a line stand at one place.
+    const place = line ?? fingerprint;
 
-    kept.set(JSON.stringify([rule, file, line, message]), diagnostic);
+    kept.set(JSON.stringify([rule, file, place, message]), diagnostic);
   }
 
   return [...kept.values()];

@@ -541,8 +541,24 @@ describe("--baseline", () => {
 
       const twice = "cap_add: [ALL, ALL]";
       const saved = await scan(twice);
+      const report = parseReport(saved.stdout);
 
-      fs.writeFileSync(baseline, saved.stdout);
+      const found = report.diagnostics.filter(
+        ({ rule }) => rule === "docker-doctor/no-privileged-service"
+      );
+
+      // Version 0.13.0 writes a finding for each of the two, with these keys.
+      const older = ["6c1b6f5b997be8fa", "8cecd7213f1478bb"].flatMap(
+        (fingerprint) => found.map((finding) => ({ ...finding, fingerprint }))
+      );
+
+      fs.writeFileSync(
+        baseline,
+        JSON.stringify({
+          ...report,
+          diagnostics: [...report.diagnostics, ...older],
+        })
+      );
 
       const same = await scan(twice, "--baseline", baseline);
 
@@ -552,14 +568,11 @@ describe("--baseline", () => {
         baseline
       );
 
-      const lines = parseReport(saved.stdout).diagnostics.flatMap(
-        ({ line, rule }) =>
-          rule === "docker-doctor/no-privileged-service" ? [line] : []
-      );
-
-      expect(lines).toEqual([2]);
+      expect(found.map(({ line }) => line)).toEqual([2]);
       expect(same.exitCode).toBe(0);
+      expect(parseReport(same.stdout).baseline?.new).toBe(0);
       expect(more.exitCode).toBe(1);
+      expect(parseReport(more.stdout).baseline?.new).toBe(1);
     });
   });
 

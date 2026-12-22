@@ -133,6 +133,32 @@ test("the same value on two lines is two findings", () => {
   ]);
 });
 
+test("the same finding in two files is two findings", () => {
+  const found = findInService("privileged: true").flatMap((finding) => [
+    { ...finding, file: "a/compose.yaml" },
+    { ...finding, file: "b/compose.yaml" },
+  ]);
+
+  expect(found.length).toBeGreaterThan(1);
+  expect(dropRepeats(found)).toEqual(found);
+});
+
+test("two findings without a line are two findings", () => {
+  const found = fingerprintDiagnostics(
+    runComposeRules(
+      parseCompose(
+        "services:\n  web: { image: 'nginx:1.27', cap_add: [ALL, ALL] }\n",
+        "compose.yaml"
+      ),
+      "compose.yaml"
+    ),
+    {}
+  ).filter(({ rule }) => rule === "docker-doctor/no-privileged-service");
+
+  expect(found.map(({ line }) => line)).toEqual([undefined, undefined]);
+  expect(dropRepeats(found)).toEqual(found);
+});
+
 const CAPABILITIES = ["DAC_READ_SEARCH", "SYS_MODULE", "SYS_RAWIO"];
 const ADDED_CAPABILITY = "SYS_ADMIN";
 const SEEDS = Array.from({ length: 200 }, (_, seed) => seed + 1);
