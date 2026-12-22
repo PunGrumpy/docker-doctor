@@ -168,7 +168,7 @@ describe("scanned text printed to the terminal", () => {
     }
   );
 
-  test("a parser error quoting an escape sequence prints clean", async () => {
+  test("a parser error on a line with an escape sequence prints clean", async () => {
     await withProject(
       {
         Dockerfile: [
@@ -186,10 +186,10 @@ describe("scanned text printed to the terminal", () => {
 
         expect(exitCode).toBe(SCAN_FAILURE_EXIT_CODE);
         expect(stderr).toContain(
-          'Failed to analyze Dockerfile Dockerfile: Unterminated heredoc: delimiter "E [2JOF"'
+          "Failed to analyze Dockerfile Dockerfile: Unterminated heredoc: the one opened on line 2"
         );
         expect(stderr).toContain(
-          '  - Dockerfile: Unterminated heredoc: delimiter "E [2JOF"'
+          "  - Dockerfile: Unterminated heredoc: the one opened on line 2"
         );
       }
     );

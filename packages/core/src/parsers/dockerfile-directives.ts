@@ -95,7 +95,7 @@ export const getEscapeCharacter = (content: string, file: string): string => {
   if (first.value !== DEFAULT_ESCAPE && first.value !== BACKTICK_ESCAPE) {
     throw new ParseError({
       file,
-      message: `Invalid escape directive on line ${first.line}: "${first.value}" is not a backslash or a backtick. BuildKit rejects this Dockerfile too.`,
+      message: `Invalid escape directive on line ${first.line}: the value is not a backslash or a backtick. BuildKit rejects this Dockerfile too.`,
     });
   }
 

@@ -294,11 +294,12 @@ export const parseDockerfile = (
 
   // A heredoc that never closed swallowed every following instruction, so
   // the rules would scan a truncated file and report it clean. BuildKit
-  // rejects this Dockerfile too, so fail it rather than scan a fiction.
+  // rejects this Dockerfile too, so fail it rather than scan a fiction. No
+  // reporter masks this message, so it does not quote the delimiter.
   if (state.heredocQueue.length > 0) {
     throw new ParseError({
       file,
-      message: `Unterminated heredoc: delimiter "${state.heredocQueue[0].name}" (opened on line ${state.startLine}) never closed. BuildKit rejects this Dockerfile too.`,
+      message: `Unterminated heredoc: the one opened on line ${state.startLine} never closes. BuildKit rejects this Dockerfile too.`,
     });
   }
 

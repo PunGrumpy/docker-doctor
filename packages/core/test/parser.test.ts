@@ -321,7 +321,7 @@ USER node
       }
 
       expect(error.file).toBe("svc/Dockerfile");
-      expect(error.message).toContain("EOF");
+      expect(error.message).toContain("line 2");
     }
   });
 
