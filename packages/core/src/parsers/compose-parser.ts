@@ -26,7 +26,12 @@ import type { MergeRule } from "./compose-overlay";
 import { mergeEntries, mergeRuleAt, overlayCompose } from "./compose-overlay";
 import { isComposeMapping, isComposeValue } from "./compose-value";
 import type { AliasTargets } from "./yaml-to-js";
-import { findAliasTargets, isMergeKey, toJsValue } from "./yaml-to-js";
+import {
+  findAliasTargets,
+  isMergeKey,
+  nodeError,
+  toJsValue,
+} from "./yaml-to-js";
 
 // Where a message of yaml's starts to quote the file. One of them starts with
 // the quote: `The !a! tag has no suffix`.
@@ -216,33 +221,27 @@ const addExpansions = (left: Expansion, right: Expansion): Expansion => ({
   values: left.values + right.values,
 });
 
-// yaml copies a merged mapping again at every merge, so a merge key that
-// reaches a mapping it sits in would recurse until the stack overflows. The
-// mappings are checked at each merge key, before the sizes of the
-// containers holding them are reused.
-const refuseMergeCycle = (value: Node, sizing: Sizing) => {
-  const source = resolveNode(value, sizing.targets);
-  const merged = isSeq(source) ? source.items : [source];
+// The value a node or an alias stands for. Compose refuses an alias to a value
+// that holds the alias.
+const sizedValue = (node: Node, sizing: Sizing): Node | undefined => {
+  const value = resolveNode(node, sizing.targets);
 
-  for (const item of merged) {
-    const mapping = isNode(item) ? resolveNode(item, sizing.targets) : item;
-
-    // yaml refuses a source that is not a mapping before it reads the next.
-    if (!isMap(mapping)) {
-      return;
-    }
-
-    if (sizing.open.has(mapping)) {
-      throw new Error("A merge key merges a mapping into itself");
-    }
+  if (value !== undefined && sizing.open.has(value)) {
+    throw nodeError(
+      node,
+      "BAD_ALIAS",
+      "An alias refers to a value that contains it"
+    );
   }
+
+  return value;
 };
 
 // Each container is sized once, so a chain of anchors that doubles at every
-// step costs linear time to measure. An alias inside its own anchor counts
-// once, as the tag scan does. compose-go puts the mapping in place of the
-// alias in `<<: *x` before go-yaml reads it (`loader/reset.go:235-244`), so
-// those values count as written. The aliases in `<<: [*a, *b]` stay aliases.
+// step costs linear time to measure. compose-go puts the mapping in place of
+// the alias in `<<: *x` before go-yaml reads it (`loader/reset.go:235-244`),
+// so those values count as written. The aliases in `<<: [*a, *b]` stay
+// aliases.
 const expandedSize = (node: Node | Pair, sizing: Sizing): Expansion => {
   if (isPair(node)) {
     const key = isNode(node.key) ? expandedSize(node.key, sizing) : NO_VALUES;
@@ -255,9 +254,7 @@ const expandedSize = (node: Node | Pair, sizing: Sizing): Expansion => {
       return addExpansions(key, expandedSize(node.value, sizing));
     }
 
-    refuseMergeCycle(node.value, sizing);
-
-    const merged = resolveNode(node.value, sizing.targets);
+    const merged = sizedValue(node.value, sizing);
 
     return addExpansions(
       key,
@@ -266,9 +263,10 @@ const expandedSize = (node: Node | Pair, sizing: Sizing): Expansion => {
   }
 
   if (isAlias(node)) {
-    const target = sizing.targets.get(node);
+    const target = sizedValue(node, sizing);
 
-    if (target === undefined || sizing.open.has(target)) {
+    // The builder refuses an alias that names nothing.
+    if (target === undefined) {
       return ONE_VALUE;
     }
 
@@ -277,7 +275,7 @@ const expandedSize = (node: Node | Pair, sizing: Sizing): Expansion => {
     return { repeated: values, values: values + 1 };
   }
 
-  if (!isCollection(node) || sizing.open.has(node)) {
+  if (!isCollection(node)) {
     return ONE_VALUE;
   }
 

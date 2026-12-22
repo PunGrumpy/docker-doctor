@@ -1,4 +1,12 @@
-import type { Alias, Document, Node, Pair, YAMLMap, YAMLSeq } from "yaml";
+import type {
+  Alias,
+  Document,
+  ErrorCode,
+  Node,
+  Pair,
+  YAMLMap,
+  YAMLSeq,
+} from "yaml";
 import {
   isAlias,
   isCollection,
@@ -57,6 +65,17 @@ export const findAliasTargets = (doc: Document): AliasTargets => {
   }
 
   return targets;
+};
+
+/** An error at a node, which the parser reports with its line and column. */
+export const nodeError = (
+  node: Node | null,
+  code: ErrorCode,
+  message: string
+): YAMLParseError => {
+  const [start, end] = node?.range ?? [0, 0];
+
+  return new YAMLParseError([start, end], code, message);
 };
 
 const MERGE_KEY = "<<";
@@ -241,10 +260,8 @@ class YamlBuilder {
     const target = this.#targets.get(alias);
 
     if (target === undefined) {
-      const [start, end] = alias.range ?? [0, 0];
-
-      throw new YAMLParseError(
-        [start, end],
+      throw nodeError(
+        alias,
         "BAD_ALIAS",
         "Unresolved alias (the anchor must be set before the alias)"
       );
@@ -324,10 +341,8 @@ class YamlBuilder {
     const node = isAlias(key) ? this.#target(key) : key;
 
     if (isCollection(node)) {
-      const [start, end] = key?.range ?? [0, 0];
-
-      throw new YAMLParseError(
-        [start, end],
+      throw nodeError(
+        key,
         "NON_STRING_KEY",
         "A mapping key must not be a list or a mapping"
       );

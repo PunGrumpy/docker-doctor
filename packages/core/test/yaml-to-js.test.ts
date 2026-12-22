@@ -159,6 +159,29 @@ const viaTargets = (text: string): Outcome =>
     return toJsValue(doc, findAliasTargets(doc));
   });
 
+// Whether a value is reached again on the way down from itself.
+const holdsItself = (value: YamlValue, above = new Set<object>()): boolean => {
+  if (!isObjectValue(value) || value instanceof Date) {
+    return false;
+  }
+
+  if (above.has(value)) {
+    return true;
+  }
+
+  above.add(value);
+
+  const members: YamlValue[] = hasMembers(value)
+    ? [...value].flat()
+    : Object.values(value);
+
+  const isFound = members.some((member) => holdsItself(member, above));
+
+  above.delete(value);
+
+  return isFound;
+};
+
 // Whether a mapping has a key that is a list or a mapping, or an alias to one.
 const hasCollectionKey = (text: string): boolean => {
   const doc = parseDocument(text, PARSE_OPTIONS);
@@ -628,24 +651,27 @@ describe("toJsValue", () => {
     GENERATED_TIMEOUT_MS
   );
 
-  // yaml copies a merged mapping again at every merge, and a merge that
-  // reaches its own mapping overflows the stack. A `!reset` value can drop
-  // the merge before the parser reads it, so those documents are left out.
+  // yaml builds an alias inside its own anchor as a value that holds itself,
+  // or overflows the stack when a merge copies it. A `!reset` value can drop
+  // the alias before the parser reads it, so those documents are left out.
   test(
-    "the parser refuses by name the merges that overflow yaml's stack, and no others",
+    "the parser refuses every document yaml builds in a circle, and no others",
     () => {
-      const cycle = "A merge key merges a mapping into itself";
+      const cycle = "An alias refers to a value that contains it";
       let refused = 0;
 
       for (const text of generatedDocuments(SEEDS, true)) {
         const expected = viaYaml(text, -1);
-        const isRefused = parserRefusal(text).includes(cycle);
 
-        if (expected.kind === "value") {
-          expect(isRefused).toBe(false);
-        } else if (expected.overflowed && !text.includes("!reset")) {
-          expect(isRefused).toBe(true);
-          refused += 1;
+        if (
+          !(text.includes("!reset") || hasCollectionKey(text)) &&
+          (expected.kind === "value" || expected.overflowed)
+        ) {
+          const isCircular =
+            expected.kind === "error" || holdsItself(expected.value);
+
+          expect(parserRefusal(text).includes(cycle)).toBe(isCircular);
+          refused += isCircular ? 1 : 0;
         }
       }
 

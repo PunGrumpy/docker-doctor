@@ -101,6 +101,38 @@ const expandedValues = (keys: number, services: number): number => {
   return 1 + (1 + anchor) + (1 + 1 + services * service);
 };
 
+const CYCLES: [string, string[], string][] = [
+  ["in a list", ["x-a: &a [k, *a]"], "line 1, column 13"],
+  ["in a mapping", ["x-a: &a {k: *a}"], "line 1, column 13"],
+  ["deeper down", ["x-a: &a {k: {j: [*a]}}"], "line 1, column 18"],
+  ["through a second anchor", ["x-a: &a [&b [*a], *b]"], "line 1, column 14"],
+  [
+    "behind an anchor that was used before",
+    ["x-a: &a [k]", "x-b: &a [*a]"],
+    "line 2, column 10",
+  ],
+  ["in a merge key", ["x-a: &a", "  k:", "    <<: *a"], "line 3, column 9"],
+  [
+    "in a list a merge key names",
+    ["x-a: &a", "  k: &s [*a]", "  <<: *s"],
+    "line 2, column 10",
+  ],
+  [
+    "in a volume of a file with two documents",
+    [
+      "services:",
+      "  web:",
+      "    volumes:",
+      "      - &a {type: bind, source: /etc, target: /x, y: *a}",
+      "---",
+      "services:",
+      "  web:",
+      "    volumes: [/etc:/y]",
+    ],
+    "line 4, column 54",
+  ],
+];
+
 describe("Compose aliases", () => {
   test.each([100, 1000])(
     "an anchor merged into %d services parses, as Compose accepts it",
@@ -210,52 +242,30 @@ describe("Compose aliases", () => {
     expect(() => readComposeFile(content, "compose.yaml")).not.toThrow();
   });
 
-  test("a merge key that merges a mapping into itself is refused", () => {
-    const content = [
-      "x-base: &base",
-      "  nested:",
-      "    <<: *base",
-      "services:",
-      "  web:",
-      "    image: nginx:1.27.3",
-      "",
-    ].join("\n");
+  // `docker compose config` 2.40.3 refuses each of these. The code before read
+  // all but the merges, and a scan that compared such a list item with another
+  // stopped with a TypeError and no report.
+  test.each(CYCLES)(
+    "an alias to a value that contains it is refused: %s",
+    (_name, lines, place) => {
+      expect(() =>
+        readComposeFile(`${lines.join("\n")}\n`, "compose.yaml")
+      ).toThrow(
+        new ParseError({
+          file: "compose.yaml",
+          message: `An alias refers to a value that contains it at ${place}`,
+        })
+      );
+    }
+  );
 
-    expect(() => readComposeFile(content, "compose.yaml")).toThrow(
-      "A merge key merges a mapping into itself"
+  test("an alias to itself in a value that !reset drops is accepted", () => {
+    const { document } = readComposeFile(
+      "x-a: !reset &a [*a]\nservices: {}\n",
+      "compose.yaml"
     );
-  });
 
-  test("a merge through a sequence anchor back into its own mapping is refused", () => {
-    const content = [
-      "x-a: &a",
-      "  k: &s [*a]",
-      "  <<: *s",
-      "services:",
-      "  web:",
-      "    image: nginx:1.27.3",
-      "",
-    ].join("\n");
-
-    expect(() => readComposeFile(content, "compose.yaml")).toThrow(
-      "A merge key merges a mapping into itself"
-    );
-  });
-
-  test("a sequence that holds an alias to itself still parses", () => {
-    const content = [
-      "services:",
-      "  web:",
-      "    image: nginx:1.27.3",
-      "    command: &self [echo, *self]",
-      "",
-    ].join("\n");
-
-    const { document } = readComposeFile(content, "compose.yaml");
-
-    expect(document).toMatchObject({
-      services: { web: { image: "nginx:1.27.3" } },
-    });
+    expect(document).toEqual({ services: {} });
   });
 
   // go-yaml binds an alias to the anchor written last before it when it reads

@@ -37,7 +37,7 @@ const isComposeTree = (
     return false;
   }
 
-  // An alias can point back at its own anchor.
+  // An alias shares the object of its anchor, so each object is read once.
   if (seen.has(value)) {
     return true;
   }
