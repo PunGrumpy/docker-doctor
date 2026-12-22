@@ -82,6 +82,11 @@ export interface HeredocOpener {
   stripTabs: boolean;
 }
 
+interface UnknownLine {
+  line: number;
+  text: string;
+}
+
 interface ParserState {
   instructions: DockerfileInstruction[];
   // The instruction's lines read so far as BuildKit joins them, without a
@@ -101,8 +106,9 @@ interface ParserState {
   heredocHeader: string | null;
   heredocStart: number;
   escapeCharacter: string;
-  // The first line that starts an instruction BuildKit does not know.
-  unknownLine: number | null;
+  // What stands where an instruction should start and is none that BuildKit
+  // knows.
+  unknownLines: UnknownLine[];
   // Whether a program replaces parts of the file before BuildKit reads it.
   isTemplate: boolean;
 }
@@ -121,7 +127,7 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   isTemplate: false,
   rawAccumulator: [],
   startLine: 0,
-  unknownLine: null,
+  unknownLines: [],
   written: "",
 });
 
@@ -293,7 +299,7 @@ const finishHeader = (state: ParserState): void => {
   state.isTemplate ||= holdsTemplateText(state.header);
 
   if (written === null || header === null) {
-    state.unknownLine ??= state.startLine;
+    state.unknownLines.push({ line: state.startLine, text: state.header });
     state.isTemplate ||= isPlaceholderLine(state.header);
     closeInstruction(state);
 
@@ -408,21 +414,31 @@ const looksLikeDockerfile = (
 // The first line on which Docker's own frontend fails, or null when it knows
 // each instruction or does not read the file as it stands.
 const findRejectedLine = (
-  { instructions, isTemplate, unknownLine }: ParserState,
+  { instructions, isTemplate, unknownLines }: ParserState,
   content: string,
   file: string
 ): number | null => {
-  if (unknownLine === null || isTemplate || isTemplateName(file)) {
+  const [unknown] = unknownLines;
+
+  if (unknown === undefined || isTemplate || isTemplateName(file)) {
     return null;
   }
 
-  return looksLikeDockerfile(instructions[0], unknownLine, file) &&
+  return looksLikeDockerfile(instructions[0], unknown.line, file) &&
     usesDockerfileSyntax(content)
-    ? unknownLine
+    ? unknown.line
     : null;
 };
 
-const readInstructions = (content: string, file: string): ParserState => {
+/**
+ * Reads text that may be no Dockerfile. A line that starts no instruction and
+ * a heredoc that never closes are no error here, as they are for
+ * parseDockerfile.
+ */
+export const readInstructions = (
+  content: string,
+  file: string
+): ParserState => {
   const state = createParserState(getEscapeCharacter(content, file));
   const lines = content.split(/\r?\n/u);
 
@@ -457,6 +473,14 @@ const readInstructions = (content: string, file: string): ParserState => {
     finishHeader(state);
   }
 
+  return state;
+};
+
+export const parseDockerfile = (
+  content: string,
+  file = "Dockerfile"
+): DockerfileInstruction[] => {
+  const state = readInstructions(content, file);
   const unterminated = openHeredoc(state);
 
   // A heredoc that never closed swallowed every following instruction, so
@@ -469,18 +493,6 @@ const readInstructions = (content: string, file: string): ParserState => {
     });
   }
 
-  return state;
-};
-
-/** True when a line of a Dockerfile starts with no keyword BuildKit knows. */
-export const hasUnknownInstruction = (content: string, file: string): boolean =>
-  findRejectedLine(readInstructions(content, file), content, file) !== null;
-
-export const parseDockerfile = (
-  content: string,
-  file = "Dockerfile"
-): DockerfileInstruction[] => {
-  const state = readInstructions(content, file);
   const line = findRejectedLine(state, content, file);
 
   // Skipping the line would report on a part of the file. The message does not

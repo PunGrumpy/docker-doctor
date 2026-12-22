@@ -104,6 +104,34 @@ const sourceCases = [
     name: "dockerfile.rst",
     title: "a heading that reads as a FROM",
   },
+  {
+    content:
+      "FROM alpine\n\nThe smallest base.\nRun it with docker.\nAdd a user.\nCopy the files.\n",
+    name: "Dockerfile.md",
+    title: "prose whose lines start with keywords",
+  },
+  {
+    content:
+      "FROM alpine\n\nBuild the image with:\n\n$ docker build -t app .\n",
+    name: "Dockerfile.md",
+    title: "prose with a shell prompt",
+  },
+  {
+    content: "FROM alpine\n\n{{< note >}}\nThe smallest base.\n",
+    name: "Dockerfile.md",
+    title: "prose with a tag of a template",
+  },
+  {
+    content:
+      "FROM alpine\n\nWrite a file like this:\n\nRUN cat <<EOF > /etc/motd\n",
+    name: "Dockerfile.adoc",
+    title: "prose with a heredoc that never closes",
+  },
+  {
+    content: "FROM alpine\n\nอิมเมจนี้เล็กที่สุด\n",
+    name: "Dockerfile.txt",
+    title: "prose in Thai",
+  },
 ];
 
 const dockerfileCases = [
@@ -162,6 +190,33 @@ const dockerfileCases = [
     content: "FROM golang:1.25\nRN go build\n",
     name: "Dockerfile.go",
     title: "a misspelled keyword below a FROM",
+  },
+  {
+    content: "FROM node:22\nRNU npm ci\n",
+    name: "Dockerfile.txt",
+    title: "nothing but a misspelled keyword below a FROM",
+  },
+  {
+    content:
+      "FROM node:22\nENV PORT=3000\nInstall the packages\nRUN npm ci\nUSER root\n",
+    name: "Dockerfile.txt",
+    title: "a comment that lost its #",
+  },
+  {
+    content:
+      "FROM node:22\nRUN apt-get install -y\n  curl\n  git\n  make\nUSER root\n",
+    name: "Dockerfile.md",
+    title: "a RUN that lost its backslashes",
+  },
+  {
+    content: "From node:22\nRun npm ci\nUser root\n",
+    name: "Dockerfile.txt",
+    title: "keywords that start with one capital letter",
+  },
+  {
+    content: "FROM node:22\nRUN cat <<EOF > /x\nnever closed\n",
+    name: "Dockerfile.txt",
+    title: "a broken heredoc under a document extension",
   },
 ];
 
