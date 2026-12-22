@@ -29,8 +29,14 @@ const endsFlag = (char: string): boolean =>
     ? BLANKS.has(char)
     : Buffer.from(char).some((byte) => BLANK_BYTES.has(byte));
 
-const endsInBlank = (char: string): boolean =>
-  isAscii(char) || BLANK_BYTES.has(Buffer.from(char).at(-1) ?? 0);
+// Whether BuildKit finds nothing but blanks in the letter from its first one on.
+// It starts the command at any other byte.
+const endsInBlanks = (char: string): boolean => {
+  const bytes = [...Buffer.from(char)];
+  const first = bytes.findIndex((byte) => BLANK_BYTES.has(byte));
+
+  return bytes.slice(first).every((byte) => BLANK_BYTES.has(byte));
+};
 
 const charAt = (text: string, at: number): string =>
   at < text.length ? String.fromCodePoint(text.codePointAt(at) ?? 0) : "";
@@ -98,8 +104,7 @@ export const splitBuilderFlags = (
     }
 
     flags.push(flag);
-    // The bytes of a letter behind the one that ends the flag start the command.
-    at += endsInBlank(last) ? last.length : 0;
+    at += isAscii(last) || endsInBlanks(last) ? last.length : 0;
     skipBlanks();
     written += text.slice(start, at) + (isAscii(last) ? "" : " ");
   }

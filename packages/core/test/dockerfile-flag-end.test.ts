@@ -133,11 +133,27 @@ describe("a `--` that ends the flags of an instruction", () => {
     }
   );
 
-  test("a letter with such a byte in its middle starts the command", () => {
-    expect(parseDockerfile('CMD --x=\u2140["a"]')[0]?.args).toBe(
-      '--x= \u2140["a"]'
-    );
-  });
+  // These have a blank with another byte behind it, and the last two end in a
+  // blank as well.
+  test.each(["\u2140", "\u{20140}", "\u{20005}", "\u{20020}"])(
+    "%j starts the command",
+    (letter) => {
+      const lines = [
+        "FROM node:22",
+        `COPY --chown=\${V:-\\ <<#x}${letter}["a", "/b"]`,
+        "USER node",
+        `#x}${letter}[a,`,
+        `RUN --mount=type=cache,target=/${letter}--network=host make`,
+      ];
+
+      expect(rulesOnLine(lines, 2)).toEqual([]);
+      expect(rulesOnLine(lines, 5)).toEqual([]);
+      expect(parseDockerfile(lines.join("\n"))).toHaveLength(3);
+      expect(parseDockerfile(`CMD --x=${letter}["a"]`)[0]?.args).toBe(
+        `--x= ${letter}["a"]`
+      );
+    }
+  );
 
   // The command is `--network=host`, which is no flag there.
   test.each(["RUN -- --network=host make", "RUN \u00A0--network=host make"])(
