@@ -10,12 +10,7 @@ import type {
 } from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
 
-const BUILD_SCRIPTS = [
-  "npm run build",
-  "yarn build",
-  "bun run build",
-  "cargo build",
-];
+const BUILD_SCRIPT_RE = /(?:npm\s+run|yarn|bun\s+run|cargo)\s+build/u;
 
 const COPY_ALL_SOURCES = new Set([".", "", "*", "src"]);
 
@@ -83,17 +78,36 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 // `.`, `..`, `./pkg`, `../pkg` and `/app`, each with optional `[extras]`.
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
-// The commands of a RUN, split at `&&`, `||`, `;` and `|` outside quotes.
-const shellCommands = (args: string): string[] => {
+// An `echo` or `printf` that runs no command to get its text.
+const PRINTS_RE =
+  /^(?:\s|[({]|(?:then|do|else)\b)*(?:echo|printf)\s(?![\s\S]*(?:\$\(|`))/u;
+
+// The commands of a RUN, split at `&&`, `||`, `;` and `|` outside quotes. One
+// that only prints is left out, because `echo "run npm install first"`
+// installs nothing. Two are kept: one in front of a pipe, as a shell can run
+// what it prints, and one in a heredoc, whose lines `args` joins, so the next
+// command may follow it.
+const shellCommands = ({
+  args,
+  heredocHeader,
+}: DockerfileInstruction): string[] => {
   const commands: string[] = [];
   let start = 0;
 
+  const add = (command: string, separator?: string) => {
+    const isKept = heredocHeader !== undefined || separator === "|";
+
+    if (isKept || !PRINTS_RE.test(command)) {
+      commands.push(command);
+    }
+  };
+
   for (const match of maskQuotedText(args).matchAll(SHELL_SEPARATOR_RE)) {
-    commands.push(args.slice(start, match.index));
+    add(args.slice(start, match.index), match[0]);
     start = match.index + match[0].length;
   }
 
-  commands.push(args.slice(start));
+  add(args.slice(start));
 
   return commands;
 };
@@ -185,7 +199,7 @@ const installsOnlyPipTooling = (words: string[] | undefined): boolean => {
 // Only that fills the cached layer a later `pip install .` reuses: an upgrade
 // of pip installs no dependency, and `npm ci` caches nothing for Python.
 const installsPipDependencies = (inst: DockerfileInstruction): boolean =>
-  shellCommands(inst.args).some(
+  shellCommands(inst).some(
     (command) =>
       PIP_INSTALL_RE.test(command) &&
       !installsOnlyPipTooling(pipInstallWords(command))
@@ -223,7 +237,7 @@ const refetchesPackages = (
   inst: DockerfileInstruction,
   dependenciesInstalled: boolean
 ): boolean =>
-  shellCommands(inst.args).some(
+  shellCommands(inst).some(
     (command) =>
       matchedInstallCommands(command).length > 0 &&
       !installsOnlyTheProject(pipInstallWords(command), dependenciesInstalled)
@@ -243,7 +257,7 @@ const isShellForm = (inst: DockerfileInstruction): boolean =>
 // image would ship. `apk add make` installs the tool and builds nothing. An
 // exec-form make has never been reported, so that stays as it was.
 const runsBuild = (inst: DockerfileInstruction): boolean =>
-  BUILD_SCRIPTS.some((script) => singleSpaced(inst.args).includes(script)) ||
+  shellCommands(inst).some((command) => BUILD_SCRIPT_RE.test(command)) ||
   runCommandWords(inst, [...BUILD_TOOLS, "go"]).some(
     ([command, verb]) =>
       (command === "go" && verb === "build") ||
