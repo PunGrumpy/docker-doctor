@@ -6,10 +6,8 @@ import type { AliasTargets } from "../parsers/yaml-to-js";
 import { findAliasTargets, nodesOf } from "../parsers/yaml-to-js";
 import type { Span } from "./redact-secrets";
 import {
-  asOneWord,
-  findCommandSecrets,
+  findArgumentSecrets,
   findTextSecrets,
-  inOrder,
   looksSecret,
   maskSpans,
   redactSecretLines,
@@ -120,40 +118,14 @@ const placeSecrets = (
   });
 };
 
-// Splits the secrets found in `words.join(" ")` by the word that holds each.
-const splitByWord = (
-  words: readonly string[],
-  secrets: readonly Span[]
-): Span[][] => {
-  const ordered = inOrder(secrets);
-  let from = 0;
-  let position = 0;
-
-  return words.map((word) => {
-    const inside: Span[] = [];
-    const wordEnd = from + word.length;
-
-    while (position < ordered.length && ordered[position].start < wordEnd) {
-      const { end, start } = ordered[position];
-
-      inside.push({ end: Math.min(end, wordEnd) - from, start: start - from });
-      position += 1;
-    }
-
-    from = wordEnd + 1;
-
-    return inside;
-  });
-};
-
 // An alias is a word of its own here, so a value with many aliases is not
 // read again for each.
-const wordOf = (item: Node | Pair): string => {
+const argumentOf = (item: Node | Pair): string => {
   if (isAlias(item)) {
     return item.source;
   }
 
-  return isScalar(item) ? asOneWord(item.source ?? "") : "";
+  return isScalar(item) ? (item.source ?? "") : "";
 };
 
 interface ListItem {
@@ -165,8 +137,7 @@ interface ListItem {
 // a command.
 const readAsCommand = (list: YAMLSeq): ListItem[] => {
   const items = list.items.filter((item) => isNode(item) || isPair(item));
-  const words = items.map(wordOf);
-  const secrets = splitByWord(words, findCommandSecrets(words.join(" ")));
+  const secrets = findArgumentSecrets(items.map(argumentOf));
 
   return items.flatMap((item, index) =>
     secrets[index].length > 0 ? [{ item, secrets: secrets[index] }] : []

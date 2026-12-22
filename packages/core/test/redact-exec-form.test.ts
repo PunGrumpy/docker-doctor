@@ -17,6 +17,7 @@ const COMMANDS: readonly (readonly string[])[] = [
   ["login", "-token", "·"],
   ["env", "API_KEY=·", "run"],
   ["curl", "-u", "me:·", "https://x.test"],
+  ["curl", "-ume:·", "https://x.test"],
   ["npm", "config", "set", "_authToken", "·"],
 ];
 
@@ -80,11 +81,28 @@ describe("a password in a command written as an array", () => {
   });
 });
 
+describe("a script in an array", () => {
+  test.each([
+    ["-c", "API_KEY=· run --port 80"],
+    ["-ec", "set -x;API_KEY=·;run"],
+    ["/c", "login --password=· & run --port 80"],
+    ["CMD-SHELL", "redis-cli -a · ping || exit 1"],
+  ])("after %s keeps what follows the password", (flag, script) => {
+    const lineWith = (value: string): string =>
+      `CMD ${JSON.stringify(["sh", flag, script.replace("·", value)])}`;
+
+    expect(redactSecretLines([lineWith(FAKE)])).toEqual([lineWith("***")]);
+  });
+});
+
 describe("an array that holds no password", () => {
   test.each([
     'CMD ["node", "server.js"]',
     'CMD ["redis-server", "--requirepass", "$REDIS_PASSWORD"]',
     'ENTRYPOINT ["docker-entrypoint.sh", "--port", "8080"]',
+    String.raw`CMD ["app", "--token", "\"$TOKEN\"", "serve"]`,
+    'CMD ["app", "--password", "", "serve"]',
+    "    command: ['app', '--password', '', 'serve']",
     '    command: ["mysqld", "--default-authentication-plugin", "x"]',
     '    test: ["CMD", "curl", "-f", "http://localhost:8080/health"]',
     'RUN [ "$A" = "b c" ] && echo "ok, done"',

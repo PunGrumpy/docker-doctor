@@ -219,6 +219,22 @@ describe("redactComposeLines", () => {
     expect(shown.join("\n")).not.toContain(NUMBER);
   });
 
+  test("masks a value as the secrets rule reads it", () => {
+    expect(
+      inCompose([
+        "    environment:",
+        `      - "API_KEY=https://example.com ${SECRET}"`,
+        "      - A=b",
+        `    command: [curl, "-ume:two ${SECRET}", https://example.com]`,
+      ])
+    ).toEqual([
+      "    environment:",
+      '      - "API_KEY=***',
+      "      - A=b",
+      '    command: [curl, "-u***", https://example.com]',
+    ]);
+  });
+
   test("masks the value an alias names in a command", () => {
     expect(
       inCompose([
@@ -270,6 +286,14 @@ describe("redactComposeLines", () => {
       "      test: >-",
       "        curl -f http://localhost/",
       "        || exit 1",
+      "  db:",
+      "    environment:",
+      `      - DB_PASSWORD="\${DB_PASSWORD}"`,
+      "      - API_KEY=''",
+      "    command: [mysql, --password, '', app]",
+      `    entrypoint: [sh, -c, 'TOKEN="$(cat /run/token)" app --port 80']`,
+      "    healthcheck:",
+      `      test: [CMD-SHELL, 'mysqladmin ping --password="$PW" || exit 1']`,
     ];
 
     expect(redactComposeLines(lines)).toEqual(lines);

@@ -421,7 +421,10 @@ const isSecretEnv = ({ key = "", value = "" }: Groups): boolean =>
 
 // For a pattern whose match ends with its `value` group.
 const findValues =
-  (regex: RegExp, isSecret: (groups: Groups) => boolean): FindSpans =>
+  (
+    regex: RegExp,
+    isSecret: (groups: Groups) => boolean = () => true
+  ): FindSpans =>
   (text) =>
     [...text.matchAll(regex)].flatMap((match) => {
       const groups = match.groups ?? {};
@@ -450,18 +453,16 @@ const findQueries: FindSpans = (text) =>
 
 // For a pattern that ends where a shell value starts.
 const findShellValues =
-  (
-    lead: RegExp,
-    isSecret: (value: string, groups: Groups) => boolean
-  ): FindSpans =>
-  (text) =>
+  (lead: RegExp, isSecretLead: (groups: Groups) => boolean = () => true) =>
+  (text: string): Span[] =>
     [...text.matchAll(lead)].flatMap((match) => {
-      const start = match.index + match[0].length;
-      const value = readShellValue(text, start);
+      if (!isSecretLead(match.groups ?? {})) {
+        return [];
+      }
 
-      return isSecret(value, match.groups ?? {})
-        ? [{ end: start + value.length, start }]
-        : [];
+      const start = match.index + match[0].length;
+
+      return [{ end: start + readShellValue(text, start).length, start }];
     });
 
 // Under a key that is not a secret, only a quoted value is read, for the
@@ -490,17 +491,18 @@ const findAssignedValues = (
 
     read = start + value.length;
 
-    if (isSecret && isMaskedSecretValue(value)) {
-      return [{ end: from + read, start: from + start }];
-    }
+    const inside =
+      isQuote(value.at(0)) && value.at(0) === value.at(-1)
+        ? findAssignedValues(
+            value.slice(1, -1),
+            QUOTED_ASSIGNMENT,
+            from + start + 1
+          )
+        : [];
 
-    return isQuote(value.at(0)) && value.at(0) === value.at(-1)
-      ? findAssignedValues(
-          value.slice(1, -1),
-          QUOTED_ASSIGNMENT,
-          from + start + 1
-        )
-      : [];
+    return isSecret
+      ? [{ end: from + read, start: from + start }, ...inside]
+      : inside;
   });
 };
 
@@ -525,9 +527,6 @@ const findShellAssignments: FindSpans = (text, escapeCharacter) =>
 const isConfigSetKey = (word: string): boolean =>
   !(word.startsWith("-") || word.includes("=")) && looksSecret(word);
 
-const isConfigSetValue = (word: string): boolean =>
-  !word.startsWith("-") && isMaskedSecretValue(word);
-
 // Each lead reads a bounded number of words, and a quoted word ends at the
 // next quote of its kind, so the whole pass stays linear in the text.
 const findConfigSetValue = (text: string, from: number): Span[] => {
@@ -543,7 +542,7 @@ const findConfigSetValue = (text: string, from: number): Span[] => {
       break;
     }
 
-    if (afterKey && isConfigSetValue(word)) {
+    if (afterKey && !word.startsWith("-")) {
       const end = CONFIG_SET_WORD_RE.lastIndex;
       spans.push({ end, start: end - word.length });
     }
@@ -558,9 +557,6 @@ const findConfigSetValues: FindSpans = (text) =>
   [...text.matchAll(CONFIG_SET_LEAD_RE)].flatMap((lead) =>
     findConfigSetValue(text, lead.index + lead[0].length)
   );
-
-const isPasswordArgument = (word: string): boolean =>
-  !word.startsWith("-") && isMaskedSecretValue(word);
 
 const isAttachedTo = (flag: string | undefined, word: string): boolean =>
   flag !== undefined && word.startsWith(flag) && word.length > flag.length;
@@ -663,9 +659,7 @@ const findPasswordArgument = (
 
       const end = valueEnd(text, start, word.end);
 
-      return end > start && isPasswordArgument(text.slice(start, end))
-        ? [{ end, start }]
-        : [];
+      return end > start && text[start] !== "-" ? [{ end, start }] : [];
     }
 
     // The first word that is neither an option nor an option's value is the
@@ -681,7 +675,7 @@ const findPasswordArgument = (
   return [];
 };
 
-// The literal values of the `user:<value>` entries in `inner`, which starts
+// The values of the `user:<value>` entries in `inner`, which starts
 // at `from` in the text.
 const findQuotedChpasswdValues = (inner: string, from: number): Span[] => {
   const spans: Span[] = [];
@@ -689,13 +683,8 @@ const findQuotedChpasswdValues = (inner: string, from: number): Span[] => {
 
   for (const entry of inner.split(ESCAPED_LINE_BREAK)) {
     const colon = entry.indexOf(":");
-    const value = entry.slice(colon + 1);
 
-    if (
-      CHPASSWD_USER_RE.test(entry.slice(0, Math.max(colon, 0))) &&
-      value !== "" &&
-      isMaskedSecretValue(value)
-    ) {
+    if (CHPASSWD_USER_RE.test(entry.slice(0, Math.max(colon, 0)))) {
       spans.push({ end: start + entry.length, start: start + colon + 1 });
     }
 
@@ -726,9 +715,7 @@ const findChpasswdValues = (text: string): Span[] =>
 
     const end = pipe.index - tail.length;
 
-    return isMaskedSecretValue(value)
-      ? [{ end, start: end - value.length }]
-      : [];
+    return [{ end, start: end - value.length }];
   });
 
 const findCommandPasswords: FindSpans = (text) =>
@@ -743,38 +730,42 @@ const findCommandPasswords: FindSpans = (text) =>
       ]
     : [];
 
-// `needs` is a text that every match of the finder holds. A file is masked
-// one line at a time and most lines hold few of them, so most scans end here.
+// `find` gives the places where a secret can be, and `isSecret` judges the
+// value there. Without it, each place holds a secret. `needs` is a text that
+// every match of the finder holds. Most texts hold few of them, so most scans
+// end here.
 interface Finder {
   find: FindSpans;
+  isSecret?: (value: string) => boolean;
   needs: string;
 }
 
 const COMMAND_FINDERS: readonly Finder[] = [
-  { find: findShellValues(USER_FLAG_RE, isUserCredential), needs: "-" },
-  { find: findShellAssignments, needs: "=" },
   {
-    find: findShellValues(
-      SPACED_FLAG_RE,
-      (value, { flag = "" }) => looksSecret(flag) && isMaskedSecretValue(value)
-    ),
+    find: findShellValues(USER_FLAG_RE),
+    isSecret: isUserCredential,
     needs: "-",
   },
-  { find: findConfigSetValues, needs: "set" },
-  { find: findCommandPasswords, needs: "" },
+  {
+    find: findValues(ATTACHED_USER_RE),
+    isSecret: isUserCredential,
+    needs: "-u",
+  },
+  { find: findShellAssignments, isSecret: isMaskedSecretValue, needs: "=" },
+  {
+    find: findShellValues(SPACED_FLAG_RE, ({ flag = "" }) => looksSecret(flag)),
+    isSecret: isMaskedSecretValue,
+    needs: "-",
+  },
+  { find: findConfigSetValues, isSecret: isMaskedSecretValue, needs: "set" },
+  { find: findCommandPasswords, isSecret: isMaskedSecretValue, needs: "" },
 ];
 
 const SECRET_FINDERS: readonly Finder[] = [
   ...COMMAND_FINDERS,
   { find: findQueries, needs: "?" },
-  {
-    find: findValues(ATTACHED_USER_RE, ({ value = "" }) =>
-      isUserCredential(value)
-    ),
-    needs: "-u",
-  },
   { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
-  { find: findPairValues, needs: "=" },
+  { find: findPairValues, isSecret: isMaskedSecretValue, needs: "=" },
   { find: findValues(ENV_SPACE_FORM_RE, isSecretEnv), needs: "" },
   { find: findValues(MAPPING_LINE_RE, isSecretMapping), needs: ":" },
   { find: findProviderTokens, needs: "" },
@@ -783,11 +774,16 @@ const SECRET_FINDERS: readonly Finder[] = [
 const findWith = (
   finders: readonly Finder[],
   text: string,
-  escapeCharacter: EscapeCharacter
+  escapeCharacter: EscapeCharacter,
+  valueAt = ({ end, start }: Span): string => text.slice(start, end)
 ): Span[] =>
-  finders.flatMap(({ find, needs }) =>
-    text.includes(needs) ? find(text, escapeCharacter) : []
-  );
+  finders.flatMap(({ find, isSecret, needs }) => {
+    const spans = text.includes(needs) ? find(text, escapeCharacter) : [];
+
+    return isSecret === undefined
+      ? spans
+      : spans.filter((span) => isSecret(valueAt(span)));
+  });
 
 // The password of a URL may hold a quote or a `;`, which would end the URL
 // or the word for the finders after it, so they read the text without it.
@@ -804,35 +800,102 @@ const findSecrets: FindSpans = (text, escapeCharacter) => {
   ];
 };
 
-/** The secrets in the words of a command line. */
-export const findCommandSecrets = (text: string): Span[] =>
-  findWith(COMMAND_FINDERS, text, "\\");
-
 const NOT_IN_A_WORD_RE = /[\s,;&|()<>"'`\\]/gu;
 
-/** The text as one word, with an underscore for each character that ends one. */
-export const asOneWord = (text: string): string =>
-  text.replaceAll(NOT_IN_A_WORD_RE, "_");
+// `sh -c <script>`, and the healthcheck form `CMD-SHELL <script>`.
+const SCRIPT_FLAG_RE = /^(?:-\w*c|-command|\/c|cmd-shell)$/iu;
+const SCRIPT_RE = /[\s;&|]|\\[nrt]/u;
+
+// An argument as one word of a command line, as long as the argument, so a
+// secret found in the word has the same place in the argument. A script is
+// text with words of its own and is read apart.
+const asWord = (argument: string, previous = ""): string =>
+  SCRIPT_FLAG_RE.test(previous) && SCRIPT_RE.test(argument)
+    ? "_".repeat(argument.length)
+    : argument.replaceAll(NOT_IN_A_WORD_RE, "_");
+
+// An empty argument is a word too. Without one, the argument after it would
+// be read as the value of the flag before it.
+const EMPTY_WORD = '""';
+
+// Splits the secrets found in `words.join(" ")` by the word that holds each.
+const splitByWord = (
+  words: readonly string[],
+  secrets: readonly Span[]
+): Span[][] => {
+  const ordered = inOrder(secrets);
+  let from = 0;
+  let position = 0;
+
+  return words.map((word) => {
+    const inside: Span[] = [];
+    const wordEnd = from + word.length;
+
+    while (position < ordered.length && ordered[position].start < wordEnd) {
+      const { end, start } = ordered[position];
+
+      inside.push({ end: Math.min(end, wordEnd) - from, start: start - from });
+      position += 1;
+    }
+
+    from = wordEnd + 1;
+
+    return inside;
+  });
+};
+
+/** The secrets in each argument of a command. */
+export const findArgumentSecrets = (args: readonly string[]): Span[][] => {
+  const written = args.map((argument) => argument || EMPTY_WORD).join(" ");
+
+  const words = args.map(
+    (argument, index) => asWord(argument, args[index - 1]) || EMPTY_WORD
+  );
+
+  return splitByWord(
+    words,
+    findWith(COMMAND_FINDERS, words.join(" "), "\\", ({ end, start }) =>
+      written.slice(start, end)
+    )
+  );
+};
 
 const EXEC_FORM_RE = /\[\s*["']/u;
 
 // An escaped character is a match of its own, so the scan does not start
 // again at each escaped quote.
 const EXEC_ARGUMENT_RE = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'/gsu;
-
-const readArgument = (argument: string): string =>
-  argument.startsWith("\\")
-    ? argument
-    : ` ${asOneWord(argument.slice(1, -1))} `;
+const ESCAPED_CHARACTER_RE = /\\(?<character>.)/gsu;
 
 // `["login", "--password", "two words"]` is read as the words of a command
 // line, at the same places in the text.
-const findExecFormSecrets = (text: string): Span[] =>
-  EXEC_FORM_RE.test(text)
-    ? findCommandSecrets(
-        text.replaceAll(EXEC_ARGUMENT_RE, readArgument).replaceAll(",", " ")
-      )
-    : [];
+const findExecFormSecrets = (text: string): Span[] => {
+  if (!EXEC_FORM_RE.test(text)) {
+    return [];
+  }
+
+  let previous = "";
+
+  const words = text
+    .replaceAll(EXEC_ARGUMENT_RE, (quoted) => {
+      // An escaped character, or an empty argument, which is a word as it is.
+      if (quoted.length === 2) {
+        return quoted;
+      }
+
+      const argument = quoted.slice(1, -1);
+      const word = asWord(argument, previous);
+
+      previous = argument;
+
+      return ` ${word} `;
+    })
+    .replaceAll(",", " ");
+
+  return findWith(COMMAND_FINDERS, words, "\\", ({ end, start }) =>
+    text.slice(start, end).replaceAll(ESCAPED_CHARACTER_RE, "$<character>")
+  );
+};
 
 const findAllSecrets: FindSpans = (text, escapeCharacter) => [
   ...findSecrets(text, escapeCharacter),
