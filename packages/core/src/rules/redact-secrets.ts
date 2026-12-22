@@ -202,6 +202,12 @@ const ENV_SPACE_FORM_RE = new RegExp(
   "gimu"
 );
 
+// The start of an instruction whose pairs `no-secrets-in-env` reads.
+const ENV_OR_ARG_RE = new RegExp(
+  String.raw`^${BLANK}*(?:ONBUILD${BLANK}+${FLAG_END})?(?:ENV|ARG)${BLANK}`,
+  "iu"
+);
+
 const TRAILING_COMMENT_RE = /[ \t]#.*$/u;
 
 const AUTH_HEADER_RE = /^(?:proxy-)?authorization$/iu;
@@ -624,9 +630,16 @@ const maskContinuedEnvSpaceForm = (
   maskSpans(text, findEnvValues(joinContinuations(text, escapeCharacter)));
 
 // BuildKit takes a continuation out of the line, so `ENV DB_SEC\` and
-// `RET value` below it set DB_SECRET. The pairs are read in the joined text, as
-// the rules read them, and masked where they stand in the lines.
+// `RET value` below it set DB_SECRET. The pairs of an ENV or ARG are read in
+// the joined text, as the rules read them, and masked where they stand in the
+// lines.
 const maskPairs = (text: string, escapeCharacter: EscapeCharacter): string => {
+  const continuations = LINE_CONTINUATION_RE[escapeCharacter];
+
+  if (!ENV_OR_ARG_RE.test(text.replaceAll(continuations, ""))) {
+    return text;
+  }
+
   const parts: string[] = [];
   const places: number[] = [];
   let from = 0;
@@ -639,9 +652,7 @@ const maskPairs = (text: string, escapeCharacter: EscapeCharacter): string => {
     }
   };
 
-  for (const { 0: gap, index } of text.matchAll(
-    LINE_CONTINUATION_RE[escapeCharacter]
-  )) {
+  for (const { 0: gap, index } of text.matchAll(continuations)) {
     keep(index);
     from = index + gap.length;
   }
@@ -664,8 +675,10 @@ const maskPairs = (text: string, escapeCharacter: EscapeCharacter): string => {
   );
 };
 
-const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
-  const headersMasked = text
+// These read a quoted text up to its closing quote. A pair at the end of one
+// takes that quote along, so the pairs are masked after them.
+const maskUrlsAndHeaders = (text: string): string =>
+  text
     .replaceAll(URL_USERINFO_RE, `$<scheme>${REDACTED}@`)
     .replaceAll(URL_RE, maskQuery)
     .replaceAll(
@@ -678,9 +691,13 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
     )
     .replaceAll(HEADER_RE, maskField);
 
+const maskKeysAndCommands = (
+  text: string,
+  escapeCharacter: EscapeCharacter
+): string => {
   const flagsMasked = maskSpans(
-    headersMasked,
-    findAssignedValues(headersMasked, ASSIGNMENT_RE)
+    text,
+    findAssignedValues(text, ASSIGNMENT_RE)
   ).replaceAll(
     SPACED_FLAG_RE,
     (match, flag: string, gap: string, value: string) =>
@@ -710,7 +727,8 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
  * keeps a value they would flag, or an absolute path under a secret key, out
  * of messages, reports and PR comments.
  */
-export const redactSecrets = (text: string): string => redactText(text, "\\");
+export const redactSecrets = (text: string): string =>
+  maskKeysAndCommands(maskUrlsAndHeaders(text), "\\");
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper
@@ -849,8 +867,8 @@ const redactJoinedRuns = (
   for (const run of findJoinedRuns(lines, escapeCharacter)) {
     const text = run.map((index) => lines[index]).join("\n");
 
-    const joined = redactText(
-      maskPairs(text, escapeCharacter),
+    const joined = maskKeysAndCommands(
+      maskPairs(maskUrlsAndHeaders(text), escapeCharacter),
       escapeCharacter
     ).split("\n");
 
