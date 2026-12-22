@@ -2812,13 +2812,13 @@ describe("Compose Security Rules", () => {
     );
 
     expect(messages).toEqual([
-      "Service 'proxy' bind-mounts the Docker socket, and its socket proxy can create containers (POST and CONTAINERS are on). The exemption for read-only socket proxies does not apply.",
-      "Service 'proxy' bind-mounts the Docker socket, and its socket proxy allows POST requests (-allowPOST or SP_ALLOW_POST). The exemption for read-only socket proxies does not apply.",
-      "Service 'proxy' bind-mounts the Docker socket, and its socket proxy publishes its port on every interface. The exemption for read-only socket proxies does not apply.",
+      "Service 'proxy' bind-mounts the Docker socket at '/var/run/docker.sock', and its socket proxy can create containers (POST and CONTAINERS are on). The exemption for read-only socket proxies does not apply.",
+      "Service 'proxy' bind-mounts the Docker socket at '/var/run/docker.sock', and its socket proxy allows POST requests (-allowPOST or SP_ALLOW_POST). The exemption for read-only socket proxies does not apply.",
+      "Service 'proxy' bind-mounts the Docker socket at '/var/run/docker.sock', and its socket proxy publishes its port on every interface. The exemption for read-only socket proxies does not apply.",
     ]);
   });
 
-  test("no-docker-socket-mount: a writable proxy is reported at its mount, a plain service by the old message", () => {
+  test("no-docker-socket-mount: a writable proxy is reported at its mount, a plain service by the plain message", () => {
     const source = `services:
   proxy-rw:
     image: tecnativa/docker-socket-proxy:0.3
@@ -2848,7 +2848,7 @@ describe("Compose Security Rules", () => {
     expect(diags.map((d) => d.line)).toEqual([8, 18]);
     expect(diags[0].message).toContain("socket proxy can create containers");
     expect(diags[1].message).toStartWith(
-      "Service 'plain' bind-mounts the Docker socket. Anything running"
+      "Service 'plain' bind-mounts the Docker socket at '/var/run/docker.sock'. Anything running"
     );
   });
 

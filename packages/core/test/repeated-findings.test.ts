@@ -81,6 +81,50 @@ test("two values of one rule on a line are two findings", () => {
   ]);
 });
 
+describe("one host path mounted at two places in the container", () => {
+  const RULES = [
+    ["no-docker-socket-mount", "/var/run/docker.sock"],
+    ["no-docker-socket-mount", "/run"],
+    ["no-broad-bind-mount", "/etc"],
+    ["prefer-read-only-bind-mount", "/srv/data"],
+  ];
+
+  test.each(RULES)("gives two %s findings for %s on one line", (rule, path) => {
+    const found = findInService(`volumes: ["${path}:/a", "${path}:/b"]`);
+
+    expect(linesOf(found, rule)).toEqual([4, 4]);
+  });
+
+  test.each(RULES)(
+    "gives two %s findings for %s behind a merge key",
+    (rule, path) => {
+      const yaml = [
+        "x-shared: &shared",
+        "  volumes:",
+        `    - ${path}:/a`,
+        `    - { type: bind, source: ${path}, target: /b }`,
+        "services:",
+        "  web:",
+        "    image: nginx:1.27",
+        "    <<: *shared",
+        "",
+      ].join("\n");
+
+      expect(linesOf(findInCompose(yaml), rule)).toHaveLength(2);
+    }
+  );
+
+  test.each(RULES)("names the place in the %s finding for %s", (rule, path) => {
+    const found = findInService(`volumes: ["${path}:/a"]`).filter(
+      (diagnostic) => diagnostic.rule === `docker-doctor/${rule}`
+    );
+
+    expect(found.map(({ message }) => message.includes("at '/a'"))).toEqual([
+      true,
+    ]);
+  });
+});
+
 test("the same value on two lines is two findings", () => {
   const setting = "cap_add:\n      - ALL\n      - ALL";
 
