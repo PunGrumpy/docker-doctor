@@ -90,6 +90,30 @@ describe("an instruction BuildKit does not know", () => {
     );
   });
 
+  test.each(["\\", "\\\n", " \\ \t\n\n# end\n", "\u00A0\\"])(
+    "a file that ends in %j ends in an instruction without a keyword",
+    (end) => {
+      const content = `${LINES.join("\n")}\n${end}`;
+
+      expect(parseErrorOf(content)?.message).toContain(
+        `line ${LINES.length + 1} does not start with`
+      );
+      expect(parseDockerfile(content, "Dockerfile.md")).toHaveLength(
+        LINES.length
+      );
+    }
+  );
+
+  test.each(["\\", "\\\n\\\n", "\\\n\n# end"])(
+    "a last instruction that ends in %j is read",
+    (end) => {
+      const instructions = parseDockerfile(`${LINES.join("\n")} ${end}`);
+
+      expect(instructions).toHaveLength(LINES.length);
+      expect(instructions.at(-1)?.args).toBe('["node", "server.js"]');
+    }
+  );
+
   test("a continued unknown instruction is reported at its first line", () => {
     const content = ["FROM node:22", "RN npm ci \\", "  && true"].join("\n");
 

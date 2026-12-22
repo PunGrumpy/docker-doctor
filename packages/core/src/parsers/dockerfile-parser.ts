@@ -551,8 +551,9 @@ export const readInstructions = (
     processLine(state, rawLine, index + 1);
   }
 
-  // The last line of the file may end in an escape character.
-  if (state.header !== "" && openHeredoc(state) === undefined) {
+  // The last line of the file may end in an escape character. When it holds
+  // nothing else, BuildKit reads an instruction without a keyword there.
+  if (state.rawAccumulator.length > 0 && openHeredoc(state) === undefined) {
     finishHeader(state);
   }
 
