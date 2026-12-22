@@ -43,14 +43,14 @@ describe("Dockerfile Parser", () => {
     );
   });
 
-  test("ignores non-instruction lines", () => {
-    const parsed = parseDockerfile(`
+  test("rejects a line that is not an instruction", () => {
+    const content = `
       FROM node:22
       this is not an instruction
-    `);
+    `;
 
-    expect(parsed).toHaveLength(1);
-    expect(parsed[0].instruction).toBe("FROM");
+    expect(() => parseDockerfile(content)).toThrow(ParseError);
+    expect(() => parseDockerfile(content)).toThrow("line 3");
   });
 
   test("accepts lowercase instructions", () => {

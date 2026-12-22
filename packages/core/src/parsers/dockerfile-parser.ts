@@ -1,7 +1,12 @@
 import { ParseError } from "../errors";
 import { hasText } from "../text";
 import type { DockerfileInstruction } from "../types/index";
-import { getEscapeCharacter } from "./dockerfile-directives";
+import {
+  DOCKERFILE_FRONTENDS,
+  getEscapeCharacter,
+  parseDockerfileDirectives,
+  parseFrontendImage,
+} from "./dockerfile-directives";
 import { maskQuotedText } from "./shell-quotes";
 
 const DOCKERFILE_KEYWORDS = new Set([
@@ -58,6 +63,10 @@ const HEREDOC_OPENER_RE =
 const DELIMITER_PART_RE =
   /'(?<single>[^']*)'|"(?<double>[^"]*)"|\\(?<escaped>.)/gu;
 
+// A line that a template engine replaces before BuildKit reads the file, such
+// as `{% if dev %}`, `<% end %>`, `@BASE@`, `%%FROM%%` and `$EXTRA_STEPS`.
+const TEMPLATE_LINE_RE = /^(?:\{[#%{]|<%|__|[$%@])/u;
+
 const QUOTE_RE = /['"]/u;
 const DIGIT_RE = /\d/u;
 const WHITESPACE_RE = /\s/u;
@@ -91,12 +100,16 @@ interface ParserState {
   heredocQueue: HeredocOpener[];
   heredocHeader: string | null;
   escapeCharacter: string;
+  // The first line that starts an instruction BuildKit does not know.
+  unknownLine: number | null;
+  hasTemplateLine: boolean;
 }
 
 const createParserState = (escapeCharacter: string): ParserState => ({
   currentArgs: "",
   currentInstruction: "",
   escapeCharacter,
+  hasTemplateLine: false,
   header: "",
   headerEndsInBlank: false,
   heredocHeader: null,
@@ -104,6 +117,7 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   instructions: [],
   rawAccumulator: [],
   startLine: 0,
+  unknownLine: null,
 });
 
 const closeInstruction = (state: ParserState): void => {
@@ -233,6 +247,11 @@ const canOpenHeredoc = (state: ParserState): boolean => {
 const finishHeader = (state: ParserState): void => {
   const matched = matchInstructionKeyword(state.header);
 
+  if (matched === null) {
+    state.unknownLine ??= state.startLine;
+    state.hasTemplateLine ||= TEMPLATE_LINE_RE.test(state.header);
+  }
+
   state.currentInstruction = matched?.instruction ?? "";
   state.currentArgs = matched?.args ?? "";
 
@@ -301,6 +320,39 @@ const processInstructionLine = (
   }
 };
 
+// A frontend other than Docker's may know more instructions.
+const usesDockerfileSyntax = (content: string): boolean => {
+  const { syntax } = parseDockerfileDirectives(content);
+
+  return (
+    syntax === undefined ||
+    DOCKERFILE_FRONTENDS.has(parseFrontendImage(syntax.value).name)
+  );
+};
+
+// Skipping an instruction BuildKit does not know would report on a part of
+// the file. The message does not quote the line, which may hold a secret.
+const rejectUnknownInstruction = (
+  { hasTemplateLine, instructions, unknownLine }: ParserState,
+  content: string,
+  file: string
+): void => {
+  // A file with no known instruction is not a Dockerfile, whatever its name.
+  if (
+    unknownLine === null ||
+    instructions.length === 0 ||
+    hasTemplateLine ||
+    !usesDockerfileSyntax(content)
+  ) {
+    return;
+  }
+
+  throw new ParseError({
+    file,
+    message: `Unknown instruction: line ${unknownLine} does not start with a Dockerfile keyword. BuildKit rejects this Dockerfile too.`,
+  });
+};
+
 export const parseDockerfile = (
   content: string,
   file = "Dockerfile"
@@ -347,6 +399,8 @@ export const parseDockerfile = (
       message: `Unterminated heredoc: delimiter "${state.heredocQueue[0].name}" (opened on line ${state.startLine}) never closed. BuildKit rejects this Dockerfile too.`,
     });
   }
+
+  rejectUnknownInstruction(state, content, file);
 
   return state.instructions;
 };

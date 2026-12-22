@@ -1,6 +1,8 @@
 import { ParseError } from "../errors";
 import { hasText } from "../text";
 import type { DockerfileDirectives } from "../types/index";
+import type { ImageRef } from "./image-ref";
+import { parseImageRef } from "./image-ref";
 
 const DIRECTIVE_RE = /^#\s*(?<key>[a-zA-Z][a-zA-Z0-9]*)\s*=(?<value>.*)$/su;
 const LEADING_BOM = /^\uFEFF/u;
@@ -67,6 +69,22 @@ export const parseDockerfileDirectives = (
   return syntax === undefined
     ? {}
     : { syntax: { line: syntax.line, value: syntax.value } };
+};
+
+// Docker's own Dockerfile frontends. Any other may add instructions.
+export const DOCKERFILE_FRONTENDS: ReadonlySet<string> = new Set([
+  "docker/dockerfile",
+  "docker/dockerfile-upstream",
+]);
+
+const WHITESPACE_RE = /\s/u;
+
+// BuildKit reads the frontend image up to the first space, and passes the
+// rest to the frontend as options.
+export const parseFrontendImage = (syntax: string): ImageRef => {
+  const [image = ""] = syntax.split(WHITESPACE_RE, 1);
+
+  return parseImageRef(image);
 };
 
 const DEFAULT_ESCAPE = "\\";
