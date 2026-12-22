@@ -290,16 +290,20 @@ describe("a file BuildKit does not read as it stands", () => {
   test.each([
     ["It runs as root:\\", "Dockerfile.md"],
     ["US \\", "Dockerfile.md"],
+    ["use\\", "Dockerfile.md"],
+    ["a\\", "Dockerfile.j2"],
+    ["e\\\nn\\", "Dockerfile.md"],
     ["%%PACKAGES%%\\", "Dockerfile.debian-template"],
     ["include(`base.m4')\\", "Dockerfile.m4"],
     ["{{ extra }}\\", "Dockerfile"],
     ["listen 80;\\", "dockerfile.site"],
   ])("%j in %s takes no instruction with it", (line, file) => {
     const content = `USER node\n${line}\nUSER root`;
+    const last = content.split("\n").length;
 
     expect(parseDockerfile(content, file)).toEqual([
       { args: "node", instruction: "USER", line: 1, raw: "USER node" },
-      { args: "root", instruction: "USER", line: 3, raw: "USER root" },
+      { args: "root", instruction: "USER", line: last, raw: "USER root" },
     ]);
   });
 
@@ -314,6 +318,7 @@ describe("a file BuildKit does not read as it stands", () => {
     ["FR\\\nOM a\nUSER root", 3],
     ["FROM a\nUS\\\nER root", 2],
     ["FROM a\n\\\nU\\\nse\\\nr\\\n root", 3],
+    ["FROM a\nUSER\\\n\troot", 2],
   ])("%j in a document has its split keyword", (content, line) => {
     const instructions = parseDockerfile(content, "Dockerfile.txt");
 

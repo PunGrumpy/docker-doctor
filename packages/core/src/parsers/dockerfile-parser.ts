@@ -407,6 +407,23 @@ const isUnknown = (state: ParserState): boolean =>
   !canBecomeKeyword(state) &&
   readHeader(state.header, state.escapeCharacter) === null;
 
+// Whether the text so far, such as `use\` in a document, completes no keyword
+// with the line. An instruction that starts there stands below a line of text.
+const startsBelowText = (state: ParserState, line: string): boolean => {
+  const { escapeCharacter, header } = state;
+
+  if (!state.hasText || header === "" || !canBecomeKeyword(state)) {
+    return false;
+  }
+
+  const text = trimGoSpace(line);
+
+  return (
+    readHeader(text, escapeCharacter) !== null &&
+    readHeader(header + line, escapeCharacter) === null
+  );
+};
+
 // BuildKit joins the lines of an instruction with nothing between them, so a
 // word may go on in the next line. The blanks around a break stay there, and
 // the text the rules read has one for them.
@@ -522,6 +539,10 @@ const processLine = (
   // deprecation warning) instead of ending the instruction there.
   if (heredoc === undefined && (trimmed.startsWith("#") || trimmed === "")) {
     return;
+  }
+
+  if (heredoc === undefined && startsBelowText(state, line)) {
+    finishHeader(state);
   }
 
   state.rawAccumulator.push(rawLine);
