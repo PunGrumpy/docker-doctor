@@ -19,10 +19,11 @@ export interface Span {
 
 type FindSpans = (text: string) => Span[];
 
-const LINE_BREAK_RE = /\r?\n/gu;
+const LINE_BREAK_RE = /\r?\n|(?:\r$)/gu;
 
 // A quoted value may span lines. Its mask keeps the value's line breaks, so
-// the masked text has as many lines as the text it came from.
+// the masked text has as many lines as the text it came from. A value at the
+// end of a line can take the carriage return of its line break with it.
 const maskValue = (value: string): string =>
   `${REDACTED}${value.match(LINE_BREAK_RE)?.join("") ?? ""}`;
 
@@ -101,7 +102,7 @@ const readShellValue = (text: string, start: number): string => {
 };
 
 const PAIR_QUOTED_PART_RE = /"(?:[^"\\`]|[\\`].)*"?|'[^']*'?/suy;
-const PAIR_BARE_PART_RE = /(?:[^\s"'\\`]|[\\`].?)+/suy;
+const PAIR_BARE_PART_RE = /(?:[^\p{White_Space}"'\\`]|[\\`].?)+/suy;
 
 // BuildKit ends a word of an ENV, ARG or LABEL only at a blank outside
 // quotes that no escape character covers, so `;`, `&` and `|` belong to the
@@ -149,11 +150,15 @@ const QUOTED_ASSIGNMENT: AssignmentForm = {
   readValue: (text, start) => readAt(QUOTED_WORD_RE, text, start),
 };
 
+// BuildKit drops every blank in front of an instruction, and a byte order mark
+// in front of the file. Only the five blanks after a keyword end it.
 const PAIRS_RE =
-  /^[ \t]*(?:ONBUILD[ \t]+)*(?:ENV|ARG|LABEL)[ \t]+(?<pairs>\S[^\r\n]*)/gimu;
+  /(?<![^\n])(?:(?!\n)[\p{White_Space}\uFEFF])*(?:ONBUILD[\t\v\f\r ]+)*(?:ENV|ARG|LABEL)[\t\v\f\r ]+(?<pairs>[^\n]+)/giu;
+
+const PAIR_KEY_RE = /(?<!\P{White_Space})(?<key>[^\p{White_Space}=]+)=/gu;
 
 const PAIR_ASSIGNMENTS: readonly AssignmentForm[] = [
-  { key: WORD_KEY_RE, readValue: readPairValue },
+  { key: PAIR_KEY_RE, readValue: readPairValue },
   { key: KEY_RE, readValue: readPairValue },
 ];
 
@@ -320,7 +325,7 @@ const MAPPING_LINE_RE =
 // as an `ONBUILD` trigger. Docker still accepts it and `no-secrets-in-env`
 // flags it. The value is the rest of the line.
 const ENV_SPACE_FORM_RE =
-  /^[ \t]*(?:ONBUILD[ \t]+)?ENV[ \t]+(?<key>[^\s=]+)[ \t]+(?<value>\S[^\r\n]*)/gimu;
+  /(?<![^\n])(?:(?!\n)[\p{White_Space}\uFEFF])*(?:ONBUILD[\t\v\f\r ]+)*ENV[\t\v\f\r ]+(?<key>[^\t\v\f\r\n =]+)[\t\v\f\r ]+(?<value>[^\n]+)/giu;
 
 const COMMENT_START_RE = /[ \t]#/u;
 
@@ -881,7 +886,7 @@ const BLOCK_INDICATOR_RE = /^[|>](?:[1-9][-+]?|[-+][1-9]?)?$/u;
 
 // BuildKit drops a comment or blank line inside a continuation, and the
 // continuation goes on past it.
-const SKIPPED_LINE_RE = /^\s*(?:#[^\n]*)?$/u;
+const SKIPPED_LINE_RE = /^[\p{White_Space}\uFEFF]*(?:#[^\n]*)?$/u;
 
 const INDENT_RE = /^[ \t]*/u;
 
