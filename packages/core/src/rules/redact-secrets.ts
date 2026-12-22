@@ -17,7 +17,11 @@ export interface Span {
   start: number;
 }
 
-type FindSpans = (text: string) => Span[];
+// What escapes a character and continues a line in a Dockerfile: a backslash
+// unless an `escape` directive sets a backtick.
+type EscapeCharacter = "\\" | "`";
+
+type FindSpans = (text: string, escapeCharacter: EscapeCharacter) => Span[];
 
 const LINE_BREAK_RE = /\r?\n|(?:\r$)/gu;
 
@@ -101,30 +105,31 @@ const readShellValue = (text: string, start: number): string => {
     : quoted + readAt(REST_OF_QUOTED_VALUE_RE, text, start + quoted.length);
 };
 
-const PAIR_QUOTED_PART_RE = /"(?:[^"\\`]|[\\`].)*"?|'[^']*'?/suy;
-const PAIR_BARE_PART_RE = /(?:[^\p{White_Space}"'\\`]|[\\`].?)+/suy;
+const isQuote = (character: string | undefined): boolean =>
+  character === '"' || character === "'";
 
 // BuildKit ends a word of an ENV, ARG or LABEL only at a blank outside
 // quotes that no escape character covers, so `;`, `&` and `|` belong to the
-// value. The backslash and the backtick both count as the escape character.
-const readPairValue = (text: string, start: number): string => {
-  let end = start;
-  let part: string;
+// value. A quote that nothing closes runs to the end of the instruction.
+const readPairValue =
+  (quoted: RegExp, bare: RegExp) =>
+  (text: string, start: number): string => {
+    let end = start;
+    let part: string;
 
-  do {
-    part =
-      readAt(PAIR_QUOTED_PART_RE, text, end) +
-      readAt(PAIR_BARE_PART_RE, text, end);
+    do {
+      part = readAt(quoted, text, end) || readAt(bare, text, end);
+      end += part.length;
+    } while (part !== "");
 
-    end += part.length;
-  } while (part !== "");
+    return text.slice(start, isQuote(text[end]) ? text.length : end);
+  };
 
-  return text.slice(start, end);
-};
-
-// The `KEY=` of an assignment and how the value after it is read.
+// The `KEY=` of an assignment, how the value of a secret key is read, and a
+// value in quotes under any other key.
 interface AssignmentForm {
   key: RegExp;
+  quoted: RegExp;
   readValue: (text: string, start: number) => string;
 }
 
@@ -138,6 +143,7 @@ const WORD_KEY_RE = /(?<!\S)(?<key>[^\s=]+)=/gu;
 
 const SHELL_ASSIGNMENT: AssignmentForm = {
   key: KEY_RE,
+  quoted: QUOTED_STRING_RE,
   readValue: readShellValue,
 };
 
@@ -147,6 +153,7 @@ const QUOTED_WORD_RE = /"[^"]*"|'[^']*'|\S+/uy;
 
 const QUOTED_ASSIGNMENT: AssignmentForm = {
   key: WORD_KEY_RE,
+  quoted: QUOTED_STRING_RE,
   readValue: (text, start) => readAt(QUOTED_WORD_RE, text, start),
 };
 
@@ -157,10 +164,23 @@ const PAIRS_RE =
 
 const PAIR_KEY_RE = /(?<!\P{White_Space})(?<key>[^\p{White_Space}=]+)=/gu;
 
-const PAIR_ASSIGNMENTS: readonly AssignmentForm[] = [
-  { key: PAIR_KEY_RE, readValue: readPairValue },
-  { key: KEY_RE, readValue: readPairValue },
-];
+const pairAssignments = (quoted: RegExp, bare: RegExp): AssignmentForm[] =>
+  [PAIR_KEY_RE, KEY_RE].map((key) => ({
+    key,
+    quoted,
+    readValue: readPairValue(quoted, bare),
+  }));
+
+const PAIR_ASSIGNMENTS: Record<EscapeCharacter, readonly AssignmentForm[]> = {
+  "\\": pairAssignments(
+    QUOTED_STRING_RE,
+    /(?:[^\p{White_Space}"'\\]|\\.?)+/suy
+  ),
+  "`": pairAssignments(
+    /"(?:[^"`]|`.)*"|'[^']*'/suy,
+    /(?:[^\p{White_Space}"'`]|`.?)+/suy
+  ),
+};
 
 const QUOTING_RE = /["'\\`]/gu;
 
@@ -272,10 +292,6 @@ const ESCAPED_LINE_BREAK = "\\n";
 // BuildKit joins a line that ends in its escape character, then spaces or
 // tabs, to the next line, unless that escape character is escaped itself
 // (`lineContinuationRegex` in moby/buildkit frontend/dockerfile/parser).
-// The escape character is a backslash unless an `escape` directive sets a
-// backtick.
-type EscapeCharacter = "\\" | "`";
-
 const LINE_CONTINUATION_RE: Record<EscapeCharacter, RegExp> = {
   "\\": /(?<!\\)\\[ \t]*\r*\n/gu,
   "`": /(?<!`)`[ \t]*\r*\n/gu,
@@ -416,7 +432,7 @@ const findValues =
         : [];
     });
 
-const findUserinfo: FindSpans = (text) =>
+const findUserinfo = (text: string): Span[] =>
   [...text.matchAll(URL_USERINFO_RE)].map((match) => {
     const end = match.index + match[0].length - "@".length;
 
@@ -448,14 +464,11 @@ const findShellValues =
         : [];
     });
 
-const isQuote = (character: string | undefined): boolean =>
-  character === '"' || character === "'";
-
 // Under a key that is not a secret, only a quoted value is read, for the
 // `key=value` words it may hold. A chain such as `a=b=c=d` is scanned once.
 const findAssignedValues = (
   text: string,
-  { key: keyRegex, readValue }: AssignmentForm,
+  { key: keyRegex, quoted, readValue }: AssignmentForm,
   from = 0
 ): Span[] => {
   let read = 0;
@@ -473,7 +486,7 @@ const findAssignedValues = (
 
     const value = isSecret
       ? readValue(text, start)
-      : readAt(QUOTED_STRING_RE, text, start);
+      : readAt(quoted, text, start);
 
     read = start + value.length;
 
@@ -491,15 +504,23 @@ const findAssignedValues = (
   });
 };
 
-const findPairValues: FindSpans = (text) =>
+const findPairValues: FindSpans = (text, escapeCharacter) =>
   [...text.matchAll(PAIRS_RE)].flatMap((match) => {
     const pairs = match.groups?.pairs ?? "";
     const from = match.index + match[0].length - pairs.length;
 
-    return PAIR_ASSIGNMENTS.flatMap((form) =>
+    return PAIR_ASSIGNMENTS[escapeCharacter].flatMap((form) =>
       findAssignedValues(pairs, form, from)
     );
   });
+
+// A backslash in an ENV, ARG or LABEL is text when the file sets a backtick,
+// so `findPairValues` alone reads those lines then.
+const findShellAssignments: FindSpans = (text, escapeCharacter) =>
+  findAssignedValues(
+    escapeCharacter === "`" ? text.replaceAll(PAIRS_RE, hideValue) : text,
+    SHELL_ASSIGNMENT
+  );
 
 const isConfigSetKey = (word: string): boolean =>
   !(word.startsWith("-") || word.includes("=")) && looksSecret(word);
@@ -731,10 +752,7 @@ interface Finder {
 
 const COMMAND_FINDERS: readonly Finder[] = [
   { find: findShellValues(USER_FLAG_RE, isUserCredential), needs: "-" },
-  {
-    find: (text) => findAssignedValues(text, SHELL_ASSIGNMENT),
-    needs: "=",
-  },
+  { find: findShellAssignments, needs: "=" },
   {
     find: findShellValues(
       SPACED_FLAG_RE,
@@ -762,25 +780,33 @@ const SECRET_FINDERS: readonly Finder[] = [
   { find: findProviderTokens, needs: "" },
 ];
 
-const findWith = (finders: readonly Finder[], text: string): Span[] =>
+const findWith = (
+  finders: readonly Finder[],
+  text: string,
+  escapeCharacter: EscapeCharacter
+): Span[] =>
   finders.flatMap(({ find, needs }) =>
-    text.includes(needs) ? find(text) : []
+    text.includes(needs) ? find(text, escapeCharacter) : []
   );
 
 // The password of a URL may hold a quote or a `;`, which would end the URL
 // or the word for the finders after it, so they read the text without it.
-const findSecrets: FindSpans = (text) => {
+const findSecrets: FindSpans = (text, escapeCharacter) => {
   const userinfo = findUserinfo(text);
 
   return [
     ...userinfo,
-    ...findWith(SECRET_FINDERS, replaceSpans(text, userinfo, hideValue)),
+    ...findWith(
+      SECRET_FINDERS,
+      replaceSpans(text, userinfo, hideValue),
+      escapeCharacter
+    ),
   ];
 };
 
 /** The secrets in the words of a command line. */
-export const findCommandSecrets: FindSpans = (text) =>
-  findWith(COMMAND_FINDERS, text);
+export const findCommandSecrets = (text: string): Span[] =>
+  findWith(COMMAND_FINDERS, text, "\\");
 
 const NOT_IN_A_WORD_RE = /[\s,;&|()<>"'`\\]/gu;
 
@@ -801,21 +827,21 @@ const readArgument = (argument: string): string =>
 
 // `["login", "--password", "two words"]` is read as the words of a command
 // line, at the same places in the text.
-const findExecFormSecrets: FindSpans = (text) =>
+const findExecFormSecrets = (text: string): Span[] =>
   EXEC_FORM_RE.test(text)
     ? findCommandSecrets(
         text.replaceAll(EXEC_ARGUMENT_RE, readArgument).replaceAll(",", " ")
       )
     : [];
 
-const findAllSecrets: FindSpans = (text) => [
-  ...findSecrets(text),
+const findAllSecrets: FindSpans = (text, escapeCharacter) => [
+  ...findSecrets(text, escapeCharacter),
   ...findExecFormSecrets(text),
 ];
 
 // The text as BuildKit and a shell join it, with each continuation taken
 // out. A key, a flag or a token that a line break splits is one word here.
-const findJoinedSecrets = (text: string, continuation: RegExp): Span[] => {
+const findJoinedSecrets: FindSpans = (text, escapeCharacter) => {
   const kept: number[] = [];
   const parts: string[] = [];
   let from = 0;
@@ -828,17 +854,21 @@ const findJoinedSecrets = (text: string, continuation: RegExp): Span[] => {
     }
   };
 
-  for (const { 0: gap, index } of text.matchAll(continuation)) {
+  for (const { 0: gap, index } of text.matchAll(
+    LINE_CONTINUATION_RE[escapeCharacter]
+  )) {
     keep(index);
     from = index + gap.length;
   }
 
   keep(text.length);
 
-  return findAllSecrets(parts.join("")).map(({ end, start }) => ({
-    end: kept[end - 1] + 1,
-    start: kept[start],
-  }));
+  return findAllSecrets(parts.join(""), escapeCharacter).map(
+    ({ end, start }) => ({
+      end: kept[end - 1] + 1,
+      start: kept[start],
+    })
+  );
 };
 
 /**
@@ -855,15 +885,15 @@ export const findTextSecrets = (
   const lines = text.replaceAll(continuation, (gap) => ` ${gap.slice(1)}`);
 
   if (lines === text) {
-    return findAllSecrets(text);
+    return findAllSecrets(text, escapeCharacter);
   }
 
   const spaced = text.replaceAll(continuation, (gap) => " ".repeat(gap.length));
 
   return [
-    ...findSecrets(lines),
-    ...findAllSecrets(spaced),
-    ...findJoinedSecrets(text, continuation),
+    ...findSecrets(lines, escapeCharacter),
+    ...findAllSecrets(spaced, escapeCharacter),
+    ...findJoinedSecrets(text, escapeCharacter),
   ];
 };
 

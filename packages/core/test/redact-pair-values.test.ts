@@ -14,7 +14,6 @@ describe("the code frame masks a whole ENV, ARG or LABEL value", () => {
     ["ENV DB_PASSWORD=fake;value1 A=b", "ENV DB_PASSWORD=*** A=b"],
     ["ARG DB_PASSWORD=fake|value1", "ARG DB_PASSWORD=***"],
     [String.raw`ENV DB_PASSWORD=fake\ value1`, "ENV DB_PASSWORD=***"],
-    ["ENV DB_PASSWORD=fake` value1", "ENV DB_PASSWORD=***"],
     [String.raw`ENV DB_PASSWORD="fake\" value1"`, "ENV DB_PASSWORD=***"],
     ['ENV DB_PASSWORD="fake value"1 A=b', "ENV DB_PASSWORD=*** A=b"],
     ['ENV DB_PASSWORD=fake" value1" A=b', "ENV DB_PASSWORD=*** A=b"],
@@ -29,6 +28,27 @@ describe("the code frame masks a whole ENV, ARG or LABEL value", () => {
     ["ENV\tDB_PASSWORD\tfake&value1", "ENV\tDB_PASSWORD\t***"],
   ])("%s", (line, masked) => {
     expect(redactSecretLines([line])).toEqual([masked]);
+  });
+});
+
+// A Dockerfile for Windows sets a backtick, because a path there holds
+// backslashes. `C:\dir\"` ends a value then. In any other file a backtick is
+// text.
+describe("the code frame reads quotes with the escape character of the file", () => {
+  test.each([
+    ["`", String.raw`ENV A="b\"`, '"fake value1"'],
+    ["`", "ENV A=b", "fake` value1"],
+    ["`", "ENV A=b", '"fake`" value1"'],
+    ["`", "ENV A=b", String.raw`"C:\fake\"`],
+    ["`", "ARG", String.raw`C:\fake\ `.trimEnd()],
+    ["\\", "ENV A=b", '"fake`"'],
+    ["\\", "ARG", "fake`"],
+  ])("%s in %s DB_PASSWORD=%s", (escapeCharacter, start, value) => {
+    const directive = `# escape=${escapeCharacter}`;
+
+    expect(
+      redactSecretLines([directive, `${start} DB_PASSWORD=${value} C="d e"`])
+    ).toEqual([directive, `${start} DB_PASSWORD=*** C="d e"`]);
   });
 });
 
@@ -78,15 +98,23 @@ const random = (seed: number) => {
   };
 };
 
-const VALUE_CHARACTERS = `abcXYZ019;&|,=(){}<>*?#@!%^~+:/.' "\\$`.split("");
+const VALUE_CHARACTERS = `abcXYZ019;&|,=(){}<>*?#@!%^~+:/.' "\\$\``.split("");
 
-const escaped = (text: string, special: RegExp): string =>
-  text.replaceAll(special, (character) => `\\${character}`);
+const escapeWith = (
+  escapeCharacter: string,
+  text: string,
+  special: RegExp
+): string =>
+  text.replaceAll(special, (character) => `${escapeCharacter}${character}`);
 
 // The ways to write one value as a single BuildKit word.
-const SPELLINGS: readonly ((value: string) => string)[] = [
-  (value) => escaped(value, /[\s"'\\$]/gu),
-  (value) => `"${escaped(value, /["\\$]/gu)}"`,
+type Spelling = (value: string, escapeCharacter: string) => string;
+
+const SPELLINGS: readonly Spelling[] = [
+  (value, escapeCharacter) =>
+    escapeWith(escapeCharacter, value, /[\s"'\\`$]/gu),
+  (value, escapeCharacter) =>
+    `"${escapeWith(escapeCharacter, value, /["\\`$]/gu)}"`,
   (value) => `'${value.replaceAll("'", "")}'`,
 ];
 
@@ -98,26 +126,32 @@ describe("an ENV value of any characters in any spelling", () => {
       const pick = <T>(items: readonly T[]): T =>
         items[Math.floor(roll() * items.length)];
 
+      const escapeCharacter = pick(["\\", "`"]);
+
       const word = Array.from({ length: 1 + Math.floor(roll() * 3) }, () => {
         const part = Array.from({ length: 6 }, () => pick(VALUE_CHARACTERS));
 
-        return pick(SPELLINGS)(part.join(""));
+        return pick(SPELLINGS)(part.join(""), escapeCharacter);
       }).join("");
 
       const keyword = pick(["ENV", "ARG", "ENV A=b", "ENV A='b c'"]);
       const tail = pick(["", " C=d", ' C="d e"']);
+      const directive = `# escape=${escapeCharacter}`;
       const line = `${keyword} DB_PASSWORD=x${word}${tail}`;
 
       const reported = runDockerfileRules(
-        parseDockerfile(`FROM alpine:3.21\n${line}\n`),
+        parseDockerfile(`${directive}\nFROM alpine:3.21\n${line}\n`),
         "Dockerfile",
         []
       ).some(({ rule }) => rule === "docker-doctor/no-secrets-in-env");
 
-      expect({ reported, seed, shown: redactSecretLines([line]) }).toEqual({
+      const [, shown] = redactSecretLines([directive, line]);
+
+      expect({ line, reported, seed, shown }).toEqual({
+        line,
         reported: true,
         seed,
-        shown: [`${keyword} DB_PASSWORD=***${tail}`],
+        shown: `${keyword} DB_PASSWORD=***${tail}`,
       });
     }
   });
