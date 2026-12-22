@@ -60,7 +60,8 @@ const HEREDOC_WORD_RE = /^(?<fd>\d*)<<(?<dash>-?)(?<delimiter>[^<]*)$/u;
 const BEFORE_DELIMITER_RE = /^[\t\r ]*\uFEFF?/u;
 const SHELL_OPERATOR_RE = /[;&|()>]/u;
 
-// The blanks that may stand between `<<` and its delimiter.
+// BuildKit opens a heredoc across these blanks only, so joinBlanks keeps any
+// other blank apart from them.
 const PLAIN_BLANKS_RE = /^[\t\r ]+$/u;
 
 // Go counts this as a space and `\s` does not. A vertical tab stands in for it
@@ -73,7 +74,7 @@ const VERTICAL_TAB = "\v";
 export interface HeredocOpener {
   // Where the word starts, at its file descriptor if it names one.
   index: number;
-  // Where the word ends.
+  // Where a shell stops reading the redirection, which may be inside the word.
   end: number;
   // 0 is stdin, which a shell reads as its script.
   fd: number;

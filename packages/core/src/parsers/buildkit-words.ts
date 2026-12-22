@@ -3,6 +3,8 @@
 // where no variable is set, so each variable stays as written. A stack takes
 // the place of its recursion, since a hostile line can nest thousands of `${`.
 
+import { GO_SPACE_RE } from "./go-space";
+
 export interface BuildKitWord {
   // Where the word starts in the line. A word that starts inside a variable,
   // as in `${V:-a b}`, starts at its `$`.
@@ -16,7 +18,7 @@ interface Frame {
   start: number;
   text: string;
   keepsEscapes: boolean;
-  // Whether a backslash inside quotes is written twice, as it is in a pattern.
+  // Whether a backslash in single quotes is written twice, as in a pattern.
   doublesEscapes: boolean;
 }
 
@@ -32,7 +34,6 @@ interface Lexer {
 }
 
 const ESCAPE = "\\";
-const SPACE_RE = /\p{White_Space}/u;
 const NAME_RE = /\p{Nd}+|[@*#?$!-]|[\p{L}_][\p{L}\p{Nd}_]*/uy;
 const HEREDOC_RE = /<<[\t\r ]*/uy;
 const QUOTED_ESCAPES = new Set(['"', "$", ESCAPE]);
@@ -93,7 +94,7 @@ const addText = (lexer: Lexer, text: string, start: number): void => {
     return;
   }
 
-  for (const [index, part] of text.split(SPACE_RE).entries()) {
+  for (const [index, part] of text.split(GO_SPACE_RE).entries()) {
     if (index > 0) {
       endWord(lexer);
     }
@@ -109,7 +110,7 @@ const openVariableWord = (lexer: Lexer, frame: Frame): void => {
   lexer.frames.push(frame);
 };
 
-// Reads the variable at the `$`. False when BuildKit fails on it.
+// Reads the variable at the `$`. False when BuildKit fails on the line.
 const readVariable = (lexer: Lexer): boolean => {
   const start = lexer.at;
   lexer.at += 1;
@@ -198,13 +199,11 @@ const readInDoubleQuotes = (lexer: Lexer, frame: Frame): void => {
   } else if (QUOTED_ESCAPES.has(lexer.line.charAt(lexer.at))) {
     frame.text += (frame.keepsEscapes ? ESCAPE : "") + readChar(lexer);
   } else {
-    const doubled = frame.keepsEscapes && (!lexer.raw || frame.doublesEscapes);
-
-    frame.text += doubled ? ESCAPE + ESCAPE : ESCAPE;
+    frame.text += frame.keepsEscapes && !lexer.raw ? ESCAPE + ESCAPE : ESCAPE;
   }
 };
 
-// False when the quote never closes.
+// False when BuildKit fails on the line, as the quote never closes.
 const readSingleQuotes = (lexer: Lexer, doublesEscapes: boolean): boolean => {
   const start = lexer.at;
   const end = lexer.line.indexOf("'", start + 1);
@@ -275,7 +274,7 @@ const readUnquoted = (lexer: Lexer): boolean => {
   }
 };
 
-// Reads one piece of the line. False when BuildKit fails on it.
+// Reads one piece of the line. False when BuildKit fails on the line.
 const readNext = (lexer: Lexer): boolean => {
   const char = lexer.line[lexer.at];
   const frame = lexer.frames.at(-1);
