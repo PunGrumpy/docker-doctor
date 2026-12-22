@@ -244,6 +244,9 @@ describe("a file BuildKit does not read as it stands", () => {
     ["NAME\n  dockerfile - build\nCOPY src dest", "Dockerfile.help"],
     ["AS\nADD\nARG\nCMD", "dockerfile.words"],
     ["for f in *; do\nrun $f\ndone", "dockerfile.inc"],
+    ["FOR building:\n  run make image", "dockerfile.usage"],
+    ["FORM action\nuser nginx;", "dockerfile.site"],
+    ["OR active = 1\nFROM users", "dockerfile.query"],
   ])("%j in %s is not refused", (content, file) => {
     expect(() => parseDockerfile(content, file)).not.toThrow();
   });
@@ -253,8 +256,10 @@ describe("a file BuildKit does not read as it stands", () => {
     ["USER nginx\nworker_processes 1;", "svc/web.Dockerfile", 2],
     ["FROM nginx\nworker_processes 1;", "svc/Dockerfile.web", 2],
     ["ARG A\nworker_processes 1;", "DOCKERFILE.web.prod", 2],
-    ["FRMO nginx\nRUN true\nUSER root", "Dockerfile.prod", 1],
+    ["FRMO nginx:1.27\nRUN true\nUSER root", "Dockerfile.prod", 1],
+    ["FROMS a/b as c\nUSER root", "Dockerfile.prod", 1],
     ["AG BASE=nginx\nFROM $BASE", "Dockerfile.prod", 1],
+    ["ARGS BASE=nginx\nFROM $BASE", "Dockerfile.prod", 1],
   ])("%j in %s is refused", (content, file, line) => {
     expect(() => parseDockerfile(content, file)).toThrow(
       `line ${line} does not start with`

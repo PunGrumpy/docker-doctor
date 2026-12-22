@@ -27,13 +27,17 @@ export const startsDockerfile = ({
   (instruction === "ARG" && ARG_ARGS_RE.test(args)) ||
   (instruction === "FROM" && FROM_ARGS_RE.test(args));
 
-// FROM or ARG with its letters swapped, doubled or left out. In capitals, as
-// `for` and `rag` are words.
-const MISSPELLED_RE = /^(?:[FROM]{2,6}|[ARG]{2,5})\s+\S/u;
+// FROM or ARG with its letters swapped, doubled or left out, or with an S. The
+// image needs a tag or a path and the argument a default, since `FORM action`
+// and `FOR building:` are lines of another file.
+const MISSPELLED_FROM_RE =
+  /^[FROM]{2,6}S?\s+[^\s:/@]+[:/@]\S+(?:\s+[Aa][Ss]\s+\S+)?$/u;
+
+const MISSPELLED_ARG_RE = /^[ARG]{2,5}S?\s+\w+=/u;
 
 /** True for a line like `FRMO node:22` or `AG BASE=node`. */
 export const looksMisspelled = (line: string): boolean =>
-  MISSPELLED_RE.test(line);
+  MISSPELLED_FROM_RE.test(line) || MISSPELLED_ARG_RE.test(line);
 
 /**
  * True for a name like `Dockerfile.web`. A file with such a name may be no
