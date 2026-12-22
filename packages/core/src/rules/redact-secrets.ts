@@ -292,6 +292,10 @@ const CHPASSWD_QUOTED_RES: readonly RegExp[] = [
   /(?<!\\)"(?<inner>(?:[^"\\]|\\.)+)"[ \t]*$/su,
 ];
 
+// A user name in front of the last string, `echo root:"two words" | chpasswd`,
+// and what the value holds between them.
+const CHPASSWD_USER_BEFORE_RE = /(?:^|[\s"'])[^\s:"'|;&/]+:(?<value>\S*)$/u;
+
 const CHPASSWD_WORD_RE =
   /(?:^|\s)[^\s:"'|;&/]+:(?<value>[^\s"'|;&\\]+)(?<tail>(?:\\n)?[ \t]*)$/u;
 
@@ -331,8 +335,6 @@ const USER_FLAG_RE = /(?<![\w-])(?:--proxy-user|--user|-u)(?:\s+|=)/gu;
 const ATTACHED_USER_RE =
   /(?<![\w-])-u(?!=)(?<value>"[^"]*"|'[^']*'|[^\s;&|'"`)]+)/gu;
 
-const ATTACHED_QUOTED_USER_RE = /(?<![\w-])-u(?<value>"(?:[^"\\]|\\.)*")/gsu;
-
 // `docker run -u 1000:1000` names a user and a group, not a credential.
 const UID_GID_RE = /^\d+:\d+$/u;
 const QUOTE_EDGES_RE = /^["']|["']$/gu;
@@ -360,6 +362,12 @@ const ENV_SPACE_FORM_RE = new RegExp(
   String.raw`${INSTRUCTION}ENV${BLANK}+(?<key>[^\p{White_Space}\uFEFF=]+)${BLANK}+(?<value>[^\n]+)`,
   "giu"
 );
+
+// Quotes around a whole assignment, as in `export "API_KEY=two words"`.
+const QUOTED_VARIABLE_RES: readonly RegExp[] = [
+  /(?<![\w-])(?:export|env|--?e|--env|--build-arg)[\s=]+"(?<key>[^\s="'\\]+)=(?<value>(?:[^"\\]|\\.)+)/gsu,
+  /(?<![\w-])(?:export|env|--?e|--env|--build-arg)[\s=]+'(?<key>[^\s="'\\]+)=(?<value>[^']+)/gu,
+];
 
 const COMMENT_START_RE = /[ \t]#/u;
 
@@ -544,11 +552,14 @@ const findPairValues: FindSpans = (text, escapeCharacter) =>
 
 // A backslash in an ENV, ARG or LABEL is text when the file sets a backtick,
 // so `findPairValues` alone reads those lines then.
+const withoutPairs = (
+  text: string,
+  escapeCharacter: EscapeCharacter
+): string =>
+  escapeCharacter === "`" ? text.replaceAll(PAIRS_RE, hideValue) : text;
+
 const findShellAssignments: FindSpans = (text, escapeCharacter) =>
-  findAssignedValues(
-    escapeCharacter === "`" ? text.replaceAll(PAIRS_RE, hideValue) : text,
-    SHELL_ASSIGNMENT
-  );
+  findAssignedValues(withoutPairs(text, escapeCharacter), SHELL_ASSIGNMENT);
 
 const isConfigSetKey = (word: string): boolean =>
   !(word.startsWith("-") || word.includes("=")) && looksSecret(word);
@@ -569,8 +580,11 @@ const findConfigSetValue = (text: string, from: number): Span[] => {
     }
 
     if (afterKey && !word.startsWith("-")) {
-      const end = CONFIG_SET_WORD_RE.lastIndex;
-      spans.push({ end, start: end - word.length });
+      const wordEnd = CONFIG_SET_WORD_RE.lastIndex;
+      const start = wordEnd - word.length;
+      const end = start + readShellValue(text, start).length;
+
+      spans.push({ end: Math.max(end, wordEnd), start });
     }
 
     afterKey = isConfigSetKey(word) || (afterKey && word === END_OF_OPTIONS);
@@ -732,9 +746,16 @@ const findChpasswdValues = (text: string): Span[] =>
     });
 
     if (quoted.length > 0) {
-      return quoted.flatMap(({ groups, index }) =>
-        findQuotedChpasswdValues(groups?.inner ?? "", windowStart + index + 1)
-      );
+      return quoted.flatMap(({ groups, index }) => {
+        const end = windowStart + index;
+        const user = CHPASSWD_USER_BEFORE_RE.exec(entries.slice(0, index));
+        const value = user?.groups?.value;
+
+        return [
+          ...findQuotedChpasswdValues(groups?.inner ?? "", end + 1),
+          ...(value === undefined ? [] : [{ end, start: end - value.length }]),
+        ];
+      });
     }
 
     const { tail = "", value = "" } =
@@ -778,11 +799,6 @@ const COMMAND_FINDERS: readonly Finder[] = [
     isSecret: isUserCredential,
     needs: "-u",
   },
-  {
-    find: findValues(ATTACHED_QUOTED_USER_RE),
-    isSecret: isUserCredential,
-    needs: '-u"',
-  },
   { find: findShellAssignments, isSecret: isMaskedSecretValue, needs: "=" },
   {
     find: findShellValues(SPACED_FLAG_RE, ({ flag = "" }) => looksSecret(flag)),
@@ -793,9 +809,16 @@ const COMMAND_FINDERS: readonly Finder[] = [
   { find: findCommandPasswords, isSecret: isMaskedSecretValue, needs: "" },
 ];
 
-const SECRET_FINDERS: readonly Finder[] = [
+const SHELL_FINDERS: readonly Finder[] = [
   ...COMMAND_FINDERS,
   { find: findQueries, needs: "?" },
+];
+
+const TEXT_FINDERS: readonly Finder[] = [
+  ...QUOTED_VARIABLE_RES.map((variable) => ({
+    find: findValues(variable, isSecretEnv),
+    needs: "e",
+  })),
   { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
   { find: findValues(ESCAPED_HEADER_RE, isSecretHeader), needs: ":" },
   { find: findPairValues, isSecret: isMaskedSecretValue, needs: "=" },
@@ -818,18 +841,114 @@ const findWith = (
       : spans.filter((span) => isSecret(valueAt(span)));
   });
 
+// The strings of a shell command. An escaped character is a match of its own,
+// so an escaped quote opens none.
+const SHELL_STRING_RE =
+  /\\.|'(?<single>[^']*)'|"(?<double>(?:[^"\\]|\\.)*)"/gsu;
+
+const SHELL_WORD_RE =
+  /(?:[^\t\n ;&|()<>`"'\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")*/suy;
+
+const VARIABLES_RE = /(?:"?\$(?:\w+|\{\w+\})"?)*/uy;
+
+// How far past its end a value is read to judge it. A word can hold many.
+const JUDGED_LENGTH = 1000;
+
+// The last of the strings that starts at `place` or before it.
+const findStringAt = (
+  strings: readonly Span[],
+  place: number
+): Span | undefined => {
+  let low = 0;
+  let high = strings.length;
+
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+
+    if (strings[middle].start <= place) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+
+  return strings[low - 1];
+};
+
+// The string that a value touches or cuts with its end. A value that starts in
+// a string has none, because it ends where that string does.
+const findStringAtEnd = (
+  strings: readonly Span[],
+  { end, start }: Span
+): Span | undefined => {
+  const around = findStringAt(strings, start - 1);
+  const last = findStringAt(strings, end);
+  const isInString = around !== undefined && around.end > start;
+  const isAtEnd = last !== undefined && last.start >= start && last.end >= end;
+
+  return isAtEnd && !isInString ? last : undefined;
+};
+
+// A shell joins what touches, so `me:"two words"` is one word, and so is
+// `"two "'words'`. A value that ends in a string or beside one goes on to the
+// end of its word, unless only variables follow.
+const findCommandSecrets: FindSpans = (text, escapeCharacter) => {
+  const command = withoutPairs(text, escapeCharacter);
+  let strings: readonly Span[] | undefined;
+  let word: Span = { end: 0, start: 0 };
+
+  const readWord = (
+    value: Span,
+    isSecret: (value: string) => boolean
+  ): Span[] => {
+    strings ??= [...command.matchAll(SHELL_STRING_RE)].map(
+      ({ 0: string, index }) => ({ end: index + string.length, start: index })
+    );
+
+    const { end, start } = value;
+    const isFound = isSecret(text.slice(start, end));
+    const string = findStringAtEnd(strings, value);
+
+    // The values of one word share its end.
+    if (
+      string !== undefined &&
+      !(string.start >= word.start && string.start < word.end)
+    ) {
+      const rest = readAt(SHELL_WORD_RE, command, string.start);
+      word = { end: string.start + rest.length, start: string.start };
+    }
+
+    if (
+      string === undefined ||
+      end + readAt(VARIABLES_RE, command, end).length === word.end
+    ) {
+      return isFound ? [value] : [];
+    }
+
+    const more = text.slice(start, Math.min(word.end, end + JUDGED_LENGTH));
+
+    return isFound || isSecret(more) ? [{ end: word.end, start }] : [];
+  };
+
+  return SHELL_FINDERS.flatMap(({ find, isSecret = () => true, needs }) =>
+    text.includes(needs)
+      ? find(text, escapeCharacter).flatMap((value) =>
+          readWord(value, isSecret)
+        )
+      : []
+  );
+};
+
 // The password of a URL may hold a quote or a `;`, which would end the URL
 // or the word for the finders after it, so they read the text without it.
 const findSecrets: FindSpans = (text, escapeCharacter) => {
   const userinfo = findUserinfo(text);
+  const rest = replaceSpans(text, userinfo, hideValue);
 
   return [
     ...userinfo,
-    ...findWith(
-      SECRET_FINDERS,
-      replaceSpans(text, userinfo, hideValue),
-      escapeCharacter
-    ),
+    ...findCommandSecrets(rest, escapeCharacter),
+    ...findWith(TEXT_FINDERS, rest, escapeCharacter),
   ];
 };
 
@@ -962,25 +1081,26 @@ const omit = (text: string, gaps: Iterable<Span>): Joined => {
   return { joined: parts.join(""), places };
 };
 
-const DOUBLE_QUOTED_RE = /'[^']*'|\\.|"(?<script>(?:[^"\\]|\\.)*)"/gsu;
+const QUOTING_IN_STRING_RE = /["'\\]/u;
 const ESCAPE_IN_QUOTES_RE = /\\(?=["\\])["\\]/gu;
 
-// Double quotes can hold a command with quotes of its own, as in
-// `sh -c "login --password \"two words\""` or an array in JSON. It is read
-// again without one level of escapes.
+// A string can hold a command with quotes of its own, as in
+// `sh -c 'curl -u me:"two words"'`, or an array in JSON. It is read again by
+// itself, and double quotes without one level of escapes.
 const findNestedSecrets = (
   text: string,
   find: (command: string) => Span[]
 ): Span[] =>
-  [...text.matchAll(DOUBLE_QUOTED_RE)].flatMap((match) => {
-    const script = match.groups?.script ?? "";
+  [...text.matchAll(SHELL_STRING_RE)].flatMap((match) => {
+    const { double = "", single = "" } = match.groups ?? {};
+    const script = single || double;
     const from = match.index + 1;
 
-    if (!script.includes('\\"')) {
+    if (!QUOTING_IN_STRING_RE.test(script)) {
       return [];
     }
 
-    const backslashes = [...script.matchAll(ESCAPE_IN_QUOTES_RE)].map(
+    const backslashes = [...double.matchAll(ESCAPE_IN_QUOTES_RE)].map(
       ({ index }) => ({ end: index + 1, start: index })
     );
 

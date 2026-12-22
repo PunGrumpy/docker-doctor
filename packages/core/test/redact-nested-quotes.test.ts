@@ -18,6 +18,13 @@ const CHARACTERS = `abcXYZ019;&|,=(){}<>*?#@!%^~+:/.' "\\$`.split("");
 const inDoubleQuotes = (text: string): string =>
   `"${text.replaceAll(/["\\]/gu, "\\$&")}"`;
 
+// The ways to write a part of a shell word.
+const SPELLINGS: readonly ((text: string) => string)[] = [
+  (text) => `"${text.replaceAll(/["\\$]/gu, "\\$&")}"`,
+  (text) => `'${text.replaceAll("'", "")}'`,
+  (text) => text.replaceAll(/\W/gu, "\\$&"),
+];
+
 // Each `·` is where the password goes.
 const COMMANDS = [
   "login --password · --port 80",
@@ -38,7 +45,7 @@ const WRAPPERS: readonly ((command: string) => string)[] = [
   (command) => `ENV START=${inDoubleQuotes(command)} PORT="80"`,
 ];
 
-describe("a password in double quotes inside double quotes", () => {
+describe("a password in any quotes, in part or as a whole", () => {
   test("never shows, at any depth", () => {
     for (let seed = 1; seed <= 500; seed += 1) {
       const roll = random(seed);
@@ -46,15 +53,25 @@ describe("a password in double quotes inside double quotes", () => {
       const pick = <T>(items: readonly T[]): T =>
         items[Math.floor(roll() * items.length)];
 
-      const value = Array.from({ length: 8 }, () => pick(CHARACTERS)).join("");
+      const plain = `_a:${Array.from({ length: 12 }, () => pick(CHARACTERS)).join("")}`;
+      const cuts = [0, Math.floor(roll() * 15), Math.floor(roll() * 15), 15];
+
+      const password = cuts
+        .toSorted((a, b) => a - b)
+        .slice(1)
+        .map((cut, index, ends) =>
+          pick(SPELLINGS)(plain.slice(ends[index - 1] ?? 0, cut))
+        )
+        .join("");
+
       const command = pick(COMMANDS);
 
-      const wrappers = Array.from({ length: 1 + Math.floor(roll() * 3) }, () =>
+      const wrappers = Array.from({ length: Math.floor(roll() * 4) }, () =>
         pick(WRAPPERS)
       );
 
-      const lineWith = (password: string): string => {
-        let text = command.replace("·", () => password);
+      const lineWith = (value: string): string => {
+        let text = command.replace("·", () => value);
 
         for (const wrap of wrappers) {
           text = wrap(text);
@@ -63,7 +80,7 @@ describe("a password in double quotes inside double quotes", () => {
         return text;
       };
 
-      const line = lineWith(inDoubleQuotes(`_a:${value}`));
+      const line = lineWith(password);
 
       expect({ line, seed, shown: redactSecrets(line) }).toEqual({
         line,
@@ -86,6 +103,20 @@ describe("a password in double quotes inside double quotes", () => {
       String.raw`sh -c "echo \"root:a fakevalue1\nme:fakevalue1\" | chpasswd"`,
       String.raw`sh -c "echo \"root:***\nme:***" | chpasswd"`,
     ],
+    [
+      `sh -c 'curl -u me:"a fakevalue1" https://x.test'`,
+      `sh -c 'curl -u *** https://x.test'`,
+    ],
+    [
+      `curl https://x.test/get?token="a fakevalue1" -o out`,
+      `curl https://x.test/get?*** -o out`,
+    ],
+    [`echo root:"a fakevalue1" | chpasswd`, `echo root:*** | chpasswd`],
+    [`export "API_KEY=a fakevalue1" && ./run`, `export "API_KEY=***" && ./run`],
+    [
+      `docker run -e 'API_KEY=a fakevalue1' app`,
+      `docker run -e 'API_KEY=***' app`,
+    ],
   ])("is masked in %s", (line, shown) => {
     expect(redactSecrets(line)).toBe(shown);
   });
@@ -94,12 +125,14 @@ describe("a password in double quotes inside double quotes", () => {
     String.raw`sh -c "echo \"a b\" && login --password $PW"`,
     String.raw`CMD ["sh", "-c", "echo \"it's up\" && run --port \"80\""]`,
     String.raw`LABEL about="a \"small\" image" b="c"`,
+    `echo root:"$PW" | chpasswd && echo "all set"`,
+    `export "API_KEY=$KEY" "PATH=/app/bin dir"`,
   ])("leaves %s as written", (line) => {
     expect(redactSecrets(line)).toBe(line);
   });
 });
 
-describe("the scan of escaped quotes on a long line", () => {
+describe("the scan of quotes on a long line", () => {
   test.each([
     String.raw`"\"`,
     String.raw`\"`,
@@ -107,6 +140,12 @@ describe("the scan of escaped quotes on a long line", () => {
     String.raw`"a: b\" c" `,
     String.raw`npm set "\" `,
     String.raw`"x\"root:a b" | chpasswd `,
+    `API_KEY=a"b c"`,
+    `API_KEY="$A""b"`,
+    `-u ""`,
+    `'"`,
+    `root:"a" | chpasswd `,
+    `export "API_KEY=a`,
   ])("reads %s 20,000 times in linear time", (unit) => {
     const start = performance.now();
     redactSecrets(unit.repeat(20_000));
