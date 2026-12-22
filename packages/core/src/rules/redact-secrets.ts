@@ -13,7 +13,6 @@ import {
 
 const REDACTED = "***";
 
-/** Where a secret starts and ends in a text. */
 export interface Span {
   end: number;
   start: number;
@@ -83,7 +82,6 @@ const replaceSpans = (
 export const maskSpans = (text: string, spans: readonly Span[]): string =>
   replaceSpans(text, spans, maskValue);
 
-// Reads the text that a sticky pattern matches at `start`.
 const readAt = (regex: RegExp, text: string, start: number): string => {
   regex.lastIndex = start;
 
@@ -646,11 +644,8 @@ const REST_OF_WORD_RE = /(?:[^\s;&|()<>`"'\\]|\\\S?)*/uy;
 const REST_OF_DOUBLE_QUOTED_RE = /(?:[^"\\\n]|\\[^\n])*"/uy;
 const REST_OF_SINGLE_QUOTED_RE = /[^'\n]*'/uy;
 
-const restOfWord = (text: string, from: number): number => {
-  REST_OF_WORD_RE.lastIndex = from;
-
-  return from + (REST_OF_WORD_RE.exec(text)?.[0].length ?? 0);
-};
+const restOfWord = (text: string, from: number): number =>
+  from + readAt(REST_OF_WORD_RE, text, from).length;
 
 // Where a value that starts at `start` ends, for a word that ends at
 // `wordEnd`. A word is cut at a blank and runs through `>` and `)`, so the
@@ -671,16 +666,13 @@ const valueEnd = (text: string, start: number, wordEnd: number): number => {
     return start;
   }
 
-  const rest =
-    quote === '"' ? REST_OF_DOUBLE_QUOTED_RE : REST_OF_SINGLE_QUOTED_RE;
+  const closed = readAt(
+    quote === '"' ? REST_OF_DOUBLE_QUOTED_RE : REST_OF_SINGLE_QUOTED_RE,
+    text,
+    start + 1
+  );
 
-  rest.lastIndex = start + 1;
-
-  const closed = rest.exec(text)?.[0];
-
-  return closed === undefined
-    ? wordEnd
-    : restOfWord(text, start + 1 + closed.length);
+  return closed === "" ? wordEnd : restOfWord(text, start + 1 + closed.length);
 };
 
 interface Word {

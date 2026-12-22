@@ -30,6 +30,7 @@ import {
   findAliasTargets,
   isMergeKey,
   nodeError,
+  resolveNode,
   toJsValue,
 } from "./yaml-to-js";
 
@@ -106,11 +107,6 @@ interface TagScan {
   tagged: number;
   targets: AliasTargets;
 }
-
-const resolveNode = (
-  node: Node | undefined,
-  targets: AliasTargets
-): Node | undefined => (isAlias(node) ? targets.get(node) : node);
 
 const tagOf = (
   node: Node | undefined,

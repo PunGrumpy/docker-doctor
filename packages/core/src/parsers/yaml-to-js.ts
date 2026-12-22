@@ -48,6 +48,18 @@ export const nodesOf = function* nodesOf(
 // to the alias on every call. This map is built in one walk.
 export type AliasTargets = ReadonlyMap<Alias, Node>;
 
+/** The node itself, or the one it names when it is an alias. */
+export const resolveNode = (
+  node: Pair["key"],
+  targets: AliasTargets
+): Node | undefined => {
+  if (isAlias(node)) {
+    return targets.get(node);
+  }
+
+  return isNode(node) ? node : undefined;
+};
+
 export const findAliasTargets = (doc: Document): AliasTargets => {
   const targets = new Map<Alias, Node>();
   const anchored = new Map<string, Node>();
@@ -209,7 +221,6 @@ class YamlBuilder {
   // The entries each merged mapping adds, keyed by each key's value, in
   // yaml's order.
   readonly #merged = new Map<YAMLMap, Map<YamlScalar, YamlValue>>();
-  readonly #merging = new Set<YAMLMap>();
   readonly #targets: AliasTargets;
 
   constructor(targets: AliasTargets) {
@@ -380,11 +391,11 @@ class YamlBuilder {
     map: YamlObject | Map<YamlScalar, YamlValue> | Set<YamlScalar>,
     value: Node | null
   ) {
-    const source = isAlias(value) ? this.#targets.get(value) : value;
+    const source = resolveNode(value, this.#targets);
     const sources = isSeq(source) ? source.items : [source];
 
     for (const item of sources) {
-      const mapping = isAlias(item) ? this.#targets.get(item) : item;
+      const mapping = resolveNode(item, this.#targets);
 
       if (!isMap(mapping)) {
         throw new Error("Merge sources must be maps or map aliases");
@@ -419,13 +430,7 @@ class YamlBuilder {
       return known;
     }
 
-    // yaml reads the mapping again at every merge. A merge reached while the
-    // same mapping is being read sees the values built so far, so it is read
-    // again here too, and only a finished reading is kept.
-    const isReread = this.#merging.has(mapping);
     const entries = new Map<YamlScalar, YamlValue>();
-
-    this.#merging.add(mapping);
 
     for (const pair of mapping.items) {
       if (isMergeKey(pair.key)) {
@@ -437,10 +442,7 @@ class YamlBuilder {
       }
     }
 
-    if (!isReread) {
-      this.#merging.delete(mapping);
-      this.#merged.set(mapping, entries);
-    }
+    this.#merged.set(mapping, entries);
 
     return entries;
   }

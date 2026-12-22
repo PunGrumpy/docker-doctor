@@ -3,7 +3,7 @@ import { isAlias, isPair, isScalar, isSeq, Scalar } from "yaml";
 
 import { parseDocuments } from "../parsers/compose-parser";
 import type { AliasTargets } from "../parsers/yaml-to-js";
-import { findAliasTargets, nodesOf } from "../parsers/yaml-to-js";
+import { findAliasTargets, nodesOf, resolveNode } from "../parsers/yaml-to-js";
 import type { Span } from "./redact-secrets";
 import {
   findArgumentSecrets,
@@ -133,7 +133,6 @@ const placeCharacters = (
   return written.length === characters.length ? places : undefined;
 };
 
-// Where the file writes the secrets found in the value of a scalar.
 const placeSecrets = (
   text: string,
   scalar: Scalar,
@@ -171,7 +170,7 @@ const scalarAt = (
   node: Pair["key"],
   targets: AliasTargets
 ): Scalar | undefined => {
-  const target = isAlias(node) ? targets.get(node) : node;
+  const target = resolveNode(node, targets);
 
   return isScalar(target) ? target : undefined;
 };
