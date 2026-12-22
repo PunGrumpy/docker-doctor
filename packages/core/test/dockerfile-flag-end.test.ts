@@ -75,11 +75,30 @@ describe("a `--` that ends the flags of an instruction", () => {
     `ENV --\fAPI_TOKEN ${SECRET}`,
     `ONBUILD --"" ENV --'' API_TOKEN ${SECRET}`,
     `ENV -- --API_TOKEN ${SECRET}`,
+    `ENV --\rAPI_TOKEN ${SECRET}`,
+    `ENV --""\rAPI_TOKEN ${SECRET}`,
+    `ENV -- \u00A0API_TOKEN ${SECRET}`,
+    `ENV \u00A0--_API_TOKEN ${SECRET}`,
+    `ENV\v-- API_TOKEN ${SECRET}`,
+    `ENV -- API_TOKEN\v${SECRET}`,
+    `\u00A0ENV -- API_TOKEN\f${SECRET}`,
+    `ONBUILD\vENV -- API_TOKEN\r${SECRET}`,
+    `ONBUILD -- ENV\f--\vAPI_TOKEN ${SECRET}`,
   ])("%j sets a secret, which no reader sees", (env) => {
     expect(rulesOnLine(["FROM node:22", env], 2)).toContain(
       "docker-doctor/no-secrets-in-env"
     );
     expect(redactSecretLines([env]).join("\n")).not.toContain(SECRET);
+  });
+
+  // Each of them can start a line for a pattern. Reading the rest again from
+  // each one takes a second.
+  test("the code frame of 20,000 carriage returns takes under 300 ms", () => {
+    const line = `${"\r".repeat(20_000)}x`;
+    const start = performance.now();
+
+    expect(redactSecretLines([line])).toEqual([line]);
+    expect(performance.now() - start).toBeLessThan(300);
   });
 
   test.each(INSTRUCTIONS)("%j reads the same with it", (instruction) => {
@@ -104,7 +123,7 @@ describe("a `--` that ends the flags of an instruction", () => {
     ).toEqual(findings(asTriggers("ONBUILD", triggers)));
   });
 
-  // BuildKit has no flags for these, so no rule has to know where flags end.
+  // No rule reads flags of these, so none has to know where they end.
   test.each([
     ["WORKDIR -- --app", "--app"],
     ["WORKDIR \u00A0--app", "--app"],

@@ -185,14 +185,19 @@ const HEADER_RE =
 const MAPPING_LINE_RE =
   /^(?<lead>[ \t]*(?:[-#][ \t]+)?)(?<key>[\w.-]+)(?<sep>:[ \t]+)(?<value>\S[^\r\n]*)/gmu;
 
+// A blank inside a line, for BuildKit or for JavaScript.
+const BLANK = String.raw`(?:(?!\n)[\p{White_Space}\uFEFF])`;
+
 // The `--` behind a keyword that BuildKit drops. It may hold empty quotes.
-const FLAG_END = `(?:--(?:""|'')*[ \\t\\v\\f]+)?`;
+const FLAG_END = `(?:--(?:""|'')*${BLANK}+)?`;
 
 // The old `ENV KEY value` form of a Dockerfile, without an equals sign, also
 // as an `ONBUILD` trigger. Docker still accepts it and `no-secrets-in-env`
-// flags it. The value is the rest of the line.
+// flags it. The value is the rest of the line. `^` stands behind a lone
+// carriage return too, where only `[ \t]*` may follow. A run of them would
+// otherwise be read again from each one.
 const ENV_SPACE_FORM_RE = new RegExp(
-  `^(?<lead>[ \\t]*(?:ONBUILD[ \\t]+${FLAG_END})?ENV[ \\t]+${FLAG_END})(?<key>[^\\s=]+)(?<sep>[ \\t]+)(?<value>\\S[^\\r\\n]*)`,
+  String.raw`(?<lead>(?:(?<![^\n])${BLANK}*|^[ \t]*)(?:ONBUILD${BLANK}+${FLAG_END})?ENV${BLANK}+${FLAG_END})(?<key>[^\p{White_Space}\uFEFF=]+)(?<sep>${BLANK}+)(?<value>\S[^\r\n]*)`,
   "gimu"
 );
 
