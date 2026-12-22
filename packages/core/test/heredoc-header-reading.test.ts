@@ -76,7 +76,7 @@ describe("a heredoc on stdin", () => {
     "<<EOF bash -ceu 'cat'",
     "<<EOF sh -c 'cat > f'",
     "sh -c 'cat > f' <<EOF",
-    "<<EOF; echo hi",
+    "<<EOF ; echo hi",
     "<<EOF && echo hi",
     "<<EOF > /var/log/notes",
     "cat <<EOF > f",
@@ -96,6 +96,63 @@ describe("a heredoc on stdin", () => {
     "is data after RUN %s, the stdin of an empty command",
     (run) => {
       expect(rulesOf(run)).toEqual(["use-pipefail"]);
+    }
+  );
+});
+
+describe("a RUN that is one heredoc word", () => {
+  test.each(["EOF)", "EOF;true", "A&B", "EOF|cat", "EOF>f"])(
+    "runs the body that ends at %s",
+    (delimiter) => {
+      expect(rulesOfLines([`RUN <<${delimiter}`, ...BODY, delimiter])).toEqual(
+        SCRIPT
+      );
+      expect(
+        rulesOfLines([
+          `RUN --network=default 3<<-${delimiter}`,
+          ...BODY,
+          `\t${delimiter}`,
+        ])
+      ).toEqual(SCRIPT);
+    }
+  );
+
+  test.each([
+    ["<<EOF; true", "EOF;"],
+    ["<<EOF) true", "EOF)"],
+    [`\${V:-a <<EOF}`, "EOF}"],
+  ])("is not RUN %s, so its body is data", (run, delimiter) => {
+    expect(rulesOfLines([`RUN ${run}`, ...BODY, delimiter])).toEqual([]);
+  });
+});
+
+describe("an opener with its delimiter in quotes", () => {
+  test("keeps every blank around a line break in the delimiter", () => {
+    expect(
+      rulesOfLines([
+        "RUN cat <<'a \\",
+        "  b' >/x && bash <<EOF",
+        "text",
+        "a   b",
+        ...BODY,
+        "EOF",
+      ])
+    ).toEqual(SCRIPT);
+  });
+
+  test("holds an operator that ends no redirection", () => {
+    expect(rulesOfLines(["RUN <<'a;b' bash", ...BODY, "a;b"])).toEqual(SCRIPT);
+  });
+});
+
+describe("an opener with a line break in or before it", () => {
+  test.each(["\\\n<<EOF", "<\\\n<EOF", "<<\\\nEOF", "<<E\\\nOF"])(
+    "RUN %j has its body below the whole opener",
+    (run) => {
+      expect(rulesOf(run)).toEqual(SCRIPT);
+      expect(
+        rulesOfLines([`RUN ${run}`, "#!/usr/bin/env python3", ...BODY, "EOF"])
+      ).toEqual([]);
     }
   );
 });

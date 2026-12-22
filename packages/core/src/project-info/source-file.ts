@@ -1,21 +1,43 @@
 import fs from "node:fs";
-import path from "node:path";
 
-import { getEscapeCharacter } from "../parsers/dockerfile-directives";
-import { parseDockerfile } from "../parsers/dockerfile-parser";
+import {
+  DEFAULT_ESCAPE,
+  getEscapeCharacter,
+  parseDockerfileDirectives,
+} from "../parsers/dockerfile-directives";
+import { readInstructions } from "../parsers/dockerfile-parser";
+import {
+  DOCUMENT_EXTENSIONS,
+  extensionOf,
+  hasDockerfilePrefix,
+  startsDockerfile,
+} from "../parsers/dockerfile-start";
 
-// Program source and documents. Only the last extension counts, so
+// Program source, documents and data. Only the last extension counts, so
 // `dockerfile.test.ts` is source and `Dockerfile.web.prod` is not.
 const OTHER_FILE_EXTENSIONS = new Set([
-  "adoc",
-  "html",
-  "markdown",
-  "md",
-  "mdx",
-  "rst",
-  "txt",
+  ...DOCUMENT_EXTENSIONS,
+  "cfg",
+  "conf",
+  "diff",
+  "env",
+  "hcl",
+  "ini",
+  "json",
+  "log",
+  "patch",
+  "rej",
+  "snap",
+  "sql",
+  "toml",
+  "vim",
+  "xml",
+  "yaml",
+  "yml",
   "bash",
+  "bat",
   "c",
+  "cmd",
   "cjs",
   "cpp",
   "cs",
@@ -28,71 +50,57 @@ const OTHER_FILE_EXTENSIONS = new Set([
   "kt",
   "lua",
   "mjs",
+  "mk",
   "mts",
+  "nix",
   "php",
   "pl",
+  "ps1",
   "py",
   "rb",
   "rs",
   "scala",
   "sh",
   "swift",
+  "tf",
   "ts",
   "tsx",
 ]);
 
-const DOCKERFILE_PREFIX = "dockerfile.";
-const FIRST_KEYWORD_RE = /^(?:arg|from)\b/iu;
-
-// `arg = 1` is an assignment in another language, not an ARG.
-const ARG_ARGS_RE = /^[^=\s]/u;
-const FROM_ARGS_RE = /^(?:--\S+\s+)*(?!--)\S+(?:\s+as\s+\S+)?$/iu;
-
-const isCodeLine = (line: string): boolean => {
-  const trimmed = line.trim();
-
-  return trimmed !== "" && !trimmed.startsWith("#");
+// Whether a directive is valid is for the scan to say, once the file is known
+// to be a Dockerfile.
+const escapeCharacterOf = (content: string, file: string): string => {
+  try {
+    return getEscapeCharacter(content, file);
+  } catch {
+    return DEFAULT_ESCAPE;
+  }
 };
 
-// Only the first instruction is parsed, so a broken heredoc further down
-// stays an error for the scan to report.
 const startsLikeDockerfile = (content: string, file: string): boolean => {
-  const lines = content.split(/\r?\n/u);
-  const firstLine = lines.find(isCodeLine)?.trim() ?? "";
-
-  if (!FIRST_KEYWORD_RE.test(firstLine)) {
-    return false;
+  // The image of a frontend has a `/` in its name. `# syntax=bash` in a script
+  // is a hint for an editor.
+  if (parseDockerfileDirectives(content).syntax?.value.includes("/") === true) {
+    return true;
   }
 
-  const escapeCharacter = getEscapeCharacter(content, file);
+  const [first] = readInstructions(content, escapeCharacterOf(content, file), {
+    limit: 1,
+  }).instructions;
 
-  const lastIndex = lines.findIndex(
-    (line) => isCodeLine(line) && !line.trim().endsWith(escapeCharacter)
-  );
-
-  const head = lastIndex === -1 ? lines : lines.slice(0, lastIndex + 1);
-  const first = parseDockerfile(head.join("\n")).at(0);
-
-  if (first === undefined) {
-    return false;
-  }
-
-  return first.instruction === "ARG"
-    ? ARG_ARGS_RE.test(first.args)
-    : FROM_ARGS_RE.test(first.args);
+  return first !== undefined && startsDockerfile(first);
 };
 
 /**
- * True for program source or a document named like a Dockerfile, such as
- * `dockerfile.go` or `dockerfile.md`. The name cannot decide alone, since
- * `Dockerfile.go` is often a real Dockerfile for a Go service.
+ * True for program source, a document or a data file named like a Dockerfile,
+ * such as `dockerfile.go`, `dockerfile.md` or the workflow `dockerfile.yml`.
+ * The name cannot decide alone, since `Dockerfile.go` is often a real
+ * Dockerfile for a Go service.
  */
 export const isSourceOrDocument = (file: string): boolean => {
-  const base = path.basename(file).toLowerCase();
-
   if (
-    !base.startsWith(DOCKERFILE_PREFIX) ||
-    !OTHER_FILE_EXTENSIONS.has(path.extname(base).slice(1))
+    !hasDockerfilePrefix(file) ||
+    !OTHER_FILE_EXTENSIONS.has(extensionOf(file))
   ) {
     return false;
   }

@@ -1,7 +1,8 @@
 import {
-  matchParserDirective,
+  findEscapeDirectives,
   stripLeadingBom,
 } from "../parsers/dockerfile-directives";
+import { replaceNextLine } from "../parsers/go-space";
 import {
   isMaskedSecretKey,
   isMaskedSecretValue,
@@ -140,13 +141,13 @@ const ESCAPED_LINE_BREAK = "\\n";
 type EscapeCharacter = "\\" | "`";
 
 const LINE_CONTINUATION_RE: Record<EscapeCharacter, RegExp> = {
-  "\\": /(?<!\\)\\[ \t]*\r?\n/gu,
-  "`": /(?<!`)`[ \t]*\r?\n/gu,
+  "\\": /(?<!\\)\\[ \t]*\r*\n/gu,
+  "`": /(?<!`)`[ \t]*\r*\n/gu,
 };
 
 const CONTINUED_LINE_RE: Record<EscapeCharacter, RegExp> = {
-  "\\": /(?<!\\)\\[ \t]*\r?$/u,
-  "`": /(?<!`)`[ \t]*\r?$/u,
+  "\\": /(?<!\\)\\[ \t]*\r*$/u,
+  "`": /(?<!`)`[ \t]*\r*$/u,
 };
 
 // A `scheme://host/path?query` URL up to whitespace, a quote, `#`, `;`, `|`,
@@ -185,11 +186,27 @@ const HEADER_RE =
 const MAPPING_LINE_RE =
   /^(?<lead>[ \t]*(?:[-#][ \t]+)?)(?<key>[\w.-]+)(?<sep>:[ \t]+)(?<value>\S[^\r\n]*)/gmu;
 
+// A blank inside a line, for BuildKit or for JavaScript.
+const BLANK = String.raw`(?:(?!\n)[\p{White_Space}\uFEFF])`;
+
+// The `--` behind a keyword that BuildKit drops. It may hold empty quotes.
+const FLAG_END = `(?:--(?:""|'')*${BLANK}+)?`;
+
 // The old `ENV KEY value` form of a Dockerfile, without an equals sign, also
 // as an `ONBUILD` trigger. Docker still accepts it and `no-secrets-in-env`
-// flags it. The value is the rest of the line.
-const ENV_SPACE_FORM_RE =
-  /^(?<lead>[ \t]*(?:ONBUILD[ \t]+)?ENV[ \t]+)(?<key>[^\s=]+)(?<sep>[ \t]+)(?<value>\S[^\r\n]*)/gimu;
+// flags it. The value is the rest of the line. `^` stands behind a lone
+// carriage return too, where only `[ \t]*` may follow. A run of them would
+// otherwise be read again from each one.
+const ENV_SPACE_FORM_RE = new RegExp(
+  String.raw`(?<lead>(?:(?<![^\n])${BLANK}*|^[ \t]*)(?:ONBUILD${BLANK}+${FLAG_END})?ENV${BLANK}+${FLAG_END})(?<key>[^\p{White_Space}\uFEFF=]+)(?<sep>${BLANK}+)(?<value>\S[^\r\n]*)`,
+  "gimu"
+);
+
+// The start of an instruction whose pairs `no-secrets-in-env` reads.
+const ENV_OR_ARG_RE = new RegExp(
+  String.raw`^${BLANK}*(?:ONBUILD${BLANK}+${FLAG_END})?(?:ENV|ARG)${BLANK}`,
+  "iu"
+);
 
 const TRAILING_COMMENT_RE = /[ \t]#.*$/u;
 
@@ -293,28 +310,29 @@ const maskMapping = (
 ): string =>
   maskNamedValue(match, lead, key, sep, rest.replace(TRAILING_COMMENT_RE, ""));
 
-// A value inside quotes is checked word by word when the key around it is
-// not a secret.
-const maskAssignment = (match: string, key: string, value: string): string => {
-  if (looksSecret(key) && isMaskedSecretValue(value)) {
-    return `${key}=${maskValue(value)}`;
-  }
-
-  const quoted = QUOTED_VALUE_RE.exec(value)?.groups;
-
-  if (quoted === undefined) {
-    return match;
-  }
-
-  const inner = quoted.inner.replaceAll(QUOTED_WORD_RE, maskAssignment);
-
-  return `${key}=${quoted.quote}${inner}${quoted.quote}`;
-};
-
 interface Span {
   end: number;
   start: number;
 }
+
+// A value inside quotes is checked word by word when the key around it is
+// not a secret.
+const findAssignedValues = (text: string, regex: RegExp, from = 0): Span[] =>
+  [...text.matchAll(regex)].flatMap((match) => {
+    const { key = "", value = "" } = match.groups ?? {};
+    const end = from + match.index + match[0].length;
+    const start = end - value.length;
+
+    if (looksSecret(key) && isMaskedSecretValue(value)) {
+      return [{ end, start }];
+    }
+
+    const inner = QUOTED_VALUE_RE.exec(value)?.groups?.inner;
+
+    return inner === undefined
+      ? []
+      : findAssignedValues(inner, QUOTED_WORD_RE, start + 1);
+  });
 
 // A copy of the text with each line continuation turned into spaces of the
 // same length, so a span found in the copy masks the same characters in the
@@ -593,29 +611,74 @@ const maskCommandArguments = (
   );
 };
 
+const findEnvValues = (text: string): Span[] =>
+  [...text.matchAll(ENV_SPACE_FORM_RE)].flatMap((match) => {
+    const { key = "", value = "" } = match.groups ?? {};
+    const end = match.index + match[0].length;
+
+    return looksSecret(key) && isMaskedSecretValue(value.trimEnd())
+      ? [{ end, start: end - value.length }]
+      : [];
+  });
+
 // The value of `ENV KEY value` runs to the end of the instruction, so it may
 // start or go on below a line continuation.
 const maskContinuedEnvSpaceForm = (
   text: string,
   escapeCharacter: EscapeCharacter
-): string => {
-  const joined = joinContinuations(text, escapeCharacter);
+): string =>
+  maskSpans(text, findEnvValues(joinContinuations(text, escapeCharacter)));
+
+// BuildKit takes a continuation out of the line, so `ENV DB_SEC\` and
+// `RET value` below it set DB_SECRET. The pairs of an ENV or ARG are read in
+// the joined text, as the rules read them, and masked where they stand in the
+// lines.
+const maskPairs = (text: string, escapeCharacter: EscapeCharacter): string => {
+  const continuations = LINE_CONTINUATION_RE[escapeCharacter];
+
+  if (!ENV_OR_ARG_RE.test(text.replaceAll(continuations, ""))) {
+    return text;
+  }
+
+  const parts: string[] = [];
+  const places: number[] = [];
+  let from = 0;
+
+  const keep = (end: number): void => {
+    parts.push(text.slice(from, end));
+
+    for (let index = from; index < end; index += 1) {
+      places.push(index);
+    }
+  };
+
+  for (const { 0: gap, index } of text.matchAll(continuations)) {
+    keep(index);
+    from = index + gap.length;
+  }
+
+  keep(text.length);
+
+  const joined = replaceNextLine(parts.join(""));
+
+  const spans = [
+    ...findAssignedValues(joined, ASSIGNMENT_RE),
+    ...findEnvValues(joined),
+  ].map(({ end, start }) => ({
+    end: places[end - 1] + 1,
+    start: places[start],
+  }));
 
   return maskSpans(
     text,
-    [...joined.matchAll(ENV_SPACE_FORM_RE)].flatMap((match) => {
-      const { key = "", value = "" } = match.groups ?? {};
-      const end = match.index + match[0].length;
-
-      return looksSecret(key) && isMaskedSecretValue(value.trimEnd())
-        ? [{ end, start: end - value.length }]
-        : [];
-    })
+    spans.toSorted((a, b) => a.start - b.start)
   );
 };
 
-const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
-  const flagsMasked = text
+// These read a quoted text up to its closing quote. A pair at the end of one
+// takes that quote along, so the pairs are masked after them.
+const maskUrlsAndHeaders = (text: string): string =>
+  text
     .replaceAll(URL_USERINFO_RE, `$<scheme>${REDACTED}@`)
     .replaceAll(URL_RE, maskQuery)
     .replaceAll(
@@ -626,15 +689,22 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
     .replaceAll(ATTACHED_USER_RE, (match, flag: string, value: string) =>
       isUserCredential(value) ? `${flag}${maskValue(value)}` : match
     )
-    .replaceAll(HEADER_RE, maskField)
-    .replaceAll(ASSIGNMENT_RE, maskAssignment)
-    .replaceAll(
-      SPACED_FLAG_RE,
-      (match, flag: string, gap: string, value: string) =>
-        looksSecret(flag) && isMaskedSecretValue(value)
-          ? `${flag}${gap}${REDACTED}`
-          : match
-    );
+    .replaceAll(HEADER_RE, maskField);
+
+const maskKeysAndCommands = (
+  text: string,
+  escapeCharacter: EscapeCharacter
+): string => {
+  const flagsMasked = maskSpans(
+    text,
+    findAssignedValues(text, ASSIGNMENT_RE)
+  ).replaceAll(
+    SPACED_FLAG_RE,
+    (match, flag: string, gap: string, value: string) =>
+      looksSecret(flag) && isMaskedSecretValue(value)
+        ? `${flag}${gap}${REDACTED}`
+        : match
+  );
 
   // The line pass still masks an `ENV` line that continues another
   // instruction, which the joined copy reads as part of that instruction.
@@ -657,7 +727,8 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
  * keeps a value they would flag, or an absolute path under a secret key, out
  * of messages, reports and PR comments.
  */
-export const redactSecrets = (text: string): string => redactText(text, "\\");
+export const redactSecrets = (text: string): string =>
+  maskKeysAndCommands(maskUrlsAndHeaders(text), "\\");
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper
@@ -672,9 +743,13 @@ const BLOCK_INDICATOR_RE = /^[|>](?:[1-9][-+]?|[-+][1-9]?)?$/u;
 // its continuation.
 const TRAILING_FLAG_RE = /(?<![\w-])(?<flag>--?[a-z][\w-]*)[ \t]+$/iu;
 
+const SKIPPED_LINE_RE = /^\p{White_Space}*(?:#[^\n]*)?$/u;
+
 // BuildKit drops a comment or blank line inside a continuation, and the
-// continuation goes on past it.
-const SKIPPED_LINE_RE = /^\s*(?:#[^\n]*)?$/u;
+// continuation goes on past it. A byte order mark is text to it, except at the
+// start of the file.
+const isSkippedLine = (line: string, index: number): boolean =>
+  SKIPPED_LINE_RE.test(index === 0 ? stripLeadingBom(line) : line);
 
 const LEADING_WORD_RE =
   /^(?<indent>[ \t]*)(?<value>"[^"]*"|'[^']*'|[^\s;&|\\]+)/u;
@@ -744,22 +819,13 @@ const maskLeadingWord = (line: string): string =>
 
 // The escape directive sits in the run of parser directives at the top of
 // a Dockerfile. Any other file has none, so it keeps the backslash.
-const escapeCharacterOf = (lines: readonly string[]): EscapeCharacter => {
-  for (const [index, line] of lines.entries()) {
-    const directive = matchParserDirective(
-      index === 0 ? stripLeadingBom(line) : line
-    );
+const escapeCharacterOf = ([
+  first = "",
+  ...rest
+]: readonly string[]): EscapeCharacter => {
+  const [directive] = findEscapeDirectives([stripLeadingBom(first), ...rest]);
 
-    if (directive === null) {
-      break;
-    }
-
-    if (directive.key === "escape") {
-      return directive.value === "`" ? "`" : "\\";
-    }
-  }
-
-  return "\\";
+  return directive?.value === "`" ? "`" : "\\";
 };
 
 // The indexes of the lines BuildKit joins into one, each run in order. A
@@ -773,7 +839,7 @@ const findJoinedRuns = (
   let run: number[] = [];
 
   for (const [index, line] of lines.entries()) {
-    if (SKIPPED_LINE_RE.test(line)) {
+    if (isSkippedLine(line, index)) {
       runs.push([index]);
     } else {
       run.push(index);
@@ -803,8 +869,10 @@ const redactJoinedRuns = (
   const masked = [...lines];
 
   for (const run of findJoinedRuns(lines, escapeCharacter)) {
-    const joined = redactText(
-      run.map((index) => lines[index]).join("\n"),
+    const text = run.map((index) => lines[index]).join("\n");
+
+    const joined = maskKeysAndCommands(
+      maskPairs(maskUrlsAndHeaders(text), escapeCharacter),
       escapeCharacter
     ).split("\n");
 
@@ -837,7 +905,7 @@ export const redactSecretLines = (lines: readonly string[]): string[] => {
       return maskBlockLine(line);
     }
 
-    if (continuation.kind === "nextWord" && SKIPPED_LINE_RE.test(line)) {
+    if (continuation.kind === "nextWord" && isSkippedLine(line, index)) {
       return joinedRuns[index];
     }
 

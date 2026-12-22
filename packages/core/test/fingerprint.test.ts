@@ -194,6 +194,75 @@ describe("fingerprintDiagnostics on a Dockerfile", () => {
   });
 });
 
+// The parser joins a word that goes on in the next line and leaves a `--` out.
+// The baselines that users saved hold a blank for each line break and the `--`.
+describe("fingerprintDiagnostics on an instruction over several lines", () => {
+  test.each([
+    {
+      fingerprint: "c4c2833d31497a35",
+      lines: ["RUN apt-get update &&\\", "apt-get install -y curl"],
+    },
+    {
+      fingerprint: "c4c2833d31497a35",
+      lines: [
+        "run apt-get update && \\",
+        " # why",
+        "",
+        " apt-get install -y curl",
+      ],
+    },
+    {
+      fingerprint: "c4c2833d31497a35",
+      lines: ["RUN apt-get update &&\\\r\r", "apt-get install -y curl\r"],
+    },
+    {
+      fingerprint: "7878591b5cc9617f",
+      lines: ["RUN set -e;\\", "apt-get update;\\", "apt-get install -y curl"],
+    },
+    {
+      fingerprint: "2d9922785e799216",
+      lines: [
+        "RUN cat /a &&\\",
+        "apt-get install -y curl <<EOF",
+        "a \\",
+        "b",
+        "EOF",
+      ],
+    },
+    {
+      fingerprint: "34f161ab8c3f9106",
+      lines: ["RUN -- apt-get install -y curl"],
+    },
+    {
+      fingerprint: "38d6e2494be668eb",
+      lines: ["\\", "run apt-get install -y curl"],
+    },
+    {
+      fingerprint: "38d6e2494be668eb",
+      lines: ["\\", "# why", " \\ ", "\tRun apt-get install -y curl"],
+    },
+  ])("gives $fingerprint to $lines", ({ fingerprint, lines }) => {
+    const content = ["FROM node:22-slim", ...lines, "USER node"].join("\n");
+
+    expect(
+      fingerprintsOf(scanDockerfile(content), "clean-package-cache")
+    ).toEqual([fingerprint]);
+  });
+
+  test("reads the escape character of the file", () => {
+    const content = [
+      "# escape=`",
+      "FROM node:22-slim",
+      "RUN apt-get update &&`",
+      "apt-get install -y curl",
+    ].join("\n");
+
+    expect(
+      fingerprintsOf(scanDockerfile(content), "clean-package-cache")
+    ).toEqual(["c4c2833d31497a35"]);
+  });
+});
+
 const BASE_COMPOSE = [
   "services:",
   "  web:",

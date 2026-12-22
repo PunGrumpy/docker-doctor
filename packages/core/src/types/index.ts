@@ -5,6 +5,8 @@ export interface DockerfileInstruction {
   raw: string;
   /** The joined arguments before any inline heredoc content. */
   heredocHeader?: string;
+  /** How many lines of `raw` stand before the first heredoc body. */
+  heredocStart?: number;
 }
 
 export interface DockerfileDirectives {
