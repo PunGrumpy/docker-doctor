@@ -1,0 +1,115 @@
+import { describe, expect, test } from "bun:test";
+
+import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { redactSecretLines } from "../src/rules/redact-secrets";
+import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+
+// BuildKit joins the lines of an instruction with nothing between them, so a
+// line break may sit inside the keyword, the key or the value. The code frame
+// has to hide each value that `no-secrets-in-env` reports.
+const FAKE_VALUE = "Fk3v4lu3Zq9Xw7";
+
+const SECRET_LINES = [
+  `ENV DB_PASSWORD=${FAKE_VALUE}`,
+  `ENV MODE=prod DB_PASSWORD=${FAKE_VALUE} PORT=80`,
+  `ENV DB_PASSWORD ${FAKE_VALUE}`,
+  `ENV -- DB_PASSWORD ${FAKE_VALUE}`,
+  `ENV DB_PASSWORD="${FAKE_VALUE} ${FAKE_VALUE}"`,
+  `ENV DSN="host=db password=${FAKE_VALUE}"`,
+  `ONBUILD ENV DB_PASSWORD ${FAKE_VALUE}`,
+  `ARG DB_PASSWORD=${FAKE_VALUE}`,
+] as const;
+
+// What may stand behind the escape character: blanks, carriage returns, and the
+// comment and blank lines that BuildKit drops.
+const LINE_ENDS = [
+  "\n",
+  " \t\n",
+  "\r\r\r\n",
+  "\n  # note\n",
+  "\n\u0085# note\n",
+  "\n\n",
+] as const;
+
+const ESCAPES = [
+  { escapeCharacter: "\\", head: "" },
+  { escapeCharacter: "`", head: "# escape=`\n" },
+] as const;
+
+const brokenAnywhere = (line: string): string[] =>
+  ESCAPES.flatMap(({ escapeCharacter, head }) =>
+    LINE_ENDS.flatMap((lineEnd) =>
+      Array.from(
+        { length: line.length - 1 },
+        (_, index) =>
+          `${head}FROM alpine:3.21\n${line.slice(0, index + 1)}${escapeCharacter}${lineEnd}${line.slice(index + 1)}`
+      )
+    )
+  );
+
+const reportsSecret = (content: string): boolean =>
+  runDockerfileRules(parseDockerfile(content), "Dockerfile", []).some(
+    ({ rule }) => rule === "docker-doctor/no-secrets-in-env"
+  );
+
+const frameOf = (content: string): string[] =>
+  redactSecretLines(content.split(/\r?\n/u));
+
+const PIECE_LENGTH = 5;
+const COMMENT_OR_BLANK_RE = /^\p{White_Space}*(?:#.*)?$/u;
+const ESCAPE_AT_END_RE = /[\\`]$/u;
+
+// A reader puts the halves of a word back together, so the frame is searched
+// with its breaks taken out.
+const showsPieceOf = (secret: string, frame: readonly string[]): boolean => {
+  const read = frame
+    .flatMap((line) =>
+      COMMENT_OR_BLANK_RE.test(line)
+        ? []
+        : [line.trimEnd().replace(ESCAPE_AT_END_RE, "")]
+    )
+    .join("");
+
+  return Array.from({ length: secret.length - PIECE_LENGTH + 1 }, (_, at) =>
+    secret.slice(at, at + PIECE_LENGTH)
+  ).some((piece) => read.includes(piece));
+};
+
+describe("a secret in an ENV or ARG that a line break splits", () => {
+  test.each(SECRET_LINES)("%s is reported and hidden", (line) => {
+    const files = brokenAnywhere(line);
+
+    expect(files.filter((content) => !reportsSecret(content))).toEqual([]);
+
+    expect(
+      files.filter((content) => showsPieceOf(FAKE_VALUE, frameOf(content)))
+    ).toEqual([]);
+  });
+
+  test("the frame keeps the number of lines", () => {
+    const changed = SECRET_LINES.flatMap((line) => brokenAnywhere(line)).filter(
+      (content) => frameOf(content).length !== content.split("\n").length
+    );
+
+    expect(changed).toEqual([]);
+  });
+});
+
+describe("a split ENV shows all but the value", () => {
+  test.each([
+    [
+      ["ENV DB_SEC\\", `RET ${FAKE_VALUE}`],
+      ["ENV DB_SEC\\", "RET ***"],
+    ],
+    [
+      ["ENV DB_SEC\\", `RET=${FAKE_VALUE} MODE=prod \\`, "  PORT=80"],
+      ["ENV DB_SEC\\", "RET=*** MODE=prod \\", "  PORT=80"],
+    ],
+    [
+      ["ENV DB_SEC\\", "RET=$FROM_BUILD \\", "  PORT=80"],
+      ["ENV DB_SEC\\", "RET=$FROM_BUILD \\", "  PORT=80"],
+    ],
+  ])("%j", (lines, frame) => {
+    expect(redactSecretLines(lines)).toEqual(frame);
+  });
+});

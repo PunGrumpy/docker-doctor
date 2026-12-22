@@ -140,13 +140,13 @@ const ESCAPED_LINE_BREAK = "\\n";
 type EscapeCharacter = "\\" | "`";
 
 const LINE_CONTINUATION_RE: Record<EscapeCharacter, RegExp> = {
-  "\\": /(?<!\\)\\[ \t]*\r?\n/gu,
-  "`": /(?<!`)`[ \t]*\r?\n/gu,
+  "\\": /(?<!\\)\\[ \t]*\r*\n/gu,
+  "`": /(?<!`)`[ \t]*\r*\n/gu,
 };
 
 const CONTINUED_LINE_RE: Record<EscapeCharacter, RegExp> = {
-  "\\": /(?<!\\)\\[ \t]*\r?$/u,
-  "`": /(?<!`)`[ \t]*\r?$/u,
+  "\\": /(?<!\\)\\[ \t]*\r*$/u,
+  "`": /(?<!`)`[ \t]*\r*$/u,
 };
 
 // A `scheme://host/path?query` URL up to whitespace, a quote, `#`, `;`, `|`,
@@ -303,28 +303,29 @@ const maskMapping = (
 ): string =>
   maskNamedValue(match, lead, key, sep, rest.replace(TRAILING_COMMENT_RE, ""));
 
-// A value inside quotes is checked word by word when the key around it is
-// not a secret.
-const maskAssignment = (match: string, key: string, value: string): string => {
-  if (looksSecret(key) && isMaskedSecretValue(value)) {
-    return `${key}=${maskValue(value)}`;
-  }
-
-  const quoted = QUOTED_VALUE_RE.exec(value)?.groups;
-
-  if (quoted === undefined) {
-    return match;
-  }
-
-  const inner = quoted.inner.replaceAll(QUOTED_WORD_RE, maskAssignment);
-
-  return `${key}=${quoted.quote}${inner}${quoted.quote}`;
-};
-
 interface Span {
   end: number;
   start: number;
 }
+
+// A value inside quotes is checked word by word when the key around it is
+// not a secret.
+const findAssignedValues = (text: string, regex: RegExp, from = 0): Span[] =>
+  [...text.matchAll(regex)].flatMap((match) => {
+    const { key = "", value = "" } = match.groups ?? {};
+    const end = from + match.index + match[0].length;
+    const start = end - value.length;
+
+    if (looksSecret(key) && isMaskedSecretValue(value)) {
+      return [{ end, start }];
+    }
+
+    const inner = QUOTED_VALUE_RE.exec(value)?.groups?.inner;
+
+    return inner === undefined
+      ? []
+      : findAssignedValues(inner, QUOTED_WORD_RE, start + 1);
+  });
 
 // A copy of the text with each line continuation turned into spaces of the
 // same length, so a span found in the copy masks the same characters in the
@@ -603,29 +604,70 @@ const maskCommandArguments = (
   );
 };
 
+const findEnvValues = (text: string): Span[] =>
+  [...text.matchAll(ENV_SPACE_FORM_RE)].flatMap((match) => {
+    const { key = "", value = "" } = match.groups ?? {};
+    const end = match.index + match[0].length;
+
+    return looksSecret(key) && isMaskedSecretValue(value.trimEnd())
+      ? [{ end, start: end - value.length }]
+      : [];
+  });
+
 // The value of `ENV KEY value` runs to the end of the instruction, so it may
 // start or go on below a line continuation.
 const maskContinuedEnvSpaceForm = (
   text: string,
   escapeCharacter: EscapeCharacter
+): string =>
+  maskSpans(text, findEnvValues(joinContinuations(text, escapeCharacter)));
+
+// BuildKit takes a continuation out of the line, so `ENV DB_SEC\` and
+// `RET value` below it set DB_SECRET. The pairs are read in the joined text and
+// masked where they stand in the lines.
+const maskSplitPairs = (
+  text: string,
+  escapeCharacter: EscapeCharacter
 ): string => {
-  const joined = joinContinuations(text, escapeCharacter);
+  const parts: string[] = [];
+  const places: number[] = [];
+  let from = 0;
+
+  const keep = (end: number): void => {
+    parts.push(text.slice(from, end));
+
+    for (let index = from; index < end; index += 1) {
+      places.push(index);
+    }
+  };
+
+  for (const { 0: gap, index } of text.matchAll(
+    LINE_CONTINUATION_RE[escapeCharacter]
+  )) {
+    keep(index);
+    from = index + gap.length;
+  }
+
+  keep(text.length);
+
+  const joined = parts.join("");
+
+  const spans = [
+    ...findAssignedValues(joined, ASSIGNMENT_RE),
+    ...findEnvValues(joined),
+  ].map(({ end, start }) => ({
+    end: places[end - 1] + 1,
+    start: places[start],
+  }));
 
   return maskSpans(
     text,
-    [...joined.matchAll(ENV_SPACE_FORM_RE)].flatMap((match) => {
-      const { key = "", value = "" } = match.groups ?? {};
-      const end = match.index + match[0].length;
-
-      return looksSecret(key) && isMaskedSecretValue(value.trimEnd())
-        ? [{ end, start: end - value.length }]
-        : [];
-    })
+    spans.toSorted((a, b) => a.start - b.start)
   );
 };
 
 const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
-  const flagsMasked = text
+  const headersMasked = text
     .replaceAll(URL_USERINFO_RE, `$<scheme>${REDACTED}@`)
     .replaceAll(URL_RE, maskQuery)
     .replaceAll(
@@ -636,15 +678,18 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
     .replaceAll(ATTACHED_USER_RE, (match, flag: string, value: string) =>
       isUserCredential(value) ? `${flag}${maskValue(value)}` : match
     )
-    .replaceAll(HEADER_RE, maskField)
-    .replaceAll(ASSIGNMENT_RE, maskAssignment)
-    .replaceAll(
-      SPACED_FLAG_RE,
-      (match, flag: string, gap: string, value: string) =>
-        looksSecret(flag) && isMaskedSecretValue(value)
-          ? `${flag}${gap}${REDACTED}`
-          : match
-    );
+    .replaceAll(HEADER_RE, maskField);
+
+  const flagsMasked = maskSpans(
+    headersMasked,
+    findAssignedValues(headersMasked, ASSIGNMENT_RE)
+  ).replaceAll(
+    SPACED_FLAG_RE,
+    (match, flag: string, gap: string, value: string) =>
+      looksSecret(flag) && isMaskedSecretValue(value)
+        ? `${flag}${gap}${REDACTED}`
+        : match
+  );
 
   // The line pass still masks an `ENV` line that continues another
   // instruction, which the joined copy reads as part of that instruction.
@@ -684,7 +729,7 @@ const TRAILING_FLAG_RE = /(?<![\w-])(?<flag>--?[a-z][\w-]*)[ \t]+$/iu;
 
 // BuildKit drops a comment or blank line inside a continuation, and the
 // continuation goes on past it.
-const SKIPPED_LINE_RE = /^\s*(?:#[^\n]*)?$/u;
+const SKIPPED_LINE_RE = /^[\p{White_Space}\uFEFF]*(?:#[^\n]*)?$/u;
 
 const LEADING_WORD_RE =
   /^(?<indent>[ \t]*)(?<value>"[^"]*"|'[^']*'|[^\s;&|\\]+)/u;
@@ -813,8 +858,10 @@ const redactJoinedRuns = (
   const masked = [...lines];
 
   for (const run of findJoinedRuns(lines, escapeCharacter)) {
+    const text = run.map((index) => lines[index]).join("\n");
+
     const joined = redactText(
-      run.map((index) => lines[index]).join("\n"),
+      run.length > 1 ? maskSplitPairs(text, escapeCharacter) : text,
       escapeCharacter
     ).split("\n");
 
