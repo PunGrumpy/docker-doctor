@@ -88,6 +88,19 @@ describe("an opener in a flag", () => {
     ).toBe(true);
   });
 
+  // BuildKit drops only blanks of ASCII before it looks for a flag.
+  test("opens a heredoc behind a blank that makes it no flag", () => {
+    expect(
+      runsAsRoot([
+        "FROM node:22",
+        "USER node",
+        `RUN \u00A0${FLAG} ["a", "/b"]`,
+        "USER root",
+        "#x}",
+      ])
+    ).toBe(false);
+  });
+
   test.each([" \u0085", "\u0085", "\u00A0"])(
     "opens nothing when %j stands before the JSON array",
     (blank) => {
@@ -130,6 +143,10 @@ describe("a heredoc opener that is easy to miss", () => {
     { delimiter: "#a\\b", run: `RUN echo \${V//"x <<#a\\b"" y"/z}` },
     { delimiter: "a\\b/y}", run: `RUN echo \${V/x <<a\\\\b/y}` },
     { delimiter: `\${W#a\\\\b}}`, run: `RUN echo \${V:-a <<\${W#"a\\b"}}` },
+    // A `--` ends the flags of an instruction and is none of its words.
+    { delimiter: "#x", run: "RUN -- cat <<#x" },
+    { delimiter: "#x", run: "ONBUILD -- RUN cat <<#x" },
+    { delimiter: "#x", run: "ONBUILD -- RUN -- cat <<#x" },
   ])("$run takes the USER below it as data", ({ delimiter, run }) => {
     expect(
       runsAsRoot(["FROM node:22", "USER root", run, "USER node", delimiter])

@@ -1,6 +1,9 @@
 import { trimGoSpace } from "./go-space";
 
 interface BuilderFlags {
+  // The flags and the command. A `--` stands between them only when the command
+  // starts with `--` too.
+  args: string;
   // What stands behind the flags.
   command: string;
   flags: string[];
@@ -14,36 +17,40 @@ const FLAG_ENDS = new Set([...BLANKS, "\u0085", "\u00A0"]);
 /**
  * Splits the flags from the arguments of an instruction. This follows
  * `extractBuilderFlags` in BuildKit's parser/split_command.go, where the escape
- * character takes the next character with it in single quotes too.
+ * character takes the next character with it in single quotes too. BuildKit
+ * reads every instruction this way, so the user of `USER -- root` is root.
  */
 export const splitBuilderFlags = (
-  args: string,
+  text: string,
   escapeCharacter: string
 ): BuilderFlags => {
   const flags: string[] = [];
   let at = 0;
 
   const skipBlanks = (): void => {
-    while (BLANKS.has(args[at])) {
+    while (BLANKS.has(text[at])) {
       at += 1;
     }
   };
 
   skipBlanks();
 
-  while (args.startsWith("--", at)) {
+  const start = at;
+  let flagsEnd = at;
+
+  while (text.startsWith("--", at)) {
     let flag = "";
     let quote = "";
 
-    while (at < args.length && (quote !== "" || !FLAG_ENDS.has(args[at]))) {
-      const char = args[at];
+    while (at < text.length && (quote !== "" || !FLAG_ENDS.has(text[at]))) {
+      const char = text[at];
       const opensQuote = quote === "" && (char === "'" || char === '"');
 
       if (opensQuote || char === quote) {
         quote = opensQuote ? char : "";
       } else if (char === escapeCharacter) {
         at += 1;
-        flag += args.charAt(at);
+        flag += text.charAt(at);
       } else {
         flag += char;
       }
@@ -51,7 +58,7 @@ export const splitBuilderFlags = (
       at += 1;
     }
 
-    flag += BLANKS.has(args[at]) ? "" : args.charAt(at);
+    flag += BLANKS.has(text[at]) ? "" : text.charAt(at);
 
     if (flag === "--") {
       break;
@@ -60,7 +67,15 @@ export const splitBuilderFlags = (
     flags.push(flag);
     at += 1;
     skipBlanks();
+    flagsEnd = at;
   }
 
-  return { command: trimGoSpace(args.slice(at)), flags };
+  const command = trimGoSpace(text.slice(at));
+  const separator = command.startsWith("--") ? "-- " : "";
+
+  return {
+    args: text.slice(start, flagsEnd) + separator + command,
+    command,
+    flags,
+  };
 };

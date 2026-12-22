@@ -1,0 +1,109 @@
+import { describe, expect, test } from "bun:test";
+
+import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { redactSecretLines } from "../src/rules/redact-secrets";
+import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+
+const SECRET = "q7Zt41LmXw90";
+
+const findings = (lines: string[]) =>
+  runDockerfileRules(parseDockerfile(lines.join("\n")), "Dockerfile", []);
+
+const rulesOnLine = (lines: string[], line: number) =>
+  findings(lines)
+    .filter((finding) => finding.line === line)
+    .map(({ rule }) => rule);
+
+// Each keyword once, with what some rule reports where one can.
+const INSTRUCTIONS = [
+  "ARG API_TOKEN=q7Zt41LmXw90",
+  "FROM node AS build",
+  "MAINTAINER someone",
+  'SHELL ["/bin/bash", "-c"]',
+  "LABEL a=b",
+  "ENV API_TOKEN q7Zt41LmXw90",
+  "ADD https://example.com/a.tar.gz /a",
+  "COPY --from=busybox:latest /a /b",
+  "RUN --network=host apt-get install curl",
+  'RUN ["apt-get", "install", "curl"]',
+  "RUN <<EOF\napt-get install curl\nEOF",
+  "WORKDIR app",
+  "VOLUME /data",
+  "EXPOSE 22",
+  "STOPSIGNAL SIGTERM",
+  "HEALTHCHECK --interval=5s CMD true",
+  "ONBUILD ENV API_TOKEN q7Zt41LmXw90",
+  'ENTRYPOINT ["node"]',
+  'CMD ["a.js"]',
+  "USER root",
+];
+
+// BuildKit drops a `--` behind the flags of every instruction.
+const LEAD_RE = /^(?<lead>[A-Z]+ (?:--\S+ )*)/u;
+
+const withFlagEnd = (instruction: string): string =>
+  instruction.replace(LEAD_RE, "$<lead>-- ");
+
+const withoutRaw = (text: string) =>
+  parseDockerfile(text).map(({ raw: _raw, ...rest }) => rest);
+
+const asTriggers = (keyword: string, lines: string[]) => [
+  "FROM node:22",
+  ...lines.map((line) => `${keyword} ${line}`),
+];
+
+describe("a `--` that ends the flags of an instruction", () => {
+  test.each([
+    "USER -- root",
+    "USER -- 0",
+    "user  --\troot",
+    "USER \\\n-- root",
+  ])("%j runs the container as root", (user) => {
+    expect(rulesOnLine(["FROM node:22", "USER node", user], 3)).toContain(
+      "docker-doctor/no-root-user"
+    );
+  });
+
+  test.each([
+    `ENV -- API_TOKEN ${SECRET}`,
+    `ENV -- API_TOKEN=${SECRET}`,
+    `ONBUILD -- ENV API_TOKEN=${SECRET}`,
+    `ONBUILD ENV -- API_TOKEN ${SECRET}`,
+    `ONBUILD -- ENV -- API_TOKEN ${SECRET}`,
+  ])("%s sets a secret, which no reader sees", (env) => {
+    expect(rulesOnLine(["FROM node:22", env], 2)).toContain(
+      "docker-doctor/no-secrets-in-env"
+    );
+    expect(redactSecretLines([env]).join("\n")).not.toContain(SECRET);
+  });
+
+  test.each(INSTRUCTIONS)("%j reads the same with it", (instruction) => {
+    expect(withoutRaw(withFlagEnd(instruction))).toEqual(
+      withoutRaw(instruction)
+    );
+  });
+
+  test("a whole file has the same findings with one in every line", () => {
+    expect(findings(INSTRUCTIONS.map(withFlagEnd))).toEqual(
+      findings(INSTRUCTIONS)
+    );
+  });
+
+  test("ONBUILD triggers have the same findings with one behind both keywords", () => {
+    const triggers = INSTRUCTIONS.filter(
+      (instruction) => !/^(?:FROM|MAINTAINER|ONBUILD)/u.test(instruction)
+    );
+
+    expect(
+      findings(asTriggers("ONBUILD --", triggers.map(withFlagEnd)))
+    ).toEqual(findings(asTriggers("ONBUILD", triggers)));
+  });
+
+  // The command is `--network=host`, which is no flag there.
+  test.each(["RUN -- --network=host make", "RUN \u00A0--network=host make"])(
+    "%j passes no flag to BuildKit",
+    (run) => {
+      expect(rulesOnLine(["FROM node:22", run], 2)).toEqual([]);
+    }
+  );
+});

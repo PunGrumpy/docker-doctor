@@ -1,5 +1,4 @@
 import { ParseError } from "../errors";
-import { hasText } from "../text";
 import type { DockerfileInstruction } from "../types/index";
 import { splitBuilderFlags } from "./builder-flags";
 import { splitBuildKitWords } from "./buildkit-words";
@@ -167,16 +166,47 @@ const closeInstruction = (state: ParserState): void => {
 
 interface Header {
   instruction: string;
+  // The keyword behind an ONBUILD.
+  trigger?: string;
+  // The flags and the command.
   args: string;
+  // What stands behind the flags, those of a trigger included.
+  command: string;
 }
 
-const matchInstructionKeyword = (lineContent: string): Header | null => {
-  const groups = INSTRUCTION_RE.exec(lineContent)?.groups;
-  const instruction = groups?.inst.toUpperCase();
+const matchInstruction = (
+  line: string,
+  escapeCharacter: string
+): Header | null => {
+  const { args = "", inst = "" } = INSTRUCTION_RE.exec(line)?.groups ?? {};
+  const instruction = inst.toUpperCase();
 
-  return hasText(instruction) && DOCKERFILE_KEYWORDS.has(instruction)
-    ? { args: trimGoSpace(groups?.args ?? ""), instruction }
+  return DOCKERFILE_KEYWORDS.has(instruction)
+    ? { ...splitBuilderFlags(args, escapeCharacter), instruction }
     : null;
+};
+
+const readHeader = (line: string, escapeCharacter: string): Header | null => {
+  const header = matchInstruction(line, escapeCharacter);
+
+  if (header?.instruction !== "ONBUILD") {
+    return header;
+  }
+
+  const trigger = matchInstruction(header.command, escapeCharacter);
+
+  if (trigger === null) {
+    return header;
+  }
+
+  const keyword = header.command.slice(0, trigger.instruction.length);
+
+  return {
+    args: `${keyword} ${trigger.args}`,
+    command: trigger.command,
+    instruction: header.instruction,
+    trigger: trigger.instruction,
+  };
 };
 
 // How much of the word a shell reads as the redirection. It ends at an
@@ -257,44 +287,40 @@ const processHeredocLine = (
   }
 };
 
+const isExecForm = (command: string): boolean =>
+  parseExecForm(command) !== null;
+
 // A command written as a JSON array opens none, whatever its flags hold.
-const canOpenHeredoc = (header: Header, escapeCharacter: string): boolean => {
-  const command =
-    header.instruction === "ONBUILD"
-      ? matchInstructionKeyword(header.args)
-      : header;
-
-  if (
-    command === null ||
-    !HEREDOC_INSTRUCTIONS.has(command.instruction) ||
-    !command.args.includes("<<")
-  ) {
-    return false;
-  }
-
-  const { command: rest } = splitBuilderFlags(command.args, escapeCharacter);
-
-  return parseExecForm(rest) === null;
-};
+const canOpenHeredoc = ({
+  args,
+  command,
+  instruction,
+  trigger = instruction,
+}: Header): boolean =>
+  HEREDOC_INSTRUCTIONS.has(trigger) &&
+  args.includes("<<") &&
+  !isExecForm(command);
 
 const hasSameNames = (left: HeredocOpener[], right: HeredocOpener[]): boolean =>
   left.length === right.length &&
   left.every(({ name }, index) => name === right[index].name);
 
-const isExecForm = (args: string): boolean => parseExecForm(args) !== null;
-
 // The arguments as rules read them. A string in a JSON array can hold U+0085
 // but not the tab around a line break, so the text as written says whether the
 // command is in exec form.
 const readArgs = (written: Header, header: Header): string => {
-  const args = header.args.replaceAll(NEXT_LINE, VERTICAL_TAB);
+  const command = header.command.replaceAll(NEXT_LINE, VERTICAL_TAB);
 
-  return isExecForm(args) === isExecForm(written.args) ? args : written.args;
+  return isExecForm(command) === isExecForm(written.command)
+    ? header.args.replaceAll(NEXT_LINE, VERTICAL_TAB)
+    : written.args;
 };
 
 const finishHeader = (state: ParserState): void => {
-  const written = matchInstructionKeyword(trimGoSpace(state.written));
-  const header = matchInstructionKeyword(state.header);
+  const { escapeCharacter } = state;
+  const line = trimGoSpace(state.written);
+  const written = readHeader(line, escapeCharacter);
+  const header = readHeader(state.header, escapeCharacter);
 
   state.isTemplate ||= holdsTemplateText(state.header);
 
@@ -309,8 +335,8 @@ const finishHeader = (state: ParserState): void => {
   state.currentInstruction = header.instruction;
   state.currentArgs = readArgs(written, header);
 
-  if (canOpenHeredoc(written, state.escapeCharacter)) {
-    state.heredocs = findHeredocOpeners(written.args);
+  if (canOpenHeredoc(written)) {
+    state.heredocs = findHeredocOpeners(line);
 
     if (state.heredocs.length > 0) {
       const openers = findHeredocOpeners(state.currentArgs);
