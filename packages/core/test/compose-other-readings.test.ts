@@ -84,6 +84,11 @@ const HIDDEN = [
     5,
   ],
   [
+    "a token behind an anchor that holds a hyphen and a colon",
+    service("    environment:\n      API_TOKEN: &my-a:Hunter2Hunter2\n"),
+    5,
+  ],
+  [
     "a token behind an anchor that holds a question mark",
     service("    environment:\n      API_TOKEN: &a?Hunter2Hunter2\n"),
     5,

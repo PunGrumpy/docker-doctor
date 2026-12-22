@@ -115,14 +115,19 @@ describe("a !!binary key beside a plain key of the same name", () => {
   });
 });
 
-test.each(["'@@@@'", "YWI", "'YWI_'", "'YW I='", "w6k=w6k=", "'YWI=\\n'"])(
-  "a !!binary value of %s is refused",
-  (value) => {
-    expect(() => parseCompose(`x-name: !!binary ${value}\n`, FILE)).toThrow(
-      "!!binary value contains invalid base64 data"
-    );
-  }
-);
+test.each([
+  "'@@@@'",
+  "YWI",
+  "'YWI_'",
+  "'YW I='",
+  "w6k=w6k=",
+  "'YWI=\\n'",
+  "'A==='",
+])("a !!binary value of %s is refused", (value) => {
+  expect(() => parseCompose(`x-name: !!binary ${value}\n`, FILE)).toThrow(
+    "!!binary value contains invalid base64 data"
+  );
+});
 
 test("every finding in a tagged list gets a fingerprint of its own", () => {
   const yaml = `services:\n  web:\n    volumes: !!omap\n      - /etc:/a\n      - /root:/b\n`;
