@@ -1,5 +1,5 @@
-import type { Document, Node, Pair, YAMLSeq } from "yaml";
-import { isAlias, isNode, isPair, isScalar, isSeq, Scalar } from "yaml";
+import type { Node, Pair } from "yaml";
+import { isAlias, isPair, isScalar, isSeq, Scalar } from "yaml";
 
 import { parseDocuments } from "../parsers/compose-parser";
 import type { AliasTargets } from "../parsers/yaml-to-js";
@@ -167,32 +167,6 @@ const placeSecrets = (
   });
 };
 
-// An alias is a word of its own here, so a value with many aliases is not
-// read again for each.
-const argumentOf = (item: Node | Pair): string => {
-  if (isAlias(item)) {
-    return item.source;
-  }
-
-  return isScalar(item) ? (item.source ?? "") : "";
-};
-
-interface ListItem {
-  item: Node | Pair;
-  secrets: Span[];
-}
-
-// The items of a list that hold a secret, for a list that holds the words of
-// a command.
-const readAsCommand = (list: YAMLSeq): ListItem[] => {
-  const items = list.items.filter((item) => isNode(item) || isPair(item));
-  const secrets = findArgumentSecrets(items.map(argumentOf));
-
-  return items.flatMap((item, index) =>
-    secrets[index].length > 0 ? [{ item, secrets: secrets[index] }] : []
-  );
-};
-
 const scalarAt = (
   node: Pair["key"],
   targets: AliasTargets
@@ -202,59 +176,119 @@ const scalarAt = (
   return isScalar(target) ? target : undefined;
 };
 
-// The scalars under a secret key. Each name is judged once, so a long key
-// with many aliases is not read again for each.
+interface FoundSecrets {
+  scalar: Scalar;
+  // Their places in the value of the scalar.
+  spans: readonly Span[];
+}
+
+const wholeValue = (scalar: Scalar): FoundSecrets => ({
+  scalar,
+  spans: [{ end: scalar.source?.length ?? 0, start: 0 }],
+});
+
+// The values under a secret key. Each name and each value is judged once, so
+// a long one with many aliases is not read again for each.
 const findSecretValues = (
   nodes: readonly (Node | Pair)[],
   targets: AliasTargets
-): Scalar[] => {
+): FoundSecrets[] => {
   const judged = new Map<string, boolean>();
+  const values = new Set<Scalar>();
+
+  for (const node of nodes) {
+    if (isPair(node)) {
+      const name = scalarAt(node.key, targets)?.source ?? "";
+      const isSecret = judged.get(name) ?? looksSecret(name);
+      const value = scalarAt(node.value, targets);
+
+      judged.set(name, isSecret);
+
+      if (isSecret && value !== undefined) {
+        values.add(value);
+      }
+    }
+  }
+
+  return [...values].flatMap((value) =>
+    isMaskedSecretValue(value.source?.trim() ?? "") ? [wholeValue(value)] : []
+  );
+};
+
+// An alias repeats the text of the value it names. Past this many characters
+// in a file, a list with an alias is masked whole and not read.
+const MAX_REPEATED_CHARACTERS = 1_000_000;
+
+// The secrets in each list, read as the arguments of a command.
+const findSecretArguments = (
+  nodes: readonly (Node | Pair)[],
+  targets: AliasTargets
+): FoundSecrets[] => {
+  let repeated = 0;
 
   return nodes.flatMap((node) => {
-    if (!isPair(node)) {
+    if (!isSeq(node)) {
       return [];
     }
 
-    const name = scalarAt(node.key, targets)?.source ?? "";
-    const isSecret = judged.get(name) ?? looksSecret(name);
-    const value = scalarAt(node.value, targets);
+    const aliases = node.items.filter((item) => isAlias(item));
 
-    judged.set(name, isSecret);
+    for (const alias of aliases) {
+      repeated += scalarAt(alias, targets)?.source?.length ?? 0;
+    }
 
-    return isSecret && value !== undefined ? [value] : [];
+    const scalars = node.items.map((item) => scalarAt(item, targets));
+
+    if (aliases.length > 0 && repeated > MAX_REPEATED_CHARACTERS) {
+      return scalars.flatMap((scalar) =>
+        scalar === undefined ? [] : [wholeValue(scalar)]
+      );
+    }
+
+    const spans = findArgumentSecrets(
+      scalars.map((scalar) => scalar?.source ?? "")
+    );
+
+    return scalars.flatMap((scalar, index) =>
+      scalar === undefined ? [] : [{ scalar, spans: spans[index] }]
+    );
   });
 };
 
-const findDocumentSecrets = (text: string, doc: Document): Span[] => {
-  const nodes = [...nodesOf(doc)];
-  const targets = findAliasTargets(doc);
-
-  const listItems = nodes.flatMap((node) =>
-    isSeq(node) ? readAsCommand(node) : []
+const findSecretTexts = (nodes: readonly (Node | Pair)[]): FoundSecrets[] =>
+  nodes.flatMap((node) =>
+    isScalar(node)
+      ? [{ scalar: node, spans: findTextSecrets(node.source ?? "") }]
+      : []
   );
 
-  const values = new Set([
-    ...findSecretValues(nodes, targets),
-    ...listItems.flatMap(({ item }) =>
-      isAlias(item) ? (scalarAt(item, targets) ?? []) : []
-    ),
-  ]);
+const findYamlSecrets = (text: string): Span[] => {
+  const documents = parseDocuments(text);
+  const nodes = documents.flatMap((doc) => [...nodesOf(doc)]);
 
-  return [
-    ...[...values].flatMap((value) =>
-      isMaskedSecretValue(value.source?.trim() ?? "")
-        ? eachLine(text, contentOf(text, value))
-        : []
-    ),
-    ...listItems.flatMap(({ item, secrets }) =>
-      isScalar(item) ? placeSecrets(text, item, secrets) : []
-    ),
-    ...nodes.flatMap((node) =>
-      isScalar(node)
-        ? placeSecrets(text, node, findTextSecrets(node.source ?? ""))
-        : []
-    ),
-  ];
+  const targets = new Map(
+    documents.flatMap((doc) => [...findAliasTargets(doc)])
+  );
+
+  const secrets = new Map<Scalar, Span[]>();
+
+  for (const { scalar, spans } of [
+    ...findSecretValues(nodes, targets),
+    ...findSecretArguments(nodes, targets),
+    ...findSecretTexts(nodes),
+  ]) {
+    const known = secrets.get(scalar) ?? [];
+
+    secrets.set(scalar, known);
+
+    for (const span of spans) {
+      known.push(span);
+    }
+  }
+
+  return [...secrets].flatMap(([scalar, spans]) =>
+    placeSecrets(text, scalar, spans)
+  );
 };
 
 /**
@@ -265,9 +299,5 @@ const findDocumentSecrets = (text: string, doc: Document): Span[] => {
 export const redactComposeLines = (lines: readonly string[]): string[] => {
   const text = lines.join("\n");
 
-  const secrets = parseDocuments(text).flatMap((doc) =>
-    findDocumentSecrets(text, doc)
-  );
-
-  return redactSecretLines(maskSpans(text, secrets).split("\n"));
+  return redactSecretLines(maskSpans(text, findYamlSecrets(text)).split("\n"));
 };

@@ -872,7 +872,7 @@ const EXEC_FORM_RE = /\[\s*["']/u;
 
 // An escaped character is a match of its own, so the scan does not start
 // again at each escaped quote.
-const EXEC_ARGUMENT_RE = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'/gsu;
+const EXEC_FORM_PART_RE = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'|[[\],]/gsu;
 const ESCAPED_CHARACTER_RE = /\\(?<character>.)/gsu;
 
 // `["login", "--password", "two words"]` is read as the words of a command
@@ -884,21 +884,24 @@ const findExecFormSecrets = (text: string): Span[] => {
 
   let previous = "";
 
-  const words = text
-    .replaceAll(EXEC_ARGUMENT_RE, (quoted) => {
-      // An escaped character, or an empty argument, which is a word as it is.
-      if (quoted.length === 2) {
-        return quoted;
-      }
+  const words = text.replaceAll(EXEC_FORM_PART_RE, (part) => {
+    // A bracket ends the command, like a `;` in a shell.
+    if (part.length === 1) {
+      return part === "," ? " " : ";";
+    }
 
-      const argument = quoted.slice(1, -1);
-      const word = asWord(argument, previous);
+    // An escaped character, or an empty argument, which is a word as it is.
+    if (part.length === 2) {
+      return part;
+    }
 
-      previous = argument;
+    const argument = part.slice(1, -1);
+    const word = asWord(argument, previous);
 
-      return ` ${word} `;
-    })
-    .replaceAll(",", " ");
+    previous = argument;
+
+    return ` ${word} `;
+  });
 
   return findWith(COMMAND_FINDERS, words, "\\", ({ end, start }) =>
     text.slice(start, end).replaceAll(ESCAPED_CHARACTER_RE, "$<character>")

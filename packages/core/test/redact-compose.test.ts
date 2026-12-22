@@ -235,15 +235,52 @@ describe("redactComposeLines", () => {
     ]);
   });
 
-  test("masks the value an alias names in a command", () => {
+  // Each `·` is where the secret goes.
+  test.each([
+    ["the password", "&a ·", "[redis-server, --requirepass, *a, --port, '1']"],
+    ["the flag", '&a "--requirepass"', "[redis-server, *a, ·, --port, '1']"],
+    ["the command", "&a redis-cli", "[*a, -a, ·, ping]"],
+    ["a script", '&a "redis-cli -a · ping"', "[sh, -c, *a]"],
+    ["a password named like a flag", "&-a ·", "[redis-cli, -a, *-a, ping]"],
+    ["a password named like a switch", "&1 ·", "[redis-cli, -a, *1, ping]"],
+  ])("masks a password in a command where an alias is %s", (...row) => {
+    const [, anchored, command] = row;
+
+    const linesWith = (value: string): string[] =>
+      [`    labels: { a: ${anchored} }`, `    command: ${command}`].map(
+        (line) => line.replace("·", value)
+      );
+
+    expect(inCompose(linesWith(SECRET))).toEqual(linesWith("***"));
+  });
+
+  test("masks the user name and password an alias gives curl", () => {
     expect(
       inCompose([
-        `    labels: { a: &pw ${SECRET}, b: &port 6379 }`,
-        "    command: [redis-server, --requirepass, *pw, --port, *port]",
+        `    labels: { a: &user "me:${SECRET}", b: &id 1000:1000 }`,
+        "    command: [curl, -u, *user, https://x.test]",
+        "    entrypoint: [run, -u, *id]",
       ])
     ).toEqual([
-      "    labels: { a: &pw ***, b: &port 6379 }",
-      "    command: [redis-server, --requirepass, *pw, --port, *port]",
+      '    labels: { a: &user "***", b: &id 1000:1000 }',
+      "    command: [curl, -u, *user, https://x.test]",
+      "    entrypoint: [run, -u, *id]",
+    ]);
+  });
+
+  test("masks a list with an alias whole when aliases repeat too much", () => {
+    const shown = redactComposeLines([
+      `x-text: &text ${"b".repeat(100_000)}`,
+      "x-flag: &flag --password",
+      "x-lists:",
+      ...Array.from({ length: 11 }, () => "  - [echo, *text]"),
+      `  - [login, *flag, ${SECRET}]`,
+      "  - [echo, hello]",
+    ]);
+
+    expect(shown.slice(-2)).toEqual([
+      "  - [***, *flag, ***]",
+      "  - [echo, hello]",
     ]);
   });
 

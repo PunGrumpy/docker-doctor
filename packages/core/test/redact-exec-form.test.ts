@@ -106,6 +106,7 @@ describe("an array that holds no password", () => {
     '    command: ["mysqld", "--default-authentication-plugin", "x"]',
     '    test: ["CMD", "curl", "-f", "http://localhost:8080/health"]',
     'RUN [ "$A" = "b c" ] && echo "ok, done"',
+    'RUN [ "$1" = "--password" ] && echo "ok, done"',
   ])("leaves %s as written", (line) => {
     expect(redactSecretLines([line])).toEqual([line]);
   });
