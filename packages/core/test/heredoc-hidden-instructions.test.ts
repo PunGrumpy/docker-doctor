@@ -1,0 +1,81 @@
+import { describe, expect, test } from "bun:test";
+
+import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+
+const runsAsRoot = (lines: string[]): boolean =>
+  runDockerfileRules(parseDockerfile(lines.join("\n")), "Dockerfile", []).some(
+    ({ rule }) => rule === "docker-doctor/no-root-user"
+  );
+
+// A delimiter that starts with `#` is a comment to a scan that takes it for a
+// line of the Dockerfile, so nothing else gives the difference away. The
+// expected user is the one in the image config that BuildKit builds.
+describe("a line that only looks like a heredoc opener", () => {
+  test.each([
+    "RUN true <<#x # it's",
+    'RUN true <<#x # 5" pipe',
+    "RUN echo \\ <<#x",
+    `RUN echo "\${V^^}" <<#x`,
+    `RUN echo \${V@Q} <<#x`,
+    `RUN true <<#x\${V:-b}`,
+    "RUN true x<<#x",
+    "RUN true <<#x <<${V",
+  ])("%s leaves the USER below it in the image", (run) => {
+    expect(
+      runsAsRoot(["FROM node:22", "USER node", run, "USER root", "#x"])
+    ).toBe(true);
+    expect(
+      runsAsRoot(["FROM node:22", "USER root", run, "USER node", "#x"])
+    ).toBe(false);
+  });
+
+  test("an empty delimiter opens nothing", () => {
+    expect(
+      runsAsRoot([
+        "FROM node:22",
+        "USER node",
+        "RUN true <<''",
+        "USER root",
+        "",
+      ])
+    ).toBe(true);
+  });
+});
+
+describe("a heredoc opener that is easy to miss", () => {
+  test.each([
+    { delimiter: "#a b", run: "RUN cat <<'#a b'" },
+    { delimiter: "#a b", run: 'RUN cat <<"#a b"' },
+    { delimiter: "#a b", run: "RUN cat <<#a\\ b" },
+    { delimiter: "#x;", run: "RUN cat <<#x; true" },
+    { delimiter: "#x)", run: "RUN (cat <<#x)" },
+    { delimiter: "#x>/y", run: "RUN cat <<#x>/y" },
+    { delimiter: "#x}", run: `RUN echo \${V:-a <<#x}` },
+    { delimiter: "#$V", run: "RUN cat <<#$V" },
+  ])("$run takes the USER below it as data", ({ delimiter, run }) => {
+    expect(
+      runsAsRoot(["FROM node:22", "USER root", run, "USER node", delimiter])
+    ).toBe(true);
+    expect(
+      runsAsRoot(["FROM node:22", "USER node", run, "USER root", delimiter])
+    ).toBe(false);
+  });
+});
+
+describe("the lexer on a hostile line", () => {
+  test("reads 20,000 variables nested in each other", () => {
+    const depth = 20_000;
+    const run = `RUN echo ${"${V:-".repeat(depth)}a <<#x${"}".repeat(depth)}`;
+
+    expect(
+      runsAsRoot([
+        "FROM node:22",
+        "USER root",
+        run,
+        "USER node",
+        `#x${"}".repeat(depth)}`,
+      ])
+    ).toBe(true);
+  });
+});

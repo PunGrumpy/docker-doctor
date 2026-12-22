@@ -76,7 +76,7 @@ describe("a heredoc on stdin", () => {
     "<<EOF bash -ceu 'cat'",
     "<<EOF sh -c 'cat > f'",
     "sh -c 'cat > f' <<EOF",
-    "<<EOF; echo hi",
+    "<<EOF ; echo hi",
     "<<EOF && echo hi",
     "<<EOF > /var/log/notes",
     "cat <<EOF > f",

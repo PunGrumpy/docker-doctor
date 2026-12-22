@@ -1,6 +1,8 @@
 import { ParseError } from "../errors";
 import { hasText } from "../text";
 import type { DockerfileInstruction } from "../types/index";
+import { splitBuildKitWords } from "./buildkit-words";
+import type { BuildKitWord } from "./buildkit-words";
 import {
   DOCKERFILE_FRONTENDS,
   getEscapeCharacter,
@@ -38,37 +40,15 @@ const HEREDOC_INSTRUCTIONS = new Set(["ADD", "COPY", "RUN"]);
 // and U+2028 included.
 const INSTRUCTION_RE = /^(?<inst>[A-Za-z]+)(?<args>[\t\v\f\r ][\s\S]*)?$/u;
 
-// A heredoc opener as BuildKit's line lexer finds one. It splits the line into
-// words, keeps any blanks after `<<` in the same word, and takes a word that
-// starts with `<<` or `<<-` as an opener. So `<< EOF` opens a heredoc and
-// `<<- EOF` does not, as `<<-` is a word of its own there. The delimiter may
-// quote all or part of itself (`<<'EOF'`, `<<EO"F"`).
-// A word may put a file descriptor in front (`3<<EOF`), and that opens a
-// heredoc too. So `$(( 1<<3 ))` opens one that never ends, and BuildKit
-// fails that build. `$((1<<3))` opens nothing, as `<<` is inside the word.
-// A word with another `<` after the delimiter opens nothing, so
-// `$(( 1<<2<3 ))` builds.
-// One difference keeps shell text out. The delimiter ends at a shell
-// operator but not at `)`, so `$((1 << 3))` opens nothing. BuildKit fails
-// that build on an unterminated `3))`.
-// Callers only pass RUN, COPY and ADD lines, and findHeredocOpeners drops an
-// opener inside a quoted string. Global, as one line can open several
-// (`COPY <<FILE1 <<FILE2 /dest/`).
-const HEREDOC_OPENER_RE =
-  /<<(?:(?<dash>-)|\s+|(?!-))(?<word>[^\s<>;&|()]+)(?=[\s>;&|]|$)/gu;
-
-// BuildKit reads the delimiter as a shell word: quotes go, and outside them a
-// backslash escapes the next character, so `<<\EOF` ends at `EOF`. A quote
-// left over has no partner, and BuildKit rejects the opener.
-const DELIMITER_PART_RE =
-  /'(?<single>[^']*)'|"(?<double>[^"]*)"|\\(?<escaped>.)/gu;
+// A word that opens a heredoc. BuildKit takes the rest of the word as the
+// delimiter, so `<<EOF;` ends at a line `EOF;`, and `$((1 << 3))` at `3))`.
+const HEREDOC_WORD_RE = /^(?<fd>\d*)<<(?<dash>-?)(?<delimiter>[^<]*)$/u;
+const SHELL_OPERATOR_RE = /[;&|()>]/u;
 
 // A line that a template engine replaces before BuildKit reads the file, such
 // as `{% if dev %}`, `<% end %>`, `@BASE@`, `%%FROM%%` and `$EXTRA_STEPS`.
 const TEMPLATE_LINE_RE = /^(?:\{[#%{]|<%|__|[$%@])/u;
 
-const QUOTE_RE = /['"]/u;
-const DIGIT_RE = /\d/u;
 const WHITESPACE_RE = /\s/u;
 
 // Go counts this as a space and JavaScript does not.
@@ -167,46 +147,46 @@ const matchInstructionKeyword = (
     : null;
 };
 
-// Where the word that holds the `<<` at `index` starts, when only a run of
-// digits stands before the `<<` in it.
-const wordStart = (line: string, index: number): number | null => {
-  let start = index;
-
-  while (start > 0 && DIGIT_RE.test(line[start - 1])) {
-    start -= 1;
+// How much of the word a shell reads as the redirection. It ends at an
+// operator, as in `<<EOF; echo done`, and the `<<` in `${V:-a <<EOF}` is text.
+const redirectionLength = (
+  line: string,
+  { start, text }: BuildKitWord
+): number => {
+  if (!line.startsWith(text, start)) {
+    return 0;
   }
 
-  return start === 0 || WHITESPACE_RE.test(line[start - 1]) ? start : null;
+  const operator = maskQuotedText(text).search(SHELL_OPERATOR_RE);
+
+  return operator === -1 ? text.length : operator;
 };
 
-// Openers are matched on the original text (a quoted delimiter like
-// <<'EOT' must keep its name) and then dropped when the `<<` itself sits
-// inside a quoted string. The masked copy has a space there instead.
-export const findHeredocOpeners = (line: string): HeredocOpener[] => {
-  const masked = maskQuotedText(line);
+// The heredocs that a RUN, COPY or ADD line opens, as BuildKit finds them. On a
+// line its lexer cannot read, such as one with an apostrophe in a comment, it
+// opens none and reads the next line as an instruction.
+export const findHeredocOpeners = (line: string): HeredocOpener[] =>
+  (splitBuildKitWords(line, true) ?? []).flatMap((word) => {
+    const {
+      dash,
+      delimiter = "",
+      fd,
+    } = HEREDOC_WORD_RE.exec(word.text)?.groups ?? {};
 
-  return [...line.matchAll(HEREDOC_OPENER_RE)].flatMap((match) => {
-    const word = match.groups?.word ?? "";
-    const start = wordStart(line, match.index);
+    const [name, ...rest] = splitBuildKitWords(delimiter, false) ?? [];
 
-    return masked[match.index] === "<" &&
-      start !== null &&
-      !QUOTE_RE.test(word.replaceAll(DELIMITER_PART_RE, ""))
-      ? [
+    return name === undefined || rest.length > 0
+      ? []
+      : [
           {
-            end: match.index + match[0].length,
-            fd: Number(line.slice(start, match.index)),
-            index: start,
-            name: word.replaceAll(
-              DELIMITER_PART_RE,
-              "$<single>$<double>$<escaped>"
-            ),
-            stripTabs: match.groups?.dash === "-",
+            end: word.start + redirectionLength(line, word),
+            fd: Number(fd),
+            index: word.start,
+            name: name.text,
+            stripTabs: dash === "-",
           },
-        ]
-      : [];
+        ];
   });
-};
 
 export const isHeredocEnd = (
   rawLine: string,
