@@ -149,7 +149,7 @@ const SHELL_ASSIGNMENT: AssignmentForm = {
 };
 
 // A quoted value can hold `key=value` words of its own, as in
-// `PGCONNINFO="host=db password=..."`.
+// `PGCONNINFO="host=db password=..."`, or a list of options.
 const QUOTED_WORD_RE = /"[^"]*"|'[^']*'|\S+/uy;
 
 const QUOTED_ASSIGNMENT: AssignmentForm = {
@@ -528,10 +528,8 @@ const findAssignedValues = (
 
     const inside =
       isQuote(value.at(0)) && value.at(0) === value.at(-1)
-        ? findAssignedValues(
-            value.slice(1, -1),
-            QUOTED_ASSIGNMENT,
-            from + start + 1
+        ? [QUOTED_ASSIGNMENT, SHELL_ASSIGNMENT].flatMap((form) =>
+            findAssignedValues(value.slice(1, -1), form, from + start + 1)
           )
         : [];
 

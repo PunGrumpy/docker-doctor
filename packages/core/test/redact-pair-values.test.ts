@@ -62,6 +62,18 @@ describe("redactSecrets on a value inside another", () => {
       '      o: "addr=nas,username=me,password=fakevalue1"',
       '      o: "addr=nas,username=me,password=***',
     ],
+    [
+      'ENV OPTS="username=me,password=fakevalue1" A=b',
+      'ENV OPTS="username=me,password=***" A=b',
+    ],
+    [
+      "ENV CONNECTION='Server=db;Password=fakevalue1;Port=1433'",
+      "ENV CONNECTION='Server=db;Password=***;Port=1433'",
+    ],
+    [
+      'docker run -e OPTS="a=1&token=fakevalue1" app',
+      'docker run -e OPTS="a=1&token=***" app',
+    ],
     ["java -Dpassword=fakevalue1 -jar a", "java -Dpassword=*** -jar a"],
     ["(API_KEY=fakevalue1 ./run)", "(API_KEY=*** ./run)"],
     [String.raw`API_KEY="fake\" value1" ./run`, "API_KEY=*** ./run"],
