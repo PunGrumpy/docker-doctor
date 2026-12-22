@@ -239,7 +239,7 @@ describe("duplicate keys in a Compose file", () => {
     [
       "!!omap",
       yaml("x-a: !!omap", "  - a: 1", "  - a: 2", "services: {}"),
-      "Ordered maps must not include duplicate keys: a at line 1, column 6",
+      "Ordered maps must not include duplicate keys at line 1, column 6",
     ],
     [
       "!!set",

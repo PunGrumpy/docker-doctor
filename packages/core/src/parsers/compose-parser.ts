@@ -28,14 +28,29 @@ import { isComposeMapping, isComposeValue } from "./compose-value";
 import type { AliasTargets } from "./yaml-to-js";
 import { findAliasTargets, isMergeKey, toJsValue } from "./yaml-to-js";
 
-// yaml appends the offending source lines to its error message. Those lines
-// can hold a secret, and the message reaches --json output and PR comments.
-// Only the first line is kept. It still names the line and column.
-const describeYamlError = (cause: unknown): string => {
-  const text = cause instanceof Error ? cause.message : String(cause);
-  const firstLine = text.split("\n", 1)[0] ?? "";
+// Where a message of yaml's starts to quote the file. One of them starts with
+// the quote: `The !a! tag has no suffix`.
+const YAML_QUOTE_RE =
+  /: |(?<=^Unsupported YAML version|^Invalid escape sequence) |^The /u;
 
-  return firstLine.endsWith(":") ? firstLine.slice(0, -1) : firstLine;
+// yaml quotes the text it could not read, and that text can be a secret: it
+// reads a password that starts with `|`, `*` or `!` as a block, an alias or a
+// tag. The message reaches --json output and PR comments, so it names the
+// line and column and leaves the quote out.
+const describeYamlError = (
+  cause: unknown,
+  lineCounter: LineCounter
+): string => {
+  // The limits below throw an Error of their own, which quotes nothing.
+  if (!(cause instanceof YAMLParseError)) {
+    return cause instanceof Error ? cause.message : String(cause);
+  }
+
+  const [said] = cause.message.split(YAML_QUOTE_RE, 1);
+  const message = said === "" ? "Unresolved tag" : said;
+  const { col, line } = lineCounter.linePos(cause.pos[0]);
+
+  return `${message} at line ${line}, column ${col}`;
 };
 
 // Compose's merge tags (compose-go `loader/reset.go:111-118`). `!reset`
@@ -399,7 +414,8 @@ const scanTags = (node: Node | undefined, scan: TagScan): ComposePath[] => {
 // One YAML document of a Compose file, read as compose-go reads it.
 const readDocument = (
   doc: Document,
-  filepath: string
+  filepath: string,
+  lineCounter: LineCounter
 ): Omit<ComposeFile, "documents"> => {
   let document: unknown;
   let replacedPaths: ComposePath[];
@@ -424,7 +440,10 @@ const readDocument = (
     checkAliasing(doc, targets);
     document = toJsValue(doc, targets);
   } catch (error: unknown) {
-    throw new ParseError({ file: filepath, message: describeYamlError(error) });
+    throw new ParseError({
+      file: filepath,
+      message: describeYamlError(error, lineCounter),
+    });
   }
 
   // The document holds only scalar values, arrays and objects, so no YAML
@@ -455,6 +474,7 @@ export const parseDocuments = (
     uniqueKeys: false,
     ...options,
     merge: true,
+    prettyErrors: false,
   });
 
   return "empty" in parsed ? [] : parsed;
@@ -505,17 +525,13 @@ const findDuplicateKey = (node: Node): Scalar | undefined => {
 };
 
 // yaml's error for a duplicate key.
-const duplicateKeyError = (
-  key: Scalar,
-  lineCounter: LineCounter
-): YAMLParseError => {
+const duplicateKeyError = (key: Scalar): YAMLParseError => {
   const offset = key.range?.[0] ?? 0;
-  const { col, line } = lineCounter.linePos(offset);
 
   return new YAMLParseError(
     [offset, offset + 1],
     "DUPLICATE_KEY",
-    `Map keys must be unique at line ${line}, column ${col}`
+    "Map keys must be unique"
   );
 };
 
@@ -552,7 +568,7 @@ export const readComposeFile = (
     const isEmpty = duplicate?.range?.[0] === duplicate?.range?.[1];
 
     if (duplicate !== undefined && doc.errors.length === 0 && !isEmpty) {
-      doc.errors.push(duplicateKeyError(duplicate, lineCounter));
+      doc.errors.push(duplicateKeyError(duplicate));
     } else if (duplicate !== undefined) {
       // Only yaml's own check puts the duplicate among its other errors in
       // yaml's order, or places an empty key. The file is rejected either way.
@@ -564,7 +580,7 @@ export const readComposeFile = (
       doc.errors = checked[index]?.errors ?? doc.errors;
     }
 
-    const next = readDocument(doc, filepath);
+    const next = readDocument(doc, filepath, lineCounter);
 
     // compose-go `loader/loader.go` `prepare`. An empty or comment-only
     // document, such as one a trailing `---` opens, is not one either.

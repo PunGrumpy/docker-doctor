@@ -198,7 +198,7 @@ describe("scanned text printed to the terminal", () => {
   test("a Compose error quoting an escape sequence prints clean", async () => {
     await withProject(
       {
-        // ESC c resets the whole terminal, and the YAML error quotes the
+        // ESC c resets the whole terminal, and yaml's own error quotes the
         // alias name that carries it.
         "compose.yaml": [
           "services:",
@@ -216,7 +216,7 @@ describe("scanned text printed to the terminal", () => {
         expect(exitCode).toBe(SCAN_FAILURE_EXIT_CODE);
         expect(stderr).toContain("Failed to analyze Compose file compose.yaml");
         expect(stderr).toContain("Unresolved alias");
-        expect(stderr).toContain("web c");
+        expect(stderr).toContain("at line 3, column 12");
       }
     );
   });

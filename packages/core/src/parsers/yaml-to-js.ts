@@ -10,6 +10,7 @@ import {
   isSeq,
   Scalar,
   YAMLMap,
+  YAMLParseError,
   YAMLSeq,
 } from "yaml";
 
@@ -274,8 +275,12 @@ class YamlBuilder {
     const target = this.#targets.get(alias);
 
     if (target === undefined) {
-      throw new ReferenceError(
-        `Unresolved alias (the anchor must be set before the alias): ${alias.source}`
+      const [start, end] = alias.range ?? [0, 0];
+
+      throw new YAMLParseError(
+        [start, end],
+        "BAD_ALIAS",
+        "Unresolved alias (the anchor must be set before the alias)"
       );
     }
 
