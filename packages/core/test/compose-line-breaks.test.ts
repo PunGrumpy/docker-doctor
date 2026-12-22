@@ -81,6 +81,62 @@ describe.each(BREAKS)("a Compose line that ends in %s", (_name, lineBreak) => {
   });
 });
 
+// Text copied from a web page or a document can hold these characters, and an
+// editor may show nothing. Compose asks for no indentation after them here.
+describe.each(BREAKS)("%s inside a value", (_name, lineBreak) => {
+  test.each([
+    ["double quotes", `command: "echo a${lineBreak}b"`],
+    ["single quotes", `command: 'echo a${lineBreak}b'`],
+    ["a quoted list item", `environment: ["A=x${lineBreak}y"]`],
+    ["a flow list", `cap_drop: [NET_RAW,${lineBreak}MKNOD]`],
+    ["a flow mapping", `labels: {a: b,${lineBreak}c: d}`],
+    ["a flow list with a comment", `cap_drop: [A, # b\n${lineBreak}      C]`],
+  ])("keeps a file readable: %s", (_context, setting) => {
+    const yaml = `services:\n  web:\n    ${setting}\n    privileged: true # why\n`;
+    const line = yaml.slice(0, yaml.indexOf("privileged")).split("\n").length;
+
+    expect(linesOf(yaml, PRIVILEGED)).toEqual([line]);
+  });
+
+  test("separates the items of a flow list", () => {
+    const yaml = `services:\n  web:\n    cap_add: [NET_RAW,${lineBreak}ALL]\n`;
+
+    expect(linesOf(yaml, PRIVILEGED)).toEqual([3]);
+  });
+
+  test("still ends a comment in the same file", () => {
+    const yaml = `services:\n  web:\n    command: "a${lineBreak}      b" # c${lineBreak}    privileged: true\n`;
+
+    expect(linesOf(yaml, PRIVILEGED)).toEqual([3]);
+  });
+
+  test("still ends a comment inside a flow list", () => {
+    const yaml = `services:\n  web:\n    cap_add: [NET_RAW, # c${lineBreak}      ALL]\n`;
+
+    expect(linesOf(yaml, PRIVILEGED)).toEqual([3]);
+  });
+
+  test("still ends a line of a block of text", () => {
+    const yaml = `services:\n  web:\n    command: |\n      echo "a${lineBreak}    privileged: true # "\n`;
+
+    expect(linesOf(yaml, PRIVILEGED)).toEqual([4]);
+  });
+});
+
+// The values are those `docker compose config` 2.40.3 prints.
+test.each([
+  ["a\rb", "a b"],
+  ["a\u0085b", "a b"],
+  ["a\u2028b", "a\u2028b"],
+  ["a\u2029b", "a\u2029b"],
+])("reads the quoted value %j as %j", (written, value) => {
+  expect(parseCompose(`x-a: "${written}"\n`, FILE)).toEqual({ "x-a": value });
+  expect(parseCompose(`x-a: '${written}'\n`, FILE)).toEqual({ "x-a": value });
+  expect(parseCompose(`x-a: [${written}]\n`, FILE)).toEqual({
+    "x-a": [value],
+  });
+});
+
 // Each pair of files is one file to Compose, and an editor may add or drop
 // what they differ in when it saves.
 test.each([
@@ -105,3 +161,15 @@ test.each([
 ])("a byte order mark before %s changes nothing", (_name, yaml) => {
   expect(verdictOf(`\uFEFF${yaml}`)).toEqual(verdictOf(yaml));
 });
+
+// With CRLF, a carriage return is a part of the line break.
+test.each([">-", "|-", ">", "|"])(
+  "reads a %s block with CRLF as with LF",
+  (header) => {
+    const yaml = `x-a: ${header}\n  one\n  two\n\n  three\nx-b: "four\n  five"\n`;
+
+    expect(parseCompose(yaml.replaceAll("\n", "\r\n"), FILE)).toEqual(
+      parseCompose(yaml, FILE)
+    );
+  }
+);
