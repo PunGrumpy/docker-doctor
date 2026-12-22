@@ -10,6 +10,12 @@ import {
   parseFrontendImage,
   stripLeadingBom,
 } from "./dockerfile-directives";
+import {
+  holdsTemplateText,
+  isPlaceholderLine,
+  isTagLine,
+  isTemplateName,
+} from "./dockerfile-template";
 import { parseExecForm } from "./exec-form";
 import { trimGoSpace } from "./go-space";
 import { maskQuotedText } from "./shell-quotes";
@@ -53,10 +59,6 @@ const HEREDOC_WORD_RE = /^(?<fd>\d*)<<(?<dash>-?)(?<delimiter>[^<]*)$/u;
 const BEFORE_DELIMITER_RE = /^[\t\r ]*\uFEFF?/u;
 const SHELL_OPERATOR_RE = /[;&|()>]/u;
 
-// A line that a template engine replaces before BuildKit reads the file, such
-// as `{% if dev %}`, `<% end %>`, `@BASE@`, `%%FROM%%` and `$EXTRA_STEPS`.
-const TEMPLATE_LINE_RE = /^(?:\{[#%{]|<%|__|[$%@])/u;
-
 // The blanks that may stand between `<<` and its delimiter.
 const PLAIN_BLANKS_RE = /^[\t\r ]+$/u;
 
@@ -99,14 +101,14 @@ interface ParserState {
   escapeCharacter: string;
   // The first line that starts an instruction BuildKit does not know.
   unknownLine: number | null;
-  hasTemplateLine: boolean;
+  // Whether a program replaces parts of the file before BuildKit reads it.
+  isTemplate: boolean;
 }
 
 const createParserState = (escapeCharacter: string): ParserState => ({
   currentArgs: "",
   currentInstruction: "",
   escapeCharacter,
-  hasTemplateLine: false,
   header: "",
   headerBlanks: "",
   heredocHeader: null,
@@ -114,6 +116,7 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   heredocs: [],
   heredocsEnded: 0,
   instructions: [],
+  isTemplate: false,
   rawAccumulator: [],
   startLine: 0,
   unknownLine: null,
@@ -285,9 +288,11 @@ const finishHeader = (state: ParserState): void => {
   const written = matchInstructionKeyword(trimGoSpace(state.written));
   const header = matchInstructionKeyword(state.header);
 
+  state.isTemplate ||= holdsTemplateText(state.header);
+
   if (written === null || header === null) {
     state.unknownLine ??= state.startLine;
-    state.hasTemplateLine ||= TEMPLATE_LINE_RE.test(state.header);
+    state.isTemplate ||= isPlaceholderLine(state.header);
     closeInstruction(state);
 
     return;
@@ -386,20 +391,27 @@ const usesDockerfileSyntax = (content: string): boolean => {
   );
 };
 
+// Whether Docker's own frontend reads the file as it stands. A file with no
+// known instruction is not a Dockerfile, whatever its name.
+const isPlainDockerfile = (
+  { instructions, isTemplate }: ParserState,
+  content: string,
+  file: string
+): boolean =>
+  instructions.length > 0 &&
+  !(isTemplate || isTemplateName(file)) &&
+  usesDockerfileSyntax(content);
+
 // Skipping an instruction BuildKit does not know would report on a part of
 // the file. The message does not quote the line, which may hold a secret.
 const rejectUnknownInstruction = (
-  { hasTemplateLine, instructions, unknownLine }: ParserState,
+  state: ParserState,
   content: string,
   file: string
 ): void => {
-  // A file with no known instruction is not a Dockerfile, whatever its name.
-  if (
-    unknownLine === null ||
-    instructions.length === 0 ||
-    hasTemplateLine ||
-    !usesDockerfileSyntax(content)
-  ) {
+  const { unknownLine } = state;
+
+  if (unknownLine === null || !isPlainDockerfile(state, content, file)) {
     return;
   }
 
@@ -435,6 +447,7 @@ export const parseDockerfile = (
     state.rawAccumulator.push(rawLine);
 
     if (heredoc === undefined) {
+      state.isTemplate ||= isTagLine(trimmed);
       processInstructionLine(state, line, lineNum);
     } else {
       processHeredocLine(state, heredoc, rawLine, trimmed);

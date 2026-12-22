@@ -64,9 +64,9 @@ const itemName = (item: ParsedNode): string =>
 // The instruction that starts on the line, continuations joined. A finding
 // on any other line, such as the `# syntax=` directive, is named by the text
 // of that line.
-const dockerfileSubjects = (content: string): SubjectAt => {
+const dockerfileSubjects = (content: string, file: string): SubjectAt => {
   const instructions = new Map(
-    parseDockerfile(content).map((inst) => [
+    parseDockerfile(content, file).map((inst) => [
       inst.line,
       `${inst.instruction} ${inst.args}`,
     ])
@@ -187,7 +187,7 @@ export const fingerprintDiagnostics = (
     if (subjects === undefined) {
       subjects = COMPOSE_RULE_KEYS.has(diagnostic.rule)
         ? composeSubjects(content)
-        : dockerfileSubjects(content);
+        : dockerfileSubjects(content, diagnostic.file);
       subjectsByFile.set(diagnostic.file, subjects);
     }
 

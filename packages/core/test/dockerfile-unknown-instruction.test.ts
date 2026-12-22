@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test";
 
 import { ParseError } from "../src/errors";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+import { fingerprintDiagnostics } from "../src/runners/fingerprint";
 
 const LINES = [
   "ARG BASE=node:22",
@@ -109,6 +111,61 @@ describe("a file BuildKit does not read as it stands", () => {
 
       expect(parseDockerfile(template)).toHaveLength(LINES.length);
     }
+  });
+
+  // The unknown lines of these come from a tag in a line above them.
+  test.each([
+    [
+      "a tag line in a RUN",
+      ["RUN apk add \\", "{% if dev %}", "  curl \\", "{% endif %}", "  && ls"],
+    ],
+    [
+      "a tag line that ends a RUN",
+      ["RUN set -eux; \\", "{{ if slim then ( -}}", "\tapt-get update; \\"],
+    ],
+    ["a tag that an ENV leaves open", ['ENV A="{{', "  .version", '}}"']],
+    ["a block that a RUN leaves open", ["RUN echo {%", "  if dev %} a"]],
+    ["a tag that a LABEL leaves open", ["LABEL a=<%=", "version %>"]],
+    [
+      "a name in percent signs",
+      ["RUN set -x; \\", '  packages="%%PACKAGES%%', '  " \\', "  && ls"],
+    ],
+  ])("a template with %s is not refused", (_name, lines) => {
+    for (let index = 0; index <= LINES.length; index += 1) {
+      const template = LINES.toSpliced(index, 0, ...lines).join("\n");
+
+      expect(parseErrorOf(template)).toBeNull();
+    }
+  });
+
+  test.each(["template", "tmpl", "j2", "erb", "in", "TPL"])(
+    "a file named Dockerfile.%s is a template whatever its lines hold",
+    (extension) => {
+      const file = `svc/Dockerfile.${extension}`;
+      const content = withLine(5, `"\${SUPPORTED_ARCH[@]}"`);
+      const instructions = parseDockerfile(content, file);
+      const findings = runDockerfileRules(instructions, file, []);
+
+      expect(instructions).toHaveLength(LINES.length);
+      expect(
+        fingerprintDiagnostics(findings, { [file]: content })
+      ).toHaveLength(findings.length);
+      expect(findings).not.toEqual([]);
+    }
+  );
+
+  test.each([
+    ["a tag that ends in its instruction", ["RUN docker info -f '{{.ID}}'"]],
+    ["a tag in a heredoc", ["COPY <<EOF /a", "{{ if x }}", "{%", "EOF"]],
+    ["a tag in a comment", ["# {{ version }}", "# {% raw %}", "#{{"]],
+    ["a shell line that starts with a dollar", ["RUN a && \\", "  $CMD b"]],
+    ["a shell pattern", [`RUN echo \${A%%B} \${C%%D}`]],
+  ])("%s makes no template", (_name, lines) => {
+    const content = [...LINES, ...lines, "USR root"].join("\n");
+
+    expect(parseErrorOf(content)?.message).toContain(
+      `line ${LINES.length + lines.length + 1} does not start with`
+    );
   });
 
   test.each([
