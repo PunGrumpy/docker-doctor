@@ -10,6 +10,7 @@ import {
   parseDockerfileDirectives,
   parseFrontendImage,
   stripLeadingBom,
+  withoutLineEnd,
 } from "./dockerfile-directives";
 import {
   hasDockerfilePrefix,
@@ -166,18 +167,6 @@ const closeInstruction = (state: ParserState): void => {
   state.heredocs = [];
   state.heredocsEnded = 0;
   state.rawAccumulator = [];
-};
-
-// BuildKit drops every carriage return that ends a line, as in the `\r\r\n`
-// that converting line endings twice leaves.
-const withoutLineEnd = (rawLine: string): string => {
-  let end = rawLine.length;
-
-  while (rawLine[end - 1] === "\r") {
-    end -= 1;
-  }
-
-  return rawLine.slice(0, end);
 };
 
 interface Header {

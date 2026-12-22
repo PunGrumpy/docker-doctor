@@ -1,21 +1,33 @@
 import { ParseError } from "../errors";
 import { hasText } from "../text";
 import type { DockerfileDirectives } from "../types/index";
+import { trimStartGoSpace } from "./go-space";
 import type { ImageRef } from "./image-ref";
 import { parseImageRef } from "./image-ref";
 
 // \p{White_Space} is what Go calls a space. Unlike \s it has U+0085 and not
 // U+FEFF. Before the `=` BuildKit's regex matches only these four. One blank
-// after it is a value, and the carriage returns that end the line are none.
+// after it is a value.
 const DIRECTIVE_RE =
-  /^\p{White_Space}*(?<key>[a-zA-Z][a-zA-Z0-9]*)[\t\f\r ]*=(?<value>\r*[^\r].*)$/su;
+  /^\p{White_Space}*(?<key>[a-zA-Z][a-zA-Z0-9]*)[\t\f\r ]*=(?<value>.+)$/su;
 
-const LEADING_BLANKS_RE = /^\p{White_Space}+/u;
 const LEADING_BOM = /^\uFEFF/u;
 const DIRECTIVE_KEYS = new Set(["check", "escape", "syntax"]);
 
 export const stripLeadingBom = (content: string): string =>
   content.replace(LEADING_BOM, "");
+
+// BuildKit drops every carriage return that ends a line, as in the `\r\r\n`
+// that converting line endings twice leaves.
+export const withoutLineEnd = (rawLine: string): string => {
+  let end = rawLine.length;
+
+  while (rawLine[end - 1] === "\r") {
+    end -= 1;
+  }
+
+  return rawLine.slice(0, end);
+};
 
 // A parser directive is a `# key=value` comment with a key BuildKit knows. The
 // value is empty when only blanks stand there. In `// syntax=image` the prefix
@@ -109,10 +121,11 @@ const BACKTICK_ESCAPE = "`";
 // and rejects any other Dockerfile, so this does too. It skips a shebang only
 // when it looks for `syntax`: the instruction parser reads `escape` from the
 // first line, so a shebang there ends the directive block. That parser also
-// drops the blanks in front of a line first, and the one for `syntax` does not.
+// drops the blanks before a line and every carriage return behind it first. The
+// one for `syntax` drops one carriage return, and a second is a value to it.
 export const getEscapeCharacter = (content: string, file: string): string => {
   const lines = splitLines(content).map((line) =>
-    line.replace(LEADING_BLANKS_RE, "")
+    trimStartGoSpace(withoutLineEnd(line))
   );
 
   const [first, repeated] = readDirectiveBlock(lines, 0).filter(
