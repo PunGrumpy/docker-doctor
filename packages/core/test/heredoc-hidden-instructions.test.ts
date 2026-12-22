@@ -43,6 +43,37 @@ describe("a line that only looks like a heredoc opener", () => {
   });
 });
 
+// BuildKit looks for no heredoc in a command that is a JSON array.
+describe("an opener in a flag", () => {
+  const FLAG = `--chown=\${V:-\\ <<#x}`;
+
+  test.each(["COPY", "ADD", "ONBUILD COPY"])(
+    "opens nothing for a JSON array after %s",
+    (keyword) => {
+      expect(
+        runsAsRoot([
+          "FROM node:22",
+          "USER node",
+          `${keyword} ${FLAG} ["a", "/b"]`,
+          "USER root",
+        ])
+      ).toBe(true);
+    }
+  );
+
+  test("opens a heredoc when the rest is no JSON array", () => {
+    expect(
+      runsAsRoot([
+        "FROM node:22",
+        "USER node",
+        `COPY ${FLAG} [a, "/b"]`,
+        "USER root",
+        "#x}",
+      ])
+    ).toBe(false);
+  });
+});
+
 describe("a heredoc opener that is easy to miss", () => {
   test.each([
     { delimiter: "#a b", run: "RUN cat <<'#a b'" },

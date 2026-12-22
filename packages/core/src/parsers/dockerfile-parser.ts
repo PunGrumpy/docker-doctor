@@ -10,8 +10,10 @@ import {
   parseFrontendImage,
   stripLeadingBom,
 } from "./dockerfile-directives";
+import { parseExecForm } from "./exec-form";
 import { trimGoSpace } from "./go-space";
 import { maskQuotedText } from "./shell-quotes";
+import { scanWords } from "./shell-words";
 
 const DOCKERFILE_KEYWORDS = new Set([
   "ADD",
@@ -234,13 +236,24 @@ const processHeredocLine = (
   }
 };
 
-const canOpenHeredoc = ({ args, instruction }: Header): boolean => {
-  const keyword =
-    instruction === "ONBUILD"
-      ? matchInstructionKeyword(args)?.instruction
-      : instruction;
+// A command written as a JSON array opens none, whatever its flags hold.
+const canOpenHeredoc = (header: Header): boolean => {
+  const command =
+    header.instruction === "ONBUILD"
+      ? matchInstructionKeyword(header.args)
+      : header;
 
-  return keyword !== undefined && HEREDOC_INSTRUCTIONS.has(keyword);
+  if (
+    command === null ||
+    !HEREDOC_INSTRUCTIONS.has(command.instruction) ||
+    !command.args.includes("<<")
+  ) {
+    return false;
+  }
+
+  const { end } = scanWords(command.args, "flags");
+
+  return parseExecForm(command.args.slice(end)) === null;
 };
 
 const hasSameNames = (left: HeredocOpener[], right: HeredocOpener[]): boolean =>
@@ -262,7 +275,7 @@ const finishHeader = (state: ParserState): void => {
   state.currentInstruction = header.instruction;
   state.currentArgs = header.args.replaceAll(NEXT_LINE, VERTICAL_TAB);
 
-  if (canOpenHeredoc(written) && written.args.includes("<<")) {
+  if (canOpenHeredoc(written)) {
     state.heredocQueue = findHeredocOpeners(written.args);
 
     if (state.heredocQueue.length > 0) {
