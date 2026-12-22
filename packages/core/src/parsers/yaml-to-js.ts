@@ -205,10 +205,6 @@ const nodeOrNull = (pair: Pair, side: "key" | "value"): Node | null => {
 // yaml names a property after the key's value, or after the alias when that
 // stands for a `Date` or bytes.
 const propertyName = (key: Node | null, value: YamlScalar): string => {
-  if (value === null) {
-    return "";
-  }
-
   const isObject = value instanceof Date || value instanceof Uint8Array;
 
   return isAlias(key) && isObject ? `*${key.source}` : String(value);
@@ -346,9 +342,23 @@ class YamlBuilder {
     return set;
   }
 
-  // yaml writes a key that is a list or a mapping out as text to name its
-  // property. Compose refuses such a key, and so does this.
-  #buildKey(key: Node | null): YamlScalar {
+  // yaml names a property after a key of any kind. Compose refuses a key that
+  // is a list, a mapping or null, and so does this.
+  #buildKey(key: Node | null): NonNullable<YamlScalar> {
+    const value = this.#keyValue(key);
+
+    if (value === null) {
+      throw nodeError(
+        key,
+        "NON_STRING_KEY",
+        "A mapping key must not be empty or null"
+      );
+    }
+
+    return value;
+  }
+
+  #keyValue(key: Node | null): YamlScalar {
     const node = isAlias(key) ? this.#target(key) : key;
 
     if (isCollection(node)) {
@@ -436,9 +446,12 @@ class YamlBuilder {
       if (isMergeKey(pair.key)) {
         this.#mergeInto(entries, nodeOrNull(pair, "value"));
       } else {
-        const key = this.#buildKey(nodeOrNull(pair, "key"));
+        const key = this.#keyValue(nodeOrNull(pair, "key"));
 
-        entries.set(key, this.build(nodeOrNull(pair, "value")));
+        // Compose leaves an entry with a null key out of a merge.
+        if (key !== null) {
+          entries.set(key, this.build(nodeOrNull(pair, "value")));
+        }
       }
     }
 

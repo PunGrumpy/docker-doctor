@@ -40,13 +40,29 @@ import {
 const YAML_QUOTE_RE =
   /(?<!^The ): |(?<=^Unsupported YAML version|^Invalid escape sequence) |^The (?=\S+ tag has no suffix)/u;
 
+// yaml places an empty key before the blanks and comments that stand above it.
+const GAP_RE = /(?:\s|#.*)*/uy;
+
+const skipGap = (content: string, offset: number): number => {
+  GAP_RE.lastIndex = offset;
+  GAP_RE.test(content);
+
+  return GAP_RE.lastIndex;
+};
+
+// The text of a file and where its lines start.
+interface YamlText {
+  content: string;
+  lineCounter: LineCounter;
+}
+
 // yaml quotes the text it could not read, and that text can be a secret: it
 // reads a password that starts with `|`, `*` or `!` as a block, an alias or a
 // tag. The message reaches --json output and PR comments, so it names the
 // line and column and leaves the quote out.
 const describeYamlError = (
   cause: unknown,
-  lineCounter: LineCounter
+  { content, lineCounter }: YamlText
 ): string => {
   // Any other error is one of this parser's own, and those quote nothing.
   if (!(cause instanceof YAMLParseError)) {
@@ -55,7 +71,11 @@ const describeYamlError = (
 
   const [said] = cause.message.split(YAML_QUOTE_RE, 1);
   const message = said === "" ? "Unresolved tag" : said;
-  const { col, line } = lineCounter.linePos(cause.pos[0]);
+  const [start] = cause.pos;
+
+  const { col, line } = lineCounter.linePos(
+    cause.code === "NON_STRING_KEY" ? skipGap(content, start) : start
+  );
 
   return `${message} at line ${line}, column ${col}`;
 };
@@ -410,7 +430,7 @@ const scanTags = (node: Node | undefined, scan: TagScan): ComposePath[] => {
 const readDocument = (
   doc: Document,
   filepath: string,
-  lineCounter: LineCounter
+  text: YamlText
 ): Omit<ComposeFile, "documents"> => {
   let document: unknown;
   let replacedPaths: ComposePath[];
@@ -437,7 +457,7 @@ const readDocument = (
   } catch (error: unknown) {
     throw new ParseError({
       file: filepath,
-      message: describeYamlError(error, lineCounter),
+      message: describeYamlError(error, text),
     });
   }
 
@@ -575,7 +595,7 @@ export const readComposeFile = (
       doc.errors = checked[index]?.errors ?? doc.errors;
     }
 
-    const next = readDocument(doc, filepath, lineCounter);
+    const next = readDocument(doc, filepath, { content, lineCounter });
 
     // compose-go `loader/loader.go` `prepare`. An empty or comment-only
     // document, such as one a trailing `---` opens, is not one either.

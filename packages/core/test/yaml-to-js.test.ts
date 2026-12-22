@@ -3,7 +3,16 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import { Glob } from "bun";
-import { isAlias, isCollection, isPair, parseDocument, visit } from "yaml";
+import type { Document, Node } from "yaml";
+import {
+  isAlias,
+  isCollection,
+  isNode,
+  isPair,
+  isScalar,
+  parseDocument,
+  visit,
+} from "yaml";
 
 import { readComposeFile } from "../src/parsers/compose-parser";
 import { composeField } from "../src/parsers/compose-value";
@@ -182,21 +191,28 @@ const holdsItself = (value: YamlValue, above = new Set<object>()): boolean => {
   return isFound;
 };
 
-// Whether a mapping has a key that is a list or a mapping, or an alias to one.
-const hasCollectionKey = (text: string): boolean => {
-  const doc = parseDocument(text, PARSE_OPTIONS);
-  let isFound = false;
+// Each mapping key of a document, or the node it names when it is an alias.
+const keysOf = (doc: Document): Node[] => {
+  const keys: Node[] = [];
 
   visit(doc, (_, node) => {
     if (isPair(node)) {
-      const { key } = node;
+      const key = isAlias(node.key) ? node.key.resolve(doc) : node.key;
 
-      isFound ||= isCollection(isAlias(key) ? key.resolve(doc) : key);
+      if (isNode(key)) {
+        keys.push(key);
+      }
     }
   });
 
-  return isFound;
+  return keys;
 };
+
+const hasCollectionKey = (text: string): boolean =>
+  keysOf(parseDocument(text, PARSE_OPTIONS)).some((key) => isCollection(key));
+
+const hasNullKey = (doc: Document): boolean =>
+  keysOf(doc).some((key) => isScalar(key) && key.value === null);
 
 const isSameOutcome = (left: Outcome, right: Outcome): boolean => {
   if (left.kind === "value" && right.kind === "value") {
@@ -255,8 +271,7 @@ const KEYS = [
   "constructor",
   "1",
   "'1'",
-  "null",
-  "~",
+  "'null'",
   "''",
   "true",
   "0",
@@ -416,13 +431,16 @@ class DocumentWriter {
 }
 
 // Each generated document, and the same document as yaml writes it in block
-// style, when it parses.
+// style, when it parses. One with a null key is left out: yaml names a
+// property after that key, and the parser refuses it.
 const generatedDocuments = (count: number, withAliases: boolean): string[] =>
   Array.from({ length: count }, (_, index) => {
     const text = new DocumentWriter(index + 1, withAliases).write();
     const doc = parseDocument(text, PARSE_OPTIONS);
 
-    return doc.errors.length > 0 ? [] : [text, doc.toString()];
+    return doc.errors.length > 0 || hasNullKey(doc)
+      ? []
+      : [text, doc.toString()];
   }).flat();
 
 // One scalar anchor used `count` times, or `count` anchors used once each.
