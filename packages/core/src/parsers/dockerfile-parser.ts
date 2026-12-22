@@ -350,7 +350,7 @@ const finishHeader = (state: ParserState): void => {
 // line ends its instruction. As in BuildKit, only spaces and tabs may follow
 // the escape character, and one that follows another continues nothing, so
 // `COPY a.txt C:\\` is a finished line.
-const textBeforeEscape = (
+export const textBeforeEscape = (
   line: string,
   escapeCharacter: string
 ): string | null => {
