@@ -339,3 +339,27 @@ describe("Compose aliases", () => {
     expect(lines[999]).toBe(4001);
   });
 });
+
+// The generated documents of yaml-to-js.test.ts hold no case that tells the
+// two orders apart.
+test("the earlier source of a merge list wins behind another merge too", () => {
+  const { document } = readComposeFile(
+    [
+      "x-a: &a { privileged: true }",
+      "x-b: &b { privileged: false }",
+      "x-c: &c",
+      "  <<: [*a, *b]",
+      "services:",
+      "  direct:",
+      "    <<: [*a, *b]",
+      "  behind:",
+      "    <<: *c",
+      "",
+    ].join("\n"),
+    "compose.yaml"
+  );
+
+  expect(document).toMatchObject({
+    services: { behind: { privileged: true }, direct: { privileged: true } },
+  });
+});
