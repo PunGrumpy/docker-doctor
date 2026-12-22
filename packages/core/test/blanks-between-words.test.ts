@@ -64,11 +64,24 @@ describe("the findings of a command do not depend on the blanks in it", () => {
   );
 });
 
-test.each(["yum -y install", "apk --no-cache add", "apk -U --no-cache add"])(
-  "an option before the verb does not hide an unsorted list: %s",
-  (command) => {
-    expect(rulesOf(`${command} zsh \\\n curl`)).toContain(
-      "sort-multiline-args"
-    );
-  }
-);
+test.each([
+  "yum -y install zsh \\\n curl",
+  "apk --no-cache add zsh \\\n curl",
+  "apk -U --no-cache add zsh \\\n curl",
+  "apk add zsh \\\n curl && yum install make",
+  "yum install zsh \\\n curl && apk add make",
+])("an unsorted list is reported: %s", (command) => {
+  expect(rulesOf(command)).toContain("sort-multiline-args");
+});
+
+test.each([
+  "apk --no-cache del zsh \\\n curl",
+  "apk --no-cache info zsh \\\n curl",
+  "yum -y update zsh \\\n curl",
+  "apk --version;git add zsh \\\n curl",
+  "apk -q&&git add zsh \\\n curl",
+  "yum --version;npm install zsh \\\n curl",
+  "dnf -q|| npm install zsh \\\n curl",
+])("a command that adds no package is not reported: %s", (command) => {
+  expect(rulesOf(command)).not.toContain("sort-multiline-args");
+});

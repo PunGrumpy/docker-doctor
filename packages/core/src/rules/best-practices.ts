@@ -609,8 +609,8 @@ export const avoidRunCd: DockerfileRule = {
 // once. A line that repeats the name inside its options would otherwise be
 // read to its end from each of them.
 const PACKAGE_LIST_STARTS = [
-  /(?<![\w-])(?:apt-get|yum|dnf)(?:\s+-\S+)*(?<subcommand>\s+install\b)?/gu,
-  /(?<![\w-])apk(?:\s+-\S+)*(?<subcommand>\s+add\b)?/gu,
+  /(?<![\w-])(?:apt-get|yum|dnf)(?:\s+-[^\s;&|]+)*(?<subcommand>\s+install\b)?/gu,
+  /(?<![\w-])apk(?:\s+-[^\s;&|]+)*(?<subcommand>\s+add\b)?/gu,
 ];
 
 const SHELL_SEPARATOR_RE = /[;|]|&&/u;
