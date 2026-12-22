@@ -13,11 +13,18 @@ import {
 const REDACTED = "***";
 
 const LINE_BREAK_RE = /\r?\n/gu;
+const NOT_A_LINE_BREAK_RE = /[^\r\n]/gu;
 
 // A quoted value may span lines. Its mask keeps the value's line breaks, so
 // the masked text has as many lines as the text it came from.
 const maskValue = (value: string): string =>
   `${REDACTED}${value.match(LINE_BREAK_RE)?.join("") ?? ""}`;
+
+// A mask as long as the value, so what follows keeps its place in the text.
+const hideValue = (value: string): string =>
+  value.replaceAll(NOT_A_LINE_BREAK_RE, (character) =>
+    "*".repeat(character.length)
+  );
 
 // `KEY=value` as a shell assignment or a flag (`--password=value`). A value
 // in quotes may contain spaces.
@@ -247,14 +254,6 @@ const isLiteralCookie = (value: string): boolean => {
   return COOKIE_PAIR_RE.test(trimmed) || isMaskedSecretValue(trimmed);
 };
 
-const maskQuery = (url: string): string => {
-  const queryStart = url.indexOf("?");
-
-  return queryStart === -1 || queryStart === url.length - 1
-    ? url
-    : `${url.slice(0, queryStart + 1)}${REDACTED}`;
-};
-
 const maskEnvSpaceForm = (
   match: string,
   lead: string,
@@ -272,33 +271,6 @@ const isUserCredential = (value: string): boolean => {
   return unquoted.includes(":") && !UID_GID_RE.test(unquoted);
 };
 
-const maskNamedValue = (
-  match: string,
-  lead: string,
-  name: string,
-  sep: string,
-  value: string
-): string =>
-  isSecretField(name, sep) && isLiteralCredential(value)
-    ? `${lead}${name}${sep}${REDACTED}`
-    : match;
-
-// A `Cookie` header only counts inside a quoted shell string. A YAML mapping
-// line such as `cookie: enabled` goes through `maskNamedValue` alone.
-const maskField = (
-  match: string,
-  open: string,
-  name: string,
-  sep: string,
-  value: string
-): string => {
-  if (!COOKIE_HEADER_RE.test(name)) {
-    return maskNamedValue(match, open, name, sep, value);
-  }
-
-  return isLiteralCookie(value) ? `${open}${name}${sep}${REDACTED}` : match;
-};
-
 // A trailing `# comment` is not part of the value: `${DB_PASSWORD} # note`
 // still names a variable.
 const maskMapping = (
@@ -308,12 +280,57 @@ const maskMapping = (
   sep: string,
   rest: string
 ): string =>
-  maskNamedValue(match, lead, key, sep, rest.replace(TRAILING_COMMENT_RE, ""));
+  isSecretField(key, sep) &&
+  isLiteralCredential(rest.replace(TRAILING_COMMENT_RE, ""))
+    ? `${lead}${key}${sep}${REDACTED}`
+    : match;
 
 interface Span {
   end: number;
   start: number;
 }
+
+type Groups = Partial<Record<string, string>>;
+
+// A `Cookie` header only counts inside a quoted shell string. A YAML mapping
+// line such as `cookie: enabled` goes through `maskMapping` alone.
+const isSecretHeader = ({
+  name = "",
+  sep = "",
+  value = "",
+}: Groups): boolean =>
+  COOKIE_HEADER_RE.test(name)
+    ? isLiteralCookie(value)
+    : isSecretField(name, sep) && isLiteralCredential(value);
+
+const findUserinfo = (text: string): Span[] =>
+  [...text.matchAll(URL_USERINFO_RE)].map((match) => {
+    const end = match.index + match[0].length - "@".length;
+
+    return { end, start: end - (match.groups?.userinfo.length ?? 0) };
+  });
+
+const findQueries = (text: string): Span[] =>
+  [...text.matchAll(URL_RE)].flatMap(({ 0: url, index }) => {
+    const query = url.indexOf("?") + 1;
+
+    return query === 0 || query === url.length
+      ? []
+      : [{ end: index + url.length, start: index + query }];
+  });
+
+// For a pattern whose match ends with its `value` group.
+const findValues =
+  (regex: RegExp, isSecret: (groups: Groups) => boolean) =>
+  (text: string): Span[] =>
+    [...text.matchAll(regex)].flatMap((match) => {
+      const groups = match.groups ?? {};
+      const end = match.index + match[0].length;
+
+      return isSecret(groups)
+        ? [{ end, start: end - (groups.value?.length ?? 0) }]
+        : [];
+    });
 
 // A value inside quotes is checked word by word when the key around it is
 // not a secret.
@@ -346,7 +363,15 @@ const joinContinuations = (
   );
 
 // The spans are in order. One that starts inside an earlier span is skipped.
-const maskSpans = (text: string, spans: readonly Span[]): string => {
+const replaceSpans = (
+  text: string,
+  spans: readonly Span[],
+  replace: (value: string) => string
+): string => {
+  if (spans.length === 0) {
+    return text;
+  }
+
   const parts: string[] = [];
   let copied = 0;
 
@@ -354,7 +379,7 @@ const maskSpans = (text: string, spans: readonly Span[]): string => {
     if (span.start >= copied) {
       parts.push(
         text.slice(copied, span.start),
-        maskValue(text.slice(span.start, span.end))
+        replace(text.slice(span.start, span.end))
       );
       copied = span.end;
     }
@@ -363,6 +388,26 @@ const maskSpans = (text: string, spans: readonly Span[]): string => {
   parts.push(text.slice(copied));
 
   return parts.join("");
+};
+
+const maskSpans = (text: string, spans: readonly Span[]): string =>
+  replaceSpans(text, spans, maskValue);
+
+// The spans by where they start, with those that overlap made one.
+const inOrder = (spans: readonly Span[]): Span[] => {
+  const merged: Span[] = [];
+
+  for (const { end, start } of spans.toSorted((a, b) => a.start - b.start)) {
+    const last = merged.at(-1);
+
+    if (last !== undefined && start < last.end) {
+      last.end = Math.max(last.end, end);
+    } else {
+      merged.push({ end, start });
+    }
+  }
+
+  return merged;
 };
 
 const isConfigSetKey = (word: string): boolean =>
@@ -629,15 +674,46 @@ const maskContinuedEnvSpaceForm = (
 ): string =>
   maskSpans(text, findEnvValues(joinContinuations(text, escapeCharacter)));
 
+const URL_AND_HEADER_FINDERS = [
+  findUserinfo,
+  findQueries,
+  findValues(USER_FLAG_RE, ({ value = "" }) => isUserCredential(value)),
+  findValues(ATTACHED_USER_RE, ({ value = "" }) => isUserCredential(value)),
+  findValues(HEADER_RE, isSecretHeader),
+];
+
+interface Reading {
+  // The text with a mask over each value found.
+  rest: string;
+  spans: Span[];
+}
+
+// Each finder reads the text without the values found before it.
+const findUrlsAndHeaders = (text: string): Reading => {
+  const found: Span[][] = [];
+  let rest = text;
+
+  for (const find of URL_AND_HEADER_FINDERS) {
+    const spans = find(rest);
+
+    rest = replaceSpans(rest, spans, hideValue);
+    found.push(spans);
+  }
+
+  return { rest, spans: found.flat() };
+};
+
 // BuildKit takes a continuation out of the line, so `ENV DB_SEC\` and
-// `RET value` below it set DB_SECRET. The pairs of an ENV or ARG are read in
-// the joined text, as the rules read them, and masked where they stand in the
-// lines.
-const maskPairs = (text: string, escapeCharacter: EscapeCharacter): string => {
+// `RET value` below it set DB_SECRET. An ENV or ARG is read in the joined text,
+// as the rules read it.
+const findJoinedEnvValues = (
+  text: string,
+  escapeCharacter: EscapeCharacter
+): Span[] => {
   const continuations = LINE_CONTINUATION_RE[escapeCharacter];
 
   if (!ENV_OR_ARG_RE.test(text.replaceAll(continuations, ""))) {
-    return text;
+    return [];
   }
 
   const parts: string[] = [];
@@ -659,37 +735,17 @@ const maskPairs = (text: string, escapeCharacter: EscapeCharacter): string => {
 
   keep(text.length);
 
-  const joined = replaceNextLine(parts.join(""));
+  const { rest, spans } = findUrlsAndHeaders(replaceNextLine(parts.join("")));
 
-  const spans = [
-    ...findAssignedValues(joined, ASSIGNMENT_RE),
-    ...findEnvValues(joined),
+  return [
+    ...spans,
+    ...findAssignedValues(rest, ASSIGNMENT_RE),
+    ...findEnvValues(rest),
   ].map(({ end, start }) => ({
     end: places[end - 1] + 1,
     start: places[start],
   }));
-
-  return maskSpans(
-    text,
-    spans.toSorted((a, b) => a.start - b.start)
-  );
 };
-
-// These read a quoted text up to its closing quote. A pair at the end of one
-// takes that quote along, so the pairs are masked after them.
-const maskUrlsAndHeaders = (text: string): string =>
-  text
-    .replaceAll(URL_USERINFO_RE, `$<scheme>${REDACTED}@`)
-    .replaceAll(URL_RE, maskQuery)
-    .replaceAll(
-      USER_FLAG_RE,
-      (match, flag: string, gap: string, value: string) =>
-        isUserCredential(value) ? `${flag}${gap}${maskValue(value)}` : match
-    )
-    .replaceAll(ATTACHED_USER_RE, (match, flag: string, value: string) =>
-      isUserCredential(value) ? `${flag}${maskValue(value)}` : match
-    )
-    .replaceAll(HEADER_RE, maskField);
 
 const maskKeysAndCommands = (
   text: string,
@@ -728,7 +784,10 @@ const maskKeysAndCommands = (
  * of messages, reports and PR comments.
  */
 export const redactSecrets = (text: string): string =>
-  maskKeysAndCommands(maskUrlsAndHeaders(text), "\\");
+  maskKeysAndCommands(
+    maskSpans(text, inOrder(findUrlsAndHeaders(text).spans)),
+    "\\"
+  );
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper
@@ -871,8 +930,15 @@ const redactJoinedRuns = (
   for (const run of findJoinedRuns(lines, escapeCharacter)) {
     const text = run.map((index) => lines[index]).join("\n");
 
+    // Both readings look at the text as written. The mask of a header would
+    // take the continuation at the end of its line along.
+    const spans = inOrder([
+      ...findUrlsAndHeaders(text).spans,
+      ...findJoinedEnvValues(text, escapeCharacter),
+    ]);
+
     const joined = maskKeysAndCommands(
-      maskPairs(maskUrlsAndHeaders(text), escapeCharacter),
+      maskSpans(text, spans),
       escapeCharacter
     ).split("\n");
 

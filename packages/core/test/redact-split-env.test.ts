@@ -17,6 +17,11 @@ const SECRET_LINES = [
   `ENV -- DB_PASSWORD ${FAKE_VALUE}`,
   `ENV DB_PASSWORD="${FAKE_VALUE} ${FAKE_VALUE}"`,
   `ENV DSN="host=db password=${FAKE_VALUE}"`,
+  `ENV HEADER="Cookie: a=b; token=${FAKE_VALUE}"`,
+  `ENV HEADER='X-Token: a DB_PASSWORD=${FAKE_VALUE} c'`,
+  `ENV API_TOKEN "Authorization: Bearer ${FAKE_VALUE}"`,
+  `ENV API_TOKEN=https://me:${FAKE_VALUE}@h.example?a=1&token=${FAKE_VALUE}`,
+  `ENV LOGIN="curl -u me:${FAKE_VALUE} DB_PASSWORD=${FAKE_VALUE}"`,
   `ONBUILD ENV DB_PASSWORD ${FAKE_VALUE}`,
   `ARG DB_PASSWORD=${FAKE_VALUE}`,
 ] as const;
@@ -117,6 +122,14 @@ describe("a split ENV shows all but the value", () => {
     [
       ["ENV DB_SEC\\", "RET=$FROM_BUILD \\", "  PORT=80"],
       ["ENV DB_SEC\\", "RET=$FROM_BUILD \\", "  PORT=80"],
+    ],
+    [
+      ['ENV H="Cookie: a=b; tok\\', `en=${FAKE_VALUE}" MODE=prod`],
+      ['ENV H="Cookie: ***', '" MODE=prod'],
+    ],
+    [
+      ["ENV U=https://h.example/x?tok\\", `en=${FAKE_VALUE} \\`, "  PORT=80"],
+      ["ENV U=https://h.example/x?***", " \\", "  PORT=80"],
     ],
   ])("%j", (lines, frame) => {
     expect(redactSecretLines(lines)).toEqual(frame);
