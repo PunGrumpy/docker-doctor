@@ -1,3 +1,4 @@
+import { splitNames } from "../parsers/ignore-comment";
 import { findRuleByName } from "../rules/index";
 import { redactSecrets } from "../rules/redact-secrets";
 import type {
@@ -26,17 +27,30 @@ const MAX_UNKNOWN_NAME_LENGTH = 80;
 // whatever the comment's author typed.
 const HIDDEN_CHARS_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{E0000}-\u{E007F}]+/gu;
 
+const BLANK_RE = /\s/u;
+
+// The text without its hidden characters. One that is a blank separates two
+// names, so it stays as a space.
+const withoutHiddenCharacters = (text: string): string =>
+  text.replaceAll(HIDDEN_CHARS_RE, (hidden) =>
+    BLANK_RE.test(hidden) ? " " : ""
+  );
+
+const capName = (name: string): string =>
+  name.length > MAX_UNKNOWN_NAME_LENGTH
+    ? `${name.slice(0, MAX_UNKNOWN_NAME_LENGTH)}…`
+    : name;
+
+// The names are masked as one text, because `--password value` is two names.
 // Hidden characters go first so they cannot split a credential that
 // redactSecrets would otherwise mask.
-const describeUnknownName = (name: string): string => {
-  const safe = redactSecrets(name.replaceAll(HIDDEN_CHARS_RE, ""));
+const describeUnknownNames = (namesText: string): string => {
+  const shown = splitNames(redactSecrets(withoutHiddenCharacters(namesText)));
+  const unknown = shown.filter((name) => findRuleByName(name) === undefined);
+  const noun = unknown.length === 1 ? "rule" : "rules";
+  const quoted = unknown.map((name) => `"${capName(name)}"`).join(", ");
 
-  const shown =
-    safe.length > MAX_UNKNOWN_NAME_LENGTH
-      ? `${safe.slice(0, MAX_UNKNOWN_NAME_LENGTH)}…`
-      : safe;
-
-  return `"${shown}"`;
+  return `unknown ${noun} ${quoted} in an ignore comment`;
 };
 
 interface Reason {
@@ -80,25 +94,23 @@ const indexFile = (
   const fileWarnings = warnings.map((warning) => ({ file, ...warning }));
 
   for (const directive of directives) {
-    const unknown: string[] = [];
+    let hasUnknownName = false;
 
     for (const name of directive.names) {
       const rule = findRuleByName(name);
 
       if (rule === undefined) {
-        unknown.push(describeUnknownName(name));
+        hasUnknownName = true;
       } else {
         addDirective(ignores, directive, rule.key);
       }
     }
 
-    if (unknown.length > 0) {
-      const noun = unknown.length === 1 ? "rule" : "rules";
-
+    if (hasUnknownName) {
       fileWarnings.push({
         file,
         line: directive.line,
-        message: `unknown ${noun} ${unknown.join(", ")} in an ignore comment`,
+        message: describeUnknownNames(directive.namesText),
       });
     }
   }

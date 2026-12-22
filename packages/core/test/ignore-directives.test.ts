@@ -26,6 +26,7 @@ describe("ignore comment syntax", () => {
     expect(parseIgnoreComment("# docker-doctor-ignore no-root-user")).toEqual({
       form: "line",
       names: ["no-root-user"],
+      namesText: "no-root-user",
       reason: null,
     });
   });
@@ -38,6 +39,7 @@ describe("ignore comment syntax", () => {
     ).toEqual({
       form: "line",
       names: ["a", "docker-doctor/b", "c"],
+      namesText: "a, docker-doctor/b c",
       reason: "the platform sets --user",
     });
   });
@@ -53,6 +55,7 @@ describe("ignore comment syntax", () => {
     expect(parseIgnoreComment("# docker-doctor-ignore -- why")).toEqual({
       form: "line",
       names: [],
+      namesText: "",
       reason: "why",
     });
   });
@@ -94,6 +97,7 @@ describe("Dockerfile ignore comments", () => {
       {
         line: 2,
         names: ["no-root-user"],
+        namesText: "no-root-user",
         reason: null,
         scope: { kind: "line", line: 3 },
       },
@@ -179,6 +183,7 @@ describe("Dockerfile ignore comments", () => {
       {
         line: 2,
         names: ["a"],
+        namesText: "a",
         reason: "why",
         scope: { kind: "line", line: 3 },
       },
@@ -192,6 +197,7 @@ describe("Dockerfile ignore comments", () => {
       {
         line: 1,
         names: ["a"],
+        namesText: "a",
         reason: null,
         scope: { kind: "file" },
       },
@@ -207,6 +213,7 @@ describe("Dockerfile ignore-file comments", () => {
       {
         line: 1,
         names: ["a"],
+        namesText: "a",
         reason: "legacy",
         scope: { kind: "file" },
       },
@@ -268,6 +275,7 @@ describe("Compose ignore comments", () => {
       {
         line: 3,
         names: ["no-privileged-service"],
+        namesText: "no-privileged-service",
         reason: "build agent",
         scope: { kind: "line", line: 3 },
       },
@@ -282,6 +290,7 @@ describe("Compose ignore comments", () => {
       {
         line: 3,
         names: ["x"],
+        namesText: "x",
         reason: null,
         scope: { kind: "line", line: 6 },
       },
@@ -335,6 +344,7 @@ describe("Compose ignore comments", () => {
       {
         line: 3,
         names: ["x"],
+        namesText: "x",
         reason: "why",
         scope: { kind: "line", line: 4 },
       },
@@ -349,6 +359,7 @@ describe("Compose ignore comments", () => {
       {
         line: 1,
         names: ["x"],
+        namesText: "x",
         reason: null,
         scope: { kind: "file" },
       },
@@ -363,6 +374,7 @@ describe("Compose ignore comments", () => {
       {
         line: 3,
         names: ["x"],
+        namesText: "x",
         reason: "why",
         scope: { kind: "file" },
       },
@@ -378,13 +390,25 @@ describe("Compose ignore comments", () => {
 
     expect(readComposeIgnores(after)).toEqual({
       directives: [
-        { line: 2, names: ["x"], reason: "after", scope: { kind: "file" } },
+        {
+          line: 2,
+          names: ["x"],
+          namesText: "x",
+          reason: "after",
+          scope: { kind: "file" },
+        },
       ],
       warnings: [],
     });
     expect(readComposeIgnores(before)).toEqual({
       directives: [
-        { line: 1, names: ["x"], reason: "before", scope: { kind: "file" } },
+        {
+          line: 1,
+          names: ["x"],
+          namesText: "x",
+          reason: "before",
+          scope: { kind: "file" },
+        },
       ],
       warnings: [],
     });
@@ -395,7 +419,13 @@ describe("Compose ignore comments", () => {
       "%YAML 1.2\n%TAG !e! tag:example.com,2026:\n---\n# docker-doctor-ignore-file x\nservices:\n  a:\n    image: x\n";
 
     expect(readComposeIgnores(content).directives).toEqual([
-      { line: 4, names: ["x"], reason: null, scope: { kind: "file" } },
+      {
+        line: 4,
+        names: ["x"],
+        namesText: "x",
+        reason: null,
+        scope: { kind: "file" },
+      },
     ]);
   });
 

@@ -39,6 +39,9 @@ export type IgnoreScope = { kind: "file" } | { kind: "line"; line: number };
 export interface IgnoreDirective {
   // Rule names as written in the comment, before they are resolved.
   names: string[];
+  // The text the names were read from. A secret can span two names, so a
+  // warning masks this text and not each name.
+  namesText: string;
   reason: string | null;
   // The line of the comment itself.
   line: number;
