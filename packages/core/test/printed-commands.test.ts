@@ -30,11 +30,15 @@ describe("a command that a RUN only prints", () => {
     casesOf([
       'echo "Run COMMAND first"',
       "echo COMMAND",
-      "printf 'COMMAND\\n' > /usage.txt",
+      "printf 'COMMAND\\n'",
       "true && echo 'COMMAND'",
-      "true; echo 'COMMAND' \\\n  > /usage.txt",
+      "false || echo 'COMMAND failed' >&2",
+      "true; echo 'COMMAND' \\\n  > /dev/stderr",
       'if true; then echo "COMMAND"; else echo "COMMAND"; fi',
+      "for i in 1 2; do echo 'COMMAND'; done",
       '(echo "COMMAND")',
+      "{ echo 'COMMAND'; }",
+      '--mount=type=cache,target=/x echo "Run COMMAND first"',
     ])
   )("gives no %s finding: %s", (rule, script) => {
     expect(rulesOf("COPY . .", `RUN ${script}`)).not.toContain(rule);
@@ -64,6 +68,21 @@ describe("a command that runs beside or inside an echo", () => {
       'echo "$(COMMAND)"',
       "echo `COMMAND`",
       "echo 'COMMAND' | sh",
+      "{ echo 'COMMAND'; } | sh",
+      "(echo 'COMMAND'; echo 'exit') | sh",
+      "echo 'COMMAND' > /tmp/i.sh; sh /tmp/i.sh",
+      "echo 'COMMAND' >> r.sh && chmod +x r.sh && ./r.sh",
+      "echo x > >(COMMAND)",
+      "echo <(COMMAND)",
+      "echo start & COMMAND",
+      "echo start &\\\n  COMMAND",
+      "echo it\\'s ready && COMMAND",
+      'echo \\" && COMMAND',
+      "echo don\\'t panic && COMMAND && echo that\\'s it",
+      "echo $'it\\'s' && COMMAND",
+      "echo Don't stop && COMMAND",
+      "echo Don't stop && COMMAND && echo it's done",
+      "echo-server COMMAND",
       'sh -c "COMMAND"',
       "<<EOF\ntrue; echo start\nCOMMAND\nEOF",
       "<<EOF\necho start\nCOMMAND\nEOF",
@@ -71,4 +90,89 @@ describe("a command that runs beside or inside an echo", () => {
   )("gives a %s finding: %s", (rule, script) => {
     expect(rulesOf("COPY . .", `RUN ${script}`)).toContain(rule);
   });
+});
+
+const PRINTED = [
+  "npm install",
+  "'npm install'",
+  '"npm install"',
+  '"$(npm install)"',
+  "`npm install`",
+  "start",
+  "it\\'s",
+  "don\\'t",
+  `"it's"`,
+  '\\"',
+  `'a "'`,
+  '"a; echo b"',
+  "''",
+];
+
+const JOINTS = [" && ", " && ", "; ", " || ", " & ", " | "];
+
+// Scripts of up to four commands, some of them in a group.
+const randomScripts = (count: number): string[] => {
+  let state = 20_261_223;
+
+  const below = (limit: number): number => {
+    state = (state * 48_271) % 2_147_483_647;
+
+    return state % limit;
+  };
+
+  const command = (): string => {
+    const texts = Array.from(
+      { length: 1 + below(3) },
+      () => PRINTED[below(PRINTED.length)]
+    );
+
+    const forms = [
+      "npm install",
+      "true",
+      `echo ${texts.join(" ")}`,
+      `echo ${texts.join(" ")} >&2`,
+      `printf ${texts.join(" ")}`,
+      `{ echo ${texts.join(" ")}; }`,
+      `(echo ${texts.join(" ")}; true)`,
+    ];
+
+    return forms[below(forms.length)] ?? "";
+  };
+
+  return Array.from({ length: count }, () => {
+    let script = command();
+
+    for (let more = below(4); more > 0; more -= 1) {
+      script += `${JOINTS[below(JOINTS.length)]}${command()}`;
+    }
+
+    return script;
+  });
+};
+
+// `sh` runs each script with an `npm` that writes the script's index.
+const indexesThatInstall = (scripts: string[]): number[] => {
+  const { stdout } = Bun.spawnSync([
+    "sh",
+    "-c",
+    'exec 3>&1 >/dev/null 2>&1; npm() { echo "$index" >&3; }; index=0; for script; do ( eval "$script"; wait ); index=$((index + 1)); done',
+    "sh",
+    ...scripts,
+  ]);
+
+  return [...new Set(stdout.toString().split("\n").filter(Boolean))].map(
+    Number
+  );
+};
+
+test("each RUN that a shell installs in is reported", () => {
+  const scripts = randomScripts(600);
+  const installing = indexesThatInstall(scripts).map((index) => scripts[index]);
+
+  expect(installing.length).toBeGreaterThan(200);
+  expect(
+    installing.filter(
+      (script) => !rulesOf("COPY . .", `RUN ${script}`).includes("order-layers")
+    )
+  ).toEqual([]);
 });

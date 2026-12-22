@@ -1,6 +1,7 @@
 import { parseCopyArgs } from "../parsers/add-args";
 import { parseExecForm } from "../parsers/exec-form";
 import { runCommandWords } from "../parsers/run-commands";
+import { stripRunFlags } from "../parsers/run-flags";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { isDefaultYarnInstall } from "../parsers/yarn-args";
 import type {
@@ -78,38 +79,48 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 // `.`, `..`, `./pkg`, `../pkg` and `/app`, each with optional `[extras]`.
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
-// An `echo` or `printf` that runs no command to get its text.
-const PRINTS_RE =
-  /^(?:\s|[({]|(?:then|do|else)\b)*(?:echo|printf)\s(?![\s\S]*(?:\$\(|`))/u;
+// An `echo` or `printf` at the start of a command.
+const PRINTS_RE = /^(?:\s|[({]|(?:then|do|else)\b)*(?:echo|printf)\s/u;
+
+const SUBSTITUTION_RE = /\$\(|`/u;
+
+// What joins two commands or sends a text to stderr or a device.
+const RUNS_NO_TEXT_RE = /&&|\|\||>&[12]|>\s*\/dev\//gu;
+
+// Where a RUN may run what an `echo` prints, or where a quoted text may end
+// before `maskQuotedText` says so: a pipe, a file, a single `&`, a backslash
+// and an apostrophe in a word.
+const MAY_RUN_TEXT_RE = /[\\<>|&]|[$\w]'/u;
+
+// Whether every `echo` and `printf` of a script only prints.
+const onlyPrints = (script: string, masked: string): boolean =>
+  !SUBSTITUTION_RE.test(script) &&
+  !MAY_RUN_TEXT_RE.test(masked.replaceAll(RUNS_NO_TEXT_RE, " ")) &&
+  (masked.match(QUOTE_RE)?.length ?? 0) % 2 === 0;
 
 // The commands of a RUN, split at `&&`, `||`, `;` and `|` outside quotes. One
 // that only prints is left out, because `echo "run npm install first"`
-// installs nothing. Two are kept: one in front of a pipe, as a shell can run
-// what it prints, and one in a heredoc, whose lines `args` joins, so the next
-// command may follow it.
+// installs nothing. A heredoc keeps all, because `args` joins its lines and the
+// next command may follow an `echo` there.
 const shellCommands = ({
   args,
   heredocHeader,
 }: DockerfileInstruction): string[] => {
+  const script = stripRunFlags(args);
+  const masked = maskQuotedText(script);
   const commands: string[] = [];
   let start = 0;
 
-  const add = (command: string, separator?: string) => {
-    const isKept = heredocHeader !== undefined || separator === "|";
-
-    if (isKept || !PRINTS_RE.test(command)) {
-      commands.push(command);
-    }
-  };
-
-  for (const match of maskQuotedText(args).matchAll(SHELL_SEPARATOR_RE)) {
-    add(args.slice(start, match.index), match[0]);
+  for (const match of masked.matchAll(SHELL_SEPARATOR_RE)) {
+    commands.push(script.slice(start, match.index));
     start = match.index + match[0].length;
   }
 
-  add(args.slice(start));
+  commands.push(script.slice(start));
 
-  return commands;
+  return heredocHeader === undefined && onlyPrints(script, masked)
+    ? commands.filter((command) => !PRINTS_RE.test(command))
+    : commands;
 };
 
 const startsWithInstall = (words: string[]): boolean =>
