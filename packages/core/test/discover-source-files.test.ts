@@ -72,6 +72,23 @@ const sourceCases = [
     name: "dockerfile.txt",
     title: "prose",
   },
+  {
+    content:
+      "on: push\njobs:\n  image:\n    steps:\n      - run: |\n          env API_TOKEN=fakevalue1 make image\n",
+    name: "dockerfile.yml",
+    title: "a GitHub workflow",
+  },
+  {
+    content:
+      "--- a/Dockerfile\n+++ b/Dockerfile\n@@ -1,2 +1,2 @@\n FROM node:latest\n-USER root\n+USER node\n",
+    name: "Dockerfile.patch",
+    title: "a patch that quotes a Dockerfile",
+  },
+  {
+    content: '{ "name": "Dockerfile", "patterns": [] }\n',
+    name: "dockerfile.json",
+    title: "a grammar",
+  },
 ];
 
 const dockerfileCases = [
@@ -120,6 +137,11 @@ const dockerfileCases = [
     content: "FROM alpine:3.20\n",
     name: "Dockerfile.txt",
     title: "a FROM under a document extension",
+  },
+  {
+    content: "# The CI image.\nFROM alpine:3.20\n",
+    name: "Dockerfile.yml",
+    title: "a FROM under a data extension",
   },
 ];
 
