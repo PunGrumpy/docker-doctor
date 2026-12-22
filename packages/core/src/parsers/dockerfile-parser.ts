@@ -13,6 +13,7 @@ import {
 } from "./dockerfile-directives";
 import {
   hasDockerfilePrefix,
+  isDocument,
   looksMisspelled,
   startsDockerfile,
 } from "./dockerfile-start";
@@ -418,17 +419,27 @@ const usesDockerfileSyntax = (content: string): boolean => {
   );
 };
 
-// `dockerfile.site` with the line `user nginx;` is not a Dockerfile, so a file
-// with such a name has to start with a FROM, an ARG or a mistake like
-// `FRMO node:22`.
-const looksLikeDockerfile = (
+// Whether the unknown line is a mistake in a Dockerfile. `dockerfile.site` with
+// the line `user nginx;` is none, so a file with such a name has to start with a
+// FROM, an ARG or a mistake like `FRMO node:22`. A document holds other text.
+const isMistake = (
   first: DockerfileInstruction,
   unknown: UnknownLine,
   file: string
-): boolean =>
-  !hasDockerfilePrefix(file) ||
-  looksMisspelled(unknown.text) ||
-  (first.line < unknown.line && startsDockerfile(first));
+): boolean => {
+  if (!hasDockerfilePrefix(file)) {
+    return true;
+  }
+
+  if (isDocument(file)) {
+    return false;
+  }
+
+  return (
+    looksMisspelled(unknown.text) ||
+    (first.line < unknown.line && startsDockerfile(first))
+  );
+};
 
 // The first line on which Docker's own frontend fails, or null when it knows
 // each instruction or does not read the file as it stands. A file with no known
@@ -448,7 +459,7 @@ const findRejectedLine = (
   const isReadAsItStands =
     !(isTemplate || isTemplateName(file)) && usesDockerfileSyntax(content);
 
-  return isReadAsItStands && looksLikeDockerfile(first, unknown, file)
+  return isReadAsItStands && isMistake(first, unknown, file)
     ? unknown.line
     : null;
 };

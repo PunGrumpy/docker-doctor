@@ -89,49 +89,6 @@ const sourceCases = [
     name: "dockerfile.json",
     title: "a grammar",
   },
-  {
-    content: "FROM alpine\n\nThis page explains the image.\n",
-    name: "Dockerfile.md",
-    title: "prose below a FROM",
-  },
-  {
-    content: "From scratch\n\nWe build the image in two steps.\n",
-    name: "Dockerfile.txt",
-    title: "prose below a line that reads as a FROM",
-  },
-  {
-    content: "FROM alpine\n-----------\n\nThe smallest base.\n",
-    name: "dockerfile.rst",
-    title: "a heading that reads as a FROM",
-  },
-  {
-    content:
-      "FROM alpine\n\nThe smallest base.\nRun it with docker.\nAdd a user.\nCopy the files.\n",
-    name: "Dockerfile.md",
-    title: "prose whose lines start with keywords",
-  },
-  {
-    content:
-      "FROM alpine\n\nBuild the image with:\n\n$ docker build -t app .\n",
-    name: "Dockerfile.md",
-    title: "prose with a shell prompt",
-  },
-  {
-    content: "FROM alpine\n\n{{< note >}}\nThe smallest base.\n",
-    name: "Dockerfile.md",
-    title: "prose with a tag of a template",
-  },
-  {
-    content:
-      "FROM alpine\n\nWrite a file like this:\n\nRUN cat <<EOF > /etc/motd\n",
-    name: "Dockerfile.adoc",
-    title: "prose with a heredoc that never closes",
-  },
-  {
-    content: "FROM alpine\n\nอิมเมจนี้เล็กที่สุด\n",
-    name: "Dockerfile.txt",
-    title: "prose in Thai",
-  },
 ];
 
 const dockerfileCases = [
@@ -212,6 +169,16 @@ const dockerfileCases = [
     content: "From node:22\nRun npm ci\nUser root\n",
     name: "Dockerfile.txt",
     title: "keywords that start with one capital letter",
+  },
+  {
+    content: "From node:22\nEnv PORT=3000\nRnu npm ci\nUser root\n",
+    name: "Dockerfile.txt",
+    title: "such keywords and a misspelled one",
+  },
+  {
+    content: "# Example\n\nFROM alpine:3.20\nUSER app\n\nBuild it.\n",
+    name: "Dockerfile.md",
+    title: "prose around a Dockerfile",
   },
   {
     content: "FROM node:22\nRUN cat <<EOF > /x\nnever closed\n",

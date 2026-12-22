@@ -205,6 +205,20 @@ describe("a file BuildKit does not read as it stands", () => {
     }
   );
 
+  // The scan cannot tell a mistake in a Dockerfile from the text around one.
+  test.each(["adoc", "html", "markdown", "md", "mdx", "rst", "TXT"])(
+    "a document named Dockerfile.%s keeps its instructions",
+    (extension) => {
+      for (const line of ["USR root", "- pin the tag", "Build it.", "</pre>"]) {
+        for (let index = 0; index <= LINES.length; index += 1) {
+          expect(
+            parseDockerfile(withLine(index, line), `Dockerfile.${extension}`)
+          ).toHaveLength(LINES.length);
+        }
+      }
+    }
+  );
+
   test("a file with no known instruction has nothing to scan", () => {
     expect(parseDockerfile("TODO: write this\nsoon\n")).toEqual([]);
   });

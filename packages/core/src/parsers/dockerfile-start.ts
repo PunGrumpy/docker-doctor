@@ -4,6 +4,16 @@ import type { DockerfileInstruction } from "../types/index";
 
 const DOCKERFILE_PREFIX = "dockerfile.";
 
+export const DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([
+  "adoc",
+  "html",
+  "markdown",
+  "md",
+  "mdx",
+  "rst",
+  "txt",
+]);
+
 // `arg = 1` is an assignment in another language, not an ARG.
 const ARG_ARGS_RE = /^[^=\s]/u;
 
@@ -32,3 +42,10 @@ export const looksMisspelled = (line: string): boolean =>
  */
 export const hasDockerfilePrefix = (file: string): boolean =>
   path.basename(file).toLowerCase().startsWith(DOCKERFILE_PREFIX);
+
+export const extensionOf = (file: string): string =>
+  path.extname(file).slice(1).toLowerCase();
+
+/** True for a name like `Dockerfile.md`. Such a file may quote a Dockerfile. */
+export const isDocument = (file: string): boolean =>
+  DOCUMENT_EXTENSIONS.has(extensionOf(file));
