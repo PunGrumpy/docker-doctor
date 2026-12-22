@@ -65,10 +65,6 @@ const HEREDOC_WORD_RE = /^(?<fd>\d*)<<(?<dash>-?)(?<delimiter>[^<]*)$/u;
 const BEFORE_DELIMITER_RE = /^[\t\r ]*\uFEFF?/u;
 const SHELL_OPERATOR_RE = /[;&|()>]/u;
 
-// BuildKit opens a heredoc across these blanks only, so joinBlanks keeps any
-// other blank apart from them.
-const PLAIN_BLANKS_RE = /^[\t\r ]+$/u;
-
 // Go counts this as a space and `\s` does not. A vertical tab stands in for it
 // in the arguments, as BuildKit treats the two alike there.
 const NEXT_LINE = "\u0085";
@@ -353,14 +349,6 @@ const textBeforeEscape = (
     : null;
 };
 
-const joinBlanks = (blanks: string): string => {
-  if (blanks === "") {
-    return "";
-  }
-
-  return PLAIN_BLANKS_RE.test(blanks) ? " " : VERTICAL_TAB;
-};
-
 // BuildKit joins the lines of an instruction with nothing between them, so a
 // word may go on in the next line. The blanks around a break stay there, and
 // the text the rules read has one for them.
@@ -383,8 +371,9 @@ const processInstructionLine = (
   } else if (text === "") {
     state.headerBlanks += part;
   } else {
-    state.header +=
-      joinBlanks(state.headerBlanks + part.slice(0, textStart)) + text;
+    const hasBlanks = state.headerBlanks !== "" || textStart > 0;
+
+    state.header += (hasBlanks ? " " : "") + text;
     state.headerBlanks = part.slice(textStart + text.length);
   }
 
