@@ -2,7 +2,6 @@ import type { Document, Scalar, Tags } from "yaml";
 import { Composer, LineCounter } from "yaml";
 
 import { stripLeadingBom } from "./dockerfile-directives";
-import type { YamlToken } from "./yaml-tokens";
 import { isQuoted, parseTokens, readTokens } from "./yaml-tokens";
 
 // go-yaml, which reads the files for Compose, ends a line at these too
@@ -84,80 +83,6 @@ export const toYamlText = (content: string): YamlText => {
     : source;
 
   return { lineCounter, text };
-};
-
-// The yaml package cuts a quoted value where a line starts too far left. It
-// then takes the last quote of `'it''` or `"it\"` for the closing one, though
-// the quote is part of the value, and go-yaml reads on.
-const isClosed = (quoted: string): boolean => {
-  const inner = quoted.slice(1, -1);
-  const escapeCharacter = quoted.startsWith("'") ? "'" : "\\";
-  let end = inner.length;
-
-  while (inner[end - 1] === escapeCharacter) {
-    end -= 1;
-  }
-
-  return (inner.length - end) % 2 === 0;
-};
-
-const describeOtherReading = (
-  { bracket, isValue, text }: YamlToken,
-  next = " "
-): string | undefined => {
-  if (isValue) {
-    return bracket !== undefined && text.startsWith("?")
-      ? 'A "?" in brackets starts a key in some versions of Compose'
-      : undefined;
-  }
-
-  switch (text[0]) {
-    case "'":
-    case '"': {
-      return isClosed(text) ? undefined : "Missing closing quote";
-    }
-
-    case "!": {
-      return next.trim() === ""
-        ? undefined
-        : "A tag ends only at a blank in some versions of Compose";
-    }
-
-    case "&":
-    case "*": {
-      return /^.[\w-]+[:?]/u.test(text)
-        ? 'An anchor name ends at a ":" or "?" in some versions of Compose'
-        : undefined;
-    }
-
-    default: {
-      return undefined;
-    }
-  }
-};
-
-/**
- * Says where Compose may read a file in another way than the yaml package,
- * which would hide a setting from every rule. Except for the quotes, these
- * are habits of go-yaml v3, which compose-go 2.9 reads with. compose-go 2.18
- * reads with go-yaml v4, which dropped them, so the file has two meanings.
- */
-export const findOtherReading = ({
-  lineCounter,
-  text,
-}: YamlText): string | undefined => {
-  for (const token of readTokens(text)) {
-    const next = text[token.start + token.text.length];
-    const said = describeOtherReading(token, next);
-
-    if (said !== undefined) {
-      const { col, line } = lineCounter.linePos(token.start);
-
-      return `${said} at line ${line}, column ${col}`;
-    }
-  }
-
-  return undefined;
 };
 
 const BINARY_TAG = "tag:yaml.org,2002:binary";

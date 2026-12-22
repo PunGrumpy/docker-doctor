@@ -40,6 +40,35 @@ const HIDDEN = [
     5,
   ],
   [
+    "privileged behind a comment without a blank after the hash",
+    service("    command:\n    #- foo\n      |\n    privileged: true\n"),
+    5,
+  ],
+  [
+    "privileged behind an empty line and a comment",
+    service("    command:\n\n# none\n      |\n    privileged: true\n"),
+    6,
+  ],
+  [
+    "privileged as a complex key behind a comment",
+    service(
+      "    command:\n    #- foo\n      run\n    ? privileged\n    : true\n"
+    ),
+    5,
+  ],
+  [
+    "a capability behind a comment in the item before",
+    service("    cap_add:\n      -\n      #none\n        |\n      - ALL\n"),
+    6,
+  ],
+  [
+    "a token behind a comment",
+    service(
+      "    environment:\n      A:\n      #none\n        |\n      API_TOKEN: Hunter2Hunter2\n"
+    ),
+    6,
+  ],
+  [
     "privileged behind a question mark",
     "services:\n  web: {image: 'nginx:1.27', ?privileged: true}\n",
     2,
@@ -161,9 +190,6 @@ describe("a secret in brackets that ends in a colon", () => {
 
 const SEEDS = 400;
 
-// Words that need no quotes anywhere.
-const WORDS = ["a", "b c", "ALL", "x-1", "1.27.0", "k=v", "u/v:w"] as const;
-
 const createDraw = (seed: number) => {
   let state = seed * 7919 + 1;
 
@@ -173,6 +199,56 @@ const createDraw = (seed: number) => {
     return state % limit;
   };
 };
+
+// Values that stand on lines of their own, below their key.
+const VALUES_BELOW = [
+  { found: "", text: "    |" },
+  { found: "", text: "    >-" },
+  { found: "b\nc\n", text: "    |\n     b\n     c" },
+  { found: "b", text: "    b" },
+  { found: "b c", text: "    b\n    c" },
+  { found: "b", text: "    'b'" },
+  { found: ["b", "c"], text: "    - b\n    - c" },
+  { found: { b: "c" }, text: "    b: c" },
+  { found: ["b", "c"], text: "    [b, c]" },
+] as const;
+
+// A mapping with such values, and comments and empty lines above them. To YAML
+// none of those says anything about the value.
+const writeBelow = (seed: number) => {
+  const draw = createDraw(seed);
+  const lines = ["a:"];
+  const entries: [string, (typeof VALUES_BELOW)[number]["found"]][] = [];
+  // Whether each comment stands further right than its key.
+  let isDeep = true;
+
+  for (let index = 0; index <= 1 + draw(3); index += 1) {
+    lines.push(draw(4) === 0 ? `  ? k${index}\n  :` : `  k${index}:`);
+
+    for (let count = draw(3); count > 0; count -= 1) {
+      const column = draw(6);
+
+      isDeep &&= column > 2;
+      lines.push(
+        draw(3) === 0 ? "" : " ".repeat(column) + ["#c", "# c"][draw(2)]
+      );
+    }
+
+    const { found, text } = VALUES_BELOW[draw(9)] ?? VALUES_BELOW[0];
+
+    lines.push(text);
+    entries.push([`k${index}`, found]);
+  }
+
+  return {
+    isDeep,
+    value: { a: Object.fromEntries(entries) },
+    yaml: `${lines.join("\n")}\n`,
+  };
+};
+
+// Words that need no quotes anywhere.
+const WORDS = ["a", "b c", "ALL", "x-1", "1.27.0", "k=v", "u/v:w"] as const;
 
 // One mapping of a list, a mapping and a text, and the file that go-yaml v3
 // reads as that mapping. `tricks` lets it write a value in one of the ways
@@ -226,6 +302,27 @@ const writeCase = (seed: number, tricks: boolean) => {
     ].join("\n"),
   };
 };
+
+describe("a mapping with values below comments", () => {
+  test("is read or refused, and read when no comment stands left of a value", () => {
+    let refused = 0;
+
+    for (let seed = 1; seed <= 5 * SEEDS; seed += 1) {
+      const { isDeep, value, yaml } = writeBelow(seed);
+      const { error, value: found } = read(yaml);
+
+      if (error === undefined || isDeep) {
+        expect({ found, seed }).toEqual({ found: value, seed });
+      } else {
+        expect(error).toBeInstanceOf(ParseError);
+        refused += 1;
+      }
+    }
+
+    expect(refused).toBeGreaterThan(SEEDS / 2);
+    expect(refused).toBeLessThan(4 * SEEDS);
+  });
+});
 
 describe("a mapping written in many ways", () => {
   test("is read when no version of Compose reads something else", () => {

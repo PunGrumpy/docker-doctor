@@ -23,7 +23,8 @@ import type { ComposeLocator, ComposeValue } from "../types/index";
 import type { MergeRule } from "./compose-overlay";
 import { mergeEntries, mergeRuleAt, overlayCompose } from "./compose-overlay";
 import { isComposeMapping, isComposeValue } from "./compose-value";
-import { findOtherReading, isBinary, parseComposeYaml } from "./go-yaml";
+import { isBinary, parseComposeYaml } from "./go-yaml";
+import { findOtherReading } from "./yaml-other-reading";
 import type { AliasTargets } from "./yaml-to-js";
 import { findAliasTargets, isMergeKey, toJsValue } from "./yaml-to-js";
 
