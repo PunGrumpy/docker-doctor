@@ -42,6 +42,17 @@ describe("the message of a Compose file that yaml cannot read", () => {
     }
   );
 
+  test.each([
+    ["block mapping", "", "", 1],
+    ["flow sequence", "a: [", "]", 1205],
+  ])("says that the key of a %s is too long", (name, open, close, column) => {
+    const key = SECRET.repeat(60);
+
+    expect(parseErrorOf(`${open}${key}: 1${close}\n`)?.message).toBe(
+      `The : indicator must be at most 1024 chars after the start of an implicit ${name} key at line 1, column ${column}`
+    );
+  });
+
   // Each seed is a file of random YAML syntax around words that no message
   // of yaml's own holds.
   test("quotes nothing from any file", () => {

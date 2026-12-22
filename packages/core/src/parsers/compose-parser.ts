@@ -34,9 +34,10 @@ import {
 } from "./yaml-to-js";
 
 // Where a message of yaml's starts to quote the file. One of them starts with
-// the quote: `The !a! tag has no suffix`.
+// the quote: `The !a! tag has no suffix`. The colon of `The : indicator must
+// be at most 1024 chars` starts none.
 const YAML_QUOTE_RE =
-  /: |(?<=^Unsupported YAML version|^Invalid escape sequence) |^The /u;
+  /(?<!^The ): |(?<=^Unsupported YAML version|^Invalid escape sequence) |^The (?=\S+ tag has no suffix)/u;
 
 // yaml quotes the text it could not read, and that text can be a secret: it
 // reads a password that starts with `|`, `*` or `!` as a block, an alias or a
@@ -46,7 +47,7 @@ const describeYamlError = (
   cause: unknown,
   lineCounter: LineCounter
 ): string => {
-  // The limits below throw an Error of their own, which quotes nothing.
+  // Any other error is one of this parser's own, and those quote nothing.
   if (!(cause instanceof YAMLParseError)) {
     return cause instanceof Error ? cause.message : String(cause);
   }
