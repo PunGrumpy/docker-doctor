@@ -80,6 +80,10 @@ export interface HeredocOpener {
 
 interface ParserState {
   instructions: DockerfileInstruction[];
+  // The instruction's lines read so far, joined, without a heredoc body.
+  header: string;
+  // Whether a blank came before the escape character of the last line.
+  headerEndsInBlank: boolean;
   currentInstruction: string;
   currentArgs: string;
   startLine: number;
@@ -93,6 +97,8 @@ const createParserState = (escapeCharacter: string): ParserState => ({
   currentArgs: "",
   currentInstruction: "",
   escapeCharacter,
+  header: "",
+  headerEndsInBlank: false,
   heredocHeader: null,
   heredocQueue: [],
   instructions: [],
@@ -116,6 +122,8 @@ const closeInstruction = (state: ParserState): void => {
     state.instructions.push(instruction);
   }
 
+  state.header = "";
+  state.headerEndsInBlank = false;
   state.currentInstruction = "";
   state.currentArgs = "";
   state.heredocHeader = null;
@@ -207,6 +215,11 @@ const canOpenHeredoc = (state: ParserState): boolean => {
 };
 
 const finishHeader = (state: ParserState): void => {
+  const matched = matchInstructionKeyword(state.header);
+
+  state.currentInstruction = matched?.instruction ?? "";
+  state.currentArgs = matched?.args ?? "";
+
   if (canOpenHeredoc(state) && state.currentArgs.includes("<<")) {
     state.heredocQueue = findHeredocOpeners(state.currentArgs);
 
@@ -220,37 +233,54 @@ const finishHeader = (state: ParserState): void => {
   closeInstruction(state);
 };
 
-// BuildKit continues a line only when the character before the trailing escape
-// is not the escape character too, so `COPY a.txt C:\\` is a finished line.
-const continuesLine = (line: string, escapeCharacter: string): boolean =>
-  line.endsWith(escapeCharacter) && line.at(-2) !== escapeCharacter;
+// The text before the escape character that continues a line, or null when the
+// line ends its instruction. As in BuildKit, only spaces and tabs may follow
+// the escape character, and one that follows another continues nothing, so
+// `COPY a.txt C:\\` is a finished line.
+const textBeforeEscape = (
+  line: string,
+  escapeCharacter: string
+): string | null => {
+  let end = line.length;
 
+  while (line[end - 1] === " " || line[end - 1] === "\t") {
+    end -= 1;
+  }
+
+  return line[end - 1] === escapeCharacter && line[end - 2] !== escapeCharacter
+    ? line.slice(0, end - 1)
+    : null;
+};
+
+const isBlank = (char: string | undefined): boolean =>
+  char !== undefined && WHITESPACE_RE.test(char);
+
+// BuildKit joins the lines of an instruction with nothing between them, so a
+// word may go on in the next line. The blanks around a break become one space.
 const processInstructionLine = (
   state: ParserState,
-  trimmed: string,
+  line: string,
   lineNum: number
 ): void => {
-  let lineContent = trimmed;
+  const continued = textBeforeEscape(line, state.escapeCharacter);
+  const part = continued ?? line;
+  const text = part.trim();
 
-  const hasContinuation = continuesLine(lineContent, state.escapeCharacter);
-
-  if (hasContinuation) {
-    lineContent = lineContent.slice(0, -1).trim();
-  }
-
-  if (state.currentInstruction) {
-    state.currentArgs += (state.currentArgs ? " " : "") + lineContent;
-  } else {
+  if (state.header === "") {
     state.startLine = lineNum;
-    const matched = matchInstructionKeyword(lineContent);
-
-    if (matched) {
-      state.currentInstruction = matched.instruction;
-      state.currentArgs = matched.args;
-    }
   }
 
-  if (!hasContinuation) {
+  const separatesWords =
+    state.header !== "" && (state.headerEndsInBlank || isBlank(part[0]));
+
+  if (text === "") {
+    state.headerEndsInBlank = separatesWords;
+  } else {
+    state.header += (separatesWords ? " " : "") + text;
+    state.headerEndsInBlank = isBlank(part.at(-1));
+  }
+
+  if (continued === null) {
     finishHeader(state);
   }
 };
@@ -263,7 +293,8 @@ export const parseDockerfile = (
   const lines = content.split(/\r?\n/u);
 
   for (const [i, rawLine] of lines.entries()) {
-    const trimmed = rawLine.replaceAll(NEXT_LINE, " ").trim();
+    const line = rawLine.replaceAll(NEXT_LINE, " ");
+    const trimmed = line.trim();
     const lineNum = i + 1;
     const insideHeredoc = state.heredocQueue.length > 0;
 
@@ -282,11 +313,12 @@ export const parseDockerfile = (
     if (insideHeredoc) {
       processHeredocLine(state, rawLine, trimmed);
     } else {
-      processInstructionLine(state, trimmed, lineNum);
+      processInstructionLine(state, line, lineNum);
     }
   }
 
-  if (state.currentInstruction && state.heredocQueue.length === 0) {
+  // The last line of the file may end in an escape character.
+  if (state.header !== "" && state.heredocQueue.length === 0) {
     finishHeader(state);
   }
 
