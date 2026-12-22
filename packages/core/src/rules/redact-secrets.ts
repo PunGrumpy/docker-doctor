@@ -1,5 +1,5 @@
 import {
-  matchParserDirective,
+  findEscapeDirectives,
   stripLeadingBom,
 } from "../parsers/dockerfile-directives";
 import {
@@ -799,22 +799,13 @@ const maskLeadingWord = (line: string): string =>
 
 // The escape directive sits in the run of parser directives at the top of
 // a Dockerfile. Any other file has none, so it keeps the backslash.
-const escapeCharacterOf = (lines: readonly string[]): EscapeCharacter => {
-  for (const [index, line] of lines.entries()) {
-    const directive = matchParserDirective(
-      index === 0 ? stripLeadingBom(line) : line
-    );
+const escapeCharacterOf = ([
+  first = "",
+  ...rest
+]: readonly string[]): EscapeCharacter => {
+  const [directive] = findEscapeDirectives([stripLeadingBom(first), ...rest]);
 
-    if (directive === null) {
-      break;
-    }
-
-    if (directive.key === "escape") {
-      return directive.value === "`" ? "`" : "\\";
-    }
-  }
-
-  return "\\";
+  return directive?.value === "`" ? "`" : "\\";
 };
 
 // The indexes of the lines BuildKit joins into one, each run in order. A

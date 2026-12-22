@@ -117,20 +117,26 @@ export const parseFrontendImage = (syntax: string): ImageRef => {
 export const DEFAULT_ESCAPE = "\\";
 const BACKTICK_ESCAPE = "`";
 
-// BuildKit accepts one escape directive, set to a backslash or a backtick,
-// and rejects any other Dockerfile, so this does too. It skips a shebang only
-// when it looks for `syntax`: the instruction parser reads `escape` from the
-// first line, so a shebang there ends the directive block. That parser also
-// drops the blanks before a line and every carriage return behind it first. The
-// one for `syntax` drops one carriage return, and a second is a value to it.
-export const getEscapeCharacter = (content: string, file: string): string => {
-  const lines = splitLines(content).map((line) =>
-    trimStartGoSpace(withoutLineEnd(line))
-  );
+/**
+ * The escape directives of a Dockerfile, given its lines without a byte order
+ * mark. BuildKit skips a shebang only when it looks for `syntax`: the
+ * instruction parser reads `escape` from the first line, so a shebang there
+ * ends the directive block. That parser also drops the blanks before a line and
+ * every carriage return behind it first. The one for `syntax` drops one
+ * carriage return, and a second is a value to it.
+ */
+export const findEscapeDirectives = (
+  lines: readonly string[]
+): ParserDirective[] =>
+  readDirectiveBlock(
+    lines.map((line) => trimStartGoSpace(withoutLineEnd(line))),
+    0
+  ).filter((directive) => directive.key === "escape");
 
-  const [first, repeated] = readDirectiveBlock(lines, 0).filter(
-    (directive) => directive.key === "escape"
-  );
+// BuildKit accepts one escape directive, set to a backslash or a backtick,
+// and rejects any other Dockerfile, so this does too.
+export const getEscapeCharacter = (content: string, file: string): string => {
+  const [first, repeated] = findEscapeDirectives(splitLines(content));
 
   if (repeated !== undefined) {
     throw new ParseError({
