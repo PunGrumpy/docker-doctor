@@ -545,7 +545,7 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   }
 
   const closer = lines.findIndex(
-    (line, index) => index >= start && line.trim() === heredoc.name
+    (line, index) => index >= start && isHeredocEnd(line, heredoc)
   );
 
   const body = lines.slice(start, closer === -1 ? undefined : closer);
