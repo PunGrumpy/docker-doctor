@@ -186,6 +186,17 @@ describe("a file BuildKit does not read as it stands", () => {
     }
   );
 
+  test.each(["arm64-m4", "built-in", "linux-vm", "sign_in", "templates"])(
+    "a file named Dockerfile.%s is no template",
+    (extension) => {
+      const content = withLine(5, "USR root");
+
+      expect(() => parseDockerfile(content, `Dockerfile.${extension}`)).toThrow(
+        "line 6 does not start with"
+      );
+    }
+  );
+
   test.each([
     ["a tag that ends in its instruction", ["RUN docker info -f '{{.ID}}'"]],
     ["a tag in a heredoc", ["COPY <<EOF /a", "{{ if x }}", "{%", "EOF"]],

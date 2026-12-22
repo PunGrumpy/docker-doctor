@@ -27,9 +27,18 @@ const TEMPLATE_EXTENSIONS = new Set([
   "vm",
 ]);
 
+// Behind another word only these say it. `linux-vm` and `built-in` are names of
+// ordinary Dockerfiles.
+const TEMPLATE_ENDING_RE = /[-_](?:template|tmpl|tpl)$/u;
+
 /** True for a name like `Dockerfile.j2` or `Dockerfile.debian-template`. */
-export const isTemplateName = (file: string): boolean =>
-  TEMPLATE_EXTENSIONS.has(extensionOf(file).split(/[-_]/u).at(-1) ?? "");
+export const isTemplateName = (file: string): boolean => {
+  const extension = extensionOf(file);
+
+  return (
+    TEMPLATE_EXTENSIONS.has(extension) || TEMPLATE_ENDING_RE.test(extension)
+  );
+};
 
 // `{{ steps }}`, `{% if dev %}`, `<% end %>`, `@STEPS@`, `__STEPS__`, `$STEPS`
 // and the like.
