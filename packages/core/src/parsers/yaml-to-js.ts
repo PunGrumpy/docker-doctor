@@ -2,16 +2,40 @@ import type { Alias, Document, Node, Pair } from "yaml";
 import {
   Document as YamlDocument,
   isAlias,
+  isCollection,
   isMap,
   isNode,
   isPair,
   isScalar,
   isSeq,
   Scalar,
-  visit,
   YAMLMap,
   YAMLSeq,
 } from "yaml";
+
+// The nodes and pairs of a document in the order they are written, each
+// collection before its items. yaml's `visit` copies the path to a node at
+// every node, which takes time quadratic in the depth of the document.
+export const nodesOf = function* nodesOf(
+  doc: Document
+): Generator<Node | Pair> {
+  const pending: unknown[] = [doc.contents];
+
+  while (pending.length > 0) {
+    const node = pending.pop();
+
+    if (isPair(node)) {
+      pending.push(node.value, node.key);
+      yield node;
+    } else if (isNode(node)) {
+      for (const item of isCollection(node) ? node.items.toReversed() : []) {
+        pending.push(item);
+      }
+
+      yield node;
+    }
+  }
+};
 
 // Each alias and the node it names: the last node before it with its anchor,
 // the node yaml's `Alias.resolve` finds. That method walks the document up
@@ -22,7 +46,7 @@ export const findAliasTargets = (doc: Document): AliasTargets => {
   const targets = new Map<Alias, Node>();
   const anchored = new Map<string, Node>();
 
-  visit(doc, (_key, node) => {
+  for (const node of nodesOf(doc)) {
     if (isAlias(node)) {
       const target = anchored.get(node.source);
 
@@ -32,7 +56,7 @@ export const findAliasTargets = (doc: Document): AliasTargets => {
     } else if (isNode(node) && node.anchor !== undefined) {
       anchored.set(node.anchor, node);
     }
-  });
+  }
 
   return targets;
 };
