@@ -160,7 +160,17 @@ describe("a file BuildKit does not read as it stands", () => {
     }
   });
 
-  test.each(["template", "tmpl", "j2", "erb", "in", "TPL", "tftpl"])(
+  test.each([
+    "template",
+    "tmpl",
+    "j2",
+    "erb",
+    "in",
+    "TPL",
+    "tftpl",
+    "debian-template",
+    "web_TMPL",
+  ])(
     "a file named Dockerfile.%s is a template whatever its lines hold",
     (extension) => {
       const file = `svc/Dockerfile.${extension}`;

@@ -27,8 +27,9 @@ const TEMPLATE_EXTENSIONS = new Set([
   "vm",
 ]);
 
+/** True for a name like `Dockerfile.j2` or `Dockerfile.debian-template`. */
 export const isTemplateName = (file: string): boolean =>
-  TEMPLATE_EXTENSIONS.has(extensionOf(file));
+  TEMPLATE_EXTENSIONS.has(extensionOf(file).split(/[-_]/u).at(-1) ?? "");
 
 // `{{ steps }}`, `{% if dev %}`, `<% end %>`, `@STEPS@`, `__STEPS__`, `$STEPS`
 // and the like.
