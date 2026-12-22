@@ -743,9 +743,13 @@ const BLOCK_INDICATOR_RE = /^[|>](?:[1-9][-+]?|[-+][1-9]?)?$/u;
 // its continuation.
 const TRAILING_FLAG_RE = /(?<![\w-])(?<flag>--?[a-z][\w-]*)[ \t]+$/iu;
 
+const SKIPPED_LINE_RE = /^\p{White_Space}*(?:#[^\n]*)?$/u;
+
 // BuildKit drops a comment or blank line inside a continuation, and the
-// continuation goes on past it.
-const SKIPPED_LINE_RE = /^[\p{White_Space}\uFEFF]*(?:#[^\n]*)?$/u;
+// continuation goes on past it. A byte order mark is text to it, except at the
+// start of the file.
+const isSkippedLine = (line: string, index: number): boolean =>
+  SKIPPED_LINE_RE.test(index === 0 ? stripLeadingBom(line) : line);
 
 const LEADING_WORD_RE =
   /^(?<indent>[ \t]*)(?<value>"[^"]*"|'[^']*'|[^\s;&|\\]+)/u;
@@ -835,7 +839,7 @@ const findJoinedRuns = (
   let run: number[] = [];
 
   for (const [index, line] of lines.entries()) {
-    if (SKIPPED_LINE_RE.test(line)) {
+    if (isSkippedLine(line, index)) {
       runs.push([index]);
     } else {
       run.push(index);
@@ -901,7 +905,7 @@ export const redactSecretLines = (lines: readonly string[]): string[] => {
       return maskBlockLine(line);
     }
 
-    if (continuation.kind === "nextWord" && SKIPPED_LINE_RE.test(line)) {
+    if (continuation.kind === "nextWord" && isSkippedLine(line, index)) {
       return joinedRuns[index];
     }
 

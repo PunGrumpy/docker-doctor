@@ -107,6 +107,14 @@ describe("a split ENV shows all but the value", () => {
       ["ENV DB_SEC\\", "RET=*** MODE=prod \\", "  PORT=80"],
     ],
     [
+      ["ENV DB_PASSWORD \\", `\uFEFF#${FAKE_VALUE}`],
+      ["ENV DB_PASSWORD ***", "\uFEFF***"],
+    ],
+    [
+      ["\uFEFF# note \\", "ARG DB_PASS\\", `WORD=${FAKE_VALUE}`],
+      ["\uFEFF# note \\", "ARG DB_PASS\\", "WORD=***"],
+    ],
+    [
       ["ENV DB_SEC\\", "RET=$FROM_BUILD \\", "  PORT=80"],
       ["ENV DB_SEC\\", "RET=$FROM_BUILD \\", "  PORT=80"],
     ],
