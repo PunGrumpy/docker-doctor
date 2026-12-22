@@ -10,7 +10,11 @@ import {
   parseFrontendImage,
   stripLeadingBom,
 } from "./dockerfile-directives";
-import { hasDockerfilePrefix, startsDockerfile } from "./dockerfile-start";
+import {
+  hasDockerfilePrefix,
+  looksMisspelled,
+  startsDockerfile,
+} from "./dockerfile-start";
 import {
   holdsTemplateText,
   isPlaceholderLine,
@@ -399,33 +403,37 @@ const usesDockerfileSyntax = (content: string): boolean => {
   );
 };
 
-// A file with no known instruction is not a Dockerfile, whatever its name. Nor
-// is `dockerfile.conf` with the line `user nginx;`, so a name with that prefix
-// needs a FROM or an ARG first.
+// `dockerfile.site` with the line `user nginx;` is not a Dockerfile, so a file
+// with such a name has to start with a FROM, an ARG or a mistake like
+// `FRMO node:22`.
 const looksLikeDockerfile = (
-  first: DockerfileInstruction | undefined,
-  unknownLine: number,
+  first: DockerfileInstruction,
+  unknown: UnknownLine,
   file: string
 ): boolean =>
-  first !== undefined &&
-  (!hasDockerfilePrefix(file) ||
-    (first.line < unknownLine && startsDockerfile(first)));
+  !hasDockerfilePrefix(file) ||
+  looksMisspelled(unknown.text) ||
+  (first.line < unknown.line && startsDockerfile(first));
 
 // The first line on which Docker's own frontend fails, or null when it knows
-// each instruction or does not read the file as it stands.
+// each instruction or does not read the file as it stands. A file with no known
+// instruction is not a Dockerfile, whatever its name.
 const findRejectedLine = (
   { instructions, isTemplate, unknownLines }: ParserState,
   content: string,
   file: string
 ): number | null => {
+  const [first] = instructions;
   const [unknown] = unknownLines;
 
-  if (unknown === undefined || isTemplate || isTemplateName(file)) {
+  if (first === undefined || unknown === undefined) {
     return null;
   }
 
-  return looksLikeDockerfile(instructions[0], unknown.line, file) &&
-    usesDockerfileSyntax(content)
+  const isReadAsItStands =
+    !(isTemplate || isTemplateName(file)) && usesDockerfileSyntax(content);
+
+  return isReadAsItStands && looksLikeDockerfile(first, unknown, file)
     ? unknown.line
     : null;
 };

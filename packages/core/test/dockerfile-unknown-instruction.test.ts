@@ -197,18 +197,22 @@ describe("a file BuildKit does not read as it stands", () => {
     ["from typing import Any\ndef parse(): ...", "dockerfile.pyi"],
     ["arg = 1\nprint(arg)", "svc/Dockerfile.starlark"],
     ["title\nFROM t\nselect 1", "Dockerfile.query"],
+    [`snippet from\n\tFROM \${1:image}`, "dockerfile.snippets"],
+    ["IMAGE = node\nENV = prod", "dockerfile.vars"],
   ])("%j in %s is not refused", (content, file) => {
     expect(() => parseDockerfile(content, file)).not.toThrow();
   });
 
   test.each([
-    ["USER nginx\nworker_processes 1;", "Dockerfile"],
-    ["USER nginx\nworker_processes 1;", "svc/web.Dockerfile"],
-    ["FROM nginx\nworker_processes 1;", "svc/Dockerfile.web"],
-    ["ARG A\nworker_processes 1;", "DOCKERFILE.web.prod"],
-  ])("%j in %s is refused", (content, file) => {
+    ["USER nginx\nworker_processes 1;", "Dockerfile", 2],
+    ["USER nginx\nworker_processes 1;", "svc/web.Dockerfile", 2],
+    ["FROM nginx\nworker_processes 1;", "svc/Dockerfile.web", 2],
+    ["ARG A\nworker_processes 1;", "DOCKERFILE.web.prod", 2],
+    ["FRMO nginx\nRUN true\nUSER root", "Dockerfile.prod", 1],
+    ["AG BASE=nginx\nFROM $BASE", "Dockerfile.prod", 1],
+  ])("%j in %s is refused", (content, file, line) => {
     expect(() => parseDockerfile(content, file)).toThrow(
-      "line 2 does not start with"
+      `line ${line} does not start with`
     );
   });
 });
