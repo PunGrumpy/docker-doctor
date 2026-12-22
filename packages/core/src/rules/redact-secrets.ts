@@ -86,7 +86,7 @@ const QUOTED_STRING_RE = /"(?:[^"\\]|\\.)*"|'[^']*'/suy;
 // A quote later in the word can close a string around the command, so it
 // ends a value that began with a quote of its own.
 const REST_OF_QUOTED_VALUE_RE = /(?:[^\s;&|)"'`\\]|\\.)*/suy;
-const BARE_VALUE_RE = /(?:[^\s;&|\\]|\\.)*/suy;
+const BARE_VALUE_RE = /(?:[^\s;&|\\"']|\\.|["'](?!\s*[,\]]))*/suy;
 
 // A value in quotes may contain blanks and separators, and so may one that
 // escapes them.
@@ -717,21 +717,17 @@ const findCommandPasswords: FindSpans = (text) =>
 
 // `needs` is a text that every match of the finder holds. A file is masked
 // one line at a time and most lines hold few of them, so most scans end here.
-const SECRET_FINDERS: readonly { find: FindSpans; needs: string }[] = [
-  { find: findQueries, needs: "?" },
+interface Finder {
+  find: FindSpans;
+  needs: string;
+}
+
+const COMMAND_FINDERS: readonly Finder[] = [
   { find: findShellValues(USER_FLAG_RE, isUserCredential), needs: "-" },
-  {
-    find: findValues(ATTACHED_USER_RE, ({ value = "" }) =>
-      isUserCredential(value)
-    ),
-    needs: "-u",
-  },
-  { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
   {
     find: (text) => findAssignedValues(text, SHELL_ASSIGNMENT),
     needs: "=",
   },
-  { find: findPairValues, needs: "=" },
   {
     find: findShellValues(
       SPACED_FLAG_RE,
@@ -741,24 +737,67 @@ const SECRET_FINDERS: readonly { find: FindSpans; needs: string }[] = [
   },
   { find: findConfigSetValues, needs: "set" },
   { find: findCommandPasswords, needs: "" },
+];
+
+const SECRET_FINDERS: readonly Finder[] = [
+  ...COMMAND_FINDERS,
+  { find: findQueries, needs: "?" },
+  {
+    find: findValues(ATTACHED_USER_RE, ({ value = "" }) =>
+      isUserCredential(value)
+    ),
+    needs: "-u",
+  },
+  { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
+  { find: findPairValues, needs: "=" },
   { find: findValues(ENV_SPACE_FORM_RE, isSecretEnv), needs: "" },
   { find: findValues(MAPPING_LINE_RE, isSecretMapping), needs: ":" },
   { find: findProviderTokens, needs: "" },
 ];
 
+const findWith = (finders: readonly Finder[], text: string): Span[] =>
+  finders.flatMap(({ find, needs }) =>
+    text.includes(needs) ? find(text) : []
+  );
+
 // The password of a URL may hold a quote or a `;`, which would end the URL
 // or the word for the finders after it, so they read the text without it.
 const findSecrets: FindSpans = (text) => {
   const userinfo = findUserinfo(text);
-  const rest = replaceSpans(text, userinfo, hideValue);
 
   return [
     ...userinfo,
-    ...SECRET_FINDERS.flatMap(({ find, needs }) =>
-      rest.includes(needs) ? find(rest) : []
-    ),
+    ...findWith(SECRET_FINDERS, replaceSpans(text, userinfo, hideValue)),
   ];
 };
+
+const EXEC_FORM_RE = /\[\s*["']/u;
+
+// An escaped character is a match of its own, so the scan does not start
+// again at each escaped quote.
+const EXEC_ARGUMENT_RE = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'/gsu;
+const NOT_IN_A_WORD_RE = /[\s,;&|()<>"'`\\]/gu;
+
+const toWord = (argument: string): string =>
+  argument.startsWith("\\")
+    ? argument
+    : ` ${argument.slice(1, -1).replaceAll(NOT_IN_A_WORD_RE, "_")} `;
+
+// `["login", "--password", "two words"]` is read as the words of a command
+// line, at the same places in the text. A character that would end a word
+// inside an argument is an underscore there.
+const findExecFormSecrets: FindSpans = (text) =>
+  EXEC_FORM_RE.test(text)
+    ? findWith(
+        COMMAND_FINDERS,
+        text.replaceAll(EXEC_ARGUMENT_RE, toWord).replaceAll(",", " ")
+      )
+    : [];
+
+const findAllSecrets: FindSpans = (text) => [
+  ...findSecrets(text),
+  ...findExecFormSecrets(text),
+];
 
 // The text as BuildKit and a shell join it, with each continuation taken
 // out. A key, a flag or a token that a line break splits is one word here.
@@ -782,7 +821,7 @@ const findJoinedSecrets = (text: string, continuation: RegExp): Span[] => {
 
   keep(text.length);
 
-  return findSecrets(parts.join("")).map(({ end, start }) => ({
+  return findAllSecrets(parts.join("")).map(({ end, start }) => ({
     end: kept[end - 1] + 1,
     start: kept[start],
   }));
@@ -796,14 +835,14 @@ const redactText = (text: string, escapeCharacter: EscapeCharacter): string => {
   const lines = text.replaceAll(continuation, (gap) => ` ${gap.slice(1)}`);
 
   if (lines === text) {
-    return maskSpans(text, findSecrets(text));
+    return maskSpans(text, findAllSecrets(text));
   }
 
   const spaced = text.replaceAll(continuation, (gap) => " ".repeat(gap.length));
 
   return maskSpans(text, [
     ...findSecrets(lines),
-    ...findSecrets(spaced),
+    ...findAllSecrets(spaced),
     ...findJoinedSecrets(text, continuation),
   ]);
 };

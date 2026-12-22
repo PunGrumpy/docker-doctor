@@ -1,0 +1,108 @@
+import { describe, expect, test } from "bun:test";
+
+import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+
+const FAKE = "fakevaluefakevalue1";
+
+// The words of each command, with `·` where the password goes.
+const COMMANDS: readonly (readonly string[])[] = [
+  ["redis-server", "--requirepass", "·"],
+  ["redis-server", "--masterauth", "·", "--port", "6380"],
+  ["redis-cli", "-h", "cache", "-a", "·", "ping"],
+  ["mysql", "-uroot", "-p·", "app"],
+  ["sshpass", "-p", "·", "ssh", "-p", "2222", "host"],
+  ["docker", "login", "-u", "me", "-p", "·", "registry.test"],
+  ["login", "--password", "·", "--yes"],
+  ["login", "--password=·", "--yes"],
+  ["login", "-token", "·"],
+  ["env", "API_KEY=·", "run"],
+  ["curl", "-u", "me:·", "https://x.test"],
+  ["npm", "config", "set", "_authToken", "·"],
+];
+
+const withPassword = (command: readonly string[], value: string): string[] =>
+  command.map((word) => word.replace("·", () => value));
+
+// `curl -u` hides the user name with the password.
+const masked = (command: readonly string[]): string[] =>
+  withPassword(command, "***").map((word) => word.replace("me:***", "***"));
+
+const FORMS: readonly ((array: string) => string)[] = [
+  (array) => `CMD ${array}`,
+  (array) => `ENTRYPOINT ${array}`,
+  (array) => `HEALTHCHECK --interval=5s CMD ${array}`,
+  (array) => `    command: ${array}`,
+  (array) => `    entrypoint: ${array} # note`,
+];
+
+describe("a password in a command written as an array", () => {
+  test.each(COMMANDS)("is masked in %s", (...command) => {
+    for (const form of FORMS) {
+      const line = form(JSON.stringify(withPassword(command, FAKE)));
+      const expected = form(JSON.stringify(masked(command)));
+
+      expect(redactSecretLines([line])).toEqual([expected]);
+    }
+  });
+
+  test("is masked whole when it holds blanks, quotes and separators", () => {
+    const value = `a b;c&d|e,f"g'h\\i(j)k`;
+
+    for (const command of COMMANDS) {
+      const line = `CMD ${JSON.stringify(withPassword(command, value))}`;
+
+      expect(redactSecretLines([line])).toEqual([
+        `CMD ${JSON.stringify(masked(command))}`,
+      ]);
+    }
+  });
+
+  test("is masked in single quotes, as YAML writes them", () => {
+    expect(
+      redactSecrets(`command: ['redis-server', '--requirepass', '${FAKE}']`)
+    ).toBe("command: ['redis-server', '--requirepass', '***']");
+  });
+
+  test("is masked on a line joined to its flag", () => {
+    expect(
+      redactSecretLines([
+        'CMD ["redis-server", \\',
+        '     "--requi\\',
+        'repass", \\',
+        `     "${FAKE}"]`,
+      ])
+    ).toEqual([
+      'CMD ["redis-server", \\',
+      '     "--requi\\',
+      'repass", \\',
+      '     "***"]',
+    ]);
+  });
+});
+
+describe("an array that holds no password", () => {
+  test.each([
+    'CMD ["node", "server.js"]',
+    'CMD ["redis-server", "--requirepass", "$REDIS_PASSWORD"]',
+    'ENTRYPOINT ["docker-entrypoint.sh", "--port", "8080"]',
+    '    command: ["mysqld", "--default-authentication-plugin", "x"]',
+    '    test: ["CMD", "curl", "-f", "http://localhost:8080/health"]',
+    'RUN [ "$A" = "b c" ] && echo "ok, done"',
+  ])("leaves %s as written", (line) => {
+    expect(redactSecretLines([line])).toEqual([line]);
+  });
+});
+
+describe("the array scan on a long line", () => {
+  test.each([
+    ["arguments", '"a", '],
+    ["secret flags", '"--token", '],
+    ["escaped quotes in one open string", String.raw`\"`],
+    ["open arrays", '["'],
+  ])("reads 40,000 %s in linear time", (_name, unit) => {
+    const start = performance.now();
+    redactSecrets(`CMD ["${unit.repeat(40_000)}`);
+
+    expect(performance.now() - start).toBeLessThan(1000);
+  });
+});
