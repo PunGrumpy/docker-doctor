@@ -1,3 +1,4 @@
+import { findMatches } from "../text";
 import { applyNestedDefaults } from "./compose-mounts";
 
 // A bare `_KEY` suffix would also catch PRIMARY_KEY and PUBLIC_KEY, so only
@@ -236,7 +237,7 @@ const isLiteralPassword = (userinfo: string): boolean => {
  */
 export const holdsUrlPassword = (key: string, value: string): boolean =>
   !FILE_POINTER_KEY_RE.test(key) &&
-  [...value.matchAll(URL_USERINFO_RE)].some(({ groups }) =>
+  findMatches(value, URL_USERINFO_RE).some(({ groups }) =>
     isLiteralPassword(groups?.userinfo ?? "")
   );
 
@@ -267,7 +268,7 @@ export const findProviderTokens = (
   text: string
 ): { end: number; start: number }[] =>
   PROVIDER_TOKEN_PATTERNS.flatMap((regex) =>
-    [...text.matchAll(regex)].flatMap(({ 0: match, index }) =>
+    findMatches(text, regex).flatMap(({ 0: match, index }) =>
       isRealToken(match) ? [{ end: index + match.length, start: index }] : []
     )
   );

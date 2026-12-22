@@ -3,6 +3,7 @@ import {
   stripLeadingBom,
 } from "../parsers/dockerfile-directives";
 import { findHeredocOpeners, isHeredocEnd } from "../parsers/dockerfile-parser";
+import { findMatches } from "../text";
 import {
   findProviderTokens,
   isMaskedSecretKey,
@@ -365,10 +366,11 @@ const ENV_SPACE_FORM_RE = new RegExp(
 );
 
 // Quotes around a whole assignment, as in `export "API_KEY=two words"`.
-const QUOTED_VARIABLE_RES: readonly RegExp[] = [
-  /(?<![\w-])(?:export|env|--?e|--env|--build-arg)[\s=]+"(?<key>[^\s="'\\]+)=(?<value>(?:[^"\\]|\\.)+)/gsu,
-  /(?<![\w-])(?:export|env|--?e|--env|--build-arg)[\s=]+'(?<key>[^\s="'\\]+)=(?<value>[^']+)/gu,
-];
+const DOUBLE_QUOTED_VARIABLE_RE =
+  /(?<![\w-])(?:export|env|-e|--env|--build-arg)[\s=]+"(?<key>[^\s="'\\]+)=(?<value>(?:[^"\\]|\\.)+)/gsu;
+
+const SINGLE_QUOTED_VARIABLE_RE =
+  /(?<![\w-])(?:export|env|-e|--env|--build-arg)[\s=]+'(?<key>[^\s="'\\]+)=(?<value>[^']+)/gu;
 
 const COMMENT_START_RE = /[ \t]#/u;
 
@@ -453,7 +455,7 @@ const findValues =
     isSecret: (groups: Groups) => boolean = () => true
   ): FindSpans =>
   (text) =>
-    [...text.matchAll(regex)].flatMap((match) => {
+    findMatches(text, regex).flatMap((match) => {
       const groups = match.groups ?? {};
       const end = match.index + match[0].length;
 
@@ -463,14 +465,14 @@ const findValues =
     });
 
 const findUserinfo = (text: string): Span[] =>
-  [...text.matchAll(URL_USERINFO_RE)].map((match) => {
+  findMatches(text, URL_USERINFO_RE).map((match) => {
     const end = match.index + match[0].length - "@".length;
 
     return { end, start: end - (match.groups?.userinfo.length ?? 0) };
   });
 
 const findQueries: FindSpans = (text) =>
-  [...text.matchAll(URL_RE)].flatMap(({ 0: url, index }) => {
+  findMatches(text, URL_RE).flatMap(({ 0: url, index }) => {
     const query = url.indexOf("?") + 1;
 
     return query === 0 || query === url.length
@@ -486,7 +488,7 @@ const findShellValues =
   (text: string): Span[] => {
     let read = 0;
 
-    return [...text.matchAll(lead)].flatMap((match) => {
+    return findMatches(text, lead).flatMap((match) => {
       if (match.index < read || !isSecretLead(match.groups ?? {})) {
         return [];
       }
@@ -509,7 +511,7 @@ const findAssignedValues = (
 ): Span[] => {
   let read = 0;
 
-  return [...text.matchAll(keyRegex)].flatMap((match) => {
+  return findMatches(text, keyRegex).flatMap((match) => {
     if (match.index < read) {
       return [];
     }
@@ -540,7 +542,7 @@ const findAssignedValues = (
 };
 
 const findPairValues: FindSpans = (text, escapeCharacter) =>
-  [...text.matchAll(PAIRS_RE)].flatMap((match) => {
+  findMatches(text, PAIRS_RE).flatMap((match) => {
     const pairs = match.groups?.pairs ?? "";
     const from = match.index + match[0].length - pairs.length;
 
@@ -593,7 +595,7 @@ const findConfigSetValue = (text: string, from: number): Span[] => {
 };
 
 const findConfigSetValues: FindSpans = (text) =>
-  [...text.matchAll(CONFIG_SET_LEAD_RE)].flatMap((lead) =>
+  findMatches(text, CONFIG_SET_LEAD_RE).flatMap((lead) =>
     findConfigSetValue(text, lead.index + lead[0].length)
   );
 
@@ -734,7 +736,7 @@ const findQuotedChpasswdValues = (inner: string, from: number): Span[] => {
 };
 
 const findChpasswdValues = (text: string): Span[] =>
-  [...text.matchAll(CHPASSWD_PIPE_RE)].flatMap((pipe) => {
+  findMatches(text, CHPASSWD_PIPE_RE).flatMap((pipe) => {
     const windowStart = Math.max(0, pipe.index - CHPASSWD_WINDOW);
     const entries = text.slice(windowStart, pipe.index);
 
@@ -769,7 +771,7 @@ const findCommandPasswords: FindSpans = (text) =>
   PASSWORD_COMMAND_RE.test(text)
     ? [
         ...PASSWORD_ARGUMENTS.flatMap((argument) =>
-          [...text.matchAll(argument.lead)].flatMap((lead) =>
+          findMatches(text, argument.lead).flatMap((lead) =>
             findPasswordArgument(text, lead.index + lead[0].length, argument)
           )
         ),
@@ -814,10 +816,8 @@ const SHELL_FINDERS: readonly Finder[] = [
 ];
 
 const TEXT_FINDERS: readonly Finder[] = [
-  ...QUOTED_VARIABLE_RES.map((variable) => ({
-    find: findValues(variable, isSecretEnv),
-    needs: "e",
-  })),
+  { find: findValues(DOUBLE_QUOTED_VARIABLE_RE, isSecretEnv), needs: '"' },
+  { find: findValues(SINGLE_QUOTED_VARIABLE_RE, isSecretEnv), needs: "'" },
   { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
   { find: findValues(ESCAPED_HEADER_RE, isSecretHeader), needs: ":" },
   { find: findPairValues, isSecret: isMaskedSecretValue, needs: "=" },
@@ -900,7 +900,7 @@ const findCommandSecrets: FindSpans = (text, escapeCharacter) => {
     value: Span,
     isSecret: (value: string) => boolean
   ): Span[] => {
-    strings ??= [...command.matchAll(SHELL_STRING_RE)].map(
+    strings ??= findMatches(command, SHELL_STRING_RE).map(
       ({ 0: string, index }) => ({ end: index + string.length, start: index })
     );
 
@@ -1090,7 +1090,7 @@ const findNestedSecrets = (
   text: string,
   find: (command: string) => Span[]
 ): Span[] =>
-  [...text.matchAll(SHELL_STRING_RE)].flatMap((match) => {
+  findMatches(text, SHELL_STRING_RE).flatMap((match) => {
     const { double = "", single = "" } = match.groups ?? {};
     const script = single || double;
     const from = match.index + 1;
@@ -1099,7 +1099,7 @@ const findNestedSecrets = (
       return [];
     }
 
-    const backslashes = [...double.matchAll(ESCAPE_IN_QUOTES_RE)].map(
+    const backslashes = findMatches(double, ESCAPE_IN_QUOTES_RE).map(
       ({ index }) => ({ end: index + 1, start: index })
     );
 
@@ -1121,9 +1121,10 @@ const findAllSecrets: FindSpans = (text, escapeCharacter) => [
 // The text as BuildKit and a shell join it, with each continuation taken
 // out. A key, a flag or a token that a line break splits is one word here.
 const findJoinedSecrets: FindSpans = (text, escapeCharacter) => {
-  const continuations = [
-    ...text.matchAll(LINE_CONTINUATION_RE[escapeCharacter]),
-  ].map(({ 0: gap, index }) => ({ end: index + gap.length, start: index }));
+  const continuations = findMatches(
+    text,
+    LINE_CONTINUATION_RE[escapeCharacter]
+  ).map(({ 0: gap, index }) => ({ end: index + gap.length, start: index }));
 
   const { joined, places } = omit(text, continuations);
 
