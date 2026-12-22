@@ -68,6 +68,30 @@ describe("blanks in an escape directive", () => {
     expect(rulesOn(content)).toContain("docker-doctor/no-root-user");
   });
 
+  test.each(GO_SPACES.filter(({ blank }) => blank !== "\r"))(
+    "$code alone is a value, so the directives below it count",
+    ({ blank }) => {
+      const content = splitUser(`# check=${blank}\n# escape=\``);
+
+      expect(rulesOn(content)).toContain("docker-doctor/no-root-user");
+    }
+  );
+
+  test.each(["", "\r", "\r\r"])(
+    "nothing before the line end %j is no value, so the block ends",
+    (lineEnd) => {
+      const content = `# check=${lineEnd}\n# escape=\`\nFROM node:22`;
+
+      expect(getEscapeCharacter(content, "Dockerfile")).toBe("\\");
+    }
+  );
+
+  test("an escape directive with a blank value is refused, as in BuildKit", () => {
+    expect(() => parseDockerfile("# escape= \nFROM node:22")).toThrow(
+      'Invalid escape directive on line 1: "" is not a backslash or a backtick'
+    );
+  });
+
   test("an indented comment is no syntax directive", () => {
     const content = "  # syntax=example.com/frontend\nFROM node:22";
 

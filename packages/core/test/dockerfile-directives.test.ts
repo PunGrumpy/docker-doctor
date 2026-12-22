@@ -74,6 +74,16 @@ describe("parseDockerfileDirectives", () => {
       expected: null,
       name: "empty value",
     },
+    {
+      content: "# syntax= \nFROM alpine",
+      expected: null,
+      name: "blank value",
+    },
+    {
+      content: "# check= \n# syntax=docker/dockerfile:1\nFROM alpine",
+      expected: { line: 2, value: "docker/dockerfile:1" },
+      name: "check with a blank value before syntax",
+    },
     { content: "", expected: null, name: "empty file" },
     {
       content: "\uFEFF# syntax=docker/dockerfile:1\nFROM alpine",

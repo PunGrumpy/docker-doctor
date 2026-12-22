@@ -5,9 +5,10 @@ import type { ImageRef } from "./image-ref";
 import { parseImageRef } from "./image-ref";
 
 // \p{White_Space} is what Go calls a space. Unlike \s it has U+0085 and not
-// U+FEFF. Before the `=` BuildKit's regex matches only these four.
+// U+FEFF. Before the `=` BuildKit's regex matches only these four. One blank
+// after it is a value, and the carriage returns that end the line are none.
 const DIRECTIVE_RE =
-  /^#\p{White_Space}*(?<key>[a-zA-Z][a-zA-Z0-9]*)[\t\f\r ]*=(?<value>.*)$/su;
+  /^#\p{White_Space}*(?<key>[a-zA-Z][a-zA-Z0-9]*)[\t\f\r ]*=(?<value>\r*[^\r].*)$/su;
 
 const LEADING_BLANKS_RE = /^\p{White_Space}+/u;
 const LEADING_BOM = /^\uFEFF/u;
@@ -16,7 +17,8 @@ const DIRECTIVE_KEYS = new Set(["check", "escape", "syntax"]);
 export const stripLeadingBom = (content: string): string =>
   content.replace(LEADING_BOM, "");
 
-// A parser directive is a `# key=value` comment with a key BuildKit knows.
+// A parser directive is a `# key=value` comment with a key BuildKit knows. The
+// value is empty when only blanks stand there.
 export const matchParserDirective = (
   line: string
 ): { key: string; value: string } | null => {
@@ -24,7 +26,7 @@ export const matchParserDirective = (
   const key = groups?.key?.toLowerCase();
   const value = groups?.value?.trim();
 
-  if (key === undefined || !hasText(value) || !DIRECTIVE_KEYS.has(key)) {
+  if (key === undefined || value === undefined || !DIRECTIVE_KEYS.has(key)) {
     return null;
   }
 
@@ -71,9 +73,9 @@ export const parseDockerfileDirectives = (
     (directive) => directive.key === "syntax"
   );
 
-  return syntax === undefined
-    ? {}
-    : { syntax: { line: syntax.line, value: syntax.value } };
+  return hasText(syntax?.value)
+    ? { syntax: { line: syntax.line, value: syntax.value } }
+    : {};
 };
 
 // Docker's own Dockerfile frontends. Any other may add instructions.
