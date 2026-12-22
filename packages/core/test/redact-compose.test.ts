@@ -259,6 +259,34 @@ describe("redactComposeLines", () => {
     ]);
   });
 
+  test.each([
+    [
+      String.raw`"echo \x20a && curl https://x.test/a?v=1 && run --port 80"`,
+      String.raw`"echo \x20a && curl https://x.test/a?*** && run --port 80"`,
+    ],
+    [
+      String.raw`"\U0001F600\_\N\L\e\/\"\\ login --token \x66ake\u0031 me"`,
+      String.raw`"\U0001F600\_\N\L\e\/\"\\ login --token *** me"`,
+    ],
+    ['"\u{1F600} login --token fake1 me"', '"\u{1F600} login --token *** me"'],
+    [
+      "'\u{1F600}'' login --token fake1 me'",
+      "'\u{1F600}'' login --token *** me'",
+    ],
+    ["\u{1F600} login --token fake1 me", "\u{1F600} login --token *** me"],
+  ])("keeps the escapes and the rest of %s", (command, masked) => {
+    expect(inCompose([`    command: ${command}`])).toEqual([
+      `    command: ${masked}`,
+    ]);
+  });
+
+  // yaml reads the two halves as one character. Compose refuses the file.
+  test("masks a whole value that spells one character with two escapes", () => {
+    expect(
+      inCompose([String.raw`    command: "\ud83d\ude00 login --token fake1"`])
+    ).toEqual(['    command: "***"']);
+  });
+
   test("masks a secret in a comment and after a byte order mark", () => {
     expect(
       redactComposeLines([

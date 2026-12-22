@@ -41,8 +41,10 @@ const contentOf = (text: string, { range, type }: Scalar): Span => {
 };
 
 const CHARACTER_RE = /\S/gu;
-const DOUBLE_QUOTED_CHARACTER_RE = /\\.|\S/gsu;
 const SINGLE_QUOTED_CHARACTER_RE = /''|\S/gu;
+
+const DOUBLE_QUOTED_CHARACTER_RE =
+  /\\(?:x[\dA-Fa-f]{2}|u[\dA-Fa-f]{4}|U[\dA-Fa-f]{8}|.)|\S/gsu;
 
 const characterPattern = ({ type }: Scalar): RegExp => {
   if (type === Scalar.QUOTE_DOUBLE) {
@@ -54,32 +56,78 @@ const characterPattern = ({ type }: Scalar): RegExp => {
     : CHARACTER_RE;
 };
 
-const BLANK_ESCAPE_RE = /^\\[nrt\s]$/u;
-const ESCAPE_RE = /^[\\'](?=.)/su;
+// What follows the backslash of an escape, or the first of two single quotes.
+const ESCAPE_RE = /^(?:\\|'(?='))(?<name>.+)$/su;
+const CODE_RE = /^[xuU](?<code>[\dA-Fa-f]{2,8})$/u;
+const LAST_CODE_POINT = 0x10_ff_ff;
 
-// The place in `content` of each character of a value, or undefined when an
-// escape such as `\x41` spells one. YAML folds the blanks of a value, so a
-// blank has no place.
+// The escapes of YAML that do not stand for the character after the backslash.
+const NAMED_ESCAPES: ReadonlyMap<string, string> = new Map([
+  ["0", "\0"],
+  ["a", "\u0007"],
+  ["b", "\b"],
+  ["e", "\u001B"],
+  ["f", "\f"],
+  ["n", "\n"],
+  ["r", "\r"],
+  ["t", "\t"],
+  ["v", "\v"],
+  ["N", "\u0085"],
+  ["_", "\u00A0"],
+  ["L", "\u2028"],
+  ["P", "\u2029"],
+]);
+
+const decodeCharacter = (spelling: string): string => {
+  const name = ESCAPE_RE.exec(spelling)?.groups?.name;
+
+  if (name === undefined) {
+    return spelling;
+  }
+
+  const code = CODE_RE.exec(name)?.groups?.code;
+
+  if (code === undefined) {
+    return NAMED_ESCAPES.get(name) ?? name;
+  }
+
+  const codePoint = Number.parseInt(code, 16);
+
+  return codePoint > LAST_CODE_POINT
+    ? spelling
+    : String.fromCodePoint(codePoint);
+};
+
+const BLANK_RE = /^\s$/u;
+
+// The place in `content` of each character of a value, or undefined when they
+// do not match one to one, as for a character spelled with two escapes. YAML
+// folds the blanks of a value, so a blank has no place.
 const placeCharacters = (
   content: string,
   value: string,
   pattern: RegExp
 ): (Span | undefined)[] | undefined => {
-  const written = [...content.matchAll(pattern)].filter(
-    ({ 0: character }) => !BLANK_ESCAPE_RE.test(character)
+  const written = [...content.matchAll(pattern)].flatMap(
+    ({ 0: spelling, index }) => {
+      const character = decodeCharacter(spelling);
+      const place = { end: index + spelling.length, start: index };
+
+      return BLANK_RE.test(character) ? [] : [{ character, place }];
+    }
   );
 
   const characters = [...value.matchAll(CHARACTER_RE)];
   const places = Array.from<Span | undefined>({ length: value.length });
 
   for (const [position, { 0: character, index }] of characters.entries()) {
-    const { 0: spelling = "", index: start = 0 } = written.at(position) ?? {};
+    const match = written.at(position);
 
-    if (spelling.replace(ESCAPE_RE, "") !== character) {
+    if (match?.character !== character) {
       return undefined;
     }
 
-    places[index] = { end: start + spelling.length, start };
+    places[index] = match.place;
   }
 
   return written.length === characters.length ? places : undefined;
