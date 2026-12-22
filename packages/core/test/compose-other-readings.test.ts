@@ -139,6 +139,28 @@ test.each(PLAIN)("reads %j", (yaml, value) => {
   expect(read(yaml)).toEqual({ value });
 });
 
+// Compose 2.40 refuses these, or leaves the empty item out. Later versions read
+// what stands here.
+test.each([
+  ["a: [!x]\n", { a: [""] }],
+  ["a: [b, !x]\n", { a: ["b", ""] }],
+  ["a: [!x, c]\n", { a: ["", "c"] }],
+  ["a: {b: !x}\n", { a: { b: "" } }],
+  ["a: {b: !x, c: d}\n", { a: { b: "", c: "d" } }],
+  ["a: {b: !!str,\n  'c' : d}\n", { a: { b: "", c: "d" } }],
+  ["a: {b: !x, }\n", { a: { b: "" } }],
+])("reads the tag without a value in %j", (yaml, value) => {
+  expect(read(yaml)).toEqual({ value });
+});
+
+// To Compose 2.40 the comma is a part of each of these tags.
+test.each(["a: [!x,y b]\n", "a: {b: !x,c: d}\n", "a: {b: !x, true}\n"])(
+  "refuses the tag in %j",
+  (yaml) => {
+    expect(String(read(yaml).error)).toContain("A tag ends only at a blank");
+  }
+);
+
 // The last colon of these is a part of the item in Compose 2.40. Later versions
 // read a mapping there, and Compose then refuses the file.
 test.each([

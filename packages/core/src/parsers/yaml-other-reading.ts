@@ -96,15 +96,40 @@ const isClosed = (quoted: string): boolean => {
   return (inner.length - end) % 2 === 0;
 };
 
+const TAG_END_RE = /[ \t\r\n]|$/uy;
+
+// go-yaml v3 reads a comma or a `]` behind a tag as a part of the tag, up to
+// the next blank. A list has the same items either way, but for an empty one.
+// In braces go-yaml v3 refuses a `}` there, and the colon of the next key.
+const TAG_END_IN_BRACKETS_RE = /[\]}]|,?(?:[ \t\r\n]|$)/uy;
+const TAG_END_BEFORE_KEY_RE = /,[ \t\r\n]+(?:\}|["']?[\w.-]+["']?[ \t]*:)/uy;
+
+const endsAlike = (
+  bracket: string | undefined,
+  text: string,
+  end: number
+): boolean => {
+  const inBrackets =
+    bracket === "{" && text[end] === ","
+      ? TAG_END_BEFORE_KEY_RE
+      : TAG_END_IN_BRACKETS_RE;
+
+  const pattern = bracket === undefined ? TAG_END_RE : inBrackets;
+
+  pattern.lastIndex = end;
+
+  return pattern.test(text);
+};
+
 const describeMark = (
-  { start, text }: YamlToken,
+  { bracket, start, text }: YamlToken,
   source: string
 ): string | undefined => {
   const end = start + text.length;
 
   switch (text[0]) {
     case "!": {
-      return (source[end] ?? " ").trim() === ""
+      return endsAlike(bracket, source, end)
         ? undefined
         : "A tag ends only at a blank in some versions of Compose";
     }
