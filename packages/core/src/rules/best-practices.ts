@@ -605,8 +605,13 @@ export const avoidRunCd: DockerfileRule = {
   message: "Avoid changing directories with cd in RUN",
 };
 
-const PACKAGE_LIST_START_RE =
-  /(?<![\w-])(?:(?:apt-get|yum|dnf)(?:\s+-\S+)*\s+install|apk\s+add)\b/gu;
+// The subcommand is optional, so that a name and its options are read past at
+// once. A line that repeats the name inside its options would otherwise be
+// read to its end from each of them.
+const PACKAGE_LIST_STARTS = [
+  /(?<![\w-])(?:apt-get|yum|dnf)(?:\s+-\S+)*(?<subcommand>\s+install\b)?/gu,
+  /(?<![\w-])apk(?:\s+-\S+)*(?<subcommand>\s+add\b)?/gu,
+];
 
 const SHELL_SEPARATOR_RE = /[;|]|&&/u;
 
@@ -745,7 +750,13 @@ const hasUnsortedMultilineList = (raw: string): boolean => {
   for (const command of commands) {
     let listEnd = 0;
 
-    for (const { 0: verb, index } of command.matchAll(PACKAGE_LIST_START_RE)) {
+    const starts = PACKAGE_LIST_STARTS.flatMap((pattern) =>
+      [...command.matchAll(pattern)].filter(
+        ({ groups }) => groups?.subcommand !== undefined
+      )
+    ).toSorted((a, b) => a.index - b.index);
+
+    for (const { 0: verb, index } of starts) {
       // An install verb among the words of a list is read once, which keeps
       // the scan linear.
       if (index >= listEnd) {

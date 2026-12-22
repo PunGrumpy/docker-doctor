@@ -64,8 +64,11 @@ describe("the findings of a command do not depend on the blanks in it", () => {
   );
 });
 
-test("an option before the install verb does not hide an unsorted list", () => {
-  expect(rulesOf("yum -y install zsh \\\n curl")).toContain(
-    "sort-multiline-args"
-  );
-});
+test.each(["yum -y install", "apk --no-cache add", "apk -U --no-cache add"])(
+  "an option before the verb does not hide an unsorted list: %s",
+  (command) => {
+    expect(rulesOf(`${command} zsh \\\n curl`)).toContain(
+      "sort-multiline-args"
+    );
+  }
+);

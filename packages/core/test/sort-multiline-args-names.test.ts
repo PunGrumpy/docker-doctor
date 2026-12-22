@@ -153,6 +153,15 @@ test("sort-multiline-args reads 200,000 characters of installs in linear time", 
   expect(performance.now() - start).toBeLessThan(1000);
 });
 
+test("sort-multiline-args reads a manager's name in 40,000 options in linear time", () => {
+  const start = performance.now();
+
+  reports([`RUN x yum${" -,yum".repeat(40_000)}`]);
+  reports([`RUN x apk${" -,apk".repeat(40_000)}`]);
+
+  expect(performance.now() - start).toBeLessThan(1000);
+});
+
 test("sort-multiline-args reads a 200,000 character list in linear time", () => {
   const run = [`${APT} \\`, `${"curl=1 \\\n".repeat(22_000)}curl`];
 
