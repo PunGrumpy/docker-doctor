@@ -2,6 +2,7 @@ import {
   findEscapeDirectives,
   stripLeadingBom,
 } from "../parsers/dockerfile-directives";
+import { replaceNextLine } from "../parsers/go-space";
 import {
   isMaskedSecretKey,
   isMaskedSecretValue,
@@ -623,12 +624,9 @@ const maskContinuedEnvSpaceForm = (
   maskSpans(text, findEnvValues(joinContinuations(text, escapeCharacter)));
 
 // BuildKit takes a continuation out of the line, so `ENV DB_SEC\` and
-// `RET value` below it set DB_SECRET. The pairs are read in the joined text and
-// masked where they stand in the lines.
-const maskSplitPairs = (
-  text: string,
-  escapeCharacter: EscapeCharacter
-): string => {
+// `RET value` below it set DB_SECRET. The pairs are read in the joined text, as
+// the rules read them, and masked where they stand in the lines.
+const maskPairs = (text: string, escapeCharacter: EscapeCharacter): string => {
   const parts: string[] = [];
   const places: number[] = [];
   let from = 0;
@@ -650,7 +648,7 @@ const maskSplitPairs = (
 
   keep(text.length);
 
-  const joined = parts.join("");
+  const joined = replaceNextLine(parts.join(""));
 
   const spans = [
     ...findAssignedValues(joined, ASSIGNMENT_RE),
@@ -852,7 +850,7 @@ const redactJoinedRuns = (
     const text = run.map((index) => lines[index]).join("\n");
 
     const joined = redactText(
-      run.length > 1 ? maskSplitPairs(text, escapeCharacter) : text,
+      maskPairs(text, escapeCharacter),
       escapeCharacter
     ).split("\n");
 

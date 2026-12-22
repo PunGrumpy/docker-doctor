@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { redactSecretLines } from "../src/rules/redact-secrets";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+import { GO_SPACES } from "./go-spaces";
 
 // BuildKit joins the lines of an instruction with nothing between them, so a
 // line break may sit inside the keyword, the key or the value. The code frame
@@ -111,5 +112,22 @@ describe("a split ENV shows all but the value", () => {
     ],
   ])("%j", (lines, frame) => {
     expect(redactSecretLines(lines)).toEqual(frame);
+  });
+});
+
+describe("a pair behind a blank that BuildKit knows", () => {
+  test.each(["ENV", "ARG", "ONBUILD ENV"])("%s hides the value", (keyword) => {
+    const lines = GO_SPACES.map(
+      ({ blank }) =>
+        `${keyword} ${blank}MODE=prod${blank}API_TOKEN=${FAKE_VALUE}`
+    );
+
+    expect(
+      lines.filter((line) => !reportsSecret(`FROM alpine:3.21\n${line}`))
+    ).toEqual([]);
+
+    expect(lines.map((line) => redactSecretLines([line])[0])).toEqual(
+      lines.map((line) => line.replace(FAKE_VALUE, "***"))
+    );
   });
 });

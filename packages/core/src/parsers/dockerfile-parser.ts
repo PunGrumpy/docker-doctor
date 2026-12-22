@@ -19,7 +19,7 @@ import {
 } from "./dockerfile-start";
 import { isTemplateName, isTemplateText } from "./dockerfile-template";
 import { parseExecForm } from "./exec-form";
-import { trimGoSpace } from "./go-space";
+import { replaceNextLine, trimGoSpace } from "./go-space";
 import { maskQuotedText } from "./shell-quotes";
 
 const KEYWORDS = [
@@ -78,11 +78,6 @@ const HEREDOC_WORD_RE = /^(?<fd>\d*)<<(?<dash>-?)(?<delimiter>[^<]*)$/u;
 // order mark.
 const BEFORE_DELIMITER_RE = /^[\t\r ]*\uFEFF?/u;
 const SHELL_OPERATOR_RE = /[;&|()>]/u;
-
-// Go counts this as a space and `\s` does not. A vertical tab stands in for it
-// in the arguments, as BuildKit treats the two alike there.
-const NEXT_LINE = "\u0085";
-const VERTICAL_TAB = "\v";
 
 // BuildKit ends a heredoc only on a line that is exactly the delimiter.
 // With `<<-` it strips leading tabs (not spaces) before comparing.
@@ -329,10 +324,10 @@ const hasSameNames = (left: HeredocOpener[], right: HeredocOpener[]): boolean =>
 // but not the tab around a line break, so the text as written says whether the
 // command is in exec form.
 const readArgs = (written: Header, header: Header): string => {
-  const command = header.command.replaceAll(NEXT_LINE, VERTICAL_TAB);
+  const command = replaceNextLine(header.command);
 
   return isExecForm(command) === isExecForm(written.command)
-    ? header.args.replaceAll(NEXT_LINE, VERTICAL_TAB)
+    ? replaceNextLine(header.args)
     : written.args;
 };
 
