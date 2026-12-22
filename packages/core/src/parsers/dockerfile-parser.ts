@@ -430,42 +430,57 @@ const findRejectedLine = (
     : null;
 };
 
+const processLine = (
+  state: ParserState,
+  rawLine: string,
+  lineNum: number
+): void => {
+  const line = withoutLineEnd(
+    lineNum === 1 ? stripLeadingBom(rawLine) : rawLine
+  );
+
+  const trimmed = trimGoSpace(line);
+  const heredoc = openHeredoc(state);
+
+  // Comment lines are dropped by Docker's parser even mid-continuation, so
+  // keep them out of args AND `raw` — raw-based rules must not see them.
+  // Heredoc bodies are exempt: a leading `#` there is shell content.
+  // Blank lines never carry instruction text. Outside a heredoc they are
+  // skipped even mid-continuation. BuildKit does the same (with a
+  // deprecation warning) instead of ending the instruction there.
+  if (heredoc === undefined && (trimmed.startsWith("#") || trimmed === "")) {
+    return;
+  }
+
+  state.rawAccumulator.push(rawLine);
+
+  if (heredoc === undefined) {
+    state.isTemplate ||= isTagLine(trimmed);
+    processInstructionLine(state, line, lineNum);
+  } else {
+    processHeredocLine(state, heredoc, rawLine, trimmed);
+  }
+};
+
 /**
  * Reads text that may be no Dockerfile. A line that starts no instruction and
  * a heredoc that never closes are no error here, as they are for
- * parseDockerfile.
+ * parseDockerfile. It stops after as many instructions, known or not, as the
+ * limit says.
  */
 export const readInstructions = (
   content: string,
-  file: string
+  file: string,
+  limit: number = Number.POSITIVE_INFINITY
 ): ParserState => {
   const state = createParserState(getEscapeCharacter(content, file));
-  const lines = content.split(/\r?\n/u);
 
-  for (const [i, rawLine] of lines.entries()) {
-    const line = withoutLineEnd(i === 0 ? stripLeadingBom(rawLine) : rawLine);
-    const trimmed = trimGoSpace(line);
-    const lineNum = i + 1;
-    const heredoc = openHeredoc(state);
-
-    // Comment lines are dropped by Docker's parser even mid-continuation, so
-    // keep them out of args AND `raw` — raw-based rules must not see them.
-    // Heredoc bodies are exempt: a leading `#` there is shell content.
-    // Blank lines never carry instruction text. Outside a heredoc they are
-    // skipped even mid-continuation. BuildKit does the same (with a
-    // deprecation warning) instead of ending the instruction there.
-    if (heredoc === undefined && (trimmed.startsWith("#") || trimmed === "")) {
-      continue;
+  for (const [index, rawLine] of content.split(/\r?\n/u).entries()) {
+    if (state.instructions.length + state.unknownLines.length >= limit) {
+      break;
     }
 
-    state.rawAccumulator.push(rawLine);
-
-    if (heredoc === undefined) {
-      state.isTemplate ||= isTagLine(trimmed);
-      processInstructionLine(state, line, lineNum);
-    } else {
-      processHeredocLine(state, heredoc, rawLine, trimmed);
-    }
+    processLine(state, rawLine, index + 1);
   }
 
   // The last line of the file may end in an escape character.

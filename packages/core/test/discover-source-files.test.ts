@@ -218,6 +218,36 @@ const dockerfileCases = [
     name: "Dockerfile.txt",
     title: "a broken heredoc under a document extension",
   },
+  {
+    content: "\\\nFROM node:22\nUSER root\n",
+    name: "Dockerfile.js",
+    title: "a lone backslash above the FROM",
+  },
+  {
+    content: "FR\\\nOM node:22\nUSER root\n",
+    name: "Dockerfile.go",
+    title: "a FROM split over two lines",
+  },
+  {
+    content: "\u0085FROM node:22\nUSER root\n",
+    name: "Dockerfile.ts",
+    title: "a next line character before the FROM",
+  },
+  {
+    content: "FROM --platform=linux/arm64 -- node:22\nUSER root\n",
+    name: "Dockerfile.py",
+    title: "a -- before the image",
+  },
+  {
+    content: "// syntax=example.com/frontend:1\nFROM node:22\nUSER root\n",
+    name: "Dockerfile.conf",
+    title: "a frontend named after //",
+  },
+  {
+    content: "# syntax=example.com/frontend:1\nINCLUDE ./common\n",
+    name: "Dockerfile.cs",
+    title: "an instruction of another frontend first",
+  },
 ];
 
 const OTHER_EXTENSIONS =

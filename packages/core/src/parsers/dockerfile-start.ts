@@ -6,7 +6,9 @@ const DOCKERFILE_PREFIX = "dockerfile.";
 
 // `arg = 1` is an assignment in another language, not an ARG.
 const ARG_ARGS_RE = /^[^=\s]/u;
-const FROM_ARGS_RE = /^(?:--\S+\s+)*(?!--)\S+(?:\s+as\s+\S+)?$/iu;
+
+// A `--` alone ends the flags.
+const FROM_ARGS_RE = /^(?:--\S+\s+)*(?:--\s+)?(?!--)\S+(?:\s+as\s+\S+)?$/iu;
 
 /** True for a valid FROM or ARG. Every Dockerfile starts with one of them. */
 export const startsDockerfile = ({

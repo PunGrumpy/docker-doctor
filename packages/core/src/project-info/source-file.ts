@@ -1,11 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 
-import { getEscapeCharacter } from "../parsers/dockerfile-directives";
-import {
-  parseDockerfile,
-  readInstructions,
-} from "../parsers/dockerfile-parser";
+import { parseDockerfileDirectives } from "../parsers/dockerfile-directives";
+import { readInstructions } from "../parsers/dockerfile-parser";
 import {
   hasDockerfilePrefix,
   startsDockerfile,
@@ -75,32 +72,13 @@ const OTHER_FILE_EXTENSIONS = new Set([
   "tsx",
 ]);
 
-const FIRST_KEYWORD_RE = /^(?:arg|from)\b/iu;
-
-const isCodeLine = (line: string): boolean => {
-  const trimmed = line.trim();
-
-  return trimmed !== "" && !trimmed.startsWith("#");
-};
-
-// Only the first instruction is parsed, so a broken heredoc further down
-// stays an error for the scan to report.
 const startsLikeDockerfile = (content: string, file: string): boolean => {
-  const lines = content.split(/\r?\n/u);
-  const firstLine = lines.find(isCodeLine)?.trim() ?? "";
-
-  if (!FIRST_KEYWORD_RE.test(firstLine)) {
-    return false;
+  // No other kind of file names a Dockerfile frontend.
+  if (parseDockerfileDirectives(content).syntax !== undefined) {
+    return true;
   }
 
-  const escapeCharacter = getEscapeCharacter(content, file);
-
-  const lastIndex = lines.findIndex(
-    (line) => isCodeLine(line) && !line.trim().endsWith(escapeCharacter)
-  );
-
-  const head = lastIndex === -1 ? lines : lines.slice(0, lastIndex + 1);
-  const first = parseDockerfile(head.join("\n")).at(0);
+  const [first] = readInstructions(content, file, 1).instructions;
 
   return first !== undefined && startsDockerfile(first);
 };
