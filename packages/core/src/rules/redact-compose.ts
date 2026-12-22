@@ -8,6 +8,7 @@ import type { Span } from "./redact-secrets";
 import {
   findArgumentSecrets,
   findTextSecrets,
+  inOrder,
   looksSecret,
   maskSpans,
   redactSecretLines,
@@ -106,7 +107,7 @@ const placeSecrets = (
     return eachLine(text, content);
   }
 
-  return secrets.flatMap(({ end, start }) => {
+  return inOrder(secrets).flatMap(({ end, start }) => {
     const inside = places
       .slice(start, end)
       .filter((place) => place !== undefined);

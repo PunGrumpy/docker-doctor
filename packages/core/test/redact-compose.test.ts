@@ -314,6 +314,7 @@ describe("the masking of a long Compose file", () => {
     ["one long flow list", `a: [${repeat("--password, b, ")}]`],
     ["many secrets in one value", `a: "${repeat("TOKEN=b1 ")}"`],
     ["many secrets in one escaped value", `a: "\\x41${repeat("TOKEN=b1 ")}"`],
+    ["many user flags in one value", `a: "${repeat("-u=a:b=-u=a:b=")}"`],
     [
       "a value under many keys",
       `${LONG_ALIASED}c:\n${repeat("- TOKEN: *a\n")}`,

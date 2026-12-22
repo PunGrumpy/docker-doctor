@@ -319,7 +319,7 @@ const USER_FLAG_RE = /(?<![\w-])(?:--proxy-user|--user|-u)(?:\s+|=)/gu;
 // An unquoted value stops before a quote, a backtick or a closing parenthesis,
 // so `sh -c 'curl -uuser:password'` keeps its closing quote.
 const ATTACHED_USER_RE =
-  /(?<![\w-])-u(?<value>"[^"]*"|'[^']*'|[^\s;&|'"`)]+)/gu;
+  /(?<![\w-])-u(?!=)(?<value>"[^"]*"|'[^']*'|[^\s;&|'"`)]+)/gu;
 
 // `docker run -u 1000:1000` names a user and a group, not a credential.
 const UID_GID_RE = /^\d+:\d+$/u;
@@ -451,19 +451,27 @@ const findQueries: FindSpans = (text) =>
       : [{ end: index + url.length, start: index + query }];
   });
 
-// For a pattern that ends where a shell value starts.
+// For a pattern that ends where a shell value starts. A value in quotes can
+// hold a command with flags of its own. Any other value is read once, as in
+// `-u=-u=-u=`.
 const findShellValues =
   (lead: RegExp, isSecretLead: (groups: Groups) => boolean = () => true) =>
-  (text: string): Span[] =>
-    [...text.matchAll(lead)].flatMap((match) => {
-      if (!isSecretLead(match.groups ?? {})) {
+  (text: string): Span[] => {
+    let read = 0;
+
+    return [...text.matchAll(lead)].flatMap((match) => {
+      if (match.index < read || !isSecretLead(match.groups ?? {})) {
         return [];
       }
 
       const start = match.index + match[0].length;
+      const end = start + readShellValue(text, start).length;
 
-      return [{ end: start + readShellValue(text, start).length, start }];
+      read = isQuote(text[start]) ? read : end;
+
+      return [{ end, start }];
     });
+  };
 
 // Under a key that is not a secret, only a quoted value is read, for the
 // `key=value` words it may hold. A chain such as `a=b=c=d` is scanned once.
