@@ -1,6 +1,10 @@
 import { splitNames } from "../parsers/ignore-comment";
 import { findRuleByName } from "../rules/index";
-import { redactSecrets } from "../rules/redact-secrets";
+import {
+  findTextSecrets,
+  maskSpans,
+  redactSecrets,
+} from "../rules/redact-secrets";
 import type {
   Diagnostic,
   FileIgnores,
@@ -29,12 +33,21 @@ const HIDDEN_CHARS_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{E0000}-\u{E007F}]+/gu;
 
 const BLANK_RE = /\s/u;
 
-// The text without its hidden characters. One that is a blank separates two
-// names, so it stays as a space.
+// The text without its hidden characters, so they cannot split a credential
+// that would otherwise be masked. One that is a blank parts two words, so it
+// stays as a space.
 const withoutHiddenCharacters = (text: string): string =>
   text.replaceAll(HIDDEN_CHARS_RE, (hidden) =>
     BLANK_RE.test(hidden) ? " " : ""
   );
+
+// A reason without a secret stays as written, hidden characters included.
+const redactReason = (reason: string): string => {
+  const plain = withoutHiddenCharacters(reason);
+  const masked = redactSecrets(plain);
+
+  return masked === plain ? redactSecrets(reason) : masked;
+};
 
 const capName = (name: string): string =>
   name.length > MAX_UNKNOWN_NAME_LENGTH
@@ -42,10 +55,18 @@ const capName = (name: string): string =>
     : name;
 
 // The names are masked as one text, because `--password value` is two names.
-// Hidden characters go first so they cannot split a credential that
-// redactSecrets would otherwise mask.
+// It is read with its commas and with blanks for them. A comma parts a flag
+// from its value here, and it can also belong to a password.
 const describeUnknownNames = (namesText: string): string => {
-  const shown = splitNames(redactSecrets(withoutHiddenCharacters(namesText)));
+  const text = withoutHiddenCharacters(namesText);
+  const spaced = text.replaceAll(",", " ");
+
+  const secrets = [
+    ...findTextSecrets(text),
+    ...(spaced === text ? [] : findTextSecrets(spaced)),
+  ];
+
+  const shown = splitNames(maskSpans(text, secrets));
   const unknown = shown.filter((name) => findRuleByName(name) === undefined);
   const noun = unknown.length === 1 ? "rule" : "rules";
   const quoted = unknown.map((name) => `"${capName(name)}"`).join(", ");
@@ -172,7 +193,7 @@ export const applyIgnores = <T extends Diagnostic>(
     } else {
       suppressed.push({
         ...diagnostic,
-        reason: match.reason === null ? null : redactSecrets(match.reason),
+        reason: match.reason === null ? null : redactReason(match.reason),
       });
     }
   }

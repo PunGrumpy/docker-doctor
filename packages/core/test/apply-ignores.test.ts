@@ -204,6 +204,11 @@ describe("Dockerfile ignores", () => {
       '"login", "--password", "***"',
     ],
     [
+      "a flag and its value between commas",
+      "no-root-user,--password,fakevalue1",
+      '"--password", "***"',
+    ],
+    [
       "a URL with a comma in its password",
       "no-root-user https://me:fake,value1@git.test",
       '"https://***@git.test"',
@@ -224,6 +229,28 @@ describe("Dockerfile ignores", () => {
     expect(warnings.map(({ message }) => message)).toEqual([
       `unknown ${shown.includes(",") ? "rules" : "rule"} ${shown} in an ignore comment`,
     ]);
+  });
+
+  test("a secret in a reason is masked when a hidden character splits its flag", () => {
+    const { diagnostics, ignores } = scanDockerfile(
+      `# docker-doctor-ignore no-root-user -- run --pass\u200Bword\tfakevalue1\n${dockerfile}`
+    );
+
+    const [finding] = applyIgnores(diagnostics, ignores).suppressed;
+
+    expect(finding?.reason).toBe("run --password ***");
+  });
+
+  test("a reason without a secret stays as written", () => {
+    const reason = "see\u001B[31m red\u200B";
+
+    const { diagnostics, ignores } = scanDockerfile(
+      `# docker-doctor-ignore no-root-user -- ${reason}\n${dockerfile}`
+    );
+
+    const [finding] = applyIgnores(diagnostics, ignores).suppressed;
+
+    expect(finding?.reason).toBe(reason);
   });
 
   test("warnings from the reader carry the file name", () => {
