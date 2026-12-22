@@ -7,6 +7,7 @@ import type {
   RuleSeverity,
 } from "../types/index";
 import { isAnalyzableDockerfile } from "./analyzable";
+import { recordFindings } from "./record-findings";
 import { resolveSeverity } from "./resolve-severity";
 
 const TRIGGER_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>\S[\s\S]*)$/u;
@@ -83,15 +84,7 @@ export const runDockerfileRules = (
       }
     );
 
-    for (const diag of ruleDiagnostics) {
-      diag.category = rule.category;
-
-      if (severity !== rule.defaultSeverity) {
-        diag.severity = severity;
-      }
-    }
-
-    diagnostics.push(...ruleDiagnostics);
+    recordFindings(diagnostics, ruleDiagnostics, rule, severity);
   }
 
   return diagnostics;

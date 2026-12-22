@@ -46,6 +46,7 @@ import type {
 } from "../types/index";
 import { isAnalyzableCompose } from "./analyzable";
 import { withDotEnv } from "./compose-dotenv";
+import { recordFindings } from "./record-findings";
 import { resolveSeverity } from "./resolve-severity";
 
 interface RuleSettings {
@@ -90,15 +91,7 @@ const applyRules = (
           .filter((diag) => diag.line !== ELSEWHERE)
     );
 
-    for (const diag of ruleDiagnostics) {
-      diag.category = rule.category;
-
-      if (severity !== rule.defaultSeverity) {
-        diag.severity = severity;
-      }
-    }
-
-    diagnostics.push(...ruleDiagnostics);
+    recordFindings(diagnostics, ruleDiagnostics, rule, severity);
   }
 
   return diagnostics;
