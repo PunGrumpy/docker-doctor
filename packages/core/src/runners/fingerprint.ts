@@ -1,16 +1,10 @@
 import { createHash } from "node:crypto";
 
 import type { ParsedNode } from "yaml";
-import {
-  isAlias,
-  isMap,
-  isScalar,
-  isSeq,
-  LineCounter,
-  parseAllDocuments,
-} from "yaml";
+import { isAlias, isMap, isScalar, isSeq } from "yaml";
 
 import { parseDockerfile } from "../parsers/dockerfile-parser";
+import { parseComposeYaml } from "../parsers/go-yaml";
 import { allComposeRules, findRule } from "../rules/index";
 import { looksSecret, redactSecrets } from "../rules/redact-secrets";
 import type { Diagnostic, FingerprintedDiagnostic } from "../types/index";
@@ -100,15 +94,7 @@ const pathName = (step: PathStep): string => {
 // or source text, so an item inserted above it, a comment inside it or a
 // reordered key leaves its name alone.
 const composeSubjects = (content: string): SubjectAt => {
-  const lineCounter = new LineCounter();
-
-  // The scan has read the file already, so its keys need no second check.
-  const docs = parseAllDocuments(content, {
-    lineCounter,
-    merge: true,
-    uniqueKeys: false,
-  });
-
+  const { documents, lineCounter } = parseComposeYaml(content);
   const steps = new Map<number, PathStep>();
 
   const record = (node: ParsedNode, step: PathStep): void => {
@@ -138,7 +124,7 @@ const composeSubjects = (content: string): SubjectAt => {
     }
   };
 
-  for (const doc of "empty" in docs ? [] : docs) {
+  for (const doc of documents) {
     walk(doc.contents);
   }
 

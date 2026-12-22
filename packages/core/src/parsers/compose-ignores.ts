@@ -1,7 +1,9 @@
 import type { CST } from "yaml";
-import { LineCounter, Parser } from "yaml";
+import { Parser } from "yaml";
 
 import type { FileIgnores } from "../types/index";
+import type { YamlText } from "./go-yaml";
+import { toYamlText } from "./go-yaml";
 import type { IgnoreComment, IgnorePlacement } from "./ignore-comment";
 import { parseIgnoreComment, recordIgnore } from "./ignore-comment";
 
@@ -68,17 +70,9 @@ const branchOf = (token: CST.Token): Branch => {
 // and quoted strings as plain source text, so a `#` inside either is never a
 // comment here. The walk uses a stack because a hostile file can nest without
 // limit.
-const collectComments = (
-  content: string,
-  lineCounter: LineCounter
-): CST.SourceToken[] => {
+const collectComments = (text: string): CST.SourceToken[] => {
   const comments: CST.SourceToken[] = [];
-
-  const pending = [
-    ...new Parser((offset) => {
-      lineCounter.addNewLine(offset);
-    }).parse(content),
-  ];
+  const pending = [...new Parser().parse(text)];
 
   for (let token = pending.pop(); token; token = pending.pop()) {
     const { children, trivia } = branchOf(token);
@@ -102,23 +96,26 @@ const collectComments = (
 interface LocatedComment {
   line: number;
   source: string;
-  // True when other text comes before the comment on its line.
-  trailing: boolean;
+  // True when the line holds other text. It can follow the comment, as only
+  // some of the line breaks Compose knows start a line in an editor.
+  sharesLine: boolean;
 }
 
-const locateComments = (
-  content: string,
-  lineCounter: LineCounter,
-  comments: CST.SourceToken[]
-): LocatedComment[] =>
-  comments.map(({ offset, source }) => {
+const locateComments = ({ lineCounter, text }: YamlText): LocatedComment[] =>
+  collectComments(text).map(({ offset, source }) => {
     const { line } = lineCounter.linePos(offset);
     const lineStart = lineCounter.lineStarts[line - 1] ?? 0;
+    const before = text.slice(lineStart, offset);
+
+    const after = text.slice(
+      offset + source.length,
+      lineCounter.lineStarts[line]
+    );
 
     return {
       line,
+      sharesLine: before.trim() !== "" || after.trim() !== "",
       source,
-      trailing: content.slice(lineStart, offset).trim() !== "",
     };
   });
 
@@ -161,11 +158,11 @@ const mapContentLines = (
 
 const placeComment = (
   comment: IgnoreComment,
-  { line, trailing }: LocatedComment,
+  { line, sharesLine }: LocatedComment,
   { contentAfter, firstContent }: LineMap
 ): IgnorePlacement => {
   if (comment.form === "file") {
-    return !trailing && line < firstContent
+    return !sharesLine && line < firstContent
       ? { kind: "scope", scope: { kind: "file" } }
       : {
           kind: "refused",
@@ -174,7 +171,7 @@ const placeComment = (
         };
   }
 
-  const target = trailing ? line : contentAfter[line];
+  const target = sharesLine ? line : contentAfter[line];
 
   return target === undefined
     ? {
@@ -188,18 +185,11 @@ const placeComment = (
  * Reads the ignore comments of one Compose file from its YAML comments.
  */
 export const readComposeIgnores = (content: string): FileIgnores => {
-  const lineCounter = new LineCounter();
-
-  const located = locateComments(
-    content,
-    lineCounter,
-    collectComments(content, lineCounter)
-  );
-
+  const located = locateComments(toYamlText(content));
   const commentOnlyLines = new Set<number>();
 
-  for (const { line, trailing } of located) {
-    if (!trailing) {
+  for (const { line, sharesLine } of located) {
+    if (!sharesLine) {
       commentOnlyLines.add(line);
     }
   }

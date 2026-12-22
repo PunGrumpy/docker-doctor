@@ -1,4 +1,12 @@
-import type { Document, Node, Pair, Scalar, YAMLMap, YAMLSeq } from "yaml";
+import type {
+  Document,
+  LineCounter,
+  Node,
+  Pair,
+  Scalar,
+  YAMLMap,
+  YAMLSeq,
+} from "yaml";
 import {
   isAlias,
   isCollection,
@@ -7,8 +15,6 @@ import {
   isPair,
   isScalar,
   isSeq,
-  LineCounter,
-  parseAllDocuments,
   YAMLParseError,
 } from "yaml";
 
@@ -17,6 +23,7 @@ import type { ComposeLocator, ComposeValue } from "../types/index";
 import type { MergeRule } from "./compose-overlay";
 import { mergeEntries, mergeRuleAt, overlayCompose } from "./compose-overlay";
 import { isComposeMapping, isComposeValue } from "./compose-value";
+import { parseComposeYaml } from "./go-yaml";
 import type { AliasTargets } from "./yaml-to-js";
 import { findAliasTargets, isMergeKey, toJsValue } from "./yaml-to-js";
 
@@ -431,27 +438,6 @@ const readDocument = (
   return { document, replacedPaths };
 };
 
-// Compose files rely on YAML 1.1 merge keys (`<<: *anchor`); yaml's default
-// 1.2 schema leaves `<<` as a literal key without the merge option. yaml
-// checks a key against every earlier key of its mapping, which takes time
-// quadratic in the mapping's size, so readComposeFile checks keys itself.
-const parseDocuments = (
-  content: string,
-  options: {
-    customTags?: typeof COMPOSE_TAGS;
-    lineCounter?: LineCounter;
-    uniqueKeys?: boolean;
-  }
-): Document[] => {
-  const parsed = parseAllDocuments(content, {
-    uniqueKeys: false,
-    ...options,
-    merge: true,
-  });
-
-  return "empty" in parsed ? [] : parsed;
-};
-
 // Records a key of a mapping and says whether the mapping had it already. A
 // NaN key equals no other, as NaN !== NaN.
 const isRepeated = (key: Scalar, keys: Set<unknown>): boolean => {
@@ -528,11 +514,8 @@ export const readComposeFile = (
     replacedPaths: [],
   };
 
-  const lineCounter = new LineCounter();
-
-  const docs = parseDocuments(content, {
+  const { documents: docs, lineCounter } = parseComposeYaml(content, {
     customTags: COMPOSE_TAGS,
-    lineCounter,
   });
 
   for (const [index, doc] of docs.entries()) {
@@ -548,7 +531,7 @@ export const readComposeFile = (
     } else if (duplicate !== undefined) {
       // Only yaml's own check puts the duplicate among its other errors in
       // yaml's order, or places an empty key. The file is rejected either way.
-      const checked = parseDocuments(content, {
+      const { documents: checked } = parseComposeYaml(content, {
         customTags: COMPOSE_TAGS,
         uniqueKeys: true,
       });
@@ -901,12 +884,12 @@ const stepIntoItem = (
  * covers it.
  */
 export const createComposeLocator = (content: string): ComposeLocator => {
-  const lineCounter = new LineCounter();
+  const { documents, lineCounter } = parseComposeYaml(content);
 
   let roots: Written[] = [];
   const documentRoots: Written[][] = [];
 
-  for (const doc of parseDocuments(content, { lineCounter })) {
+  for (const doc of documents) {
     const root =
       doc.contents === null
         ? undefined
