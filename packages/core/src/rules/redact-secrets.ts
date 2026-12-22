@@ -208,7 +208,10 @@ const SPACED_FLAG_RE = /(?<![\w-])(?<flag>--?[a-z][\w-]*)\s+(?!-)/giu;
 // assignment, a value is not a flag, and a quoted value is one word. A `--`
 // that ends the options may sit between the key and the value.
 const CONFIG_SET_LEAD_RE = /(?<!\w)(?:config(?:ure)?|p?npm)\s+set\s/gu;
-const CONFIG_SET_WORD_RE = /[ \t]*(?<word>"[^"]*"|'[^']*'|[^\s;&|]+)/uy;
+
+const CONFIG_SET_WORD_RE =
+  /[ \t]*(?<word>"(?:[^"\\]|\\.)*"|"[^"]*"|'[^']*'|[^\s;&|]+)/suy;
+
 const CONFIG_SET_WORD_LIMIT = 8;
 const END_OF_OPTIONS = "--";
 
@@ -286,6 +289,7 @@ const CHPASSWD_WINDOW = 1024;
 const CHPASSWD_QUOTED_RES: readonly RegExp[] = [
   /'(?<inner>[^']+)'[ \t]*$/u,
   /"(?<inner>[^"]+)"[ \t]*$/u,
+  /(?<!\\)"(?<inner>(?:[^"\\]|\\.)+)"[ \t]*$/su,
 ];
 
 const CHPASSWD_WORD_RE =
@@ -327,6 +331,8 @@ const USER_FLAG_RE = /(?<![\w-])(?:--proxy-user|--user|-u)(?:\s+|=)/gu;
 const ATTACHED_USER_RE =
   /(?<![\w-])-u(?!=)(?<value>"[^"]*"|'[^']*'|[^\s;&|'"`)]+)/gu;
 
+const ATTACHED_QUOTED_USER_RE = /(?<![\w-])-u(?<value>"(?:[^"\\]|\\.)*")/gsu;
+
 // `docker run -u 1000:1000` names a user and a group, not a credential.
 const UID_GID_RE = /^\d+:\d+$/u;
 const QUOTE_EDGES_RE = /^["']|["']$/gu;
@@ -335,6 +341,10 @@ const QUOTE_EDGES_RE = /^["']|["']$/gu;
 // right after a quote, and a value up to the closing quote.
 const HEADER_RE =
   /(?<open>["'])(?<name>[\w-]+)(?<sep>:[ \t]*)(?<value>(?:(?!\k<open>)[^\r\n])+)/gu;
+
+// The same with an escaped quote in the value: `"Cookie: a=\"b c\""`.
+const ESCAPED_HEADER_RE =
+  /(?<!\\)"(?<name>[\w-]+)(?<sep>:[ \t]*)(?<value>(?:[^"\\\r\n]|\\[^\r\n])+)/gu;
 
 // `POSTGRES_PASSWORD: value` as a YAML block mapping line, with an optional
 // `- ` list marker or `# ` comment marker. A key at the start of the line
@@ -715,14 +725,15 @@ const findChpasswdValues = (text: string): Span[] =>
     const windowStart = Math.max(0, pipe.index - CHPASSWD_WINDOW);
     const entries = text.slice(windowStart, pipe.index);
 
-    const quoted = CHPASSWD_QUOTED_RES.map((regex) => regex.exec(entries)).find(
-      (match) => match !== null
-    );
+    const quoted = CHPASSWD_QUOTED_RES.flatMap((regex) => {
+      const match = regex.exec(entries);
 
-    if (quoted !== undefined && quoted !== null) {
-      return findQuotedChpasswdValues(
-        quoted.groups?.inner ?? "",
-        windowStart + quoted.index + 1
+      return match === null ? [] : [match];
+    });
+
+    if (quoted.length > 0) {
+      return quoted.flatMap(({ groups, index }) =>
+        findQuotedChpasswdValues(groups?.inner ?? "", windowStart + index + 1)
       );
     }
 
@@ -767,6 +778,11 @@ const COMMAND_FINDERS: readonly Finder[] = [
     isSecret: isUserCredential,
     needs: "-u",
   },
+  {
+    find: findValues(ATTACHED_QUOTED_USER_RE),
+    isSecret: isUserCredential,
+    needs: '-u"',
+  },
   { find: findShellAssignments, isSecret: isMaskedSecretValue, needs: "=" },
   {
     find: findShellValues(SPACED_FLAG_RE, ({ flag = "" }) => looksSecret(flag)),
@@ -781,6 +797,7 @@ const SECRET_FINDERS: readonly Finder[] = [
   ...COMMAND_FINDERS,
   { find: findQueries, needs: "?" },
   { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
+  { find: findValues(ESCAPED_HEADER_RE, isSecretHeader), needs: ":" },
   { find: findPairValues, isSecret: isMaskedSecretValue, needs: "=" },
   { find: findValues(ENV_SPACE_FORM_RE, isSecretEnv), needs: "" },
   { find: findValues(MAPPING_LINE_RE, isSecretMapping), needs: ":" },
@@ -916,15 +933,14 @@ const findExecFormSecrets = (text: string): Span[] => {
   );
 };
 
-const findAllSecrets: FindSpans = (text, escapeCharacter) => [
-  ...findSecrets(text, escapeCharacter),
-  ...findExecFormSecrets(text),
-];
+// What is left of a text without its gaps, and where each character was.
+interface Joined {
+  joined: string;
+  places: readonly number[];
+}
 
-// The text as BuildKit and a shell join it, with each continuation taken
-// out. A key, a flag or a token that a line break splits is one word here.
-const findJoinedSecrets: FindSpans = (text, escapeCharacter) => {
-  const kept: number[] = [];
+const omit = (text: string, gaps: Iterable<Span>): Joined => {
+  const places: number[] = [];
   const parts: string[] = [];
   let from = 0;
 
@@ -932,25 +948,70 @@ const findJoinedSecrets: FindSpans = (text, escapeCharacter) => {
     parts.push(text.slice(from, end));
 
     for (let index = from; index < end; index += 1) {
-      kept.push(index);
+      places.push(index);
     }
   };
 
-  for (const { 0: gap, index } of text.matchAll(
-    LINE_CONTINUATION_RE[escapeCharacter]
-  )) {
-    keep(index);
-    from = index + gap.length;
+  for (const { end, start } of gaps) {
+    keep(start);
+    from = end;
   }
 
   keep(text.length);
 
-  return findAllSecrets(parts.join(""), escapeCharacter).map(
-    ({ end, start }) => ({
-      end: kept[end - 1] + 1,
-      start: kept[start],
-    })
-  );
+  return { joined: parts.join(""), places };
+};
+
+const DOUBLE_QUOTED_RE = /'[^']*'|\\.|"(?<script>(?:[^"\\]|\\.)*)"/gsu;
+const ESCAPE_IN_QUOTES_RE = /\\(?=["\\])["\\]/gu;
+
+// Double quotes can hold a command with quotes of its own, as in
+// `sh -c "login --password \"two words\""` or an array in JSON. It is read
+// again without one level of escapes.
+const findNestedSecrets = (
+  text: string,
+  find: (command: string) => Span[]
+): Span[] =>
+  [...text.matchAll(DOUBLE_QUOTED_RE)].flatMap((match) => {
+    const script = match.groups?.script ?? "";
+    const from = match.index + 1;
+
+    if (!script.includes('\\"')) {
+      return [];
+    }
+
+    const backslashes = [...script.matchAll(ESCAPE_IN_QUOTES_RE)].map(
+      ({ index }) => ({ end: index + 1, start: index })
+    );
+
+    const { joined, places } = omit(script, backslashes);
+
+    // A backslash goes with the character it escapes.
+    return find(joined).map(({ end, start }) => ({
+      end: from + places[end - 1] + 1,
+      start: from + (start === 0 ? 0 : places[start - 1] + 1),
+    }));
+  });
+
+const findAllSecrets: FindSpans = (text, escapeCharacter) => [
+  ...findSecrets(text, escapeCharacter),
+  ...findExecFormSecrets(text),
+  ...findNestedSecrets(text, (command) => findAllSecrets(command, "\\")),
+];
+
+// The text as BuildKit and a shell join it, with each continuation taken
+// out. A key, a flag or a token that a line break splits is one word here.
+const findJoinedSecrets: FindSpans = (text, escapeCharacter) => {
+  const continuations = [
+    ...text.matchAll(LINE_CONTINUATION_RE[escapeCharacter]),
+  ].map(({ 0: gap, index }) => ({ end: index + gap.length, start: index }));
+
+  const { joined, places } = omit(text, continuations);
+
+  return findAllSecrets(joined, escapeCharacter).map(({ end, start }) => ({
+    end: places[end - 1] + 1,
+    start: places[start],
+  }));
 };
 
 /**
