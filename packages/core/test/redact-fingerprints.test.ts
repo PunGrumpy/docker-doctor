@@ -82,6 +82,38 @@ test.each([
     `RUN echo "a $(curl "https://h.example/x?token=${FAKE_VALUE}" -o x) b" "c d"`,
     "6e1856f7760f8e5c",
   ],
+  [
+    String.raw`RUN sh -c "S=$(su app -c 'curl \"https://h.example/x?token=${FAKE_VALUE}\" -o y')"`,
+    "7f8d57f257e575e2",
+  ],
+  [
+    String.raw`RUN sh -c "sh -c \"deploy --password='${FAKE_VALUE}'\""`,
+    "c2bbc09ecb016fb1",
+  ],
+  [
+    String.raw`RUN sh -c "S=$(docker run -e \"API_TOKEN='${FAKE_VALUE}'\" app)"`,
+    "136a8a207afb2921",
+  ],
+  [
+    String.raw`RUN sh -c "S=$(echo \"root:'${FAKE_VALUE}'\" | chpasswd)"`,
+    "29a66765c537db36",
+  ],
+  [
+    String.raw`CMD ["sh","-c","sh -c \"curl -u 'me:${FAKE_VALUE}'\""]`,
+    "039ad4519a243c52",
+  ],
+  [
+    String.raw`RUN sh -c "sh -c \"sh -c \\\"deploy --password='${FAKE_VALUE}'\\\"\""`,
+    "33d584cc8cb50dda",
+  ],
+  [
+    String.raw`RUN sh -c "[\"sh\",\"-c\",\"deploy --password='${FAKE_VALUE}'\",\"--flag\"]"`,
+    "8e794d119bde6e61",
+  ],
+  [
+    String.raw`RUN sh -c "sh -c \"npm config set //r.test/:_authToken '${FAKE_VALUE}'\""`,
+    "f238ab240356d520",
+  ],
   ["RUN mount -o user=me,token=,uid=1 //nas/a /mnt", "8fdce8adb2eaac4b"],
   [
     `RUN if [ "$ARCH" = "arm64" ]; then sh -c "API_KEY=${FAKE_VALUE} ./build --mode prod"; fi`,

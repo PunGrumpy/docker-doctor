@@ -634,7 +634,11 @@ const isConfigSetKey = (word: string): boolean =>
 
 // Each lead reads a bounded number of words, and a quoted word ends at the
 // next quote of its kind, so the whole pass stays linear in the text.
-const findConfigSetValue = (text: string, from: number): Span[] => {
+const findConfigSetValue = (
+  text: string,
+  from: number,
+  readValue: ReadValue
+): Span[] => {
   const spans: Span[] = [];
   let afterKey = false;
 
@@ -650,7 +654,7 @@ const findConfigSetValue = (text: string, from: number): Span[] => {
     if (afterKey && !word.startsWith("-")) {
       const wordEnd = CONFIG_SET_WORD_RE.lastIndex;
       const start = wordEnd - word.length;
-      const end = start + readShellValue(text, start).length;
+      const end = start + readValue(text, start).length;
 
       spans.push({ end: Math.max(end, wordEnd), start });
     }
@@ -661,10 +665,12 @@ const findConfigSetValue = (text: string, from: number): Span[] => {
   return spans;
 };
 
-const findConfigSetValues: FindSpans = (text) =>
-  findMatches(text, CONFIG_SET_LEAD_RE).flatMap((lead) =>
-    findConfigSetValue(text, lead.index + lead[0].length)
-  );
+const findConfigSetValues =
+  (readValue: ReadValue): FindSpans =>
+  (text) =>
+    findMatches(text, CONFIG_SET_LEAD_RE).flatMap((lead) =>
+      findConfigSetValue(text, lead.index + lead[0].length, readValue)
+    );
 
 const isAttachedTo = (flag: string | undefined, word: string): boolean =>
   flag !== undefined && word.startsWith(flag) && word.length > flag.length;
@@ -903,7 +909,11 @@ const COMMAND_FINDERS: readonly Finder[] = [
     isSecret: isMaskedSecretValue,
     needs: "=",
   },
-  { find: findConfigSetValues, isSecret: isMaskedSecretValue, needs: "set" },
+  {
+    find: findConfigSetValues(readShellValue),
+    isSecret: isMaskedSecretValue,
+    needs: "set",
+  },
   { find: findCommandPasswords, isSecret: isMaskedSecretValue, needs: "" },
 ];
 
@@ -1705,16 +1715,23 @@ const SUBJECT_FINDERS: readonly Finder[] = [
     isSecret: isMaskedSecretValue,
     needs: "-",
   },
-  { find: findConfigSetValues, isSecret: isMaskedSecretValue, needs: "set" },
+  {
+    find: findConfigSetValues(SUBJECT_ASSIGNMENT.readValue),
+    isSecret: isMaskedSecretValue,
+    needs: "set",
+  },
   { find: findCommandPasswords, isSecret: isMaskedSecretValue, needs: "" },
 ];
+
+const CLOSING_QUOTES_RE = /^(?:\\*["'])+(?:$|[,\]])/u;
 
 /**
  * Masks the text that a fingerprint is made from. Up to version 0.13, a value
  * went on to the next blank, so the mask hid the last quote of
  * `"--token=<value>"`, the end of `["TOKEN=<value>","A=b"]` and the bracket of
- * `$(login --token "<value>")` as well. It still does here, or a saved baseline
- * would not know the finding any more.
+ * `$(login --token "<value>")` as well. A value in quotes ended with them, so
+ * the mask left the last mark of `sh -c "sh -c \"login --token='<value>'\""`. It
+ * still does here, or a saved baseline would not know the finding any more.
  */
 export const redactSubject = (text: string): string => {
   let rest = text;
@@ -1727,7 +1744,17 @@ export const redactSubject = (text: string): string => {
     return found;
   });
 
-  return maskSpans(text, [...findTextSecrets(text), ...spans]);
+  const ends = new Map(spans.map(({ end, start }) => [start, end]));
+
+  const found = findTextSecrets(text).map(({ end, start }) => {
+    const until = ends.get(start) ?? end;
+
+    return CLOSING_QUOTES_RE.test(text.slice(until, end))
+      ? { end: until, start }
+      : { end, start };
+  });
+
+  return maskSpans(text, [...found, ...spans]);
 };
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
