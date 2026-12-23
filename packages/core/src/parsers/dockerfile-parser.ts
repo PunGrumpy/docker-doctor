@@ -602,10 +602,15 @@ export const parseDockerfile = (
   let state = readInstructions(content, escapeCharacter);
   let rejectedLine = findRejectedLine(state, content, file);
 
-  // Each unknown line is text now, and an instruction may stand below it.
+  // Each unknown line is text now, and an instruction may stand below it. For
+  // BuildKit, `RUN\` above `USER node` is still one unknown instruction.
   if (rejectedLine === null && state.unknownLines.length > 0) {
+    const { unknownLines } = state;
+
     state = readInstructions(content, escapeCharacter, { hasText: true });
-    rejectedLine = findRejectedLine(state, content, file);
+    rejectedLine =
+      findRejectedLine({ ...state, unknownLines }, content, file) ??
+      findRejectedLine(state, content, file);
   }
 
   const unterminated = openHeredoc(state);

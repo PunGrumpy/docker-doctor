@@ -122,6 +122,23 @@ describe("an instruction BuildKit does not know", () => {
     );
   });
 
+  // BuildKit joins these to one line that starts with `RUNUSER` or the like.
+  test.each([
+    ["RUN\\\nUSER node", 1],
+    ["LABEL\\\n\n# note\nUSER node \\\n", 1],
+    ["RUN\\\nRUN x \\\nCOPY a b \\\n", 1],
+    ["ARG\\\nFROM node:22\nUSR root", 1],
+    ["# escape=`\n\nFROM`\nARG BASE=1", 3],
+    ["RUN\\\nRUN <<EOF\nUSER node\nEOF", 1],
+  ])(
+    "a keyword cut off from the next one is rejected in %j",
+    (content, line) => {
+      expect(parseErrorOf(content)?.message).toContain(
+        `line ${line} does not start with`
+      );
+    }
+  );
+
   // A line that starts with one of these words is a line of a template. It is
   // none when it goes on from the line above it.
   test.each(["@types/node", "$HOME", "<a.txt", "{a,b}", "%s", "__init__.py"])(
