@@ -86,6 +86,14 @@ const COMMAND_NAME_RE = new RegExp(`^${LEAD}(?<name>[^\\s()]*)`, "u");
 
 const PRINTERS = new Set(["echo", "printf"]);
 
+// A command that only prints. `printf -v` writes to a variable, and `\044` in
+// its text is the `$` of a `$(…)` that `set -x` or `[[` can run from there. So
+// the first word of a `printf` has to start like a text.
+const PRINTING_RE = new RegExp(
+  `^${LEAD}(?:echo(?![^\\s()])|printf\\s+(?:--\\s|"[^"$-]|'[^'-]|[%A-Za-z]))`,
+  "u"
+);
+
 // What may stand beside an `echo`. None of these can run a text that another
 // command prints. `eval`, `trap`, `alias`, `$run` and `npm exec` can.
 const SILENT_COMMANDS = new Set([
@@ -113,7 +121,7 @@ const VARIABLE = String.raw`\$(?:\w+(?!\w)|[!#$*?@-](?!\()|\{\w+(?::?[+?-]${PLAI
 
 const QUOTED = [
   String.raw`"(?:[^\r\n"$\\\x60\u201c-\u201e]|\\[^\r\n"$\x60\u201c-\u201e]|${VARIABLE})*"`,
-  String.raw`'(?:[^\r\n"$&'\\^\x60|\u2018-\u201e]|\\[^\r\n"$'\x60\u2018-\u201e]|"[^\r\n"$&'\\^\x60|\u2018-\u201e]*")*'`,
+  String.raw`'(?:[^\r\n"$&'\\^\x60|\u2018-\u201e]|\\[^\r\n"$&'^\x60|\u2018-\u201e]|"[^\r\n"$&'\\^\x60|\u2018-\u201e]*")*'`,
 ];
 
 // PowerShell and cmd.exe end a text at `\"`, so what stands between two of them
@@ -168,11 +176,10 @@ const commandName = (command: string): string =>
 // Whether nothing in a script can run a text that it prints.
 const onlyPrints = (script: string, commands: readonly string[]): boolean =>
   script.length <= MAX_PRINTED_LENGTH &&
-  commands.every((command) => {
-    const name = commandName(command);
-
-    return PRINTERS.has(name) || SILENT_COMMANDS.has(name);
-  }) &&
+  commands.every(
+    (command) =>
+      PRINTING_RE.test(command) || SILENT_COMMANDS.has(commandName(command))
+  ) &&
   isPlainScript(script);
 
 // The commands of a RUN, split at `&&`, `||`, `;` and `|` outside quotes. One
@@ -201,7 +208,7 @@ const shellCommands = ({
   commands.push(script.slice(start));
 
   return heredocHeader === undefined && onlyPrints(script, commands)
-    ? commands.filter((command) => !PRINTERS.has(commandName(command)))
+    ? commands.filter((command) => !PRINTING_RE.test(command))
     : commands;
 };
 
