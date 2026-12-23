@@ -200,6 +200,26 @@ describe("a split ENV shows all but the value", () => {
   });
 });
 
+// To BuildKit, a carriage return in the middle of a line is a blank in the value.
+describe("an ENV value that holds a carriage return", () => {
+  test.each([
+    [`ENV API_TOKEN true\r${FAKE_VALUE}`, "ENV API_TOKEN ***"],
+    [`ENV API_TOKEN ab\r\r${FAKE_VALUE} c`, "ENV API_TOKEN ***"],
+    [`ENV API_TOKEN "ab\r${FAKE_VALUE}"`, "ENV API_TOKEN ***"],
+    [
+      `ENV API_TOKEN=ab\rDB_PASSWORD=${FAKE_VALUE}`,
+      "ENV API_TOKEN=***\rDB_PASSWORD=***",
+    ],
+    [
+      `ENV H="Authorization: Bearer ab\r${FAKE_VALUE}" DB_PASSWORD=${FAKE_VALUE}`,
+      'ENV H="Authorization: ***" DB_PASSWORD=***',
+    ],
+  ])("%j is hidden", (line, frame) => {
+    expect(reportsSecret(`FROM alpine:3.21\n${line}`)).toBe(true);
+    expect(redactSecretLines([line])).toEqual([frame]);
+  });
+});
+
 describe("a pair behind a blank that BuildKit knows", () => {
   test.each(["ENV", "ARG", "ONBUILD ENV"])("%s hides the value", (keyword) => {
     const lines = GO_SPACES.map(

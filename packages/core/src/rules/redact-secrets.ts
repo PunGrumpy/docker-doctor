@@ -723,12 +723,14 @@ const partsBetween = (text: string, gaps: readonly Span[]): Span[] => {
   return parts;
 };
 
+// A carriage return inside a line is a blank to BuildKit, not the end of a
+// value.
 const joinWithout = (text: string, gaps: readonly Span[]): string =>
   replaceNextLine(
     partsBetween(text, gaps)
       .map(({ end, start }) => text.slice(start, end))
       .join("")
-  );
+  ).replaceAll("\r", " ");
 
 // The secrets of the first ENV or ARG in a text without its `gaps`.
 const findEnvSecrets = (text: string, gaps: readonly Span[]): Span[] => {
