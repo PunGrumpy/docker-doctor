@@ -9,6 +9,7 @@ import {
   Scalar,
   visit,
   YAMLMap,
+  YAMLParseError,
   YAMLSeq,
 } from "yaml";
 
@@ -141,6 +142,16 @@ const nodeOrNull = (pair: Pair, side: "key" | "value"): Node | null => {
   const node = pair[side];
 
   return isNode(node) ? node : null;
+};
+
+const repeatedKeyError = (key: Node | null): YAMLParseError => {
+  const offset = key?.range?.[0] ?? 0;
+
+  return new YAMLParseError(
+    [offset, offset + 1],
+    "DUPLICATE_KEY",
+    "Versions of Compose differ in the value they take for a key that a merged mapping sets twice"
+  );
 };
 
 class YamlBuilder {
@@ -279,7 +290,10 @@ class YamlBuilder {
   }
 
   // yaml reads a merged mapping into a `Map` keyed by each key's value, and
-  // copies those keys, not the property names the mapping has on its own.
+  // copies those keys, not the property names the mapping has on its own. An
+  // alias or a `!!binary` key can repeat a key. yaml and go-yaml v4 then take the
+  // last one, also in a mapping that is not merged. go-yaml v3 takes the first one
+  // here, so the file has two meanings.
   #mergedEntries(mapping: YAMLMap): Map<YamlValue, YamlValue> {
     const known = this.#merged.get(mapping);
 
@@ -292,6 +306,7 @@ class YamlBuilder {
     // again here too, and only a finished reading is kept.
     const isReread = this.#merging.has(mapping);
     const entries = new Map<YamlValue, YamlValue>();
+    const own = new Set<YamlValue>();
 
     this.#merging.add(mapping);
 
@@ -299,8 +314,14 @@ class YamlBuilder {
       if (isMergeKey(pair.key)) {
         this.#mergeInto(entries, nodeOrNull(pair, "value"));
       } else {
-        const key = this.build(nodeOrNull(pair, "key"));
+        const node = nodeOrNull(pair, "key");
+        const key = this.build(node);
 
+        if (own.has(key)) {
+          throw repeatedKeyError(node);
+        }
+
+        own.add(key);
         entries.set(key, this.build(nodeOrNull(pair, "value")));
       }
     }

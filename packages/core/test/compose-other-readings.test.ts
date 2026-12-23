@@ -98,6 +98,21 @@ const HIDDEN = [
     service("    environment:\n      API_TOKEN: &a?Hunter2Hunter2\n"),
     5,
   ],
+  [
+    "privileged under an alias in a merged mapping",
+    `x-n: &p privileged\nx-b: &b\n  *p : true\n  privileged: false\n${service("    <<: *b\n")}`,
+    4,
+  ],
+  [
+    "a capability in the second mapping of a merged list",
+    `x-a: &a { init: true }\nx-b: &b\n  cap_add: [ALL]\n  !!binary Y2FwX2FkZA==: []\n${service("    <<: [*a, *b]\n")}`,
+    4,
+  ],
+  [
+    "privileged in a service of a merged mapping",
+    "x-n: &w web\nservices:\n  <<:\n    *w : { image: nginx:1.27, privileged: true }\n    web: { image: nginx:1.27 }\n",
+    5,
+  ],
 ] as const;
 
 describe("a Compose file that two readers understand in two ways", () => {
@@ -240,6 +255,75 @@ describe("a secret in brackets that ends in a colon", () => {
     );
   });
 });
+
+// Every order of any of these keys.
+const keyOrders = (keys: readonly string[]): string[][] => [
+  [],
+  ...keys.flatMap((key) =>
+    keyOrders(keys.filter((other) => other !== key)).map((rest) => [
+      key,
+      ...rest,
+    ])
+  ),
+];
+
+const USER_RE = /"services".*"user":"(?<name>u\d)"/u;
+const LINE_RE = /at line \d+/u;
+
+// The user of the service, or the line at which the file is refused.
+const readUser = (yaml: string): string | undefined => {
+  const result = read(yaml);
+
+  return (
+    LINE_RE.exec(String(result.error))?.[0] ??
+    USER_RE.exec(JSON.stringify(result))?.groups?.name
+  );
+};
+
+const SPELLINGS = ["user", "*u ", "!!binary dXNlcg=="] as const;
+const MERGES = ["*b", "[*a, *b]", "{ <<: *b }"] as const;
+
+// Compose drops a pair with a `!reset` value before it reads the mapping. Both
+// `docker compose config` 2.40.3 and compose-go 2.18 print the user expected here,
+// and they print different ones for each file that is refused.
+test.each([0, 1, 2, 3, 4, 5, 6, 7])(
+  "a key in several spellings sets the last value, and is refused in a merged mapping (resets %d)",
+  (resets) => {
+    for (const keys of keyOrders(SPELLINGS)) {
+      const pairs = keys.map((key, index) => {
+        const isReset = Math.floor(resets / 2 ** index) % 2 === 1;
+
+        return {
+          isReset,
+          line: `at line ${index + 4}`,
+          text: `${key}: ${isReset ? "!reset " : ""}u${index}\n`,
+          user: `u${index}`,
+        };
+      });
+
+      const kept = pairs.filter(({ isReset }) => !isReset);
+      const own = pairs.map(({ text }) => `    ${text}`).join("");
+      const shared = pairs.map(({ text }) => `  ${text}`).join("");
+      const head = "x-n: [&u user, &a { init: true }]\nx-b: &b\n  tty: true\n";
+      const yaml = `${head}${service(own)}`;
+
+      expect({ user: readUser(yaml), yaml }).toEqual({
+        user: kept.at(-1)?.user,
+        yaml,
+      });
+
+      for (const merge of MERGES) {
+        const entry = `    <<: ${merge}\n`;
+        const file = `${head}${shared}${service(entry)}`;
+
+        expect({ file, user: readUser(file) }).toEqual({
+          file,
+          user: kept[1]?.line ?? kept[0]?.user,
+        });
+      }
+    }
+  }
+);
 
 const SEEDS = 400;
 
