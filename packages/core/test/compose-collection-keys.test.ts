@@ -159,6 +159,20 @@ const PLAIN_ITEMS = [
   "*empty",
 ];
 
+describe("an item of a tagged list whose value is reset", () => {
+  test.each(
+    ["!!omap", "!!pairs"].flatMap((tag) =>
+      ["~", "{}", "[k]", "k"].map((key) => `${tag} [${key}: !reset a]`)
+    )
+  )("is dropped with its key in %s", (value) => {
+    const content = `x-a: ${value}\nx-b: c\n`;
+
+    expect(readComposeFile(content, COMPOSE).document).toMatchObject({
+      "x-b": "c",
+    });
+  });
+});
+
 describe("an item of a tagged list that is no pair", () => {
   test.each(
     ["!!omap", "!!pairs"].flatMap((tag) =>

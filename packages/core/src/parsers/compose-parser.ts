@@ -153,9 +153,12 @@ const dropResetValues = (
   targets: AliasTargets
 ) => {
   if (isSeq(container)) {
-    container.items = container.items.filter(
-      (item) => !(isNode(item) && tagOf(item, targets) === RESET_TAG)
-    );
+    // `!!omap` and `!!pairs` make a pair of an item.
+    container.items = container.items.filter((item) => {
+      const value = isPair(item) ? item.value : item;
+
+      return !(isNode(value) && tagOf(value, targets) === RESET_TAG);
+    });
 
     return;
   }
