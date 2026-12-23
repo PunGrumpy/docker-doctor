@@ -91,8 +91,8 @@ const PRINTING_RE = new RegExp(
   "u"
 );
 
-// What may stand beside an `echo`. None of these keeps a text for a later
-// command. `for` and `set` do, unless `set` has only options.
+// What may stand beside an `echo`. `for`, and `set` with words, can give a name
+// to a `$`, so they are not known.
 const SILENT_RE = new RegExp(
   `^${LEAD}(?:$|(?::|\\[\\[?|exit|false|fi|test|true)(?![^\\s()])|set(?:\\s+[-+](?:[Ea-z]*o\\s+)?[Ea-z]+)*[\\s)]*$)`,
   "u"
@@ -107,9 +107,10 @@ const PLAIN = String.raw`[^\r\n"$&'();<>\\^\x60{|}\u2018-\u201e]`;
 const NAME = String.raw`(?!(?:_|match|MATCH)\b|BASH_|ZSH_)\w+`;
 
 // The name goes to its end. A pattern that may end it earlier can read the rest
-// as text, and then its time doubles with each variable. In zsh a `[` behind it
-// takes one character of the value, which can be such a `$` too.
-const VARIABLE = String.raw`\$(?:${NAME}(?![\w[])|[!#$*?@-](?![([])|\{${NAME}(?::?[+?-]${PLAIN}*)?\})`;
+// as text, and then its time doubles with each variable. In zsh a `[` or a
+// modifier such as `:s/a/b/` behind it takes a part of the value, which can be
+// such a `$` too.
+const VARIABLE = String.raw`\$(?:${NAME}(?![\w[]|:[A-Za-z&])|[!#$*?@-](?![([])|\{${NAME}(?::?[+?-]${PLAIN}*)?\})`;
 
 const QUOTED = [
   String.raw`"(?:[^\r\n"$\\\x60\u201c-\u201e]|\\[^\r\n"$\x60\u201c-\u201e]|${VARIABLE})*"`,
@@ -162,8 +163,8 @@ const isPlainScript = (script: string): boolean => {
   return true;
 };
 
-// Whether nothing in a script can run a text that it prints. No command of such
-// a script can read what another one prints.
+// Whether nothing in a script can run a text that it prints. `[[ _ -eq 1 ]]` and
+// `printf %n` evaluate a text, so none may hold a substitution or build one.
 const onlyPrints = (script: string, commands: readonly string[]): boolean =>
   script.length <= MAX_PRINTED_LENGTH &&
   commands.every(
