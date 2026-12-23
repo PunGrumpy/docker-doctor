@@ -7,6 +7,7 @@ import { findAliasTargets, nodesOf, resolveNode } from "../parsers/yaml-to-js";
 import type { Span } from "./redact-secrets";
 import {
   findArgumentSecrets,
+  findDockerfileSecrets,
   findFileSecrets,
   findTextSecrets,
   hideSpans,
@@ -267,6 +268,29 @@ const findSecretTexts = (nodes: readonly (Node | Pair)[]): FoundSecrets[] =>
       : []
   );
 
+// A service can hold its whole Dockerfile as one text.
+const findInlineDockerfileSecrets = (
+  nodes: readonly (Node | Pair)[],
+  targets: AliasTargets
+): FoundSecrets[] => {
+  const files = new Set(
+    nodes.flatMap((node) => {
+      const isInline =
+        isPair(node) &&
+        scalarAt(node.key, targets)?.source === "dockerfile_inline";
+
+      const file = isInline ? scalarAt(node.value, targets) : undefined;
+
+      return file === undefined ? [] : [file];
+    })
+  );
+
+  return [...files].map((scalar) => ({
+    scalar,
+    spans: findDockerfileSecrets((scalar.source ?? "").split("\n")),
+  }));
+};
+
 const findYamlSecrets = (text: string): Span[] => {
   const documents = parseDocuments(text);
   const nodes = documents.flatMap((doc) => [...nodesOf(doc)]);
@@ -281,6 +305,7 @@ const findYamlSecrets = (text: string): Span[] => {
     ...findSecretValues(nodes, targets),
     ...findSecretArguments(nodes, targets),
     ...findSecretTexts(nodes),
+    ...findInlineDockerfileSecrets(nodes, targets),
   ]) {
     const known = secrets.get(scalar) ?? [];
 

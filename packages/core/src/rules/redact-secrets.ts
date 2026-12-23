@@ -1909,6 +1909,21 @@ export const findFileSecrets = (
 };
 
 /**
+ * The secrets of a Dockerfile by their place in it. Lines are joined as BuildKit
+ * joins them, with the escape character that the file sets. An ENV or ARG, also
+ * one in a heredoc, is read as `no-secrets-in-env` reads it.
+ */
+export const findDockerfileSecrets = (lines: readonly string[]): Span[] => {
+  const escapeCharacter = escapeCharacterOf(lines);
+
+  return findFileSecrets(
+    lines,
+    readKnownInstructions(lines.join("\n"), escapeCharacter),
+    escapeCharacter
+  );
+};
+
+/**
  * Masks the secrets of a file, and the lines of a YAML block scalar under a
  * secret key. All secrets are masked at once, because the mask of one can hide
  * the quote or the backslash that shows where another ends.
@@ -1933,18 +1948,8 @@ export const maskLines = (
 
 /**
  * Masks the lines of a file like `redactSecrets`, and also the lines of a
- * YAML block scalar under a secret key. Lines are joined as BuildKit joins
- * them, with the escape character a Dockerfile sets. An ENV or ARG, also one in
- * a heredoc, is read as `no-secrets-in-env` reads it, and what the rule reports
- * is masked.
+ * YAML block scalar under a secret key. The file is read as a Dockerfile, so
+ * what `no-secrets-in-env` reports is masked.
  */
-export const redactSecretLines = (lines: readonly string[]): string[] => {
-  const escapeCharacter = escapeCharacterOf(lines);
-
-  const instructions = readKnownInstructions(lines.join("\n"), escapeCharacter);
-
-  return maskLines(
-    lines,
-    findFileSecrets(lines, instructions, escapeCharacter)
-  );
-};
+export const redactSecretLines = (lines: readonly string[]): string[] =>
+  maskLines(lines, findDockerfileSecrets(lines));
