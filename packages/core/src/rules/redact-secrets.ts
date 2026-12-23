@@ -1050,17 +1050,27 @@ const redactJoinedRuns = (
 
   for (const run of findJoinedRuns(lines, escapeCharacter)) {
     const text = run.map((index) => lines[index]).join("\n");
+
     // A line of a heredoc or a template may end in a backslash too, so the
     // instruction can start below the first line of the run.
-    const first = run.findLastIndex((index) => keywords.has(index));
+    const first = Math.max(
+      run.findLastIndex((index) => keywords.has(index)),
+      0
+    );
 
     const from = run
-      .slice(0, Math.max(first, 0))
+      .slice(0, first)
       .reduce((length, index) => length + lines[index].length + 1, 0);
+
+    const keyword = keywords.get(run[first]);
+
+    // A line without an instruction may belong to a Dockerfile that a heredoc
+    // writes.
+    const mayBeEnv = keyword === undefined || ENV_KEYWORDS.has(keyword);
 
     const spans = [
       ...findSecrets(text, escapeCharacter),
-      ...(ENV_KEYWORDS.has(keywords.get(run[first]) ?? "")
+      ...(mayBeEnv
         ? findEnvInstructionSecrets(text, from, escapeCharacter)
         : []),
     ];
@@ -1081,8 +1091,8 @@ const redactJoinedRuns = (
  * secret key, the word after a secret flag that ends a line with `\`, or a
  * `config set` value on a line joined to its key with `\`. Lines are joined as
  * BuildKit joins them, with the escape character a Dockerfile sets. An ENV or
- * ARG is read as `no-secrets-in-env` reads it, and what the rule reports is
- * masked.
+ * ARG, also one in a heredoc, is read as `no-secrets-in-env` reads it, and what
+ * the rule reports is masked.
  */
 export const redactSecretLines = (lines: readonly string[]): string[] => {
   const escapeCharacter = escapeCharacterOf(lines);

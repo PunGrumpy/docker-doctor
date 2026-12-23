@@ -221,6 +221,18 @@ test.each(LINES_ABOVE)(
   }
 );
 
+// No rule reads the Dockerfile that a heredoc writes, but the frame shows it
+// around a finding.
+test.each(SECRET_LINES)("%s is hidden in a heredoc", (line) => {
+  const files = [line, ...brokenBehindKeyword(line)].map(
+    (instruction) => `COPY <<EOF /Dockerfile\n${instruction}\nEOF`
+  );
+
+  expect(
+    files.filter((content) => showsPieceOf(FAKE_VALUE, frameOf(content)))
+  ).toEqual([]);
+});
+
 describe("a split ENV shows all but the value", () => {
   test.each([
     [
@@ -252,6 +264,14 @@ describe("a split ENV shows all but the value", () => {
         "  API_TOKEN=*** \\",
         "  PORT=80",
       ],
+    ],
+    [
+      ["COPY <<EOF /Dockerfile", "ENV DB_SEC\\", `RET=${FAKE_VALUE}`, "EOF"],
+      ["COPY <<EOF /Dockerfile", "ENV DB_SEC\\", "RET=***", "EOF"],
+    ],
+    [
+      ["RUN <<EOF", "env MODE=prod ./build \\", "  --level 3", "EOF"],
+      ["RUN <<EOF", "env MODE=prod ./build \\", "  --level 3", "EOF"],
     ],
     [
       ["RUN make && \\", "  env API_TOKEN image \\", "  && echo done"],
