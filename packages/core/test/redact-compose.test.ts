@@ -374,6 +374,10 @@ describe("redactComposeLines", () => {
       `    entrypoint: [sh, -c, 'TOKEN="$(cat /run/token)" app --port 80']`,
       "    healthcheck:",
       `      test: [CMD-SHELL, 'mysqladmin ping --password="$PW" || exit 1']`,
+      "  job:",
+      "    entrypoint: [sh, -c]",
+      `    command: ["MYSQL_ALLOW_EMPTY_PASSWORD=yes exec mysqld --port 3307"]`,
+      `    labels: ["run=export AUTH=true; exec app --port 80"]`,
     ];
 
     expect(redactComposeLines(lines)).toEqual(lines);

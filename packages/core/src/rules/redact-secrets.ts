@@ -1177,16 +1177,15 @@ const splitByWord = (
   });
 };
 
-// `KEY=value` as an argument of its own. The secrets rule of a Compose file
-// judges the whole rest of such an entry, with its blanks and commas.
-const findEntryValue = (word: string, argument: string): Span[] => {
-  const start = word.indexOf("=") + 1;
+const FIRST_WORD_RE = /\w+(?=[\s;&|])/uy;
 
-  return start > 0 &&
-    looksSecret(word.slice(0, start - 1)) &&
-    isMaskedSecretValue(argument.slice(start))
-    ? [{ end: argument.length, start }]
-    : [];
+// The text that tells whether an argument holds a secret. `KEY=yes exec app` can
+// be a script, and then the value of the key is a switch.
+const judgedValue = (text: string, { end, start }: Span): string => {
+  const value = text.slice(start, end);
+  const first = text[start - 1] === "=" ? readAt(FIRST_WORD_RE, value, 0) : "";
+
+  return first || value;
 };
 
 /** The secrets in each argument of a command. */
@@ -1197,17 +1196,12 @@ export const findArgumentSecrets = (args: readonly string[]): Span[][] => {
     (argument, index) => asWord(argument, args[index - 1]) || EMPTY_WORD
   );
 
-  const secrets = splitByWord(
+  return splitByWord(
     words,
-    findWith(COMMAND_FINDERS, words.join(" "), "\\", ({ end, start }) =>
-      written.slice(start, end)
+    findWith(COMMAND_FINDERS, words.join(" "), "\\", (value) =>
+      judgedValue(written, value)
     )
   );
-
-  return args.map((argument, index) => [
-    ...secrets[index],
-    ...findEntryValue(words[index], argument),
-  ]);
 };
 
 const EXEC_FORM_RE = /\[\s*["']/u;
@@ -1259,8 +1253,8 @@ const findExecFormSecrets = (text: string): Span[] => {
     return ` ${word} `;
   });
 
-  return findWith(COMMAND_FINDERS, words, "\\", ({ end, start }) =>
-    text.slice(start, end).replaceAll(ESCAPED_CHARACTER_RE, "$<character>")
+  return findWith(COMMAND_FINDERS, words, "\\", (value) =>
+    judgedValue(text, value).replaceAll(ESCAPED_CHARACTER_RE, "$<character>")
   );
 };
 

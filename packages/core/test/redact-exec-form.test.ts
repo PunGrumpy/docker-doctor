@@ -159,6 +159,8 @@ describe("an array that holds no password", () => {
     '    test: ["CMD", "curl", "-f", "http://localhost:8080/health"]',
     'RUN [ "$A" = "b c" ] && echo "ok, done"',
     'RUN [ "$1" = "--password" ] && echo "ok, done"',
+    'CMD ["MYSQL_ALLOW_EMPTY_PASSWORD=yes exec docker-entrypoint.sh mysqld --port 3307"]',
+    'CMD ["export AUTH=true; exec app --port 80"]',
   ])("leaves %s as written", (line) => {
     expect(redactSecretLines([line])).toEqual([line]);
   });

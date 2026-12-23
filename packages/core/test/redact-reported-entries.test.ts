@@ -33,6 +33,10 @@ const PIECES = [
   "a",
 ];
 
+// The rule judges the key as it is written. A key that starts with `PUBLIC_` holds
+// no secret.
+const KEYS = ["API_TOKEN", "A,PUBLIC_TOKEN"];
+
 type Spell = (text: string) => string;
 
 const SPELLINGS: readonly Spell[] = [
@@ -40,17 +44,17 @@ const SPELLINGS: readonly Spell[] = [
   (text) => `'${text.replaceAll("'", "''")}'`,
 ];
 
-const entryOf = (value: string, spell: Spell): string => {
-  const entry = `API_TOKEN=${value}`;
+// The setting as an entry of a list, and as a pair of a mapping.
+interface Setting {
+  entry: string;
+  pair: string;
+}
 
-  return `- ${spell(entry)}`;
-};
-
-const PLACES: readonly ((value: string, spell: Spell) => string)[] = [
-  (value, spell) => `environment:\n      ${entryOf(value, spell)}`,
-  (value, spell) => `environment:\n      API_TOKEN: ${spell(value)}`,
-  (value, spell) =>
-    `build:\n      context: .\n      args:\n        ${entryOf(value, spell)}`,
+const PLACES: readonly ((setting: Setting) => string)[] = [
+  ({ entry }) => `environment:\n      ${entry}`,
+  ({ entry }) => `environment:\n      - "-c"\n      ${entry}`,
+  ({ pair }) => `environment:\n      ${pair}`,
+  ({ entry }) => `build:\n      context: .\n      args:\n        ${entry}`,
 ];
 
 const SECRETS_RULE = "docker-doctor/no-plaintext-secrets";
@@ -80,9 +84,14 @@ test.each(SEEDS)(
       const value = `${createPieces()}${WORD}${createPieces()}`;
       const spell = pick(SPELLINGS);
       const place = pick(PLACES);
+      const key = pick(KEYS);
 
-      const write = (text: string): string =>
-        `services:\n  web:\n    ${place(text, spell)}`;
+      const write = (text: string): string => {
+        const entry = spell(`${key}=${text}`);
+        const setting = { entry: `- ${entry}`, pair: `${key}: ${spell(text)}` };
+
+        return `services:\n  web:\n    ${place(setting)}`;
+      };
 
       const content = write(value);
       const document = parseCompose(content, "compose.yaml");

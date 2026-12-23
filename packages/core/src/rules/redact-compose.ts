@@ -261,6 +261,56 @@ const findSecretArguments = (
   });
 };
 
+// The lists of variables that the secrets rule reads.
+const ENTRY_LISTS: ReadonlySet<string> = new Set(["environment", "args"]);
+const INLINE_DOCKERFILE: ReadonlySet<string> = new Set(["dockerfile_inline"]);
+
+// The values under one of these keys, each of them once.
+const valuesUnder = (
+  keys: ReadonlySet<string>,
+  nodes: readonly (Node | Pair)[],
+  targets: AliasTargets
+): Set<Node> =>
+  new Set(
+    nodes.flatMap((node) => {
+      const isFound =
+        isPair(node) && keys.has(scalarAt(node.key, targets)?.source ?? "");
+
+      const value = isFound ? resolveNode(node.value, targets) : undefined;
+
+      return value === undefined ? [] : [value];
+    })
+  );
+
+// The secrets rule splits an entry such as `API_TOKEN=<value>` at its first `=`
+// and judges the whole rest, with its blanks and commas.
+const findEntryValue = (entry: string): Span[] => {
+  const start = entry.indexOf("=") + 1;
+
+  return start > 0 &&
+    looksSecret(entry.slice(0, start - 1)) &&
+    isMaskedSecretValue(entry.slice(start))
+    ? [{ end: entry.length, start }]
+    : [];
+};
+
+const findSecretEntries = (
+  nodes: readonly (Node | Pair)[],
+  targets: AliasTargets
+): FoundSecrets[] => {
+  const entries = new Set(
+    [...valuesUnder(ENTRY_LISTS, nodes, targets)].flatMap((list) =>
+      isSeq(list) ? list.items.map((item) => scalarAt(item, targets)) : []
+    )
+  );
+
+  return [...entries].flatMap((scalar) =>
+    scalar === undefined
+      ? []
+      : [{ scalar, spans: findEntryValue(scalar.source ?? "") }]
+  );
+};
+
 const findSecretTexts = (nodes: readonly (Node | Pair)[]): FoundSecrets[] =>
   nodes.flatMap((node) =>
     isScalar(node)
@@ -272,24 +322,17 @@ const findSecretTexts = (nodes: readonly (Node | Pair)[]): FoundSecrets[] =>
 const findInlineDockerfileSecrets = (
   nodes: readonly (Node | Pair)[],
   targets: AliasTargets
-): FoundSecrets[] => {
-  const files = new Set(
-    nodes.flatMap((node) => {
-      const isInline =
-        isPair(node) &&
-        scalarAt(node.key, targets)?.source === "dockerfile_inline";
-
-      const file = isInline ? scalarAt(node.value, targets) : undefined;
-
-      return file === undefined ? [] : [file];
-    })
+): FoundSecrets[] =>
+  [...valuesUnder(INLINE_DOCKERFILE, nodes, targets)].flatMap((file) =>
+    isScalar(file)
+      ? [
+          {
+            scalar: file,
+            spans: findDockerfileSecrets((file.source ?? "").split("\n")),
+          },
+        ]
+      : []
   );
-
-  return [...files].map((scalar) => ({
-    scalar,
-    spans: findDockerfileSecrets((scalar.source ?? "").split("\n")),
-  }));
-};
 
 const findYamlSecrets = (text: string): Span[] => {
   const documents = parseDocuments(text);
@@ -304,6 +347,7 @@ const findYamlSecrets = (text: string): Span[] => {
   for (const { scalar, spans } of [
     ...findSecretValues(nodes, targets),
     ...findSecretArguments(nodes, targets),
+    ...findSecretEntries(nodes, targets),
     ...findSecretTexts(nodes),
     ...findInlineDockerfileSecrets(nodes, targets),
   ]) {
