@@ -11,7 +11,7 @@ import {
 import { splitEnvWords } from "../parsers/env-words";
 import { replaceNextLine, trimGoSpace } from "../parsers/go-space";
 import { readOnbuildTrigger } from "../parsers/onbuild-trigger";
-import { findQuotedCommands } from "../parsers/quoted-commands";
+import { ARRAY_START, findQuotedCommands } from "../parsers/quoted-commands";
 import { findMatches } from "../text";
 import type { DockerfileInstruction } from "../types";
 import { findEnvSecrets } from "./env-secrets";
@@ -1290,6 +1290,11 @@ export const findArgumentSecrets = (args: readonly string[]): Span[][] => {
 
 const EXEC_FORM_RE = /\[\s*["']/u;
 
+const EXEC_FORM_START_RE = new RegExp(
+  String.raw`${ARRAY_START}|\[\s*'(?:[^'$\x60]|\$(?!\())*'(?=\s*[,\]])`,
+  "suy"
+);
+
 // An escaped character is a match of its own, so the scan does not start
 // again at each escaped quote.
 const EXEC_FORM_PART_RE = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'|\S/gsu;
@@ -1297,8 +1302,7 @@ const ESCAPED_CHARACTER_RE = /\\(?<character>.)/gsu;
 
 // `["login", "--password", "two words"]` is read as the words of a command
 // line, at the same places in the text. An array holds strings with a comma
-// between them. What stands behind `[ "$A" = "b" ]` is a shell command and no
-// part of one.
+// between them. `[ "$A" = "b" ]` is a shell command and none.
 const findExecFormSecrets = (text: string): Span[] => {
   if (!EXEC_FORM_RE.test(text)) {
     return [];
@@ -1307,7 +1311,7 @@ const findExecFormSecrets = (text: string): Span[] => {
   let expected: "comma" | "string" | null = null;
   let previous = "";
 
-  const words = text.replaceAll(EXEC_FORM_PART_RE, (part) => {
+  const words = text.replaceAll(EXEC_FORM_PART_RE, (part, at: number) => {
     if (part === "," && expected === "comma") {
       expected = "string";
 
@@ -1316,7 +1320,10 @@ const findExecFormSecrets = (text: string): Span[] => {
 
     // A `;` ends the command, as in a shell.
     if (expected !== "string" || !isQuote(part[0]) || part.length === 1) {
-      expected = part === "[" ? "string" : null;
+      const isStart =
+        part === "[" && readAt(EXEC_FORM_START_RE, text, at) !== "";
+
+      expected = isStart ? "string" : null;
       previous = "";
 
       return ";".padEnd(part.length);

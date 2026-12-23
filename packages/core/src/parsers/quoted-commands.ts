@@ -26,11 +26,15 @@ interface Marks {
   regex: RegExp;
 }
 
-const JSON_STRING = String.raw`"(?:[^"\\]|\\.)*"`;
+/**
+ * An array of strings up to the end of the first one. A `[` in front of a string
+ * that holds a command, as in `[ "$(cut -d "," file)" = a ]`, is a test of a shell.
+ */
+export const ARRAY_START = String.raw`\[\s*"(?:[^"$\\\x60]|\\.|\$(?!\())*"(?=\s*[,\]])`;
 
 // The strings of an array have escapes that are no part of a command in them, so
 // the array is one mark here and its strings are read apart.
-const ARRAY = String.raw`\[\s*${JSON_STRING}(?=\s*[,\]])(?:\s*,\s*${JSON_STRING})*`;
+const ARRAY = String.raw`${ARRAY_START}(?:\s*,\s*"(?:[^"\\]|\\.)*")*`;
 
 const TEXT_MARKS: Marks = {
   closing: new Map([['"', '"']]),

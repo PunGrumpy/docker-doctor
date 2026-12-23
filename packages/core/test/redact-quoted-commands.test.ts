@@ -64,6 +64,22 @@ describe("a secret in a command that stands in double quotes", () => {
       `S="$(grep case f; deploy --token=*** go)" && ls`,
     ],
     [
+      `[ "$(cut -d "," -f 1 f | curl -u me:"a ${FAKE_VALUE}" h)" = "ok" ] && ls`,
+      `[ "$(cut -d "," -f 1 f | curl -u *** h)" = "ok" ] && ls`,
+    ],
+    [
+      `[ "$(deploy --token "$A"'${FAKE_VALUE}' | tr "," ";")" ] && ls`,
+      `[ "$(deploy --token *** | tr "," ";")" ] && ls`,
+    ],
+    [
+      `[ "$(API_TOKEN=${FAKE_VALUE} deploy --now)" = "ok" ] && ls`,
+      `[ "$(API_TOKEN=*** deploy --now)" = "ok" ] && ls`,
+    ],
+    [
+      `[ "a\`API_TOKEN=${FAKE_VALUE} deploy --now\`" ] && ls`,
+      `[ "a\`API_TOKEN=*** deploy --now\`" ] && ls`,
+    ],
+    [
       String.raw`["sh", "-c", "S=$(su a -c 'deploy --token \"b c\" go')"]`,
       String.raw`["sh", "-c", "S=$(su a -c 'deploy --token *** go')"]`,
     ],
@@ -117,6 +133,8 @@ const WRAPPERS: readonly ((command: string) => string)[] = [
   (command) => `S=$(${command})`,
   (command) => `echo "a $(${command}) b" "c d"`,
   (command) => `if [ -n "$(${command})" ]; then ls "e f"; fi`,
+  (command) => `[ "$(cut -d "," f | ${command})" = "g h" ] && ls`,
+  (command) => `[ "i$(${command} | tr "," ";")" ] && ls`,
   (command) => `(cd "/a b" && S="$(${command})" ls)`,
   (command) => `S="$(case "$A" in b) ${command} ;; esac)"`,
   (command) => `S="$(echo "$A" \${B%)} && ${command})"`,

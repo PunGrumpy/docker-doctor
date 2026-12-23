@@ -123,6 +123,22 @@ test.each([
     'RUN [ "$CI" = "true" ] && ARGS="--with-credentials" ./configure --prefix=/usr',
     "9600eb2a0c4d77fd",
   ],
+  [
+    `RUN [ "$(API_TOKEN=${FAKE_VALUE} curl -s https://h.example/a)" = "ok" ] && ls`,
+    "8611c24b56a937bb",
+  ],
+  [
+    `RUN [ "$(cut -d "," -f 1 a | deploy --token=${FAKE_VALUE} go)" ] && ls`,
+    "dd83734baeed8c9a",
+  ],
+  [
+    `RUN sh -c '[ "\`deploy --token=${FAKE_VALUE} go\`" = ok ]'`,
+    "3a106bd3cc1ad6bc",
+  ],
+  [
+    String.raw`CMD ["sh", "-c", "[ \"$(deploy --token=${FAKE_VALUE} go)\" = ok ]"]`,
+    "8b5ed48da6bcd8d0",
+  ],
 ])("%s keeps its fingerprint", (instruction, fingerprint) => {
   expect(fingerprintOf(instruction)).toBe(fingerprint);
 });
