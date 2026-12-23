@@ -1,17 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecretLines } from "../src/rules/redact-secrets";
-
-// A seeded generator, so a failure names the seed that reproduces it.
-const random = (seed: number) => {
-  let state = seed;
-
-  return (): number => {
-    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
-
-    return state / 2_147_483_648;
-  };
-};
+import { createRandom } from "./random";
 
 const DIRECTIVES = ["# escape=`", "# escape=\\", "FROM alpine:3.21"];
 
@@ -57,7 +47,7 @@ const COMMANDS = [
 describe("a password over two lines of a heredoc", () => {
   test("never shows, and every other line stays as written", () => {
     for (let seed = 1; seed <= 300; seed += 1) {
-      const roll = random(seed);
+      const roll = createRandom(seed);
 
       const pick = <T>(items: readonly T[]): T =>
         items[Math.floor(roll() * items.length)];

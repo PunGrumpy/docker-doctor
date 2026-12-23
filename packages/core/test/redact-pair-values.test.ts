@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+import { createRandom } from "./random";
 
 // BuildKit ends a word of an ENV, ARG or LABEL only at a blank that no quote
 // and no escape character covers.
@@ -92,17 +93,6 @@ describe("redactSecrets on a value inside another", () => {
   });
 });
 
-// A seeded generator, so a failure names the seed that reproduces it.
-const random = (seed: number) => {
-  let state = seed;
-
-  return (): number => {
-    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
-
-    return state / 2_147_483_648;
-  };
-};
-
 const VALUE_CHARACTERS = `abcXYZ019;&|,=(){}<>*?#@!%^~+:/.' "\\$\``.split("");
 
 const escapeWith = (
@@ -126,7 +116,7 @@ const SPELLINGS: readonly Spelling[] = [
 describe("an ENV value of any characters in any spelling", () => {
   test("is reported and never shows in the code frame", () => {
     for (let seed = 1; seed <= 500; seed += 1) {
-      const roll = random(seed);
+      const roll = createRandom(seed);
 
       const pick = <T>(items: readonly T[]): T =>
         items[Math.floor(roll() * items.length)];

@@ -1,17 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecrets } from "../src/rules/redact-secrets";
-
-// A seeded generator, so a failure names the seed that reproduces it.
-const random = (seed: number) => {
-  let state = seed;
-
-  return (): number => {
-    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
-
-    return state / 2_147_483_648;
-  };
-};
+import { createRandom } from "./random";
 
 const CHARACTERS = `abcXYZ019;&|,=(){}<>*?#@!%^~+:/.' "\\$`.split("");
 
@@ -48,7 +38,7 @@ const WRAPPERS: readonly ((command: string) => string)[] = [
 describe("a password in any quotes, in part or as a whole", () => {
   test("never shows, at any depth", () => {
     for (let seed = 1; seed <= 500; seed += 1) {
-      const roll = random(seed);
+      const roll = createRandom(seed);
 
       const pick = <T>(items: readonly T[]): T =>
         items[Math.floor(roll() * items.length)];
@@ -136,6 +126,19 @@ describe("a password in any quotes, in part or as a whole", () => {
   });
 });
 
+// CPU time, because another program on the machine does not add to it.
+const cpuMilliseconds = (run: () => void): number => {
+  const before = process.cpuUsage();
+
+  run();
+
+  const { system, user } = process.cpuUsage(before);
+
+  return (system + user) / 1000;
+};
+
+const TIMEOUT_MS = 60_000;
+
 describe("the scan of quotes on a long line", () => {
   test.each([
     String.raw`"\"`,
@@ -150,10 +153,17 @@ describe("the scan of quotes on a long line", () => {
     `'"`,
     `root:"a" | chpasswd `,
     `export "API_KEY=a`,
-  ])("reads %s 20,000 times in linear time", (unit) => {
-    const start = performance.now();
-    redactSecrets(unit.repeat(20_000));
+  ])(
+    "reads %s 20,000 times in linear time",
+    (unit) => {
+      const text = unit.repeat(20_000);
 
-    expect(performance.now() - start).toBeLessThan(2000);
-  });
+      const spent = cpuMilliseconds(() => {
+        redactSecrets(text);
+      });
+
+      expect(spent).toBeLessThan(2000);
+    },
+    TIMEOUT_MS
+  );
 });

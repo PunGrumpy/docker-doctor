@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { ParseError } from "../src/errors";
 import { parseCompose } from "../src/parsers/compose-parser";
+import { createRandom } from "./random";
 
 const FILE = "compose.yaml";
 
@@ -60,13 +61,10 @@ describe("the message of a Compose file that yaml cannot read", () => {
     let failures = 0;
 
     for (let seed = 1; seed <= 4000; seed += 1) {
-      let state = seed;
+      const roll = createRandom(seed);
 
-      const pick = <T>(items: readonly T[]): T => {
-        state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
-
-        return items[Math.floor((state / 2_147_483_648) * items.length)];
-      };
+      const pick = <T>(items: readonly T[]): T =>
+        items[Math.floor(roll() * items.length)];
 
       const content = Array.from({ length: 12 }, () =>
         pick([
