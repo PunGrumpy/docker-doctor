@@ -125,6 +125,16 @@ describe("a password in any quotes, in part or as a whole", () => {
       `docker run -e 'API_KEY=a fakevalue1' app`,
       `docker run -e 'API_KEY=***' app`,
     ],
+    [String.raw`API_KEY=" fakevalue1\" ./run`, `API_KEY=*** ./run`],
+    [String.raw`API_KEY=";fakevalue1\"`, `API_KEY=***`],
+    [
+      String.raw`./run --token=" fakevalue1\" --port 80`,
+      `./run --token=*** --port 80`,
+    ],
+    [
+      String.raw`./run --token " fakevalue1\" --port 80`,
+      `./run --token *** --port 80`,
+    ],
   ])("is masked in %s", (line, shown) => {
     expect(redactSecrets(line)).toBe(shown);
   });
@@ -142,6 +152,7 @@ describe("a password in any quotes, in part or as a whole", () => {
     `./run --token="$FIRST"/"$SECOND" --port 80`,
     `./run --token "$FIRST"/"$SECOND" --port 80`,
     `curl -u "$NAME":"$SECOND" https://x.test`,
+    String.raw`API_KEY="$FIRST\" ./run`,
   ])("leaves %s as written", (line) => {
     expect(redactSecrets(line)).toBe(line);
   });
@@ -172,6 +183,7 @@ describe("the scan of quotes on a long line", () => {
     `API_KEY="$A""b"`,
     `API_KEY="$A"-"$B"`,
     `API_KEY="$("b"`,
+    String.raw`API_KEY="a \" `,
     `-u ""`,
     `'"`,
     `root:"a" | chpasswd `,

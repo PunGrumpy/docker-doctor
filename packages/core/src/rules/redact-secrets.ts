@@ -112,7 +112,9 @@ const readAt = (regex: RegExp, text: string, start: number): string => {
   return regex.exec(text)?.[0] ?? "";
 };
 
-const QUOTED_STRING_RE = /"(?:[^"\\]|\\.)*"|'[^']*'/suy;
+// A shell refuses a string that only an escaped quote closes. The secret is in
+// the file all the same, so it ends there.
+const QUOTED_STRING_RE = /"(?:[^"\\]|\\.)*"|'[^']*'|"[^"]*"/suy;
 
 // A quote later in the word can close a string around the command, so it
 // ends a value that began with a quote of its own.
