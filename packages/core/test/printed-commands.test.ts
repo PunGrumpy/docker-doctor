@@ -196,15 +196,19 @@ const PRINTED = [
 
 const JOINTS = [" && ", " && ", "; ", " || ", " & ", " | ", " &>/dev/null "];
 
-// Scripts of up to four commands, some of them in a group.
-const randomScripts = (count: number): string[] => {
-  let state = 20_261_223;
+const createBelow = (seed: number): ((limit: number) => number) => {
+  let state = seed;
 
-  const below = (limit: number): number => {
+  return (limit) => {
     state = (state * 48_271) % 2_147_483_647;
 
     return state % limit;
   };
+};
+
+// Scripts of up to four commands, some of them in a group.
+const randomScripts = (count: number): string[] => {
+  const below = createBelow(20_261_223);
 
   const command = (): string => {
     const texts = Array.from(
@@ -269,6 +273,72 @@ test(
           !rulesOf("COPY . .", `RUN ${script}`).includes("order-layers")
       )
     ).toEqual([]);
+  },
+  TIMEOUT_MS
+);
+
+const cpuMilliseconds = (work: () => void): number => {
+  const before = process.cpuUsage();
+
+  work();
+
+  const { system, user } = process.cpuUsage(before);
+
+  return (system + user) / 1000;
+};
+
+const MANY_VARIABLES =
+  'echo "node=$NODE_VERSION npm=$NPM_VERSION yarn=$YARN_VERSION arch=$TARGETARCH commit=$GIT_COMMIT branch=$GIT_BRANCH env=$NODE_ENV port=$PORT built $(date)" > /build-info';
+
+const UNITS = [
+  "$ab",
+  "$a_b ",
+  `\${ab}`,
+  `\${ab:-c d}`,
+  "$$",
+  "$ ",
+  "ab",
+  " ",
+  "\\n",
+  '\\"',
+  "\\'",
+  "'",
+  '"',
+  "'\"'",
+  "; ",
+  " && echo ",
+  "(",
+  ")",
+  " >&2",
+  "if ",
+];
+
+const ENDS = ["", '"', "'", "`", '$(date)"', "$(date)'", "&", "\\"];
+
+// One or two pieces, forty times in a row. A pattern that can read them in two
+// ways doubles its time with each.
+const repeatedPieces = (count: number): string[] => {
+  const below = createBelow(20_261_224);
+  const pick = (texts: string[]): string => texts[below(texts.length)] ?? "";
+
+  return Array.from({ length: count }, () => {
+    const unit = `${pick(UNITS)}${pick(["", ...UNITS])}`;
+
+    return `echo ${pick(["", '"', "'"])}${unit.repeat(40)}${pick(ENDS)}`;
+  });
+};
+
+test(
+  "a RUN with many variables, quotes or marks is read at once",
+  () => {
+    const slow = [MANY_VARIABLES, ...repeatedPieces(3000)].find(
+      (script) =>
+        cpuMilliseconds(() => {
+          rulesOf("COPY . .", `RUN ${script}`);
+        }) > 1000
+    );
+
+    expect(slow).toBeUndefined();
   },
   TIMEOUT_MS
 );

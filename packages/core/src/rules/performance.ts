@@ -107,7 +107,9 @@ const SILENT_COMMANDS = new Set([
 // a curly quote for a straight one, and `^` escapes a quote in cmd.exe.
 const PLAIN = String.raw`[^\r\n"$&'();<>\\^\x60{|}\u2018-\u201e]`;
 
-const VARIABLE = String.raw`\$(?:\w+|[!#$*?@-](?!\()|\{\w+(?::?[+?-]${PLAIN}*)?\}|(?=\s))`;
+// The name goes to its end. A pattern that may end it earlier can read the rest
+// as text, and then its time doubles with each variable.
+const VARIABLE = String.raw`\$(?:\w+(?!\w)|[!#$*?@-](?!\()|\{\w+(?::?[+?-]${PLAIN}*)?\}|(?=\s))`;
 
 const QUOTED = [
   String.raw`"(?:[^\r\n"$\\\x60\u201c-\u201e]|\\[^\r\n"$\x60\u201c-\u201e]|${VARIABLE})*"`,
