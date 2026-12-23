@@ -110,6 +110,60 @@ describe("a password over two lines of a heredoc", () => {
   });
 });
 
+// `env` runs a command here. A Dockerfile in a heredoc can use any letter case.
+const SMALL_KEYWORDS = ["env", "  env", "\tenv", "arg", "label"];
+
+const VALUES = [
+  "fakevalue1",
+  "'fake value1'",
+  '"fake, value1"',
+  '"fake\\value1"',
+];
+
+describe("a heredoc line that opens with a keyword in small letters", () => {
+  test.each(DIRECTIVES)("hides its password below %s", (directive) => {
+    for (const [opener, end] of OPENERS) {
+      for (const keyword of SMALL_KEYWORDS) {
+        for (const value of VALUES) {
+          const above = [directive, opener, `${keyword} A=b`];
+
+          expect(
+            redactSecretLines([
+              ...above,
+              `${keyword} DB_PASSWORD=${value} ./run`,
+              end,
+            ])
+          ).toEqual([...above, `${keyword} DB_PASSWORD=*** ./run`, end]);
+        }
+      }
+    }
+  });
+
+  test.each([
+    ["# escape=`", "`"],
+    ["# escape=\\", "\\"],
+  ])(
+    "hides a password that a line break splits below %s",
+    (directive, mark) => {
+      expect(
+        redactSecretLines([
+          directive,
+          "RUN <<EOF",
+          `env DB_PASSWORD=fake${mark}`,
+          "value1 ./run",
+          "EOF",
+        ])
+      ).toEqual([
+        directive,
+        "RUN <<EOF",
+        "env DB_PASSWORD=***",
+        " ./run",
+        "EOF",
+      ]);
+    }
+  );
+});
+
 describe("the scan of a heredoc", () => {
   test.each(["it's", '"', '\\"', "a=\\", "RUN <<X", "# '"])(
     "reads 40,000 lines of %s in linear time",

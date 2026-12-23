@@ -180,7 +180,7 @@ const INSTRUCTION = String.raw`(?<![^\n])${BLANK}*(?:ONBUILD${BLANK}+${FLAG_END}
 
 const PAIRS_RE = new RegExp(
   String.raw`${INSTRUCTION}(?:ENV|ARG|LABEL)${BLANK}+${FLAG_END}(?<pairs>[^\n]+)`,
-  "giu"
+  "gu"
 );
 
 const QUOTING_RE = /["'\\`]/gu;
@@ -577,7 +577,8 @@ const findAssignedValues = (
 };
 
 // A backslash in an ENV, ARG or LABEL is text when the file sets a backtick, so
-// `findEnvInstructionSecrets` alone reads those lines then.
+// `findEnvInstructionSecrets` alone reads those lines then. In small letters,
+// `env` can be a command in a heredoc, which that function leaves out.
 const withoutPairs = (
   text: string,
   escapeCharacter: EscapeCharacter
