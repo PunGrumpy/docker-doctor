@@ -58,6 +58,11 @@ describe("text BuildKit does not read as a heredoc opener", () => {
     '<<EOF"',
     "<<- EOF",
   ])("%s", (opener) => {
-    expect(instructionsAround(opener)).toEqual(["FROM", "RUN", "FROM", "USER"]);
+    expect(instructionsAround(opener, "# no heredoc to end")).toEqual([
+      "FROM",
+      "RUN",
+      "FROM",
+      "USER",
+    ]);
   });
 });

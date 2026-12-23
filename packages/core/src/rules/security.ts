@@ -4,6 +4,10 @@ import {
   parseCopyArgs,
 } from "../parsers/add-args";
 import {
+  DOCKERFILE_FRONTENDS,
+  parseFrontendImage,
+} from "../parsers/dockerfile-directives";
+import {
   collectGlobalArgDefaults,
   createStageLookup,
   isDistrolessNonroot,
@@ -143,7 +147,7 @@ const secretKeysIn = (instruction: string, rawArgs: string): string[] => {
   const [firstWord = ""] = scanWords(args, "dockerfile").words;
 
   if (instruction === "ENV" && !firstWord.includes("=")) {
-    const groups = /^(?<key>\S+)\s+(?<value>(?:\S.*)?)$/u.exec(args)?.groups;
+    const groups = /^(?<key>\S+)\s+(?<value>(?:\S.*)?)$/su.exec(args)?.groups;
 
     if (groups === undefined) {
       return [];
@@ -409,29 +413,19 @@ export const noAddRemote: DockerfileRule = {
 
 const TRUSTED_FRONTEND_REGISTRIES = new Set(["docker.io", "index.docker.io"]);
 
-const TRUSTED_FRONTEND_REPOSITORIES = new Set([
-  "docker/dockerfile",
-  "docker/dockerfile-upstream",
-]);
-
 // BuildKit keeps a quoted or escaped space inside a flag and then drops the
 // quotes.
 const RUN_FLAG_TOKEN = /(?:"[^"]*"|'[^']*'|\\.|[^\s"'])+/gu;
 const QUOTE = /["']/gu;
-const WHITESPACE = /\s/u;
-
 const UNSAFE_RUN_FLAGS = new Set(["--network=host", "--security=insecure"]);
 
-// BuildKit reads the frontend image up to the first space, and passes the
-// rest to the frontend as options.
-const isTrustedFrontend = (value: string): boolean => {
-  const [image = ""] = value.split(WHITESPACE, 1);
-  const { digest, name, registry } = parseImageRef(image);
+const isTrustedFrontend = (syntax: string): boolean => {
+  const { digest, name, registry } = parseFrontendImage(syntax);
 
   return (
     digest?.startsWith("sha256:") === true ||
     ((registry === undefined || TRUSTED_FRONTEND_REGISTRIES.has(registry)) &&
-      TRUSTED_FRONTEND_REPOSITORIES.has(name))
+      DOCKERFILE_FRONTENDS.has(name))
   );
 };
 

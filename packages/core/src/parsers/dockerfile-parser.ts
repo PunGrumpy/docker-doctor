@@ -1,10 +1,28 @@
 import { ParseError } from "../errors";
-import { hasText } from "../text";
 import type { DockerfileInstruction } from "../types/index";
-import { getEscapeCharacter } from "./dockerfile-directives";
+import { splitBuilderFlags } from "./builder-flags";
+import { splitBuildKitWords } from "./buildkit-words";
+import type { BuildKitWord } from "./buildkit-words";
+import {
+  DOCKERFILE_FRONTENDS,
+  getEscapeCharacter,
+  parseDockerfileDirectives,
+  parseFrontendImage,
+  stripLeadingBom,
+  withoutLineEnd,
+} from "./dockerfile-directives";
+import {
+  hasDockerfilePrefix,
+  isDocument,
+  looksMisspelled,
+  startsDockerfile,
+} from "./dockerfile-start";
+import { isTemplateName, isTemplateText } from "./dockerfile-template";
+import { parseExecForm } from "./exec-form";
+import { replaceNextLine, trimGoSpace } from "./go-space";
 import { maskQuotedText } from "./shell-quotes";
 
-const DOCKERFILE_KEYWORDS = new Set([
+const KEYWORDS = [
   "ADD",
   "ARG",
   "CMD",
@@ -23,48 +41,50 @@ const DOCKERFILE_KEYWORDS = new Set([
   "USER",
   "VOLUME",
   "WORKDIR",
-]);
+];
+
+const DOCKERFILE_KEYWORDS = new Set(KEYWORDS);
+const LONGEST_KEYWORD = Math.max(...KEYWORDS.map(({ length }) => length));
+
+// The letters a keyword can start with, up to the whole word.
+const KEYWORD_STARTS = new Set(
+  KEYWORDS.flatMap((keyword) =>
+    Array.from(keyword, (_letter, index) => keyword.slice(0, index + 1))
+  )
+);
 
 // The only instructions BuildKit supports heredocs on.
 const HEREDOC_INSTRUCTIONS = new Set(["ADD", "COPY", "RUN"]);
 
-const INSTRUCTION_LINE_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>(?:\S.*)?)$/u;
+// BuildKit has flags for these, and the rules look for them in the arguments.
+const FLAG_INSTRUCTIONS = new Set([
+  "ADD",
+  "COPY",
+  "FROM",
+  "HEALTHCHECK",
+  "RUN",
+]);
 
-// A heredoc opener as BuildKit's line lexer finds one. It splits the line into
-// words, keeps any blanks after `<<` in the same word, and takes a word that
-// starts with `<<` or `<<-` as an opener. So `<< EOF` opens a heredoc and
-// `<<- EOF` does not, as `<<-` is a word of its own there. The delimiter may
-// quote all or part of itself (`<<'EOF'`, `<<EO"F"`).
-// A word may put a file descriptor in front (`3<<EOF`), and that opens a
-// heredoc too. So `$(( 1<<3 ))` opens one that never ends, and BuildKit
-// fails that build. `$((1<<3))` opens nothing, as `<<` is inside the word.
-// A word with another `<` after the delimiter opens nothing, so
-// `$(( 1<<2<3 ))` builds.
-// One difference keeps shell text out. The delimiter ends at a shell
-// operator but not at `)`, so `$((1 << 3))` opens nothing. BuildKit fails
-// that build on an unterminated `3))`.
-// Callers only pass RUN, COPY and ADD lines, and findHeredocOpeners drops an
-// opener inside a quoted string. Global, as one line can open several
-// (`COPY <<FILE1 <<FILE2 /dest/`).
-const HEREDOC_OPENER_RE =
-  /<<(?:(?<dash>-)|\s+|(?!-))(?<word>[^\s<>;&|()]+)(?=[\s>;&|]|$)/gu;
+// BuildKit ends the keyword at one of these blanks (`reWhitespace` in its
+// parser.go). The arguments may hold any character, a lone carriage return
+// and U+2028 included.
+const INSTRUCTION_RE = /^(?<inst>[A-Za-z]+)(?<args>[\t\v\f\r ][\s\S]*)?$/u;
 
-// BuildKit reads the delimiter as a shell word: quotes go, and outside them a
-// backslash escapes the next character, so `<<\EOF` ends at `EOF`. A quote
-// left over has no partner, and BuildKit rejects the opener.
-const DELIMITER_PART_RE =
-  /'(?<single>[^']*)'|"(?<double>[^"]*)"|\\(?<escaped>.)/gu;
+// A word that opens a heredoc. BuildKit takes the rest of the word as the
+// delimiter, so `<<EOF;` ends at a line `EOF;`, and `$((1 << 3))` at `3))`.
+const HEREDOC_WORD_RE = /^(?<fd>\d*)<<(?<dash>-?)(?<delimiter>[^<]*)$/u;
 
-const QUOTE_RE = /['"]/u;
-const DIGIT_RE = /\d/u;
-const WHITESPACE_RE = /\s/u;
+// BuildKit drops the blanks after `<<`, and then Go's scanner drops one byte
+// order mark.
+const BEFORE_DELIMITER_RE = /^[\t\r ]*\uFEFF?/u;
+const SHELL_OPERATOR_RE = /[;&|()>]/u;
 
 // BuildKit ends a heredoc only on a line that is exactly the delimiter.
 // With `<<-` it strips leading tabs (not spaces) before comparing.
 export interface HeredocOpener {
   // Where the word starts, at its file descriptor if it names one.
   index: number;
-  // Where the word ends.
+  // Where a shell stops reading the redirection, which may be inside the word.
   end: number;
   // 0 is stdin, which a shell reads as its script.
   fd: number;
@@ -72,27 +92,62 @@ export interface HeredocOpener {
   stripTabs: boolean;
 }
 
+interface UnknownLine {
+  line: number;
+  text: string;
+}
+
 interface ParserState {
   instructions: DockerfileInstruction[];
+  // The instruction's lines read so far as BuildKit joins them, without a
+  // heredoc body.
+  written: string;
+  // The same with one blank for those around a line break, as rules read it.
+  header: string;
+  // The blanks read since the last text of the header.
+  headerBlanks: string;
   currentInstruction: string;
   currentArgs: string;
   startLine: number;
   rawAccumulator: string[];
-  heredocQueue: HeredocOpener[];
+  heredocs: HeredocOpener[];
+  // How many of the heredocs have ended.
+  heredocsEnded: number;
   heredocHeader: string | null;
+  heredocStart: number;
   escapeCharacter: string;
+  // Whether text stands between the instructions, as in a document.
+  hasText: boolean;
+  // What stands where an instruction should start and is none that BuildKit
+  // knows.
+  unknownLines: UnknownLine[];
 }
 
-const createParserState = (escapeCharacter: string): ParserState => ({
+const createParserState = (
+  escapeCharacter: string,
+  hasText: boolean
+): ParserState => ({
   currentArgs: "",
   currentInstruction: "",
   escapeCharacter,
+  hasText,
+  header: "",
+  headerBlanks: "",
   heredocHeader: null,
-  heredocQueue: [],
+  heredocStart: 0,
+  heredocs: [],
+  heredocsEnded: 0,
   instructions: [],
   rawAccumulator: [],
   startLine: 0,
+  unknownLines: [],
+  written: "",
 });
+
+const openHeredoc = ({
+  heredocs,
+  heredocsEnded,
+}: ParserState): HeredocOpener | undefined => heredocs[heredocsEnded];
 
 const closeInstruction = (state: ParserState): void => {
   if (state.currentInstruction) {
@@ -105,115 +160,214 @@ const closeInstruction = (state: ParserState): void => {
 
     if (state.heredocHeader !== null) {
       instruction.heredocHeader = state.heredocHeader;
+      instruction.heredocStart = state.heredocStart;
     }
 
     state.instructions.push(instruction);
   }
 
+  state.header = "";
+  state.headerBlanks = "";
+  state.written = "";
   state.currentInstruction = "";
   state.currentArgs = "";
   state.heredocHeader = null;
+  state.heredocs = [];
+  state.heredocsEnded = 0;
   state.rawAccumulator = [];
 };
 
-const matchInstructionKeyword = (
-  lineContent: string
-): { instruction: string; args: string } | null => {
-  const match = INSTRUCTION_LINE_RE.exec(lineContent);
-  const matchedWord = match?.groups?.inst.toUpperCase();
+interface Header {
+  instruction: string;
+  // The keyword behind an ONBUILD.
+  trigger?: string;
+  // The flags and the command.
+  args: string;
+  // What stands behind the flags, those of a trigger included.
+  command: string;
+}
 
-  if (hasText(matchedWord) && DOCKERFILE_KEYWORDS.has(matchedWord)) {
-    return { args: match?.groups?.args ?? "", instruction: matchedWord };
+const matchInstruction = (
+  line: string,
+  escapeCharacter: string
+): Header | null => {
+  const { args = "", inst = "" } = INSTRUCTION_RE.exec(line)?.groups ?? {};
+  const instruction = inst.toUpperCase();
+
+  if (!DOCKERFILE_KEYWORDS.has(instruction)) {
+    return null;
   }
 
-  const word = lineContent.trim().toUpperCase();
+  const { command, written } = splitBuilderFlags(args, escapeCharacter);
 
-  if (DOCKERFILE_KEYWORDS.has(word)) {
-    return { args: "", instruction: word };
-  }
+  // The command of `RUN -- --network=host make` starts with no flag.
+  const flagEnd =
+    command.startsWith("--") && FLAG_INSTRUCTIONS.has(instruction) ? "-- " : "";
 
-  return null;
+  return { args: written + flagEnd + command, command, instruction };
 };
 
-// Where the word that holds the `<<` at `index` starts, when only a run of
-// digits stands before the `<<` in it.
-const wordStart = (line: string, index: number): number | null => {
-  let start = index;
+const readHeader = (line: string, escapeCharacter: string): Header | null => {
+  const header = matchInstruction(line, escapeCharacter);
 
-  while (start > 0 && DIGIT_RE.test(line[start - 1])) {
-    start -= 1;
+  if (header?.instruction !== "ONBUILD") {
+    return header;
   }
 
-  return start === 0 || WHITESPACE_RE.test(line[start - 1]) ? start : null;
+  const trigger = matchInstruction(header.command, escapeCharacter);
+
+  if (trigger === null) {
+    return header;
+  }
+
+  const keyword = header.command.slice(0, trigger.instruction.length);
+
+  return {
+    args: `${keyword} ${trigger.args}`,
+    command: trigger.command,
+    instruction: header.instruction,
+    trigger: trigger.instruction,
+  };
 };
 
-// Openers are matched on the original text (a quoted delimiter like
-// <<'EOT' must keep its name) and then dropped when the `<<` itself sits
-// inside a quoted string. The masked copy has a space there instead.
+// How much of the word a shell reads as the redirection. It ends at an
+// operator, as in `<<EOF; echo done`, and the `<<` in `${V:-a <<EOF}` is text.
+const redirectionLength = (
+  line: string,
+  { start, text }: BuildKitWord
+): number => {
+  if (!line.startsWith(text, start)) {
+    return 0;
+  }
+
+  const operator = maskQuotedText(text).search(SHELL_OPERATOR_RE);
+
+  return operator === -1 ? text.length : operator;
+};
+
+// The heredocs that a RUN, COPY or ADD line opens, as BuildKit finds them. On a
+// line its lexer cannot read, such as one with an apostrophe in a comment, it
+// opens none and reads the next line as an instruction.
 export const findHeredocOpeners = (line: string): HeredocOpener[] => {
-  const masked = maskQuotedText(line);
+  const words = splitBuildKitWords(line, true) ?? [];
 
-  return [...line.matchAll(HEREDOC_OPENER_RE)].flatMap((match) => {
-    const word = match.groups?.word ?? "";
-    const start = wordStart(line, match.index);
+  return words.flatMap((word) => {
+    const {
+      dash,
+      delimiter = "",
+      fd,
+    } = HEREDOC_WORD_RE.exec(word.text)?.groups ?? {};
 
-    return masked[match.index] === "<" &&
-      start !== null &&
-      !QUOTE_RE.test(word.replaceAll(DELIMITER_PART_RE, ""))
-      ? [
+    const [name] =
+      splitBuildKitWords(delimiter.replace(BEFORE_DELIMITER_RE, ""), false) ??
+      [];
+
+    // No shell reads a RUN of one heredoc word. BuildKit runs its body.
+    const length =
+      words.length === 1 ? word.text.length : redirectionLength(line, word);
+
+    return name === undefined
+      ? []
+      : [
           {
-            end: match.index + match[0].length,
-            fd: Number(line.slice(start, match.index)),
-            index: start,
-            name: word.replaceAll(
-              DELIMITER_PART_RE,
-              "$<single>$<double>$<escaped>"
-            ),
-            stripTabs: match.groups?.dash === "-",
+            end: word.start + length,
+            fd: Number(fd),
+            index: word.start,
+            name: name.text,
+            stripTabs: dash === "-",
           },
-        ]
-      : [];
+        ];
   });
 };
 
 export const isHeredocEnd = (
   rawLine: string,
   delimiter: HeredocOpener
-): boolean =>
-  (delimiter.stripTabs ? rawLine.replace(/^\t+/u, "") : rawLine) ===
-  delimiter.name;
+): boolean => {
+  const line = withoutLineEnd(rawLine);
+
+  return (
+    (delimiter.stripTabs ? line.replace(/^\t+/u, "") : line) === delimiter.name
+  );
+};
 
 const processHeredocLine = (
   state: ParserState,
+  heredoc: HeredocOpener,
   rawLine: string,
   trimmed: string
 ): void => {
-  if (isHeredocEnd(rawLine, state.heredocQueue[0])) {
-    state.heredocQueue.shift();
+  if (isHeredocEnd(rawLine, heredoc)) {
+    state.heredocsEnded += 1;
   } else {
     state.currentArgs += (state.currentArgs ? " " : "") + trimmed;
   }
 
-  if (state.heredocQueue.length === 0) {
+  if (openHeredoc(state) === undefined) {
     closeInstruction(state);
   }
 };
 
-const canOpenHeredoc = (state: ParserState): boolean => {
-  const instruction =
-    state.currentInstruction === "ONBUILD"
-      ? matchInstructionKeyword(state.currentArgs)?.instruction
-      : state.currentInstruction;
+const isExecForm = (command: string): boolean =>
+  parseExecForm(command) !== null;
 
-  return instruction !== undefined && HEREDOC_INSTRUCTIONS.has(instruction);
+// A command written as a JSON array opens none, whatever its flags hold.
+const canOpenHeredoc = ({
+  args,
+  command,
+  instruction,
+  trigger = instruction,
+}: Header): boolean =>
+  HEREDOC_INSTRUCTIONS.has(trigger) &&
+  args.includes("<<") &&
+  !isExecForm(command);
+
+const hasSameNames = (left: HeredocOpener[], right: HeredocOpener[]): boolean =>
+  left.length === right.length &&
+  left.every(({ name }, index) => name === right[index].name);
+
+// The arguments as rules read them. A string in a JSON array can hold U+0085
+// but not the tab around a line break, so the text as written says whether the
+// command is in exec form.
+const readArgs = (written: Header, header: Header): string => {
+  const command = replaceNextLine(header.command);
+
+  return isExecForm(command) === isExecForm(written.command)
+    ? replaceNextLine(header.args)
+    : written.args;
 };
 
 const finishHeader = (state: ParserState): void => {
-  if (canOpenHeredoc(state) && state.currentArgs.includes("<<")) {
-    state.heredocQueue = findHeredocOpeners(state.currentArgs);
+  const { escapeCharacter } = state;
+  const line = trimGoSpace(state.written);
+  const written = readHeader(line, escapeCharacter);
 
-    if (state.heredocQueue.length > 0) {
+  const header =
+    state.header === line ? written : readHeader(state.header, escapeCharacter);
+
+  if (written === null || header === null) {
+    state.unknownLines.push({ line: state.startLine, text: state.header });
+    closeInstruction(state);
+
+    return;
+  }
+
+  state.currentInstruction = header.instruction;
+  state.currentArgs = readArgs(written, header);
+
+  if (canOpenHeredoc(written)) {
+    state.heredocs = findHeredocOpeners(line);
+
+    if (state.heredocs.length > 0) {
+      const openers = findHeredocOpeners(state.currentArgs);
+
+      // A delimiter in quotes holds its blanks, those around a break included.
+      if (!hasSameNames(openers, state.heredocs)) {
+        state.currentArgs = written.args;
+      }
+
       state.heredocHeader = state.currentArgs;
+      state.heredocStart = state.rawAccumulator.length;
 
       return;
     }
@@ -222,83 +376,256 @@ const finishHeader = (state: ParserState): void => {
   closeInstruction(state);
 };
 
-// BuildKit continues a line only when the character before the trailing escape
-// is not the escape character too, so `COPY a.txt C:\\` is a finished line.
-const continuesLine = (line: string, escapeCharacter: string): boolean =>
-  line.endsWith(escapeCharacter) && line.at(-2) !== escapeCharacter;
+// The text before the escape character that continues a line, or null when the
+// line ends its instruction. As in BuildKit, only spaces and tabs may follow
+// the escape character, and one that follows another continues nothing, so
+// `COPY a.txt C:\\` is a finished line.
+export const textBeforeEscape = (
+  line: string,
+  escapeCharacter: string
+): string | null => {
+  let end = line.length;
 
+  while (line[end - 1] === " " || line[end - 1] === "\t") {
+    end -= 1;
+  }
+
+  return line[end - 1] === escapeCharacter && line[end - 2] !== escapeCharacter
+    ? line.slice(0, end - 1)
+    : null;
+};
+
+// Whether the next line can still complete a keyword, as `ER root` does below
+// `US\`.
+const canBecomeKeyword = ({ header, headerBlanks }: ParserState): boolean =>
+  header === "" ||
+  (headerBlanks === "" &&
+    header.length <= LONGEST_KEYWORD &&
+    KEYWORD_STARTS.has(header.toUpperCase()));
+
+const isUnknown = (state: ParserState): boolean =>
+  !canBecomeKeyword(state) &&
+  readHeader(state.header, state.escapeCharacter) === null;
+
+// Whether the text so far, such as `use\` in a document, completes no keyword
+// with the line. An instruction that starts there stands below a line of text.
+const startsBelowText = (state: ParserState, line: string): boolean => {
+  const { escapeCharacter, header } = state;
+
+  if (!state.hasText || header === "" || !canBecomeKeyword(state)) {
+    return false;
+  }
+
+  const text = trimGoSpace(line);
+
+  return (
+    readHeader(text, escapeCharacter) !== null &&
+    readHeader(header + line, escapeCharacter) === null
+  );
+};
+
+// BuildKit joins the lines of an instruction with nothing between them, so a
+// word may go on in the next line. The blanks around a break stay there, and
+// the text the rules read has one for them.
 const processInstructionLine = (
   state: ParserState,
-  trimmed: string,
+  line: string,
   lineNum: number
 ): void => {
-  let lineContent = trimmed;
+  const continued = textBeforeEscape(line, state.escapeCharacter);
+  const part = continued ?? line;
+  const text = trimGoSpace(part);
+  const textStart = part.indexOf(text);
+  const keywordWasOpen = canBecomeKeyword(state);
 
-  const hasContinuation = continuesLine(lineContent, state.escapeCharacter);
+  state.written += part;
 
-  if (hasContinuation) {
-    lineContent = lineContent.slice(0, -1).trim();
-  }
-
-  if (state.currentInstruction) {
-    state.currentArgs += (state.currentArgs ? " " : "") + lineContent;
-  } else {
+  if (state.header === "") {
     state.startLine = lineNum;
-    const matched = matchInstructionKeyword(lineContent);
+    state.header = text;
+    state.headerBlanks = part.slice(textStart + text.length);
+  } else if (text === "") {
+    state.headerBlanks += part;
+  } else {
+    const hasBlanks = state.headerBlanks !== "" || textStart > 0;
 
-    if (matched) {
-      state.currentInstruction = matched.instruction;
-      state.currentArgs = matched.args;
-    }
+    state.header += (hasBlanks ? " " : "") + text;
+    state.headerBlanks = part.slice(textStart + text.length);
   }
 
-  if (!hasContinuation) {
+  // A line of text may end in a backslash too. It is dropped, and the
+  // instruction below it is not.
+  const isText = state.hasText && keywordWasOpen && isUnknown(state);
+
+  if (continued === null || isText) {
     finishHeader(state);
   }
+};
+
+// A frontend other than Docker's may know more instructions.
+const usesDockerfileSyntax = (content: string): boolean => {
+  const { syntax } = parseDockerfileDirectives(content);
+
+  return (
+    syntax === undefined ||
+    DOCKERFILE_FRONTENDS.has(parseFrontendImage(syntax.value).name)
+  );
+};
+
+// Whether the unknown line is a mistake in a Dockerfile. `dockerfile.site` with
+// the line `user nginx;` is none, so a file with such a name has to start with a
+// FROM, an ARG or a mistake like `FRMO node:22`. A document holds other text.
+const isMistake = (
+  first: DockerfileInstruction,
+  unknown: UnknownLine,
+  file: string
+): boolean => {
+  if (!hasDockerfilePrefix(file)) {
+    return true;
+  }
+
+  if (isDocument(file)) {
+    return false;
+  }
+
+  return first.line < unknown.line
+    ? startsDockerfile(first)
+    : looksMisspelled(unknown.text);
+};
+
+// The first line on which Docker's own frontend fails, or null when it knows
+// each instruction or does not read the file as it stands. A file with no known
+// instruction is not a Dockerfile, whatever its name.
+const findRejectedLine = (
+  { instructions, unknownLines }: ParserState,
+  content: string,
+  file: string
+): number | null => {
+  const [first] = instructions;
+  const [unknown] = unknownLines;
+
+  if (first === undefined || unknown === undefined) {
+    return null;
+  }
+
+  const isTemplate =
+    isTemplateName(file) ||
+    unknownLines.some(({ text }) => isTemplateText(text));
+
+  const isReadAsItStands = !isTemplate && usesDockerfileSyntax(content);
+
+  return isReadAsItStands && isMistake(first, unknown, file)
+    ? unknown.line
+    : null;
+};
+
+const processLine = (
+  state: ParserState,
+  rawLine: string,
+  lineNum: number
+): void => {
+  const line = withoutLineEnd(
+    lineNum === 1 ? stripLeadingBom(rawLine) : rawLine
+  );
+
+  const trimmed = trimGoSpace(line);
+  const heredoc = openHeredoc(state);
+
+  // Comment lines are dropped by Docker's parser even mid-continuation, so
+  // keep them out of args AND `raw` — raw-based rules must not see them.
+  // Heredoc bodies are exempt: a leading `#` there is shell content.
+  // Blank lines never carry instruction text. Outside a heredoc they are
+  // skipped even mid-continuation. BuildKit does the same (with a
+  // deprecation warning) instead of ending the instruction there.
+  if (heredoc === undefined && (trimmed.startsWith("#") || trimmed === "")) {
+    return;
+  }
+
+  if (heredoc === undefined && startsBelowText(state, line)) {
+    finishHeader(state);
+  }
+
+  state.rawAccumulator.push(rawLine);
+
+  if (heredoc === undefined) {
+    processInstructionLine(state, line, lineNum);
+  } else {
+    processHeredocLine(state, heredoc, rawLine, trimmed);
+  }
+};
+
+interface ReadingOptions {
+  /**
+   * Whether text stands between the instructions, as in a document. A backslash
+   * at the end of such a line continues nothing. BuildKit knows no text, so a
+   * line with an unknown instruction goes on in the next one by default.
+   */
+  hasText?: boolean;
+  /** Stops after as many instructions, known or not. */
+  limit?: number;
+}
+
+/**
+ * Reads text that may be no Dockerfile. A line that starts no instruction and
+ * a heredoc that never closes are no error here, as they are for
+ * parseDockerfile.
+ */
+export const readInstructions = (
+  content: string,
+  escapeCharacter: string,
+  { hasText = false, limit = Number.POSITIVE_INFINITY }: ReadingOptions = {}
+): ParserState => {
+  const state = createParserState(escapeCharacter, hasText);
+
+  for (const [index, rawLine] of content.split(/\r?\n/u).entries()) {
+    if (state.instructions.length + state.unknownLines.length >= limit) {
+      break;
+    }
+
+    processLine(state, rawLine, index + 1);
+  }
+
+  // The last line of the file may end in an escape character. When it holds
+  // nothing else, BuildKit reads an instruction without a keyword there.
+  if (state.rawAccumulator.length > 0 && openHeredoc(state) === undefined) {
+    finishHeader(state);
+  }
+
+  return state;
 };
 
 export const parseDockerfile = (
   content: string,
   file = "Dockerfile"
 ): DockerfileInstruction[] => {
-  const state = createParserState(getEscapeCharacter(content, file));
-  const lines = content.split(/\r?\n/u);
+  const escapeCharacter = getEscapeCharacter(content, file);
+  let state = readInstructions(content, escapeCharacter);
+  let rejectedLine = findRejectedLine(state, content, file);
 
-  for (const [i, rawLine] of lines.entries()) {
-    const trimmed = rawLine.trim();
-    const lineNum = i + 1;
-    const insideHeredoc = state.heredocQueue.length > 0;
-
-    // Comment lines are dropped by Docker's parser even mid-continuation, so
-    // keep them out of args AND `raw` — raw-based rules must not see them.
-    // Heredoc bodies are exempt: a leading `#` there is shell content.
-    // Blank lines never carry instruction text. Outside a heredoc they are
-    // skipped even mid-continuation. BuildKit does the same (with a
-    // deprecation warning) instead of ending the instruction there.
-    if (!insideHeredoc && (trimmed.startsWith("#") || trimmed === "")) {
-      continue;
-    }
-
-    state.rawAccumulator.push(rawLine);
-
-    if (insideHeredoc) {
-      processHeredocLine(state, rawLine, trimmed);
-    } else {
-      processInstructionLine(state, trimmed, lineNum);
-    }
+  // Each unknown line is text now, and an instruction may stand below it.
+  if (rejectedLine === null && state.unknownLines.length > 0) {
+    state = readInstructions(content, escapeCharacter, { hasText: true });
+    rejectedLine = findRejectedLine(state, content, file);
   }
 
-  if (state.currentInstruction && state.heredocQueue.length === 0) {
-    finishHeader(state);
-  }
+  const unterminated = openHeredoc(state);
 
   // A heredoc that never closed swallowed every following instruction, so
   // the rules would scan a truncated file and report it clean. BuildKit
   // rejects this Dockerfile too, so fail it rather than scan a fiction.
-  if (state.heredocQueue.length > 0) {
+  if (unterminated !== undefined) {
     throw new ParseError({
       file,
-      message: `Unterminated heredoc: delimiter "${state.heredocQueue[0].name}" (opened on line ${state.startLine}) never closed. BuildKit rejects this Dockerfile too.`,
+      message: `Unterminated heredoc: delimiter "${unterminated.name}" (opened on line ${state.startLine}) never closed. BuildKit rejects this Dockerfile too.`,
+    });
+  }
+
+  // Skipping the line would report on a part of the file. The message does not
+  // quote it, since it may hold a secret.
+  if (rejectedLine !== null) {
+    throw new ParseError({
+      file,
+      message: `Unknown instruction: line ${rejectedLine} does not start with a Dockerfile keyword. BuildKit rejects this Dockerfile too.`,
     });
   }
 

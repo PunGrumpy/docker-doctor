@@ -11,6 +11,13 @@ describe("parseExecForm", () => {
     expect(parseExecForm('  ["node"]  ')).toEqual(["node"]);
   });
 
+  test.each(['["node"]\uFEFF', '\uFEFF["node"]'])(
+    "a byte order mark beside the array makes %j shell form",
+    (args) => {
+      expect(parseExecForm(args)).toBeNull();
+    }
+  );
+
   test("empty array is still exec form", () => {
     expect(parseExecForm("[]")).toEqual([]);
   });

@@ -1,3 +1,5 @@
+import { trimGoSpace } from "./go-space";
+
 // Exec form is a JSON array of strings: CMD ["node", "index.js"]. Docker only
 // treats bracket-wrapped args as exec form when they parse as one — anything
 // else (e.g. CMD [node, index.js], whose tokens are unquoted) falls back to
@@ -7,7 +9,7 @@
 // rejects that outright rather than falling back, so the Dockerfile is broken
 // either way and a shell-form diagnostic still points at the offending line.
 export const parseExecForm = (args: string): string[] | null => {
-  const trimmed = args.trim();
+  const trimmed = trimGoSpace(args);
 
   if (!(trimmed.startsWith("[") && trimmed.endsWith("]"))) {
     return null;

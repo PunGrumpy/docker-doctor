@@ -508,7 +508,7 @@ const runsHeredoc = (
 // that descriptor as its script, and of two on stdin the shell reads the
 // last. The parser joins the body lines with spaces into `args`, which hides
 // the line breaks, so the body is read from `raw`, where each line stands as
-// written. The header line stays in front of the body.
+// written. The header line stays in front of the body when a shell reads it.
 const heredocScript = (inst: DockerfileInstruction): string | null => {
   const header = stripRunFlags(inst.heredocHeader ?? "");
   const openers = findHeredocOpeners(header);
@@ -534,7 +534,7 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
 
   // Bodies follow in opener order, so skip those of the earlier openers.
   // Each search starts where the last body ended, to read every line once.
-  let start = lines.findIndex((line) => line.includes("<<")) + 1;
+  let start = inst.heredocStart ?? 0;
 
   for (const opener of earlier) {
     while (start < lines.length && !isHeredocEnd(lines[start], opener)) {
@@ -545,7 +545,7 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   }
 
   const closer = lines.findIndex(
-    (line, index) => index >= start && line.trim() === heredoc.name
+    (line, index) => index >= start && isHeredocEnd(line, heredoc)
   );
 
   const body = lines.slice(start, closer === -1 ? undefined : closer);
@@ -555,7 +555,9 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   }
 
   // An apostrophe in a comment would read as an open quote.
-  return [header, ...body.filter((line) => !COMMENT_LINE_RE.test(line))]
+  const script = body.filter((line) => !COMMENT_LINE_RE.test(line));
+
+  return [...(wholeCommand ? [] : [header]), ...script]
     .join("\n")
     .replace(CONTINUATION_RE, " ");
 };
