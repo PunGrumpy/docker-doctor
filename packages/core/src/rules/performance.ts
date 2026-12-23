@@ -86,9 +86,9 @@ const COMMAND_LEAD_RE = /^(?:\s|[({]|(?:then|do|else)\b)*/u;
 // pattern of a `case`. `printf -v` sets a variable that a later command may run.
 const PRINTS_RE = /^(?:echo|printf(?!\s+["']*-["']*v))\s(?!\s*[()])/u;
 
-// A substitution runs in the middle of a text, and `${run:=npm install}` sets a
-// variable that a later command may run.
-const KEEPS_OR_RUNS_TEXT_RE = /\$\(|`|\$\{[^$}=]*=/u;
+// A substitution runs in the middle of a text, and `${run:=npm install}` or
+// `${run[0]:=npm install}` sets a variable that a later command may run.
+const KEEPS_OR_RUNS_TEXT_RE = /\$\(|`|\$\{!?\w+:?=|\]:?=/u;
 
 // What joins two commands or sends a text to stderr or a device. A file such as
 // `/dev/shm/install.sh` may run later.
