@@ -72,6 +72,7 @@ describe("a command that runs beside or inside an echo", () => {
       "(echo 'COMMAND'; echo 'exit') | sh",
       "echo 'COMMAND' > /tmp/i.sh; sh /tmp/i.sh",
       "echo 'COMMAND' >> r.sh && chmod +x r.sh && ./r.sh",
+      "echo 'COMMAND' > /dev/shm/i.sh; sh /dev/shm/i.sh",
       "echo x > >(COMMAND)",
       "echo <(COMMAND)",
       "echo start & COMMAND",

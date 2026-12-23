@@ -85,8 +85,10 @@ const PRINTS_RE = /^(?:\s|[({]|(?:then|do|else)\b)*(?:echo|printf)\s(?!\s*\()/u;
 
 const SUBSTITUTION_RE = /\$\(|`/u;
 
-// What joins two commands or sends a text to stderr or a device.
-const RUNS_NO_TEXT_RE = /&&|\|\||>&[12]|>\s*\/dev\//gu;
+// What joins two commands or sends a text to stderr or a device. A file such as
+// `/dev/shm/install.sh` may run later.
+const RUNS_NO_TEXT_RE =
+  /&&|\|\||>&[12]|>\s*\/dev\/(?:null|stderr|stdout|tty)(?![\w./-])/gu;
 
 // Where a RUN may run what an `echo` prints, or where a quoted text may end
 // before `maskQuotedText` says so: a pipe, a file, a single `&`, a backslash
