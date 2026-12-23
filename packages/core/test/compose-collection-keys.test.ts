@@ -159,10 +159,21 @@ const PLAIN_ITEMS = [
   "*empty",
 ];
 
+const RESET_ITEMS = [
+  "~: !reset a",
+  "{}: !reset a",
+  "[k]: !reset a",
+  "k: !reset a",
+  "k: {~: !reset a}",
+  "k: {[l]: !reset a}",
+  "k: {l: {~: !reset a}}",
+  "k: !!pairs [~: !reset a]",
+];
+
 describe("an item of a tagged list whose value is reset", () => {
   test.each(
     ["!!omap", "!!pairs"].flatMap((tag) =>
-      ["~", "{}", "[k]", "k"].map((key) => `${tag} [${key}: !reset a]`)
+      RESET_ITEMS.map((item) => `${tag} [${item}]`)
     )
   )("is dropped with its key in %s", (value) => {
     const content = `x-a: ${value}\nx-b: c\n`;

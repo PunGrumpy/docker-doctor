@@ -379,7 +379,11 @@ const untaggedChildren = (
     ? container.items.flatMap((pair) =>
         isNode(pair.value) ? [[keyOf(pair), pair.value]] : []
       )
-    : container.items.flatMap((item) => (isNode(item) ? [[null, item]] : []));
+    : container.items.flatMap((item) => {
+        const value = isPair(item) ? item.value : item;
+
+        return isNode(value) ? [[null, value]] : [];
+      });
 
   return children.filter(([, child]) => !isMergeTag(tagOf(child, targets)));
 };
