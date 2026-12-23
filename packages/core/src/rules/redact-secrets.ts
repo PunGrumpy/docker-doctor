@@ -858,19 +858,13 @@ const readEnvArguments = (
   return keyword === "ENV" || keyword === "ARG" ? { args, keyword } : null;
 };
 
-// The secrets of joined lines that hold an ENV or ARG from `from` on. BuildKit
-// takes each continuation out, so `ENV DB_SEC\` and `RET=value` below it set
-// DB_SECRET.
+// The secrets of an ENV or ARG in joined lines. BuildKit takes each continuation
+// out, so `ENV DB_SEC\` and `RET=value` below it set DB_SECRET.
 const findEnvInstructionSecrets = (
   text: string,
-  from: number,
   escapeCharacter: EscapeCharacter
 ): Span[] => {
-  const { joined, places } = omitContinuations(
-    text.slice(from),
-    escapeCharacter
-  );
-
+  const { joined, places } = omitContinuations(text, escapeCharacter);
   const written = trimGoSpace(stripLeadingBom(joined));
   const line = withPlainBlanks(written);
   const env = readEnvArguments(line, escapeCharacter);
@@ -892,8 +886,8 @@ const findEnvInstructionSecrets = (
   ];
 
   return moveSpans(spans, joined.indexOf(written)).map((span) => ({
-    end: from + places[span.end - 1] + 1,
-    start: from + places[span.start],
+    end: places[span.end - 1] + 1,
+    start: places[span.start],
   }));
 };
 
@@ -1004,37 +998,45 @@ const escapeCharacterOf = ([
   return directive?.value === "`" ? "`" : "\\";
 };
 
+// A heredoc may write a Dockerfile, whose instructions the parser does not list.
+const CAPITAL_ENV_RE = /^\s*(?:ARG|ENV|ONBUILD)\b/u;
+
 // The indexes of the lines BuildKit joins into one, each run in order. A
 // comment or blank line is a run of its own, so the run around it holds
-// only the lines whose text BuildKit keeps.
+// only the lines whose text BuildKit keeps. A line of text may end in a
+// backslash too, as in a heredoc, and an instruction below it starts a run.
 const findJoinedRuns = (
   lines: readonly string[],
+  instructions: ReadonlySet<number>,
   escapeCharacter: EscapeCharacter
 ): number[][] => {
   const runs: number[][] = [];
   let run: number[] = [];
 
+  const isStart = (index: number): boolean =>
+    run.length === 0 ||
+    instructions.has(index) ||
+    (!instructions.has(run[0]) && CAPITAL_ENV_RE.test(lines[index]));
+
   for (const [index, line] of lines.entries()) {
     if (isSkippedLine(line, index)) {
       runs.push([index]);
     } else {
+      if (isStart(index)) {
+        run = [];
+        runs.push(run);
+      }
+
       run.push(index);
 
       if (!CONTINUED_LINE_RE[escapeCharacter].test(line)) {
-        runs.push(run);
         run = [];
       }
     }
   }
 
-  if (run.length > 0) {
-    runs.push(run);
-  }
-
   return runs;
 };
-
-const ENV_KEYWORDS = new Set(["ARG", "ENV", "ONBUILD"]);
 
 // `redactSecrets` reads a `config set` key and its value across a line
 // continuation, so each run of joined lines is masked as one text. A mask
@@ -1046,37 +1048,18 @@ const redactJoinedRuns = (
 ): string[] => {
   const masked = [...lines];
 
-  const keywords = new Map(
+  const instructions = new Set(
     readKnownInstructions(lines.join("\n"), escapeCharacter).map(
-      ({ instruction, line }) => [line - 1, instruction]
+      ({ line }) => line - 1
     )
   );
 
-  for (const run of findJoinedRuns(lines, escapeCharacter)) {
+  for (const run of findJoinedRuns(lines, instructions, escapeCharacter)) {
     const text = run.map((index) => lines[index]).join("\n");
-
-    // A line of a heredoc or a template may end in a backslash too, so the
-    // instruction can start below the first line of the run.
-    const first = Math.max(
-      run.findLastIndex((index) => keywords.has(index)),
-      0
-    );
-
-    const from = run
-      .slice(0, first)
-      .reduce((length, index) => length + lines[index].length + 1, 0);
-
-    const keyword = keywords.get(run[first]);
-
-    // A line without an instruction may belong to a Dockerfile that a heredoc
-    // writes.
-    const mayBeEnv = keyword === undefined || ENV_KEYWORDS.has(keyword);
 
     const spans = [
       ...findSecrets(text, escapeCharacter),
-      ...(mayBeEnv
-        ? findEnvInstructionSecrets(text, from, escapeCharacter)
-        : []),
+      ...findEnvInstructionSecrets(text, escapeCharacter),
     ];
 
     const joined = maskSpans(text, inOrder(spans)).split("\n");

@@ -224,9 +224,11 @@ test.each(LINES_ABOVE)(
 // No rule reads the Dockerfile that a heredoc writes, but the frame shows it
 // around a finding.
 test.each(SECRET_LINES)("%s is hidden in a heredoc", (line) => {
-  const files = [line, ...brokenBehindKeyword(line)].map(
-    (instruction) => `COPY <<EOF /Dockerfile\n${instruction}\nEOF`
-  );
+  const files = [line, ...brokenBehindKeyword(line)].flatMap((instruction) => [
+    `COPY <<EOF /Dockerfile\n${instruction}\nEOF`,
+    `COPY <<EOF /Dockerfile\n{{ extra }} \\\n${instruction}\nEOF`,
+    `COPY <<'#' /Dockerfile\n${instruction} \\\n#\nRUN make`,
+  ]);
 
   expect(
     files.filter((content) => showsPieceOf(FAKE_VALUE, frameOf(content)))
