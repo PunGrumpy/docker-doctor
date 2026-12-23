@@ -73,6 +73,15 @@ test.each([
     `RUN S=$(S="$(deploy --token="${FAKE_VALUE}" go)") && ls`,
     "92ecf28252b36c08",
   ],
+  [
+    `RUN S="$(curl "https://h.example/x?token=${FAKE_VALUE}" -o x)" && ls`,
+    "32dbed9b7b9c564d",
+  ],
+  [`RUN S="$(echo "root:${FAKE_VALUE}" | chpasswd)" && ls`, "b9796a3d0caeb25d"],
+  [
+    `RUN echo "a $(curl "https://h.example/x?token=${FAKE_VALUE}" -o x) b" "c d"`,
+    "6e1856f7760f8e5c",
+  ],
   ["RUN mount -o user=me,token=,uid=1 //nas/a /mnt", "8fdce8adb2eaac4b"],
   [
     `RUN if [ "$ARCH" = "arm64" ]; then sh -c "API_KEY=${FAKE_VALUE} ./build --mode prod"; fi`,

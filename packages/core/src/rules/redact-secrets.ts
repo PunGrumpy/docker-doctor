@@ -11,6 +11,7 @@ import {
 import { splitEnvWords } from "../parsers/env-words";
 import { replaceNextLine, trimGoSpace } from "../parsers/go-space";
 import { readOnbuildTrigger } from "../parsers/onbuild-trigger";
+import { findQuotedCommands } from "../parsers/quoted-commands";
 import { findMatches } from "../text";
 import type { DockerfileInstruction } from "../types";
 import { findEnvSecrets } from "./env-secrets";
@@ -1035,7 +1036,7 @@ const findCommandSecrets: FindSpans = (text, escapeCharacter) => {
 
 // The password of a URL may hold a quote or a `;`, which would end the URL
 // or the word for the finders after it, so they read the text without it.
-const findSecrets: FindSpans = (text, escapeCharacter) => {
+const findPlainSecrets: FindSpans = (text, escapeCharacter) => {
   const userinfo = findUserinfo(text);
   const rest = hideSpans(text, userinfo);
 
@@ -1045,6 +1046,68 @@ const findSecrets: FindSpans = (text, escapeCharacter) => {
     ...findWith(TEXT_FINDERS, rest, escapeCharacter),
   ];
 };
+
+const moveSpans = (spans: readonly Span[], by: number): Span[] =>
+  spans.map(({ end, start }) => ({ end: by + end, start: by + start }));
+
+// What is left of a text without its gaps, and where each character was.
+interface Joined {
+  joined: string;
+  places: readonly number[];
+}
+
+const omit = (text: string, gaps: Iterable<Span>): Joined => {
+  const places: number[] = [];
+  const parts: string[] = [];
+  let from = 0;
+
+  const keep = (end: number) => {
+    parts.push(text.slice(from, end));
+
+    for (let index = from; index < end; index += 1) {
+      places.push(index);
+    }
+  };
+
+  for (const { end, start } of gaps) {
+    keep(start);
+    from = end;
+  }
+
+  keep(text.length);
+
+  return { joined: parts.join(""), places };
+};
+
+const ESCAPED_BY_BACKTICK_RE = /`./gsu;
+
+// Reads each command of a text by itself. The quotes of `"$(curl "<url>" -o f)"`
+// pair up wrongly in the text as a whole.
+const inEachCommand =
+  (find: FindSpans): FindSpans =>
+  (text, escapeCharacter) => {
+    const commands = findQuotedCommands(
+      escapeCharacter === "`"
+        ? text.replaceAll(ESCAPED_BY_BACKTICK_RE, "__")
+        : text
+    );
+
+    return commands.length === 1
+      ? find(text, escapeCharacter)
+      : commands.flatMap(({ end, inner, start }) => {
+          const { joined, places } = omit(
+            text.slice(start, end),
+            moveSpans(inner, -start)
+          );
+
+          return find(joined, escapeCharacter).map((span) => ({
+            end: start + places[span.end - 1] + 1,
+            start: start + places[span.start],
+          }));
+        });
+  };
+
+const findSecrets = inEachCommand(findPlainSecrets);
 
 const NOT_IN_A_WORD_RE = /[\s;&|()<>"'`\\]/gu;
 
@@ -1177,35 +1240,6 @@ const findExecFormSecrets = (text: string): Span[] => {
   );
 };
 
-// What is left of a text without its gaps, and where each character was.
-interface Joined {
-  joined: string;
-  places: readonly number[];
-}
-
-const omit = (text: string, gaps: Iterable<Span>): Joined => {
-  const places: number[] = [];
-  const parts: string[] = [];
-  let from = 0;
-
-  const keep = (end: number) => {
-    parts.push(text.slice(from, end));
-
-    for (let index = from; index < end; index += 1) {
-      places.push(index);
-    }
-  };
-
-  for (const { end, start } of gaps) {
-    keep(start);
-    from = end;
-  }
-
-  keep(text.length);
-
-  return { joined: parts.join(""), places };
-};
-
 const QUOTING_IN_STRING_RE = /["'\\]/u;
 
 // `printf` and `echo` print `\n` as a line break and `\t` as a tab.
@@ -1256,11 +1290,11 @@ const findNestedSecrets = (
     }));
   });
 
-const findAllSecrets: FindSpans = (text, escapeCharacter) => [
-  ...findSecrets(text, escapeCharacter),
+const findAllSecrets: FindSpans = inEachCommand((text, escapeCharacter) => [
+  ...findPlainSecrets(text, escapeCharacter),
   ...findExecFormSecrets(text),
   ...findNestedSecrets(text, (command) => findAllSecrets(command, "\\")),
-];
+]);
 
 // The text as BuildKit and a shell join it, with each continuation taken out.
 const omitContinuations = (
@@ -1501,9 +1535,6 @@ const findVariableSecrets = (
     ...named,
   ];
 };
-
-const moveSpans = (spans: readonly Span[], by: number): Span[] =>
-  spans.map(({ end, start }) => ({ end: by + end, start: by + start }));
 
 const PAIR_KEYWORDS: ReadonlySet<string> = new Set(["ARG", "ENV", "LABEL"]);
 
