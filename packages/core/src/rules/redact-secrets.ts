@@ -850,18 +850,57 @@ const findReportedSecrets = (
   });
 };
 
-// A key with a value behind it, also in a list with commas.
-const PAIR_KEY_RE = /(?<![^\s=;&|,('"`])(?<key>[^\s=;&|,('"`]+)=(?![\s;&|])/gu;
+const PAIR_KEY_RE = /(?<![^\s=;&|,(])(?<key>[^\s=;&|,(]+)=/gu;
+const QUOTING_RE = /["'\\`]/gu;
+const LAST_QUOTE_RE = /^.*["'`]/su;
+
+// BuildKit joins the parts around a quote, so `"password"=ab` and `pass"word=ab`
+// are pairs too. A quote can also open the text that the key stands in.
+const isSecretPairKey = (key: string): boolean => {
+  const plain = key.replaceAll(QUOTING_RE, "");
+
+  return (
+    looksSecret(plain) ||
+    (plain !== key && looksSecret(key.replace(LAST_QUOTE_RE, "")))
+  );
+};
+
+// What follows a value. A password can start with one of the characters that
+// separate pairs, so these end a value only in front of the next pair or at the
+// end.
+const VALUE_END_RE = /^(?:\s|$|[;&|,]+(?:[^\s=;&|,]+=|\s|$))/u;
+
+// An empty text or a variable in quotes.
+const QUOTED_REFERENCE_RE =
+  /^(?<outer>[\\`]?["'])(?<inner>["']?)(?:\$\{?\w+\}?)?\k<inner>\k<outer>/u;
+
+// The first quote closes the text around the pair, as in `"password="$X`.
+const REFERENCE_BEHIND_QUOTE_RE = /^["']+(?:\$\{?\w+\}?["']*)?$/u;
+
+// `${X:-ab}` at the start of a value holds a literal, whatever follows it. The
+// end of a long one lies behind the text that is judged.
+const OPENING_DEFAULT_RE = /^(?:[\\`"']*\$\{\w+:?-)+(?<text>[^}]*)/u;
+
+const holdsSecret = (value: string): boolean => {
+  const rest = value.replace(QUOTED_REFERENCE_RE, "");
+
+  if (VALUE_END_RE.test(rest) || REFERENCE_BEHIND_QUOTE_RE.test(value)) {
+    return false;
+  }
+
+  const text = OPENING_DEFAULT_RE.exec(value)?.groups?.text ?? "";
+
+  return isMaskedSecretValue(value) || isMaskedSecretValue(text);
+};
 
 // How much of a value is read to judge it. One variable can hold many pairs, and
 // the value of each may reach to its end.
 const JUDGED_LENGTH = 1000;
 
 // The pairs with a secret key, also those the rule skips, as in
-// `DSN="password=ab host=db"` or `DSN=password="ab cd"`. `findAssignedValues`
-// misses a pair behind a `;` or a comma, or in a value without quotes. It also
-// takes `password=""ab` for an empty password. So each pair it leaves out is
-// judged here, once its end is known.
+// `DSN="password=ab host=db"` or `DSN=password="ab cd"`. `password=""ab` starts
+// like an empty password and `password=\"\" user=app` holds one, so a pair is
+// judged once its end is known.
 const findPairSecrets = (
   args: string,
   variables: readonly EnvVariable[]
@@ -869,25 +908,19 @@ const findPairSecrets = (
   const readEnd = createEndReader(args, variables);
   const spans: Span[] = [];
 
-  const starts = findMatches(args, PAIR_KEY_RE).flatMap(
-    ({ 0: pair, groups, index }) => {
-      const start = index + pair.length;
+  for (const { 0: pair, groups, index } of findMatches(args, PAIR_KEY_RE)) {
+    const start = index + pair.length;
 
-      return looksSecret(groups?.key ?? "") ? [{ end: start, start }] : [];
-    }
-  );
-
-  for (const { end, start } of inOrder([
-    ...findAssignedValues(args, ASSIGNMENT_RE),
-    ...starts,
-  ])) {
     // One value can hold many pairs. They are not read again.
-    if (start >= (spans.at(-1)?.end ?? 0)) {
-      const last = readEnd({ end, start });
-      const judged = args.slice(start, Math.min(last, start + JUDGED_LENGTH));
+    if (
+      start >= (spans.at(-1)?.end ?? 0) &&
+      isSecretPairKey(groups?.key ?? "")
+    ) {
+      const end = readEnd({ end: start, start });
+      const judged = args.slice(start, Math.min(end, start + JUDGED_LENGTH));
 
-      if (end > start || isMaskedSecretValue(judged)) {
-        spans.push({ end: last, start });
+      if (holdsSecret(judged)) {
+        spans.push({ end, start });
       }
     }
   }

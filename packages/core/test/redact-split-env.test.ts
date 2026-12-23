@@ -479,8 +479,42 @@ describe("a password that the rule does not report", () => {
       `ENV HEADERS="x-tenant=ab,api-key=${FAKE_VALUE},x-id=1" MODE=prod`,
       'ENV HEADERS="x-tenant=ab,api-key=***" MODE=prod',
     ],
+    [
+      `ENV DSN="host=db;password=&${FAKE_VALUE}" MODE=prod`,
+      'ENV DSN="host=db;password=***" MODE=prod',
+    ],
+    [`ENV DSN=password=|${FAKE_VALUE}`, "ENV DSN=password=***"],
+    [
+      `ENV DSN="host=db;password=;${FAKE_VALUE}"`,
+      'ENV DSN="host=db;password=***"',
+    ],
+    [
+      `ENV DSN='password="$DB_PASSWORD"${FAKE_VALUE};user=app'`,
+      "ENV DSN='password=***'",
+    ],
+    [
+      `ENV DSN="host=db;password=\${DB_PASSWORD:-${FAKE_VALUE}};user=app"`,
+      'ENV DSN="host=db;password=***"',
+    ],
+    [
+      `ENV DSN="host=db;password"=${FAKE_VALUE} MODE=prod`,
+      'ENV DSN="host=db;password"=*** MODE=prod',
+    ],
+    [
+      `ENV DSN="host=db pass"word=${FAKE_VALUE} MODE=prod`,
+      'ENV DSN="host=db pass"word=*** MODE=prod',
+    ],
+    [`ENV "DB_PASSWORD"=${FAKE_VALUE}`, 'ENV "DB_PASSWORD"=***'],
   ])("%s is hidden", (line, frame) => {
     expect(redactSecretLines([line])).toEqual([frame]);
+  });
+
+  test("a very long default is hidden", () => {
+    const value = FAKE_VALUE.repeat(100);
+
+    expect(
+      redactSecretLines([`ENV DSN="password=\${X:-${value}};user=app"`])
+    ).toEqual(['ENV DSN="password=***"']);
   });
 
   test.each([
@@ -490,6 +524,15 @@ describe("a password that the rule does not report", () => {
     `ENV DSN="host=db password=" TITLE="a b"`,
     "ENV DSN=password=$DB_PASSWORD",
     `ENV DSN='password="$DB_PASSWORD" user=app'`,
+    `ENV DSN='password="";user=app'`,
+    `ENV DSN='host=db;password="$DB_PASSWORD";user=app'`,
+    String.raw`ENV DSN="host=db;password=\"$DB_PASSWORD\";user=app"`,
+    `ENV DSN='host=db;password='"$DB_PASSWORD"';user=app'`,
+    `ENV DSN="host=db;password="$DB_PASSWORD`,
+    `ENV DSN='password="$DB_PASSWORD",'`,
+    'ENV H="tenant=ab,token=,region=eu"',
+    "ENV H=token=,region=eu",
+    'ENV H="tenant=ab,token=,"',
     "ENV OPTS=--password-file=/run/secrets/db",
   ])("%s holds none", (line) => {
     expect(redactSecretLines([line])).toEqual([line]);
