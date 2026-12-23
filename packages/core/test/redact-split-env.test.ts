@@ -443,6 +443,27 @@ describe("a password with a blank inside a longer value", () => {
   });
 });
 
+// `no-secrets-in-env` reads no pair at the start of a value.
+describe("a password that opens a longer value", () => {
+  test.each([
+    [`ENV DSN='password="ab"${FAKE_VALUE}'`, "ENV DSN='password=***'"],
+    [
+      `ENV DSN='password="ab"" ${FAKE_VALUE}"' MODE=prod`,
+      "ENV DSN='password=***' MODE=prod",
+    ],
+    [
+      String.raw`ENV DSN="password=ab\"${FAKE_VALUE} host=db"`,
+      'ENV DSN="password=***"',
+    ],
+    [
+      `ENV DSN="password=${FAKE_VALUE} host=db" MODE=prod`,
+      'ENV DSN="password=*** host=db" MODE=prod',
+    ],
+  ])("%s is hidden", (line, frame) => {
+    expect(redactSecretLines([line])).toEqual([frame]);
+  });
+});
+
 // To BuildKit, a carriage return in the middle of a line is a blank in the value.
 describe("an ENV value that holds a carriage return", () => {
   test.each([

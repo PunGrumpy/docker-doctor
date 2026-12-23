@@ -784,17 +784,15 @@ const innerValueEnd = (
   return isQuote(args[last - 1]) ? last - 1 : last;
 };
 
-// The secrets that `no-secrets-in-env` reports. The rule ends a value at a
-// blank, also inside quotes. To BuildKit, the value of a variable goes on there.
-const findReportedSecrets = (
-  instruction: string,
+// Finds where a value in the arguments ends, given its start and an end before
+// which it does not stop. The values have to come in order.
+const createEndReader = (
   args: string,
   variables: readonly EnvVariable[]
-): Span[] => {
-  const spans: Span[] = [];
+): ((value: Span) => number) => {
   let at = 0;
 
-  for (const { end, key, start } of findEnvSecrets(instruction, args)) {
+  return ({ end, start }) => {
     while (at + 1 < variables.length && variables[at + 1].start <= start) {
       at += 1;
     }
@@ -803,14 +801,43 @@ const findReportedSecrets = (
     // BuildKit sees one word.
     const variable = variables.at(at) ?? { end, start };
 
-    const last =
-      variable.start === start
-        ? variable.end
-        : innerValueEnd(args, { end, start }, variable.end);
+    return variable.start === start
+      ? variable.end
+      : innerValueEnd(args, { end, start }, variable.end);
+  };
+};
+
+// The secrets that `no-secrets-in-env` reports. The rule ends a value at a
+// blank, also inside quotes. To BuildKit, the value of a variable goes on there.
+const findReportedSecrets = (
+  instruction: string,
+  args: string,
+  variables: readonly EnvVariable[]
+): Span[] => {
+  const readEnd = createEndReader(args, variables);
+
+  return findEnvSecrets(instruction, args).flatMap(({ end, key, start }) => {
+    const last = readEnd({ end, start });
 
     // In `password="`, the closing quote is all that stands behind the key.
-    if (looksSecret(key) && last > start) {
-      spans.push({ end: last, start });
+    return looksSecret(key) && last > start ? [{ end: last, start }] : [];
+  });
+};
+
+// The pairs with a secret key, also the one at the start of a value, as in
+// `DSN="password=ab host=db"`, which the rule skips. `findAssignedValues` ends a
+// value at the first quote.
+const findPairSecrets = (
+  args: string,
+  variables: readonly EnvVariable[]
+): Span[] => {
+  const readEnd = createEndReader(args, variables);
+  const spans: Span[] = [];
+
+  for (const { end, start } of findAssignedValues(args, ASSIGNMENT_RE)) {
+    // One value can hold many pairs. They are not read again.
+    if (start >= (spans.at(-1)?.end ?? 0)) {
+      spans.push({ end: readEnd({ end, start }), start });
     }
   }
 
@@ -831,7 +858,11 @@ const findVariableSecrets = (
       looksSecret(key) && isMaskedSecretValue(args.slice(start, end))
   );
 
-  return [...findReportedSecrets(instruction, args, variables), ...named];
+  return [
+    ...findReportedSecrets(instruction, args, variables),
+    ...findPairSecrets(args, variables),
+    ...named,
+  ];
 };
 
 const moveSpans = (spans: readonly Span[], by: number): Span[] =>
