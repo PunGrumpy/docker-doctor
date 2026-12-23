@@ -111,12 +111,22 @@ const showsPieceOf = (secret: string, frame: readonly string[]): boolean => {
 
 describe("a secret in an ENV or ARG that a line break splits", () => {
   test.each(SECRET_LINES)("%s is reported and hidden", (line) => {
-    const files = brokenAnywhere(line);
+    const files = brokenAnywhere(line).map((content) => ({
+      content,
+      frame: frameOf(content),
+    }));
 
-    expect(files.filter((content) => !reportsSecret(content))).toEqual([]);
+    expect(files.filter(({ content }) => !reportsSecret(content))).toEqual([]);
 
     expect(
-      files.filter((content) => showsPieceOf(FAKE_VALUE, frameOf(content)))
+      files.filter(({ frame }) => showsPieceOf(FAKE_VALUE, frame))
+    ).toEqual([]);
+
+    // The frame numbers its lines, so it has to keep each of them.
+    expect(
+      files.filter(
+        ({ content, frame }) => frame.length !== content.split("\n").length
+      )
     ).toEqual([]);
   });
 
@@ -135,14 +145,6 @@ describe("a secret in an ENV or ARG that a line break splits", () => {
       ).toEqual([]);
     }
   );
-
-  test("the frame keeps the number of lines", () => {
-    const changed = SECRET_LINES.flatMap((line) => brokenAnywhere(line)).filter(
-      (content) => frameOf(content).length !== content.split("\n").length
-    );
-
-    expect(changed).toEqual([]);
-  });
 });
 
 // A line that is no instruction can end in a backslash too. The parser drops it,

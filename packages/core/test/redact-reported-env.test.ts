@@ -4,11 +4,12 @@ import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { redactSecretLines } from "../src/rules/redact-secrets";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 
-const ROUNDS = 3000;
+const SEEDS = [5, 1877, 40_961, 812_347, 9_300_101, 77_777_777];
+const ROUNDS = 500;
 const PIECE_LENGTH = 5;
 const LETTERS = "bcdfghjkmnpqrtvwxz2345679BCDFGHJKMNPQRTVWXZ";
 
-let state = 5;
+let state = 1;
 
 const below = (limit: number): number => {
   state = (state * 48_271) % 2_147_483_647;
@@ -146,7 +147,9 @@ const showsPieceOf = (value: string, frame: string): boolean =>
 // A reader puts the halves of a word back together.
 const BREAK_RE = /\\[ \t]*\r?\n(?:[ \t]*(?:#.*)?\r?\n)*[ \t]*/gu;
 
-test("the frame hides each value that no-secrets-in-env reports", () => {
+test.each(SEEDS)("the frame hides each reported value, seed %d", (seed) => {
+  state = seed;
+
   const shown: string[] = [];
   let reported = 0;
 
