@@ -61,6 +61,18 @@ test.each([
   [`LABEL note="token=${FAKE_VALUE}" a=b`, "689fff2a58eebccb"],
   [`ENV DB_PASSWORD="${FAKE_VALUE}" MODE=prod`, "3daa09bc922b6ff2"],
   [`CMD ["serve", "--api-key=${FAKE_VALUE}", "--port=80"]`, "f82a981c6dcd8c90"],
+  [`RUN S=$(deploy --token "${FAKE_VALUE}") && ls`, "3a2b3346b65ffae6"],
+  [`RUN S="$(deploy --token "${FAKE_VALUE}")" && ls`, "951d308d1e9b608b"],
+  [`RUN (deploy --token "${FAKE_VALUE}") && ls`, "a4a1b08c983304db"],
+  [`RUN S=\`deploy --token "${FAKE_VALUE}"\` && ls`, "ba98ae63155d916a"],
+  [`RUN sh -c "deploy --token '${FAKE_VALUE}'" && ls`, "cccca7ca6bcd5fa8"],
+  [`RUN sh -c 'deploy --token "${FAKE_VALUE}"'`, "35b7924c16d789ee"],
+  [`RUN deploy --token "${FAKE_VALUE}" && ls`, "d1863cea6719b289"],
+  [`RUN S=$(S="$(deploy --password=${FAKE_VALUE})")`, "6aef54cf5e9a8df6"],
+  [
+    `RUN S=$(S="$(deploy --token="${FAKE_VALUE}" go)") && ls`,
+    "92ecf28252b36c08",
+  ],
   ["RUN mount -o user=me,token=,uid=1 //nas/a /mnt", "8fdce8adb2eaac4b"],
   [
     `RUN if [ "$ARCH" = "arm64" ]; then sh -c "API_KEY=${FAKE_VALUE} ./build --mode prod"; fi`,

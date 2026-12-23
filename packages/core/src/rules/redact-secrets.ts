@@ -1587,44 +1587,71 @@ const findEnvInstructionSecrets = (
 export const redactSecrets = (text: string): string =>
   maskSpans(text, findTextSecrets(text));
 
+// How 0.13.0 reads a value: to the next blank, or to the end of its quotes.
 const PLAIN_VALUE_RE = /"[^"]*"|'[^']*'|[^\s;&|]+/uy;
+const FLAG_VALUE_RE = /[^\s;&|]+/uy;
 
-const readPlainValue: ReadValue = (text, start) =>
-  readAt(PLAIN_VALUE_RE, text, start);
+const SUBJECT_ASSIGNMENT: AssignmentForm = {
+  key: /(?<![^\s=;&|'"`])(?<key>[^\s=;&|'"`]+)=/gu,
+  quoted: PLAIN_VALUE_RE,
+  readValue: (text, start) => readAt(PLAIN_VALUE_RE, text, start),
+};
 
+// The finders of 0.13.0 in their order.
 const SUBJECT_FINDERS: readonly Finder[] = [
+  { find: findUserinfo, needs: "://" },
+  { find: findQueries, needs: "?" },
   {
-    find: findAssignments({
-      key: KEY_RE,
-      quoted: /"[^"]*"|'[^']*'/uy,
-      readValue: readPlainValue,
-    }),
-    isSecret: isMaskedSecretValue,
-    needs: "=",
-  },
-  {
-    find: findShellValues(USER_FLAG_RE, undefined, readPlainValue),
+    find: findShellValues(
+      USER_FLAG_RE,
+      undefined,
+      SUBJECT_ASSIGNMENT.readValue
+    ),
     isSecret: isUserCredential,
     needs: "-",
   },
   {
-    find: findShellValues(SPACED_FLAG_RE, isSecretFlag, readPlainValue),
+    find: findValues(ATTACHED_USER_RE),
+    isSecret: isUserCredential,
+    needs: "-u",
+  },
+  { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
+  {
+    find: (text) => findAssignedValues(text, SUBJECT_ASSIGNMENT),
+    isSecret: isMaskedSecretValue,
+    needs: "=",
+  },
+  {
+    find: findShellValues(SPACED_FLAG_RE, isSecretFlag, (text, start) =>
+      readAt(FLAG_VALUE_RE, text, start)
+    ),
     isSecret: isMaskedSecretValue,
     needs: "-",
   },
+  { find: findConfigSetValues, isSecret: isMaskedSecretValue, needs: "set" },
+  { find: findCommandPasswords, isSecret: isMaskedSecretValue, needs: "" },
 ];
 
 /**
  * Masks the text that a fingerprint is made from. Up to version 0.13, a value
  * went on to the next blank, so the mask hid the last quote of
- * `"--token=<value>"` and the end of `["TOKEN=<value>","A=b"]` as well. It still
- * does here, or a saved baseline would not know the finding any more.
+ * `"--token=<value>"`, the end of `["TOKEN=<value>","A=b"]` and the bracket of
+ * `$(login --token "<value>")` as well. It still does here, or a saved baseline
+ * would not know the finding any more.
  */
-export const redactSubject = (text: string): string =>
-  maskSpans(text, [
-    ...findTextSecrets(text),
-    ...findWith(SUBJECT_FINDERS, text, "\\"),
-  ]);
+export const redactSubject = (text: string): string => {
+  let rest = text;
+
+  const spans = SUBJECT_FINDERS.flatMap((finder) => {
+    const found = findWith([finder], rest, "\\");
+
+    rest = hideSpans(rest, found);
+
+    return found;
+  });
+
+  return maskSpans(text, [...findTextSecrets(text), ...spans]);
+};
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper
