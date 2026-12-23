@@ -79,23 +79,15 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 // `.`, `..`, `./pkg`, `../pkg` and `/app`, each with optional `[extras]`.
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
-// What can stand in front of a command.
-const LEAD = String.raw`(?:[\s!(){}]|(?:if|then|elif|else)\b)*`;
-
 const PRINTERS = new Set(["echo", "printf"]);
 
 // A command that only prints. `printf -v` keeps its text in a variable, so the
 // first word of a `printf` has to start like a text.
-const PRINTING_RE = new RegExp(
-  `^${LEAD}(?:echo(?![^\\s()])|printf\\s+(?:--\\s|"[^"$-]|'[^'-]|[%A-Za-z]))`,
-  "u"
-);
+const PRINTING_RE =
+  /^\s*(?:echo(?!\S)|printf\s+(?:--\s|"[^"$-]|'[^'-]|[%A-Za-z]))/u;
 
 // What may stand beside an `echo`.
-const SILENT_RE = new RegExp(
-  `^${LEAD}(?:$|(?::|\\[\\[?|exit|false|fi|test|true)(?![^\\s()])|set(?:\\s+[-+](?:[Ea-z]*o\\s+)?[Ea-z]+)*[\\s)]*$)`,
-  "u"
-);
+const SILENT_RE = /^\s*(?:$|(?:\[\[?|exit|false|test|true)(?!\S))/u;
 
 // What takes a value or the output of a command into a script: a `$`, a backtick,
 // `%NAME%` in cmd.exe, `<(…)`, `>(…)`, and `=(…)` in zsh. Each shell has its own
@@ -118,18 +110,18 @@ const ESCAPED_QUOTES = `"(?:${UNQUOTED}\\\\"${UNQUOTED}\\\\")+${UNQUOTED}"`;
 
 // stderr or a device. The text in a file such as `/dev/shm/install.sh` may run
 // later.
-const REDIRECT = String.raw`>(?:&[12]|>?\s*/dev/(?:null|stderr|stdout|tty))(?![^\s;&|)])`;
+const REDIRECT = String.raw`>(?:&[12]|>?\s*/dev/(?:null|stderr|stdout|tty))(?![^\s;&|])`;
 
 // The parts of a script that every shell splits into the same commands. A pipe,
-// a function or a `\` outside quotes is no such part.
+// a bracket or a `\` outside quotes is no such part. Without brackets a command
+// ends only at the next `&&`, `||` or `;`.
 const PART_RE = new RegExp(
   [
     `${PLAIN}+`,
     ...QUOTED,
     ESCAPED_QUOTES,
     REDIRECT,
-    String.raw`(?:&&|\|\||;)${LEAD}`,
-    String.raw`\)`,
+    String.raw`&&|\|\||;`,
   ].join("|"),
   "uy"
 );
@@ -137,16 +129,13 @@ const PART_RE = new RegExp(
 // On Node a text of 20 million characters overflows the stack of the pattern.
 const MAX_PRINTED_LENGTH = 10_000;
 
-// Whether a script consists of known parts. The `;` makes its start look like
-// that of any other command.
 const isPlainScript = (script: string): boolean => {
-  const text = `;${script}`;
   let at = 0;
 
-  while (at < text.length) {
+  while (at < script.length) {
     PART_RE.lastIndex = at;
 
-    if (!PART_RE.test(text)) {
+    if (!PART_RE.test(script)) {
       return false;
     }
 

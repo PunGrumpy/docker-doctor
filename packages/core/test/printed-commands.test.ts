@@ -47,18 +47,10 @@ const PRINTING = [
   "true && echo 'COMMAND'",
   "false || echo 'COMMAND failed' >&2",
   "true; echo 'COMMAND' \\\n  > /dev/stderr",
-  'if true; then echo "COMMAND"; elif [[ -n x ]]; then :; else echo "COMMAND"; fi',
-  '(echo "COMMAND")',
-  "{ echo 'COMMAND'; }",
   '--mount=type=cache,target=/x echo "Run COMMAND first"',
-  "! echo COMMAND",
-  "if echo 'COMMAND'; then true; fi",
-  '[ -d x ] || { echo "Run COMMAND first" >&2; exit 1; }',
-  "test -f x || (echo 'Run COMMAND first' && exit 1)",
-  'set -e; if [ ! -d x ]; then echo "COMMAND"; exit 1; fi; true',
-  'set -Eeuo pipefail && echo "COMMAND"',
-  '(set -o pipefail -x +e; echo "COMMAND")',
-  "if test -f x; then (echo COMMAND); fi",
+  '[ -d x ] || echo "Run COMMAND first" >&2; exit 1',
+  "[[ -n x ]] && echo 'Run COMMAND first';",
+  "test -f x && exit 0; echo 'Run COMMAND first' && exit 1",
   '["echo", "COMMAND"]',
   '--mount=type=cache,target=/x ["printf", "COMMAND"]',
 ];
@@ -206,6 +198,11 @@ describe("a command that runs beside or inside an echo", () => {
       "{ echo start } always { COMMAND }",
       `echo \${ CI=1 COMMAND; }`,
       `echo \${| COMMAND; }`,
+      'if test -d x; then (echo "installed") else COMMAND; fi',
+      "if (echo start) then COMMAND; fi",
+      "if (echo start) >/dev/null then COMMAND; fi",
+      "if (echo start) COMMAND",
+      "if false; then (echo start) elif COMMAND; then true; fi",
       "<<EOF\ntrue; echo start\nCOMMAND\nEOF",
       "<<EOF\necho start\nCOMMAND\nEOF",
     ])
@@ -213,6 +210,23 @@ describe("a command that runs beside or inside an echo", () => {
     expect(rulesOf("COPY . .", `RUN ${script}`)).toContain(rule);
   });
 });
+
+test.each(
+  casesOf([
+    "(echo 'COMMAND')",
+    "{ echo 'COMMAND'; }",
+    "! echo 'COMMAND'",
+    "test -d x || (echo 'Run COMMAND first' && exit 1)",
+    "test -d x || { echo 'Run COMMAND first'; exit 1; }",
+    "if true; then echo 'COMMAND'; fi",
+    "set -e; echo 'COMMAND'",
+  ])
+)(
+  "a printed command counts beside more than tests and `exit`: %s, %s",
+  (rule, script) => {
+    expect(rulesOf("COPY . .", `RUN ${script}`)).toContain(rule);
+  }
+);
 
 // A `$` in a flag of the RUN is none of its script, and an exec form has no shell.
 const SHELL_FORMS = PRINTING.filter((script) => !/^--|^\["|\n/u.test(script));
@@ -306,6 +320,22 @@ const randomScripts = (count: number): string[] => {
   });
 };
 
+// A keyword can follow each of them.
+const PARTS = [
+  "npm install",
+  "true",
+  "echo start",
+  "echo 'npm install'",
+].flatMap((command) => [`${command};`, `(${command})`, `{ ${command}; }`]);
+
+const IFS = PARTS.flatMap((condition) =>
+  PARTS.flatMap((body) =>
+    ["", ...PARTS.map((other) => `else ${other} `)].map(
+      (rest) => `if ${condition} then ${body} ${rest}fi`
+    )
+  )
+);
+
 // `sh` runs each script with an `npm` that writes the script's index.
 const indexesThatInstall = (scripts: string[]): number[] => {
   const { stdout } = Bun.spawnSync([
@@ -323,11 +353,12 @@ const indexesThatInstall = (scripts: string[]): number[] => {
 
 const TIMEOUT_MS = 60_000;
 
-test(
-  "each RUN that a shell installs in is reported",
-  () => {
-    const scripts = randomScripts(600);
-
+test.each([
+  ["a list of commands", randomScripts(600)],
+  ["an if", IFS],
+])(
+  "each RUN that a shell installs in is reported: %s",
+  (_kind, scripts) => {
     const installing = indexesThatInstall(scripts).map(
       (index) => scripts[index]
     );
