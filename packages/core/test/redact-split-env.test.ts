@@ -334,6 +334,18 @@ describe("a password with a blank inside a longer value", () => {
       "ENV DSN='host=db password=***'",
     ],
     [
+      `ENV DSN='host=db password=ab" ${FAKE_VALUE}" user=app'`,
+      "ENV DSN='host=db password=***'",
+    ],
+    [
+      `ENV DSN='host=db password="ab"" ${FAKE_VALUE}"' MODE=prod`,
+      "ENV DSN='host=db password=***' MODE=prod",
+    ],
+    [
+      `ENV DSN host=db password=ab' ${FAKE_VALUE}'`,
+      "ENV DSN host=db password=***'",
+    ],
+    [
       `ENV DSN="host=db password=" TITLE="" API_TOKEN=${FAKE_VALUE}`,
       'ENV DSN="host=db password=" TITLE="" API_TOKEN=***',
     ],

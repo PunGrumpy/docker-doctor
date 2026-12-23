@@ -753,10 +753,9 @@ const findVariables = (
     : variables;
 };
 
-// A value that a blank ends, or a closing quote. The quote behind it closes the
-// variable around it.
-const PLAIN_VALUE_RE =
-  /(?:"[^"'\\`]*"|'[^"'\\`]*'|[^\s"'\\`]+)(?=["']?(?:\s|$))/uy;
+// A value up to a blank or a quote, or one in quotes, with no other quote or
+// escape in it.
+const PLAIN_VALUE_RE = /(?:"[^"'\\`]*"|'[^"'\\`]*'|[^\s"'\\`]+)(?=["'\s]|$)/uy;
 
 // Where the value of a word inside a variable ends. When it is not plain, the
 // program that reads the variable decides how far a quote or an escape reaches,
@@ -771,7 +770,12 @@ const innerValueEnd = (
   const plain = PLAIN_VALUE_RE.exec(args);
   const plainEnd = start + (plain?.[0].length ?? 0);
 
-  if (plain !== null && plainEnd <= variableEnd && end <= plainEnd + 1) {
+  // The quote behind a plain value closes the variable around it.
+  const isInVariable = isQuote(args[plainEnd])
+    ? plainEnd + 1 === variableEnd
+    : plainEnd <= variableEnd;
+
+  if (plain !== null && isInVariable && end <= plainEnd + 1) {
     return plainEnd;
   }
 
