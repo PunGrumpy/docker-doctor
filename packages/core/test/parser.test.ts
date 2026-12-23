@@ -43,14 +43,14 @@ describe("Dockerfile Parser", () => {
     );
   });
 
-  test("ignores non-instruction lines", () => {
-    const parsed = parseDockerfile(`
+  test("rejects a line that is not an instruction", () => {
+    const content = `
       FROM node:22
       this is not an instruction
-    `);
+    `;
 
-    expect(parsed).toHaveLength(1);
-    expect(parsed[0].instruction).toBe("FROM");
+    expect(() => parseDockerfile(content)).toThrow(ParseError);
+    expect(() => parseDockerfile(content)).toThrow("line 3");
   });
 
   test("accepts lowercase instructions", () => {
@@ -164,15 +164,22 @@ CMD ["node"]
     expect(parsed.some((i) => i.instruction === "USER")).toBe(true);
   });
 
-  test("does not treat spaced shell arithmetic << as a heredoc opener", () => {
-    const parsed = parseDockerfile(`
-FROM node:22
-RUN echo $((1 << 3))
-USER node
-    `);
+  // BuildKit takes the rest of the word after `<<` as the delimiter.
+  test.each([
+    ["RUN echo $((1 << 3))", "3))"],
+    ["RUN cat <<EOF>/etc/motd", "EOF>/etc/motd"],
+    ["RUN cat <<EOF; echo done", "EOF;"],
+    ["RUN (cat <<EOF)", "EOF)"],
+  ])("rejects %s without a line %s", (run, delimiter) => {
+    const content = `FROM node:22\n${run}\nhello\nEOF\nUSER node\n`;
 
-    expect(parsed).toHaveLength(3);
-    expect(parsed.some((i) => i.instruction === "USER")).toBe(true);
+    expect(() => parseDockerfile(content)).toThrow(ParseError);
+    expect(() => parseDockerfile(content)).toThrow(
+      "Unterminated heredoc: the one opened on line 2 never closes."
+    );
+    expect(
+      parseDockerfile(content.replace("\nEOF\n", `\n${delimiter}\n`))
+    ).toHaveLength(3);
   });
 
   test("does not treat a here-string <<< as a heredoc opener", () => {
@@ -264,13 +271,6 @@ USER node
       expect(insts[2].line).toBe(6);
     }
   );
-
-  test("a redirect or separator attached to the delimiter is not part of it", () => {
-    for (const opener of ["cat <<EOF>/etc/motd", "cat <<EOF; echo done"]) {
-      const insts = parseDockerfile(`RUN ${opener}\nhello\nEOF\nUSER 1000\n`);
-      expect(insts.map((inst) => inst.instruction)).toEqual(["RUN", "USER"]);
-    }
-  });
 
   test("an indented delimiter does not end a <<EOF heredoc", () => {
     const insts = parseDockerfile(

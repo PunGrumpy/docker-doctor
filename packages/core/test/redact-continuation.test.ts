@@ -161,6 +161,38 @@ const adversarialLines = [
     ],
     name: "backtick continuations",
   },
+  {
+    lines: [
+      "ENV A=b \\",
+      ...'  API_TOKEN="a b;c" \\\n'.repeat(ADVERSARIAL_LENGTH / 22).split("\n"),
+      "  C=d",
+    ],
+    name: "variables on the lines of one ENV",
+  },
+  {
+    lines: [
+      `ENV A=b ${'DSN="host=db API_TOKEN=a;b" '.repeat(ADVERSARIAL_LENGTH / 27)}`,
+    ],
+    name: "variables on one line",
+  },
+  {
+    lines: [`ENV A="${"API_TOKEN=a;b ".repeat(ADVERSARIAL_LENGTH / 14)}`],
+    name: "words in a quote that nothing closes",
+  },
+  {
+    lines: [`ENV A=${"token=$B;".repeat(ADVERSARIAL_LENGTH / 9)}`],
+    name: "references in a value without blanks",
+  },
+  {
+    lines: [`ENV A='${'token="$B"c '.repeat(ADVERSARIAL_LENGTH / 12)}"'`],
+    name: "references that text follows at once",
+  },
+  {
+    lines: "RUN cat <<'#'\nENV A=\"b \\\n#\nENV API_TOKEN=c\n"
+      .repeat(ADVERSARIAL_LENGTH / 42)
+      .split("\n"),
+    name: "heredocs that leave a quote open",
+  },
 ];
 
 describe("redactSecretLines on a long adversarial file", () => {

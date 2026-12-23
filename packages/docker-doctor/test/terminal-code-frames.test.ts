@@ -109,6 +109,49 @@ describe("verbose code frames", () => {
     expect(output).not.toContain(password);
   });
 
+  test("a code frame shows the env command of a Compose script as it is", async () => {
+    const file = "compose.yaml";
+    const command = "env --unset API_TOKEN /usr/local/bin/app";
+
+    const content = [
+      "services:",
+      "  app:",
+      "    command: |",
+      `      ${command}`,
+      "    privileged: true",
+    ].join("\n");
+
+    const printed: string[] = [];
+
+    const log = spyOn(console, "log").mockImplementation((text?: string) => {
+      printed.push(text ?? "");
+    });
+
+    try {
+      await formatTerminal(
+        [
+          {
+            file,
+            help: "Drop it.",
+            line: 5,
+            message: "Service is privileged.",
+            rule: "docker-doctor/no-privileged-service",
+            severity: "error",
+          },
+        ],
+        SCORE,
+        "Needs work",
+        { composeFiles: [file], dockerfiles: [] },
+        true,
+        { [file]: content }
+      );
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(printed.join("\n")).toContain(command);
+  });
+
   test.each([
     {
       content: [

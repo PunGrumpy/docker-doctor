@@ -44,7 +44,7 @@ describe("the code frame masks a value next to an unusual blank", () => {
       expect(
         redactSecretLines([
           `ENV${blank}API_KEY${blank}fakevalue1${blank}b`,
-          `ENV${blank}API_KEY=fake;value1 B=c`,
+          `ENV${blank}API_KEY=fakevalue1 B=c`,
           `ONBUILD${blank}ENV${blank}API_KEY${blank}fakevalue1`,
         ])
       ).toEqual([

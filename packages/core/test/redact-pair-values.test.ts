@@ -142,7 +142,8 @@ describe("an ENV value of any characters in any spelling", () => {
 
       const [, shown] = redactSecretLines([directive, line]);
 
-      expect({ line, reported, seed, shown }).toEqual({
+      // BuildKit drops the blanks at the end of a line, so the mask leaves them.
+      expect({ line, reported, seed, shown: shown.trimEnd() }).toEqual({
         line,
         reported: true,
         seed,

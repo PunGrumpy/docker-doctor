@@ -31,9 +31,9 @@ const indexOfLine = (
 // instruction, and keeps every other line of the instruction in `raw`. Walking
 // the file against `raw` therefore finds the real end of each instruction and
 // tells a heredoc body line from a comment. The parser moves an
-// instruction's `line` forward past a line that is not an instruction keyword
-// and ends in the escape character, but that line stays in `raw`. So each walk starts
-// after the previous instruction's last line, not at `instruction.line`.
+// instruction's `line` forward past a line that holds only the escape
+// character, but that line stays in `raw`. So each walk starts after the
+// previous instruction's last line, not at `instruction.line`.
 const locateSpans = (
   lines: string[],
   instructions: DockerfileInstruction[]

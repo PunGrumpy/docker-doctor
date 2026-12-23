@@ -4,6 +4,10 @@ import {
   parseCopyArgs,
 } from "../parsers/add-args";
 import {
+  DOCKERFILE_FRONTENDS,
+  parseFrontendImage,
+} from "../parsers/dockerfile-directives";
+import {
   collectGlobalArgDefaults,
   createStageLookup,
   isDistrolessNonroot,
@@ -18,7 +22,7 @@ import {
   resolveFromVariables,
   resolvesToNoReference,
 } from "../parsers/image-ref";
-import { scanWords, splitShellWords } from "../parsers/shell-words";
+import { splitShellWords } from "../parsers/shell-words";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -26,12 +30,7 @@ import type {
   DockerfileRule,
 } from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
-import {
-  containsProviderToken,
-  holdsUrlPassword,
-  isLiteralSecretValue,
-  isSecretKey,
-} from "./secret-keywords";
+import { findEnvSecrets } from "./env-secrets";
 
 // USER accepts "user", "uid", "user:group" and "uid:gid". Only the user half
 // decides whether the container runs as root; the group half is irrelevant.
@@ -113,54 +112,6 @@ export const noRootUser: DockerfileRule = {
   message: "Run the container as a non-root user",
 };
 
-// A literal value, not a `{...}` placeholder, under a key that names a secret.
-const isLiteralSecretUnderKey = (key: string, value: string): boolean =>
-  isSecretKey(key) && isLiteralSecretValue(value) && !value.startsWith("{");
-
-// A token-shaped value or a URL with a literal password under any key, or a
-// literal value under a key that names a secret.
-const isLiteralSecret = (key: string, value: string): boolean =>
-  containsProviderToken(value) ||
-  holdsUrlPassword(key, value) ||
-  isLiteralSecretUnderKey(key, value);
-
-// The keys of the `key=value` words that hold a literal secret.
-const secretWordKeys = (text: string): string[] =>
-  text.split(/\s+/u).flatMap((part) => {
-    const eqIndex = part.indexOf("=");
-    const key = eqIndex > 0 ? part.slice(0, eqIndex) : part;
-    const value = eqIndex > 0 ? part.slice(eqIndex + 1) : "";
-
-    return isLiteralSecret(key, value) ? [key] : [];
-  });
-
-// BuildKit reads `ENV KEY value` as the legacy form when the first word,
-// unquoted, has no `=`, so a value such as base64 or a URL query may still
-// contain one. A value can also carry its own secret words, as in
-// `ENV PGCONNINFO host=db password=...`, and those name the finding first.
-const secretKeysIn = (instruction: string, rawArgs: string): string[] => {
-  const args = rawArgs.trim();
-  const [firstWord = ""] = scanWords(args, "dockerfile").words;
-
-  if (instruction === "ENV" && !firstWord.includes("=")) {
-    const groups = /^(?<key>\S+)\s+(?<value>(?:\S.*)?)$/u.exec(args)?.groups;
-
-    if (groups === undefined) {
-      return [];
-    }
-
-    const wordKeys = secretWordKeys(groups.value);
-
-    if (wordKeys.length > 0) {
-      return wordKeys;
-    }
-
-    return isLiteralSecret(groups.key, groups.value) ? [groups.key] : [];
-  }
-
-  return secretWordKeys(args);
-};
-
 export const noSecretsInEnv: DockerfileRule = {
   category: "Security",
   check(instructions, file) {
@@ -168,7 +119,7 @@ export const noSecretsInEnv: DockerfileRule = {
 
     for (const inst of instructions) {
       if (inst.instruction === "ENV" || inst.instruction === "ARG") {
-        for (const key of secretKeysIn(inst.instruction, inst.args)) {
+        for (const { key } of findEnvSecrets(inst.instruction, inst.args)) {
           diagnostics.push(
             createDiagnostic(
               file,
@@ -409,29 +360,19 @@ export const noAddRemote: DockerfileRule = {
 
 const TRUSTED_FRONTEND_REGISTRIES = new Set(["docker.io", "index.docker.io"]);
 
-const TRUSTED_FRONTEND_REPOSITORIES = new Set([
-  "docker/dockerfile",
-  "docker/dockerfile-upstream",
-]);
-
 // BuildKit keeps a quoted or escaped space inside a flag and then drops the
 // quotes.
 const RUN_FLAG_TOKEN = /(?:"[^"]*"|'[^']*'|\\.|[^\s"'])+/gu;
 const QUOTE = /["']/gu;
-const WHITESPACE = /\s/u;
-
 const UNSAFE_RUN_FLAGS = new Set(["--network=host", "--security=insecure"]);
 
-// BuildKit reads the frontend image up to the first space, and passes the
-// rest to the frontend as options.
-const isTrustedFrontend = (value: string): boolean => {
-  const [image = ""] = value.split(WHITESPACE, 1);
-  const { digest, name, registry } = parseImageRef(image);
+const isTrustedFrontend = (syntax: string): boolean => {
+  const { digest, name, registry } = parseFrontendImage(syntax);
 
   return (
     digest?.startsWith("sha256:") === true ||
     ((registry === undefined || TRUSTED_FRONTEND_REGISTRIES.has(registry)) &&
-      TRUSTED_FRONTEND_REPOSITORIES.has(name))
+      DOCKERFILE_FRONTENDS.has(name))
   );
 };
 

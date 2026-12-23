@@ -1,23 +1,50 @@
 import { ParseError } from "../errors";
 import { hasText } from "../text";
 import type { DockerfileDirectives } from "../types/index";
+import { trimStartGoSpace } from "./go-space";
+import type { ImageRef } from "./image-ref";
+import { parseImageRef } from "./image-ref";
 
-const DIRECTIVE_RE = /^#\s*(?<key>[a-zA-Z][a-zA-Z0-9]*)\s*=(?<value>.*)$/u;
+// \p{White_Space} is what Go calls a space. Unlike \s it has U+0085 and not
+// U+FEFF. Before the `=` BuildKit's regex matches only these four. One blank
+// after it is a value.
+const DIRECTIVE_RE =
+  /^\p{White_Space}*(?<key>[a-zA-Z][a-zA-Z0-9]*)[\t\f\r ]*=(?<value>.+)$/su;
+
 const LEADING_BOM = /^\uFEFF/u;
 const DIRECTIVE_KEYS = new Set(["check", "escape", "syntax"]);
 
 export const stripLeadingBom = (content: string): string =>
   content.replace(LEADING_BOM, "");
 
-// A parser directive is a `# key=value` comment with a key BuildKit knows.
+// BuildKit drops every carriage return that ends a line, as in the `\r\r\n`
+// that converting line endings twice leaves.
+export const withoutLineEnd = (rawLine: string): string => {
+  let end = rawLine.length;
+
+  while (rawLine[end - 1] === "\r") {
+    end -= 1;
+  }
+
+  return rawLine.slice(0, end);
+};
+
+// A parser directive is a `# key=value` comment with a key BuildKit knows. The
+// value is empty when only blanks stand there. In `// syntax=image` the prefix
+// is `//`.
 export const matchParserDirective = (
-  line: string
+  line: string,
+  prefix = "#"
 ): { key: string; value: string } | null => {
-  const groups = DIRECTIVE_RE.exec(line)?.groups;
+  if (!line.startsWith(prefix)) {
+    return null;
+  }
+
+  const groups = DIRECTIVE_RE.exec(line.slice(prefix.length))?.groups;
   const key = groups?.key?.toLowerCase();
   const value = groups?.value?.trim();
 
-  if (key === undefined || !hasText(value) || !DIRECTIVE_KEYS.has(key)) {
+  if (key === undefined || value === undefined || !DIRECTIVE_KEYS.has(key)) {
     return null;
   }
 
@@ -37,12 +64,13 @@ const splitLines = (content: string): string[] =>
 // reading directives at the first line that is not one.
 const readDirectiveBlock = (
   lines: string[],
-  firstIndex: number
+  firstIndex: number,
+  prefix = "#"
 ): ParserDirective[] => {
   const block: ParserDirective[] = [];
 
   for (const [index, line] of lines.slice(firstIndex).entries()) {
-    const directive = matchParserDirective(line);
+    const directive = matchParserDirective(line, prefix);
 
     if (directive === null) {
       break;
@@ -60,26 +88,55 @@ export const parseDockerfileDirectives = (
   const lines = splitLines(content);
   const skipped = lines[0]?.startsWith("#!") ? 1 : 0;
 
-  const syntax = readDirectiveBlock(lines, skipped).find(
-    (directive) => directive.key === "syntax"
-  );
+  // BuildKit looks for `// syntax=` when no `# syntax=` names a frontend.
+  const syntax = ["#", "//"]
+    .flatMap((prefix) => readDirectiveBlock(lines, skipped, prefix))
+    .find((directive) => directive.key === "syntax");
 
-  return syntax === undefined
-    ? {}
-    : { syntax: { line: syntax.line, value: syntax.value } };
+  return hasText(syntax?.value)
+    ? { syntax: { line: syntax.line, value: syntax.value } }
+    : {};
 };
 
-const DEFAULT_ESCAPE = "\\";
+// Docker's own Dockerfile frontends. Any other may add instructions.
+export const DOCKERFILE_FRONTENDS: ReadonlySet<string> = new Set([
+  "docker/dockerfile",
+  "docker/dockerfile-upstream",
+]);
+
+const WHITESPACE_RE = /\s/u;
+
+// BuildKit reads the frontend image up to the first space, and passes the
+// rest to the frontend as options.
+export const parseFrontendImage = (syntax: string): ImageRef => {
+  const [image = ""] = syntax.split(WHITESPACE_RE, 1);
+
+  return parseImageRef(image);
+};
+
+export const DEFAULT_ESCAPE = "\\";
 const BACKTICK_ESCAPE = "`";
 
+/**
+ * The escape directives of a Dockerfile, given its lines without a byte order
+ * mark. BuildKit skips a shebang only when it looks for `syntax`: the
+ * instruction parser reads `escape` from the first line, so a shebang there
+ * ends the directive block. That parser also drops the blanks before a line and
+ * every carriage return behind it first. The one for `syntax` drops one
+ * carriage return, and a second is a value to it.
+ */
+export const findEscapeDirectives = (
+  lines: readonly string[]
+): ParserDirective[] =>
+  readDirectiveBlock(
+    lines.map((line) => trimStartGoSpace(withoutLineEnd(line))),
+    0
+  ).filter((directive) => directive.key === "escape");
+
 // BuildKit accepts one escape directive, set to a backslash or a backtick,
-// and rejects any other Dockerfile, so this does too. It skips a shebang only
-// when it looks for `syntax`: the instruction parser reads `escape` from the
-// first line, so a shebang there ends the directive block.
+// and rejects any other Dockerfile, so this does too.
 export const getEscapeCharacter = (content: string, file: string): string => {
-  const [first, repeated] = readDirectiveBlock(splitLines(content), 0).filter(
-    (directive) => directive.key === "escape"
-  );
+  const [first, repeated] = findEscapeDirectives(splitLines(content));
 
   if (repeated !== undefined) {
     throw new ParseError({

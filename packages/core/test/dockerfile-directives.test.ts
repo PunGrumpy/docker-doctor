@@ -74,6 +74,26 @@ describe("parseDockerfileDirectives", () => {
       expected: null,
       name: "empty value",
     },
+    {
+      content: "# syntax= \nFROM alpine",
+      expected: null,
+      name: "blank value",
+    },
+    {
+      content: "# check= \n# syntax=docker/dockerfile:1\nFROM alpine",
+      expected: { line: 2, value: "docker/dockerfile:1" },
+      name: "check with a blank value before syntax",
+    },
+    {
+      content: "# check=\r\r\n# syntax=example.com/frontend\r\r\nFROM alpine",
+      expected: { line: 2, value: "example.com/frontend" },
+      name: "check with a carriage return for its value before syntax",
+    },
+    {
+      content: "# check=\r\n# syntax=example.com/frontend\r\nFROM alpine",
+      expected: null,
+      name: "check without a value before syntax",
+    },
     { content: "", expected: null, name: "empty file" },
     {
       content: "\uFEFF# syntax=docker/dockerfile:1\nFROM alpine",
@@ -90,6 +110,32 @@ describe("parseDockerfileDirectives", () => {
       content: "# comment\n#!/usr/bin/env x\n# syntax=docker/dockerfile:1",
       expected: null,
       name: "a shebang that is not the first line ends the run",
+    },
+    {
+      content: "// syntax=example.com/frontend:1\nFROM alpine",
+      expected: { line: 1, value: "example.com/frontend:1" },
+      name: "behind two slashes",
+    },
+    {
+      content:
+        "#!/usr/bin/env buildctl\n//check=skip=all\n//  SYNTAX = a/b\nFROM alpine",
+      expected: { line: 3, value: "a/b" },
+      name: "behind two slashes after a shebang and another directive",
+    },
+    {
+      content: "# check=skip=all\n// syntax=example.com/frontend\nFROM alpine",
+      expected: null,
+      name: "two slashes below a hash",
+    },
+    {
+      content: "// check=skip=all\n# syntax=example.com/frontend\nFROM alpine",
+      expected: null,
+      name: "a hash below two slashes",
+    },
+    {
+      content: "/ syntax=example.com/frontend\nFROM alpine",
+      expected: null,
+      name: "behind one slash",
     },
   ];
 

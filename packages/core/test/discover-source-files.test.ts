@@ -72,6 +72,33 @@ const sourceCases = [
     name: "dockerfile.txt",
     title: "prose",
   },
+  {
+    content:
+      "on: push\njobs:\n  image:\n    steps:\n      - run: |\n          env API_TOKEN=fakevalue1 make image\n",
+    name: "dockerfile.yml",
+    title: "a GitHub workflow",
+  },
+  {
+    content:
+      "--- a/Dockerfile\n+++ b/Dockerfile\n@@ -1,2 +1,2 @@\n FROM node:latest\n-USER root\n+USER node\n",
+    name: "Dockerfile.patch",
+    title: "a patch that quotes a Dockerfile",
+  },
+  {
+    content: '{ "name": "Dockerfile", "patterns": [] }\n',
+    name: "dockerfile.json",
+    title: "a grammar",
+  },
+  {
+    content: "# syntax=bash\necho hello\n",
+    name: "dockerfile.sh",
+    title: "a syntax hint for an editor",
+  },
+  {
+    content: "# escape=none\necho hello\n",
+    name: "dockerfile.sh",
+    title: "a comment that reads as an escape directive",
+  },
 ];
 
 const dockerfileCases = [
@@ -121,7 +148,104 @@ const dockerfileCases = [
     name: "Dockerfile.txt",
     title: "a FROM under a document extension",
   },
+  {
+    content: "# The CI image.\nFROM alpine:3.20\n",
+    name: "Dockerfile.yml",
+    title: "a FROM under a data extension",
+  },
+  {
+    content: "FROM golang:1.25\nRN go build\n",
+    name: "Dockerfile.go",
+    title: "a misspelled keyword below a FROM",
+  },
+  {
+    content: "FROM node:22\nRNU npm ci\n",
+    name: "Dockerfile.txt",
+    title: "nothing but a misspelled keyword below a FROM",
+  },
+  {
+    content:
+      "FROM node:22\nENV PORT=3000\nInstall the packages\nRUN npm ci\nUSER root\n",
+    name: "Dockerfile.txt",
+    title: "a comment that lost its #",
+  },
+  {
+    content:
+      "FROM node:22\nRUN apt-get install -y\n  curl\n  git\n  make\nUSER root\n",
+    name: "Dockerfile.md",
+    title: "a RUN that lost its backslashes",
+  },
+  {
+    content: "From node:22\nRun npm ci\nUser root\n",
+    name: "Dockerfile.txt",
+    title: "keywords that start with one capital letter",
+  },
+  {
+    content: "From node:22\nEnv PORT=3000\nRnu npm ci\nUser root\n",
+    name: "Dockerfile.txt",
+    title: "such keywords and a misspelled one",
+  },
+  {
+    content: "# Example\n\nFROM alpine:3.20\nUSER app\n\nBuild it.\n",
+    name: "Dockerfile.md",
+    title: "prose around a Dockerfile",
+  },
+  {
+    content: "FROM node:22\nRUN cat <<EOF > /x\nnever closed\n",
+    name: "Dockerfile.txt",
+    title: "a broken heredoc under a document extension",
+  },
+  {
+    content: "\\\nFROM node:22\nUSER root\n",
+    name: "Dockerfile.js",
+    title: "a lone backslash above the FROM",
+  },
+  {
+    content: "\\\nFROM node:22\nUSER root\n",
+    name: "Dockerfile.txt",
+    title: "a lone backslash above the FROM of a document",
+  },
+  {
+    content: "FR\\\nOM node:22\nUSER root\n",
+    name: "Dockerfile.go",
+    title: "a FROM split over two lines",
+  },
+  {
+    content: "FR\\\nOM node:22\nUSER root\n",
+    name: "Dockerfile.md",
+    title: "a FROM split over two lines of a document",
+  },
+  {
+    content: "\u0085FROM node:22\nUSER root\n",
+    name: "Dockerfile.ts",
+    title: "a next line character before the FROM",
+  },
+  {
+    content: "FROM --platform=linux/arm64 -- node:22\nUSER root\n",
+    name: "Dockerfile.py",
+    title: "a -- before the image",
+  },
+  {
+    content: "// syntax=example.com/frontend:1\nFROM node:22\nUSER root\n",
+    name: "Dockerfile.conf",
+    title: "a frontend named after //",
+  },
+  {
+    content: "# syntax=example.com/frontend:1\nINCLUDE ./common\n",
+    name: "Dockerfile.cs",
+    title: "an instruction of another frontend first",
+  },
+  {
+    content: "# escape=none\nFROM node:22\nUSER root\n",
+    name: "Dockerfile.go",
+    title: "an escape directive that BuildKit rejects",
+  },
 ];
+
+const OTHER_EXTENSIONS =
+  "bat cfg cmd conf diff env hcl ini json log mk nix patch ps1 rej snap sql tf toml vim xml yaml yml".split(
+    " "
+  );
 
 describe("discoverProject with names like dockerfile.<ext>", () => {
   test.each(sourceCases)("skips $name with $title", async (file) => {
@@ -145,6 +269,30 @@ describe("discoverProject with names like dockerfile.<ext>", () => {
       }
     );
   });
+
+  test.each(OTHER_EXTENSIONS)(
+    "dockerfile.%s is a Dockerfile only when it starts like one",
+    async (extension) => {
+      const file = `dockerfile.${extension}`;
+
+      await withProject(
+        (root) => {
+          fs.mkdirSync(path.join(root, "image"));
+          fs.writeFileSync(
+            path.join(root, "image", file),
+            "FROM nginx:1.29\nUSER nginx\n"
+          );
+          fs.writeFileSync(
+            path.join(root, file),
+            "user nginx;\nworker_processes 1;\n"
+          );
+        },
+        (dockerfiles) => {
+          expect(dockerfiles).toEqual([`image/${file}`]);
+        }
+      );
+    }
+  );
 
   test.skipIf(!canTestPermissions)(
     "keeps an unreadable file so the scan reports it",

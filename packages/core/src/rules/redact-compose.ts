@@ -7,11 +7,12 @@ import { findAliasTargets, nodesOf, resolveNode } from "../parsers/yaml-to-js";
 import type { Span } from "./redact-secrets";
 import {
   findArgumentSecrets,
+  findFileSecrets,
   findTextSecrets,
+  hideSpans,
   inOrder,
   looksSecret,
-  maskSpans,
-  redactSecretLines,
+  maskLines,
 } from "./redact-secrets";
 import { isMaskedSecretValue } from "./secret-keywords";
 
@@ -297,11 +298,14 @@ const findYamlSecrets = (text: string): Span[] => {
 
 /**
  * Masks the lines of a Compose file. YAML can write one value in many ways,
- * so each key, value and list item is read as YAML reads it. The lines are
- * then masked like those of any file, for the comments between them.
+ * so each key, value and list item is read as YAML reads it. The rest is read
+ * like the lines of any file, for the comments between them.
  */
 export const redactComposeLines = (lines: readonly string[]): string[] => {
   const text = lines.join("\n");
 
-  return redactSecretLines(maskSpans(text, findYamlSecrets(text)).split("\n"));
+  const secrets = findYamlSecrets(text);
+  const rest = hideSpans(text, secrets).split("\n");
+
+  return maskLines(lines, [...secrets, ...findFileSecrets(rest)]);
 };

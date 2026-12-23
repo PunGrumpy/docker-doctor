@@ -10,10 +10,21 @@ import {
   parseAllDocuments,
 } from "yaml";
 
-import { parseDockerfile } from "../parsers/dockerfile-parser";
+import {
+  getEscapeCharacter,
+  withoutLineEnd,
+} from "../parsers/dockerfile-directives";
+import {
+  parseDockerfile,
+  textBeforeEscape,
+} from "../parsers/dockerfile-parser";
 import { allComposeRules, findRule } from "../rules/index";
 import { looksSecret, redactSubject } from "../rules/redact-secrets";
-import type { Diagnostic, FingerprintedDiagnostic } from "../types/index";
+import type {
+  Diagnostic,
+  DockerfileInstruction,
+  FingerprintedDiagnostic,
+} from "../types/index";
 
 // 64 bits. A collision needs billions of findings in one project.
 const FINGERPRINT_LENGTH = 16;
@@ -61,14 +72,38 @@ const canonicalText = (node: ParsedNode | null): string => {
 const itemName = (item: ParsedNode): string =>
   isScalar(item) ? String(item.value) : canonicalText(item);
 
-// The instruction that starts on the line, continuations joined. A finding
-// on any other line, such as the `# syntax=` directive, is named by the text
-// of that line.
-const dockerfileSubjects = (content: string): SubjectAt => {
+// The instruction as its lines spell it, with a blank for each line break. The
+// parser joins a word that goes on in the next line, and it leaves a `--` out.
+// The fingerprints in a saved baseline know neither.
+const spelledText = (
+  { args, heredocHeader = args, heredocStart, raw }: DockerfileInstruction,
+  escapeCharacter: string
+): string => {
+  const header = raw
+    .split("\n")
+    .slice(0, heredocStart)
+    .map((rawLine) => {
+      const line = withoutLineEnd(rawLine);
+
+      return (textBeforeEscape(line, escapeCharacter) ?? line).trim();
+    })
+    .join(" ");
+
+  // The keyword may stand below a line that holds only the escape character.
+  return header.trimStart() + args.slice(heredocHeader.length);
+};
+
+const KEYWORD_RE = /^[a-z]+/iu;
+
+// The instruction that starts on the line. A finding on any other line, such as
+// the `# syntax=` directive, is named by the text of that line.
+const dockerfileSubjects = (content: string, file: string): SubjectAt => {
+  const escapeCharacter = getEscapeCharacter(content, file);
+
   const instructions = new Map(
-    parseDockerfile(content).map((inst) => [
+    parseDockerfile(content, file).map((inst) => [
       inst.line,
-      `${inst.instruction} ${inst.args}`,
+      spelledText(inst, escapeCharacter).replace(KEYWORD_RE, inst.instruction),
     ])
   );
 
@@ -187,7 +222,7 @@ export const fingerprintDiagnostics = (
     if (subjects === undefined) {
       subjects = COMPOSE_RULE_KEYS.has(diagnostic.rule)
         ? composeSubjects(content)
-        : dockerfileSubjects(content);
+        : dockerfileSubjects(content, diagnostic.file);
       subjectsByFile.set(diagnostic.file, subjects);
     }
 
