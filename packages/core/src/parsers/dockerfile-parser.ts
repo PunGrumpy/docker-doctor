@@ -207,7 +207,11 @@ const matchInstruction = (
   return { args: written + flagEnd + command, command, instruction };
 };
 
-const readHeader = (line: string, escapeCharacter: string): Header | null => {
+/** Splits the line of an instruction as BuildKit joins it. */
+export const readHeader = (
+  line: string,
+  escapeCharacter: string
+): Header | null => {
   const header = matchInstruction(line, escapeCharacter);
 
   if (header?.instruction !== "ONBUILD") {
@@ -592,6 +596,25 @@ export const readInstructions = (
   }
 
   return state;
+};
+
+/**
+ * The instructions of a file that parseDockerfile accepts. A line that starts
+ * none is text, and an instruction may stand below it.
+ */
+export const readKnownInstructions = (
+  content: string,
+  escapeCharacter: string
+): DockerfileInstruction[] => {
+  const { instructions, unknownLines } = readInstructions(
+    content,
+    escapeCharacter
+  );
+
+  return unknownLines.length === 0
+    ? instructions
+    : readInstructions(content, escapeCharacter, { hasText: true })
+        .instructions;
 };
 
 export const parseDockerfile = (

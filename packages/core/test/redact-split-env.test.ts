@@ -10,6 +10,9 @@ import { GO_SPACES } from "./go-spaces";
 // has to hide each value that `no-secrets-in-env` reports.
 const FAKE_VALUE = "Fk3v4lu3Zq9Xw7";
 
+// As long as a GitHub token.
+const FAKE_TOKEN = `ghp_${FAKE_VALUE}${FAKE_VALUE}a1b2c3d4`;
+
 const SECRET_LINES = [
   `ENV DB_PASSWORD=${FAKE_VALUE}`,
   `ENV MODE=prod DB_PASSWORD=${FAKE_VALUE} PORT=80`,
@@ -22,6 +25,13 @@ const SECRET_LINES = [
   `ENV API_TOKEN "Authorization: Bearer ${FAKE_VALUE}"`,
   `ENV API_TOKEN=https://me:${FAKE_VALUE}@h.example?a=1&token=${FAKE_VALUE}`,
   `ENV LOGIN="curl -u me:${FAKE_VALUE} DB_PASSWORD=${FAKE_VALUE}"`,
+  `ENV GET="curl https://h.example/x?a=1 --password ${FAKE_VALUE}" API_TOKEN=${FAKE_VALUE}`,
+  `ENV DB_PASSWORD=ab;${FAKE_VALUE} MODE=prod`,
+  `ENV DB_PASSWORD=ab&${FAKE_VALUE}|${FAKE_VALUE}`,
+  `ENV DB_PASSWORD=ab" ${FAKE_VALUE}"${FAKE_VALUE}`,
+  `ENV DSN host=db password=ab;${FAKE_VALUE}`,
+  `ENV NAME=${FAKE_TOKEN}`,
+  `ARG NAME="${FAKE_TOKEN}"`,
   `ONBUILD ENV DB_PASSWORD ${FAKE_VALUE}`,
   `ARG DB_PASSWORD=${FAKE_VALUE}`,
 ] as const;
@@ -42,16 +52,29 @@ const ESCAPES = [
   { escapeCharacter: "`", head: "# escape=`\n" },
 ] as const;
 
-const brokenAnywhere = (line: string): string[] =>
-  ESCAPES.flatMap(({ escapeCharacter, head }) =>
-    LINE_ENDS.flatMap((lineEnd) =>
-      Array.from(
-        { length: line.length - 1 },
-        (_, index) =>
-          `${head}FROM alpine:3.21\n${line.slice(0, index + 1)}${escapeCharacter}${lineEnd}${line.slice(index + 1)}`
-      )
+interface Escape {
+  escapeCharacter: string;
+  head: string;
+}
+
+// An escape character behind another one continues no line.
+const brokenWith = (
+  line: string,
+  { escapeCharacter, head }: Escape
+): string[] =>
+  LINE_ENDS.flatMap((lineEnd) =>
+    Array.from({ length: line.length - 1 }, (_, index) => index + 1).flatMap(
+      (at) =>
+        line[at - 1] === escapeCharacter
+          ? []
+          : [
+              `${head}FROM alpine:3.21\n${line.slice(0, at)}${escapeCharacter}${lineEnd}${line.slice(at)}`,
+            ]
     )
   );
+
+const brokenAnywhere = (line: string): string[] =>
+  ESCAPES.flatMap((directive) => brokenWith(line, directive));
 
 const reportsSecret = (content: string, file = "Dockerfile"): boolean =>
   runDockerfileRules(parseDockerfile(content, file), file, []).some(
@@ -92,6 +115,22 @@ describe("a secret in an ENV or ARG that a line break splits", () => {
     ).toEqual([]);
   });
 
+  test.each(ESCAPES)(
+    "a quote behind $escapeCharacter ends no value",
+    (directive) => {
+      const files = brokenWith(
+        `ENV DB_PASSWORD="ab${directive.escapeCharacter}" ${FAKE_VALUE}" MODE=prod`,
+        directive
+      );
+
+      expect(files.filter((content) => !reportsSecret(content))).toEqual([]);
+
+      expect(
+        files.filter((content) => showsPieceOf(FAKE_VALUE, frameOf(content)))
+      ).toEqual([]);
+    }
+  );
+
   test("the frame keeps the number of lines", () => {
     const changed = SECRET_LINES.flatMap((line) => brokenAnywhere(line)).filter(
       (content) => frameOf(content).length !== content.split("\n").length
@@ -116,6 +155,26 @@ const LINES_ABOVE = [
     file: "Dockerfile",
     lines: "RUN cat <<'#'\nENV A b \\\n#\n",
     name: "an ENV inside such a heredoc",
+  },
+  {
+    file: "Dockerfile",
+    lines: "RUN cat <<'#'\nENV A=\"Cookie: b \\\n#\n",
+    name: "a header that a heredoc leaves open",
+  },
+  {
+    file: "Dockerfile",
+    lines: "RUN cat <<'#'\nENV A=\"b \\\nENV C=d \\\n#\n",
+    name: "a double quote that a heredoc leaves open",
+  },
+  {
+    file: "Dockerfile",
+    lines: "RUN cat <<'#'\nENV A='b \\\n#\n",
+    name: "a single quote that a heredoc leaves open",
+  },
+  {
+    file: "Dockerfile",
+    lines: "{{ it's }} \\\n",
+    name: "a quote that a template line leaves open",
   },
 ] as const;
 
@@ -149,6 +208,17 @@ describe("a split secret below a line that ends in a backslash", () => {
   });
 });
 
+test.each(LINES_ABOVE)(
+  "an ordinary ENV stays as it is below $name",
+  ({ lines }) => {
+    const ordinary = ["ENV APP_NAME=web \\", "  MODE=prod"];
+
+    expect(
+      frameOf(`FROM alpine:3.21\n${lines}${ordinary.join("\n")}`).slice(-2)
+    ).toEqual(ordinary);
+  }
+);
+
 describe("a split ENV shows all but the value", () => {
   test.each([
     [
@@ -166,6 +236,14 @@ describe("a split ENV shows all but the value", () => {
     [
       ["\uFEFF# note \\", "ARG DB_PASS\\", `WORD=${FAKE_VALUE}`],
       ["\uFEFF# note \\", "ARG DB_PASS\\", "WORD=***"],
+    ],
+    [
+      ["RUN make && \\", "  env API_TOKEN image \\", "  && echo done"],
+      ["RUN make && \\", "  env API_TOKEN ***", "  && echo done"],
+    ],
+    [
+      [`ENV --token=ab;${FAKE_VALUE} \\`, "  MODE=prod"],
+      ["ENV --token=*** \\", "  MODE=prod"],
     ],
     [
       ["ENV DB_SEC\\", "RET=$FROM_BUILD \\", "  PORT=80"],

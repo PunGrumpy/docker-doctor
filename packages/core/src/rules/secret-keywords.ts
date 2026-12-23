@@ -1,3 +1,4 @@
+import { findMatches } from "../text";
 import { applyNestedDefaults } from "./compose-mounts";
 
 // A bare `_KEY` suffix would also catch PRIMARY_KEY and PUBLIC_KEY, so only
@@ -236,7 +237,7 @@ const isLiteralPassword = (userinfo: string): boolean => {
  */
 export const holdsUrlPassword = (key: string, value: string): boolean =>
   !FILE_POINTER_KEY_RE.test(key) &&
-  [...value.matchAll(URL_USERINFO_RE)].some(({ groups }) =>
+  findMatches(value, URL_USERINFO_RE).some(({ groups }) =>
     isLiteralPassword(groups?.userinfo ?? "")
   );
 
@@ -262,19 +263,15 @@ const RANDOM_RUN = /[A-Za-z0-9]{16}/u;
 const isRealToken = (match: string): boolean =>
   DIGIT.test(match) && RANDOM_RUN.test(match) && !match.endsWith("EXAMPLE");
 
-export const containsProviderToken = (value: string): boolean =>
-  PROVIDER_TOKEN_PATTERNS.some((regex) =>
-    [...value.matchAll(regex)].some(([match]) => isRealToken(match))
+/** Where each provider token starts and ends in the text. */
+export const findProviderTokens = (
+  text: string
+): { end: number; start: number }[] =>
+  PROVIDER_TOKEN_PATTERNS.flatMap((regex) =>
+    findMatches(text, regex).flatMap(({ 0: match, index }) =>
+      isRealToken(match) ? [{ end: index + match.length, start: index }] : []
+    )
   );
 
-export const maskProviderTokens = (text: string, mask: string): string => {
-  let masked = text;
-
-  for (const regex of PROVIDER_TOKEN_PATTERNS) {
-    masked = masked.replaceAll(regex, (match) =>
-      isRealToken(match) ? mask : match
-    );
-  }
-
-  return masked;
-};
+export const containsProviderToken = (value: string): boolean =>
+  findProviderTokens(value).length > 0;
