@@ -75,10 +75,11 @@ describe("createComposeLocator with !reset", () => {
   });
 });
 
-const NAME_RE = /"cap_add":\["(?<name>[A-D])"\]/u;
+const NAME_RE = /"cap_add":\["(?<name>[A-E])"\]/u;
 
-// Four lists can set `cap_add` here: C, D under the same name in base64, and A
-// and B through the merge key. Compose drops each one with a `!reset` tag.
+// Five lists can set `cap_add` here: C, D under the same name in base64, E under
+// an alias of that name, and A and B through the merge key. Compose drops each
+// one with a `!reset` tag.
 test("the line is that of the list Compose keeps, in any order of the keys", () => {
   let state = 11;
   let found = 0;
@@ -96,6 +97,7 @@ test("the line is that of the list Compose keeps, in any order of the keys", () 
     const left = [
       `cap_add: ${listOf("C")}`,
       `!!binary Y2FwX2FkZA==: ${listOf("D")}`,
+      `*k : ${listOf("E")}`,
       `<<: ${["*a", "[*a, *b]", "[*b, *a]"][random(3)]}`,
     ].filter(() => random(4) > 0);
 
@@ -108,6 +110,7 @@ test("the line is that of the list Compose keeps, in any order of the keys", () 
     const rows = [
       `x-a: &a { cap_add: ${listOf("A")} }`,
       `x-b: &b { cap_add: ${listOf("B")} }`,
+      "x-k: &k cap_add",
       "services:",
       "  web:",
       "    image: nginx",

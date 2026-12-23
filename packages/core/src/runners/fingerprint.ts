@@ -66,6 +66,9 @@ const canonicalText = (node: ParsedNode | null): string => {
 const itemName = (item: ParsedNode): string =>
   isScalar(item) ? String(item.value) : canonicalText(item);
 
+const keyName = (key: ParsedNode): string =>
+  isScalar(key) || isAlias(key) ? itemName(key) : "";
+
 // The instruction as its lines spell it, with a blank for each line break. The
 // parser joins a word that goes on in the next line, and it leaves a `--` out.
 // The fingerprints in a saved baseline know neither.
@@ -143,8 +146,7 @@ const composeSubjects = (content: string): SubjectAt => {
   const walk = (node: ParsedNode | null, parent?: PathStep): void => {
     if (isMap(node)) {
       for (const pair of node.items) {
-        const key = isScalar(pair.key) ? String(pair.key.value) : "";
-        const step = { name: () => key, parent };
+        const step = { name: () => keyName(pair.key), parent };
 
         record(pair.key, step);
         walk(pair.value, step);

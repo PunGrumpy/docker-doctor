@@ -600,8 +600,9 @@ const mergedMappings = (value: Node, targets: AliasTargets): YAMLMap[] => {
   });
 };
 
+// `key` is a scalar, or an alias that stands for one.
 interface WrittenPair {
-  key: Scalar;
+  key: Node;
   value: Node | null;
 }
 
@@ -628,16 +629,17 @@ const keyIndexOf = (map: YAMLMap, targets: AliasTargets): KeyIndex => {
 
   for (const { key, value } of map.items) {
     const node = isNode(value) ? value : null;
+    const name = isNode(key) ? resolveNode(key, targets) : undefined;
 
     if (isMergeKey(key)) {
       if (node !== null) {
         index.merges.push({ key, value: node });
       }
-    } else if (isScalar(key)) {
+    } else if (isNode(key) && isScalar(name)) {
       const isReset = node !== null && tagOf(node, targets) === RESET_TAG;
       const pairs = isReset ? index.reset : index.kept;
 
-      pairs.set(String(key.value), { key, value: node });
+      pairs.set(String(name.value), { key, value: node });
     }
   }
 
