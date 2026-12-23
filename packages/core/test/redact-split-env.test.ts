@@ -443,8 +443,9 @@ describe("a password with a blank inside a longer value", () => {
   });
 });
 
-// `no-secrets-in-env` reads no pair at the start of a value.
-describe("a password that opens a longer value", () => {
+// `no-secrets-in-env` reads no pair at the start of a value or behind a `;` or a
+// comma.
+describe("a password that the rule does not report", () => {
   test.each([
     [`ENV DSN='password="ab"${FAKE_VALUE}'`, "ENV DSN='password=***'"],
     [
@@ -459,9 +460,62 @@ describe("a password that opens a longer value", () => {
       `ENV DSN="password=${FAKE_VALUE} host=db" MODE=prod`,
       'ENV DSN="password=*** host=db" MODE=prod',
     ],
+    [`ENV DSN='password=""${FAKE_VALUE}'`, "ENV DSN='password=***'"],
+    [`ENV DSN="password=''ab ${FAKE_VALUE}''"`, 'ENV DSN="password=***"'],
+    [
+      `ENV DSN=password="ab ${FAKE_VALUE}" MODE=prod`,
+      "ENV DSN=password=*** MODE=prod",
+    ],
+    [
+      String.raw`ENV DSN=password=ab\ ${FAKE_VALUE} MODE=prod`,
+      "ENV DSN=password=*** MODE=prod",
+    ],
+    [`ARG OPTS=-Ddb.password=${FAKE_VALUE}`, "ARG OPTS=-Ddb.password=***"],
+    [
+      `ENV DSN="host=db;password=${FAKE_VALUE}"`,
+      'ENV DSN="host=db;password=***"',
+    ],
+    [
+      `ENV HEADERS="x-tenant=ab,api-key=${FAKE_VALUE},x-id=1" MODE=prod`,
+      'ENV HEADERS="x-tenant=ab,api-key=***" MODE=prod',
+    ],
   ])("%s is hidden", (line, frame) => {
     expect(redactSecretLines([line])).toEqual([frame]);
   });
+
+  test.each([
+    `ENV DSN='password="" user=app'`,
+    "ENV DSN='host=db;password=;user=app'",
+    'ENV DSN="host=db password="',
+    `ENV DSN="host=db password=" TITLE="a b"`,
+    "ENV DSN=password=$DB_PASSWORD",
+    `ENV DSN='password="$DB_PASSWORD" user=app'`,
+    "ENV OPTS=--password-file=/run/secrets/db",
+  ])("%s holds none", (line) => {
+    expect(redactSecretLines([line])).toEqual([line]);
+  });
+});
+
+const QUOTINGS = ["", '"', "'", '""', "''", '\\"', "\\'", "\\ ", "ab"];
+
+// No blank ends the password, so all of it stands behind the key.
+test("a password is hidden however it is quoted", () => {
+  const lines = QUOTINGS.flatMap((first) =>
+    QUOTINGS.flatMap((second) =>
+      QUOTINGS.map((third) => `password=${first}${second}${third}${FAKE_VALUE}`)
+    )
+  ).flatMap((pair) => [
+    `ENV DSN=${pair} MODE=prod`,
+    `ENV DSN='${pair}'`,
+    `ENV DSN="host=db ${pair}"`,
+    `ENV DSN='host=db;${pair}' MODE=prod`,
+    `ENV DSN host=db ${pair}`,
+    `ONBUILD ARG DSN="${pair} host=db"`,
+  ]);
+
+  expect(
+    lines.filter((line) => redactSecretLines([line])[0].includes(FAKE_VALUE))
+  ).toEqual([]);
 });
 
 // To BuildKit, a carriage return in the middle of a line is a blank in the value.

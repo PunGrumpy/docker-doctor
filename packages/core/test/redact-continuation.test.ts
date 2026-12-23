@@ -180,6 +180,14 @@ const adversarialLines = [
     name: "words in a quote that nothing closes",
   },
   {
+    lines: [`ENV A=${"token=$B;".repeat(ADVERSARIAL_LENGTH / 9)}`],
+    name: "references in a value without blanks",
+  },
+  {
+    lines: [`ENV A='${'token="$B"c '.repeat(ADVERSARIAL_LENGTH / 12)}"'`],
+    name: "references that text follows at once",
+  },
+  {
     lines: "RUN cat <<'#'\nENV A=\"b \\\n#\nENV API_TOKEN=c\n"
       .repeat(ADVERSARIAL_LENGTH / 42)
       .split("\n"),

@@ -753,29 +753,54 @@ const findVariables = (
     : variables;
 };
 
-// A value up to a blank or a quote, or one in quotes, with no other quote or
-// escape in it.
-const PLAIN_VALUE_RE = /(?:"[^"'\\`]*"|'[^"'\\`]*'|[^\s"'\\`]+)(?=["'\s]|$)/uy;
+// A plain value has no other quote and no escape in it. It is in quotes or ends
+// at a blank or a quote.
+const PLAIN_QUOTED_RE = /(?:"[^"'\\`]*"|'[^"'\\`]*')(?=["'\s]|$)/uy;
+const PLAIN_RUN_RE = /[^\s"'\\`]*/uy;
+const ESCAPE_CHARACTERS: ReadonlySet<string | undefined> = new Set(["\\", "`"]);
+
+const NOT_PLAIN = -1;
+
+// Finds where a plain value ends. The starts have to come in order, because a run
+// of characters that holds many values is read once.
+const createPlainReader = (args: string): ((start: number) => number) => {
+  let runEnd = 0;
+
+  return (start) => {
+    PLAIN_QUOTED_RE.lastIndex = start;
+
+    const quoted = PLAIN_QUOTED_RE.exec(args);
+
+    if (quoted !== null) {
+      return start + quoted[0].length;
+    }
+
+    if (start >= runEnd) {
+      PLAIN_RUN_RE.lastIndex = start;
+      runEnd = start + (PLAIN_RUN_RE.exec(args)?.[0].length ?? 0);
+    }
+
+    return runEnd === start || ESCAPE_CHARACTERS.has(args[runEnd])
+      ? NOT_PLAIN
+      : runEnd;
+  };
+};
 
 // Where the value of a word inside a variable ends. When it is not plain, the
 // program that reads the variable decides how far a quote or an escape reaches,
 // so the rest of the variable counts.
 const innerValueEnd = (
   args: string,
-  { end, start }: Span,
+  end: number,
+  plainEnd: number,
   variableEnd: number
 ): number => {
-  PLAIN_VALUE_RE.lastIndex = start;
-
-  const plain = PLAIN_VALUE_RE.exec(args);
-  const plainEnd = start + (plain?.[0].length ?? 0);
-
   // The quote behind a plain value closes the variable around it.
   const isInVariable = isQuote(args[plainEnd])
     ? plainEnd + 1 === variableEnd
     : plainEnd <= variableEnd;
 
-  if (plain !== null && isInVariable && end <= plainEnd + 1) {
+  if (plainEnd !== NOT_PLAIN && isInVariable && end <= plainEnd + 1) {
     return plainEnd;
   }
 
@@ -790,6 +815,7 @@ const createEndReader = (
   args: string,
   variables: readonly EnvVariable[]
 ): ((value: Span) => number) => {
+  const readPlain = createPlainReader(args);
   let at = 0;
 
   return ({ end, start }) => {
@@ -803,7 +829,7 @@ const createEndReader = (
 
     return variable.start === start
       ? variable.end
-      : innerValueEnd(args, { end, start }, variable.end);
+      : innerValueEnd(args, end, readPlain(start), variable.end);
   };
 };
 
@@ -824,9 +850,18 @@ const findReportedSecrets = (
   });
 };
 
-// The pairs with a secret key, also the one at the start of a value, as in
-// `DSN="password=ab host=db"`, which the rule skips. `findAssignedValues` ends a
-// value at the first quote.
+// A key with a value behind it, also in a list with commas.
+const PAIR_KEY_RE = /(?<![^\s=;&|,('"`])(?<key>[^\s=;&|,('"`]+)=(?![\s;&|])/gu;
+
+// How much of a value is read to judge it. One variable can hold many pairs, and
+// the value of each may reach to its end.
+const JUDGED_LENGTH = 1000;
+
+// The pairs with a secret key, also those the rule skips, as in
+// `DSN="password=ab host=db"` or `DSN=password="ab cd"`. `findAssignedValues`
+// misses a pair behind a `;` or a comma, or in a value without quotes. It also
+// takes `password=""ab` for an empty password. So each pair it leaves out is
+// judged here, once its end is known.
 const findPairSecrets = (
   args: string,
   variables: readonly EnvVariable[]
@@ -834,10 +869,26 @@ const findPairSecrets = (
   const readEnd = createEndReader(args, variables);
   const spans: Span[] = [];
 
-  for (const { end, start } of findAssignedValues(args, ASSIGNMENT_RE)) {
+  const starts = findMatches(args, PAIR_KEY_RE).flatMap(
+    ({ 0: pair, groups, index }) => {
+      const start = index + pair.length;
+
+      return looksSecret(groups?.key ?? "") ? [{ end: start, start }] : [];
+    }
+  );
+
+  for (const { end, start } of inOrder([
+    ...findAssignedValues(args, ASSIGNMENT_RE),
+    ...starts,
+  ])) {
     // One value can hold many pairs. They are not read again.
     if (start >= (spans.at(-1)?.end ?? 0)) {
-      spans.push({ end: readEnd({ end, start }), start });
+      const last = readEnd({ end, start });
+      const judged = args.slice(start, Math.min(last, start + JUDGED_LENGTH));
+
+      if (end > start || isMaskedSecretValue(judged)) {
+        spans.push({ end: last, start });
+      }
     }
   }
 
