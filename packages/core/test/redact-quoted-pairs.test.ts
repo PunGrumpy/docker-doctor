@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+import { createRandom } from "./random";
 
 const FAKE_VALUE = "Fk3v4lu3Zq9Xw7";
 
@@ -131,3 +132,57 @@ test("the code frame of an ENV shows no value that a message hides", () => {
     )
   ).toEqual([]);
 });
+
+const QUOTED_TEXTS: readonly ((password: string, quote: string) => string)[] = [
+  (password, quote) => `RUN psql ${quote}host=db password=${password}${quote}`,
+  (password, quote) => `RUN psql ${quote}password=${password} user=me${quote}`,
+  (password, quote) => `RUN login ${quote}--password=${password}${quote} go`,
+  (password, quote) => `RUN sh -c ${quote}login --password ${password}${quote}`,
+  (password, quote) => `RUN export A=1 ${quote}API_TOKEN=${password}${quote}`,
+  (password, quote) =>
+    `RUN docker run -e ${quote}API_TOKEN=${password}${quote}`,
+  (password, quote) =>
+    `RUN S="$(psql ${quote}password=${password} a=b${quote})"`,
+  (password, quote) => `RUN echo [${quote}password=${password}${quote}, 1]`,
+];
+
+// All of these can be a part of a password in quotes. A `:` is left out, because
+// `ab://cd` is a URL without a password.
+const SIGNS = `,,,]][{}()<>#=@/?!%^~+.-_*a7`.split("");
+const SEEDS = [3, 68, 1207];
+const ROUNDS = 4000;
+
+test.each(SEEDS)(
+  "the frame of a quoted text does not depend on the password, seed %d",
+  (seed) => {
+    const random = createRandom(seed);
+
+    const pick = <Item>(items: readonly Item[]): Item =>
+      items[Math.floor(random() * items.length)];
+
+    const different: string[] = [];
+
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const text = QUOTED_TEXTS[round % QUOTED_TEXTS.length];
+      const [quote, other] = random() < 0.5 ? [`"`, `'`] : [`'`, `"`];
+      const signs = [...SIGNS, other, other, other];
+
+      const createSigns = (): string =>
+        Array.from({ length: Math.floor(random() * 4) }, () =>
+          pick(signs)
+        ).join("");
+
+      const password = `k7Zq${createSigns()}x9Wm${createSigns()}p4Rt`;
+      const line = text(password, quote);
+
+      if (
+        redactSecretLines([line])[0] !==
+        redactSecretLines([text("k7Zq", quote)])[0]
+      ) {
+        different.push(line);
+      }
+    }
+
+    expect(different).toEqual([]);
+  }
+);

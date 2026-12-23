@@ -122,18 +122,40 @@ const QUOTED_STRING_RE = /"(?:[^"\\]|\\.)*"|'[^']*'|"[^"]*"/suy;
 const REST_OF_QUOTED_VALUE_RE = /(?:[^\s;&|)"'`\\]|\\.)*/suy;
 const BARE_VALUE_RE = /(?:[^\s;&|\\"']|\\.|["'](?!\s*[,\]]))*/suy;
 
+const isQuote = (character: string | undefined): boolean =>
+  character === '"' || character === "'";
+
+// A quote in front of a comma can close an item of a list, as in
+// `["API_KEY=<value>","run"]`. It is a part of the value when the last quote in
+// front of the value is another one, as in `"password=ab',cd"`.
+const readBareValue = (text: string, start: number): string => {
+  let end = start + readAt(BARE_VALUE_RE, text, start).length;
+
+  if (isQuote(text[end])) {
+    let opening = start - 1;
+
+    while (opening >= 0 && !isQuote(text[opening])) {
+      opening -= 1;
+    }
+
+    while (isQuote(text[end]) && text[end] !== text[opening]) {
+      end += 1;
+      end += readAt(BARE_VALUE_RE, text, end).length;
+    }
+  }
+
+  return text.slice(start, end);
+};
+
 // A value in quotes may contain blanks and separators, and so may one that
 // escapes them.
 const readShellValue = (text: string, start: number): string => {
   const quoted = readAt(QUOTED_STRING_RE, text, start);
 
   return quoted === ""
-    ? readAt(BARE_VALUE_RE, text, start)
+    ? readBareValue(text, start)
     : quoted + readAt(REST_OF_QUOTED_VALUE_RE, text, start + quoted.length);
 };
-
-const isQuote = (character: string | undefined): boolean =>
-  character === '"' || character === "'";
 
 type ReadValue = (text: string, start: number) => string;
 
