@@ -133,7 +133,11 @@ test("the code frame of an ENV shows no value that a message hides", () => {
   ).toEqual([]);
 });
 
-const QUOTED_TEXTS: readonly ((password: string, quote: string) => string)[] = [
+const QUOTED_TEXTS: readonly ((
+  password: string,
+  quote: string,
+  other: string
+) => string)[] = [
   (password, quote) => `RUN psql ${quote}host=db password=${password}${quote}`,
   (password, quote) => `RUN psql ${quote}password=${password} user=me${quote}`,
   (password, quote) => `RUN login ${quote}--password=${password}${quote} go`,
@@ -144,6 +148,12 @@ const QUOTED_TEXTS: readonly ((password: string, quote: string) => string)[] = [
   (password, quote) =>
     `RUN S="$(psql ${quote}password=${password} a=b${quote})"`,
   (password, quote) => `RUN echo [${quote}password=${password}${quote}, 1]`,
+  (password, quote, other) =>
+    `RUN psql ${quote}host=${other}db${other} password=${password} a=b${quote}`,
+  (password, quote, other) =>
+    `RUN ["psql", ${quote}host=${other}db${other} password=${password}${quote}, 1]`,
+  (password, quote, other) =>
+    `RUN echo [${other}a${other}, 1] && psql ${quote}password=${password}${quote}`,
 ];
 
 // All of these can be a part of a password in quotes. A `:` is left out, because
@@ -173,11 +183,11 @@ test.each(SEEDS)(
         ).join("");
 
       const password = `k7Zq${createSigns()}x9Wm${createSigns()}p4Rt`;
-      const line = text(password, quote);
+      const line = text(password, quote, other);
 
       if (
         redactSecretLines([line])[0] !==
-        redactSecretLines([text("k7Zq", quote)])[0]
+        redactSecretLines([text("k7Zq", quote, other)])[0]
       ) {
         different.push(line);
       }

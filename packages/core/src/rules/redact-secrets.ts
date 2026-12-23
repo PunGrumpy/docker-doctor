@@ -125,23 +125,23 @@ const BARE_VALUE_RE = /(?:[^\s;&|\\"']|\\.|["'](?!\s*[,\]]))*/suy;
 const isQuote = (character: string | undefined): boolean =>
   character === '"' || character === "'";
 
+const OPENS_ITEM_RE = /(?<=[[{,:]\s*)["']/uy;
+
 // A quote in front of a comma can close an item of a list, as in
-// `["API_KEY=<value>","run"]`. It is a part of the value when the last quote in
-// front of the value is another one, as in `"password=ab',cd"`.
+// `["API_KEY=<value>","run"]`. It is a part of the value when the last quote of
+// its kind in front of the value opens no item, as in `"a='b' password=c',d"`.
 const readBareValue = (text: string, start: number): string => {
+  const kept = new Set<string>();
   let end = start + readAt(BARE_VALUE_RE, text, start).length;
 
-  if (isQuote(text[end])) {
-    let opening = start - 1;
+  const closesItem = (quote: string): boolean =>
+    !kept.has(quote) &&
+    readAt(OPENS_ITEM_RE, text, text.lastIndexOf(quote, start - 1)) !== "";
 
-    while (opening >= 0 && !isQuote(text[opening])) {
-      opening -= 1;
-    }
-
-    while (isQuote(text[end]) && text[end] !== text[opening]) {
-      end += 1;
-      end += readAt(BARE_VALUE_RE, text, end).length;
-    }
+  while (isQuote(text[end]) && !closesItem(text[end])) {
+    kept.add(text[end]);
+    end += 1;
+    end += readAt(BARE_VALUE_RE, text, end).length;
   }
 
   return text.slice(start, end);
