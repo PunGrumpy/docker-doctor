@@ -478,7 +478,8 @@ const usesDockerfileSyntax = (content: string): boolean => {
 
 // Whether the unknown line is a mistake in a Dockerfile. `dockerfile.site` with
 // the line `user nginx;` is none, so a file with such a name has to start with a
-// FROM, an ARG or a mistake like `FRMO node:22`. A document holds other text.
+// FROM, an ARG or a mistake like `FRMO node:22`. `RUN\` above `USER node` is a
+// mistake too, one line that only a document reads as two instructions.
 const isMistake = (
   first: DockerfileInstruction,
   unknown: UnknownLine,
@@ -490,6 +491,10 @@ const isMistake = (
 
   if (isDocument(file)) {
     return false;
+  }
+
+  if (first.line === unknown.line) {
+    return true;
   }
 
   return first.line < unknown.line

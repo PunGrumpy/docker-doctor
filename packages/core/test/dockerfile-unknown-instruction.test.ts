@@ -394,6 +394,8 @@ describe("a file BuildKit does not read as it stands", () => {
     ["OR active = 1\nFROM users", "dockerfile.query"],
     ["FOR https://example.com\nrun make", "dockerfile.usage"],
     ["OR key:value\nFROM users", "dockerfile.query"],
+    ["RUN\\\nUSER node", "Dockerfile.txt"],
+    ["RUN\\\nUSER node", "Dockerfile.j2"],
   ])("%j in %s is not refused", (content, file) => {
     expect(() => parseDockerfile(content, file)).not.toThrow();
   });
@@ -413,6 +415,9 @@ describe("a file BuildKit does not read as it stands", () => {
     ["FRMO --platform=$P \\\n  a/b\nUSER root", "Dockerfile.prod", 1],
     ["AG \\\n  BASE=nginx\nFROM $BASE", "Dockerfile.prod", 1],
     ["USR app \\\nUSER root", "Dockerfile", 1],
+    ["RUN\\\nUSER node", "Dockerfile.prod", 1],
+    ["LABEL\\\n\n# note\nUSER node", "svc/Dockerfile.dev", 1],
+    ["# escape=`\n\nARG`\nFROM node:22", "Dockerfile.prod", 3],
   ])("%j in %s is refused", (content, file, line) => {
     expect(() => parseDockerfile(content, file)).toThrow(
       `line ${line} does not start with`
