@@ -59,13 +59,10 @@ const describeYamlError = (
 const RESET_TAG = "!reset";
 const OVERRIDE_TAG = "!override";
 
-const COMPOSE_TAGS = [
-  { resolve: (): null => null, tag: RESET_TAG },
-  {
-    resolve: (source: string): string | null => (source === "" ? null : source),
-    tag: OVERRIDE_TAG,
-  },
-];
+const COMPOSE_TAGS = [RESET_TAG, OVERRIDE_TAG].map((tag) => ({
+  resolve: (source: string): string | null => (source === "" ? null : source),
+  tag,
+}));
 
 // compose-go refuses a document past 100,000 node visits
 // (`loader/reset.go:32` and `:96-103`), and each tagged value is one. An
@@ -373,11 +370,16 @@ const throughPair = (pair: Pair, { offset, path }: TaggedKey): TaggedKey => {
 };
 
 // Finds the tagged keys below a node and drops its `!reset` values. compose-go
-// does not look inside an `!override` value (`loader/reset.go:115-118`).
-const scanTags = (node: Node | undefined, scan: TagScan): TaggedKey[] => {
-  const target = resolveNode(node, scan.targets);
+// does not look inside an `!override` value (`loader/reset.go:115-118`), so a
+// `!reset` value stays there.
+const scanTags = (node: Node | null, scan: TagScan): TaggedKey[] => {
+  const target = resolveNode(node ?? undefined, scan.targets);
 
-  if (!(isMap(target) || isSeq(target)) || scan.open.has(target)) {
+  if (
+    !(isMap(target) || isSeq(target)) ||
+    isMergeTag(target.tag) ||
+    scan.open.has(target)
+  ) {
     return [];
   }
 
@@ -391,11 +393,6 @@ const scanTags = (node: Node | undefined, scan: TagScan): TaggedKey[] => {
 
   const tagged = isMap(target) ? ownTaggedKeys(target, scan.targets) : [];
 
-  const scanBelow = (value: Node | null): TaggedKey[] =>
-    value === null || isMergeTag(tagOf(value, scan.targets))
-      ? []
-      : scanTags(value, scan);
-
   countTagged(scan, tagged.length);
   dropResetValues(target, scan.targets);
   scan.open.add(target);
@@ -403,11 +400,11 @@ const scanTags = (node: Node | undefined, scan: TagScan): TaggedKey[] => {
   // A path below a sequence never matches a base value
   // (`loader/reset.go:307-316`), so a sequence has none.
   for (const item of isSeq(target) ? target.items : []) {
-    scanBelow(isNode(item) ? item : null);
+    scanTags(isNode(item) ? item : null, scan);
   }
 
   for (const pair of isMap(target) ? target.items : []) {
-    for (const key of scanBelow(nodeOrNull(pair, "value"))) {
+    for (const key of scanTags(nodeOrNull(pair, "value"), scan)) {
       tagged.push(throughPair(pair, key));
     }
   }
@@ -419,7 +416,7 @@ const scanTags = (node: Node | undefined, scan: TagScan): TaggedKey[] => {
 };
 
 const scanDocument = (doc: Document, targets: AliasTargets): TaggedKey[] =>
-  scanTags(doc.contents ?? undefined, {
+  scanTags(doc.contents, {
     found: new Map(),
     open: new Set(),
     tagged: 0,
