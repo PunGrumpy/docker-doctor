@@ -54,6 +54,20 @@ describe("the message of a Compose file that yaml cannot read", () => {
     );
   });
 
+  test.each([
+    ['["nginx" "-g"]', "Missing , or : between flow sequence items", "1:10"],
+    ['{"a" "b"}', "Missing , or : between flow map items", "1:6"],
+    ["{a: : b}", "Unexpected : in flow map", "1:5"],
+    ["{*x!b\n:a}", "Missing space after : in flow map", "2:1"],
+    ['["a" &x : b]', "Anchors and tags must be after the : indicator", "1:9"],
+  ])("names the sign that is wrong in %j", (content, text, place) => {
+    const [line, column] = place.split(":");
+
+    expect(parseErrorOf(content)?.message).toBe(
+      `${text} at line ${line}, column ${column}`
+    );
+  });
+
   // Each seed is a file of random YAML syntax around words that no message
   // of yaml's own holds.
   test("quotes nothing from any file", () => {

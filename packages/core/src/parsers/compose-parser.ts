@@ -35,10 +35,10 @@ import {
 } from "./yaml-to-js";
 
 // Where a message of yaml's starts to quote the file. One of them starts with
-// the quote: `The !a! tag has no suffix`. The colon of `The : indicator must
-// be at most 1024 chars` starts none.
+// the quote: `The !a! tag has no suffix`. A colon with a blank in front of it
+// names the sign, as in `Missing , or : between flow map items`.
 const YAML_QUOTE_RE =
-  /(?<!^The ): |(?<=^Unsupported YAML version|^Invalid escape sequence) |^The (?=\S+ tag has no suffix)/u;
+  /(?<! ): |(?<=^Unsupported YAML version|^Invalid escape sequence) |^The (?=\S+ tag has no suffix)/u;
 
 // yaml places an empty key before the blanks and comments that stand above it.
 const GAP_RE = /(?:\s|#.*)*/uy;
