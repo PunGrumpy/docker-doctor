@@ -1258,6 +1258,11 @@ const findExecFormSecrets = (text: string): Span[] => {
   );
 };
 
+// A string with the strings that `'\''` opens in it. To a shell these are
+// strings of their own, but to the command in the string they are its quotes.
+const NESTING_STRING_RE =
+  /\\.|'(?<single>[^']*(?:'\\''[^']*)*)'|"(?<double>(?:[^"\\]|\\.)*)"/gsu;
+
 const QUOTING_IN_STRING_RE = /["'\\]/u;
 
 // `printf` and `echo` print `\n` as a line break and `\t` as a tab.
@@ -1267,7 +1272,7 @@ const PRINTED_ESCAPES = new Map([
 ]);
 
 const ESCAPES_IN_DOUBLE_QUOTES_RE = /\\(?=["\\nt])["\\nt]/gu;
-const ESCAPES_IN_SINGLE_QUOTES_RE = /\\(?=[nt])[nt]/gu;
+const ESCAPES_IN_SINGLE_QUOTES_RE = /\\(?=[nt])[nt]|'\\''/gu;
 
 // A string can hold a command with quotes of its own, as in
 // `sh -c 'curl -u me:"two words"'`, or an array in JSON, or the lines of a
@@ -1276,7 +1281,7 @@ const findNestedSecrets = (
   text: string,
   find: (command: string) => Span[]
 ): Span[] =>
-  findMatches(text, SHELL_STRING_RE).flatMap((match) => {
+  findMatches(text, NESTING_STRING_RE).flatMap((match) => {
     const { double = "", single = "" } = match.groups ?? {};
     const script = single || double;
     const from = match.index + 1;
@@ -1288,8 +1293,9 @@ const findNestedSecrets = (
     const escapes =
       single === "" ? ESCAPES_IN_DOUBLE_QUOTES_RE : ESCAPES_IN_SINGLE_QUOTES_RE;
 
-    const backslashes = findMatches(script, escapes).map(({ index }) => ({
-      end: index + 1,
+    // An escape stands for its last character.
+    const marks = findMatches(script, escapes).map(({ 0: escaped, index }) => ({
+      end: index + escaped.length - 1,
       start: index,
     }));
 
@@ -1298,10 +1304,10 @@ const findNestedSecrets = (
         escapes,
         (escaped) => PRINTED_ESCAPES.get(escaped) ?? escaped
       ),
-      backslashes
+      marks
     );
 
-    // A backslash goes with the character it escapes.
+    // The marks go with the character they escape.
     return find(joined).map(({ end, start }) => ({
       end: from + places[end - 1] + 1,
       start: from + (start === 0 ? 0 : places[start - 1] + 1),
