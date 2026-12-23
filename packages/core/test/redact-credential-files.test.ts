@@ -116,4 +116,12 @@ describe("the scan for credential files on a long line", () => {
 
     expect(performance.now() - start).toBeLessThan(2000);
   });
+
+  test("reads a key header that never ends in linear time", () => {
+    const header = `-----BEGIN ${"PRIVATE KEY ".repeat(20_000)}`;
+    const start = performance.now();
+
+    expect(redactSecrets(header)).toBe(header);
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
 });

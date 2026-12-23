@@ -293,8 +293,9 @@ const CHPASSWD_QUOTED_RES: readonly RegExp[] = [
 ];
 
 // A user name in front of the last string, `echo root:"two words" | chpasswd`,
-// and what the value holds between them.
-const CHPASSWD_USER_BEFORE_RE = /(?:^|[\s"'])[^\s:"'|;&/]+:(?<value>\S*)$/u;
+// and what the value holds between them. Both stand in one word.
+const LAST_WORD_RE = /(?<!\S)\S*$/u;
+const CHPASSWD_USER_BEFORE_RE = /(?:^|["'])[^\s:"'|;&/]+:(?<value>.*)$/u;
 
 const CHPASSWD_WORD_RE =
   /(?:^|\s)[^\s:"'|;&/]+:(?<value>[^\s"'|;&\\]+)(?<tail>(?:\\n)?[ \t]*)$/u;
@@ -385,8 +386,11 @@ const NETRC_RE = /(?<![\w-])login\s+\S+\s+password\s+(?<value>[^\s"']+)/gu;
 
 const NETRC_LINE_RE = /^[ \t]*password[ \t]+(?<value>[^\s"']+)(?=[ \t]*$)/gmu;
 
+// A header such as `-----BEGIN PGP PRIVATE KEY BLOCK-----` stays far below the
+// limits. They keep a line that repeats `PRIVATE KEY` from being read over and
+// over.
 const PRIVATE_KEY_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z0-9 ]*-----\s*(?<value>(?:(?!-----)[\s\S])+)/gu;
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,40}-----\s*(?<value>(?:(?!-----)[\s\S])+)/gu;
 
 const KEY_MATERIAL_RE = /[\w+/]{16}/u;
 
@@ -766,8 +770,8 @@ const findChpasswdValues = (text: string): Span[] =>
     if (quoted.length > 0) {
       return quoted.flatMap(({ groups, index }) => {
         const end = windowStart + index;
-        const user = CHPASSWD_USER_BEFORE_RE.exec(entries.slice(0, index));
-        const value = user?.groups?.value;
+        const [word = ""] = LAST_WORD_RE.exec(entries.slice(0, index)) ?? [];
+        const value = CHPASSWD_USER_BEFORE_RE.exec(word)?.groups?.value;
 
         return [
           ...findQuotedChpasswdValues(groups?.inner ?? "", end + 1),
