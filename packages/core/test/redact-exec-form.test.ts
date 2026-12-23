@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 
+import { redactComposeLines } from "../src/rules/redact-compose";
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
 import { cpuMilliseconds } from "./cpu-time";
+import { createRandom } from "./random";
 
 const FAKE = "fakevaluefakevalue1";
 
@@ -28,6 +30,20 @@ const withPassword = (command: readonly string[], value: string): string[] =>
 // `curl -u` hides the user name with the password.
 const masked = (command: readonly string[]): string[] =>
   withPassword(command, "***").map((word) => word.replace("me:***", "***"));
+
+const SEEDS = [5, 4711, 90_001, 77];
+const ROUNDS = 1000;
+const WORD = "k7Zq";
+
+const PIECES = [
+  ...String.raw` ,;&|'"\$#()=:@/?*!%^~<>{}[]-+._aB7`.split(""),
+  "$X",
+  "user=",
+];
+
+// A flag, a variable, a blank at the edge that a list of words loses, a URL, or
+// a separator and a blank, which end an empty value in `AUTH=; exec app`.
+const NO_LITERAL_RE = /^[-$\s]|\s$|^["']*\$|:\/\/|^[;&|]+\s/u;
 
 const FORMS: readonly ((array: string) => string)[] = [
   (array) => `CMD ${array}`,
@@ -57,6 +73,39 @@ describe("a password in a command written as an array", () => {
         `CMD ${JSON.stringify(masked(command))}`,
       ]);
     }
+  });
+
+  test.each(SEEDS)("is masked whatever it holds, seed %d", (seed) => {
+    const random = createRandom(seed);
+
+    const createPieces = (): string =>
+      Array.from(
+        { length: Math.floor(random() * 4) },
+        () => PIECES[Math.floor(random() * PIECES.length)]
+      ).join("");
+
+    const shown: string[] = [];
+
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const value = `${createPieces()}${WORD}${createPieces()}`;
+
+      if (!NO_LITERAL_RE.test(value)) {
+        const command = COMMANDS[round % COMMANDS.length];
+        const array = JSON.stringify(withPassword(command, value));
+
+        shown.push(
+          ...redactSecretLines([`CMD ${array}`]),
+          ...redactComposeLines([
+            "services:",
+            "  web:",
+            `    command: ${array}`,
+          ])
+        );
+      }
+    }
+
+    expect(shown.length).toBeGreaterThan(ROUNDS);
+    expect(shown.filter((line) => line.includes(WORD))).toEqual([]);
   });
 
   test("is masked in single quotes, as YAML writes them", () => {
@@ -161,6 +210,8 @@ describe("an array that holds no password", () => {
     'RUN [ "$1" = "--password" ] && echo "ok, done"',
     'CMD ["MYSQL_ALLOW_EMPTY_PASSWORD=yes exec docker-entrypoint.sh mysqld --port 3307"]',
     'CMD ["export AUTH=true; exec app --port 80"]',
+    'CMD ["AUTH=; exec app --port 80"]',
+    'CMD ["AUTH=&& exec app --port 80"]',
   ])("leaves %s as written", (line) => {
     expect(redactSecretLines([line])).toEqual([line]);
   });

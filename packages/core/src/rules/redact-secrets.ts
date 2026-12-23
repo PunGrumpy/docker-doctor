@@ -1178,14 +1178,31 @@ const splitByWord = (
 };
 
 const FIRST_WORD_RE = /\w+(?=[\s;&|])/uy;
+const SEPARATORS_RE = /^[;&|]+(?=[^\s;&|])/u;
 
-// The text that tells whether an argument holds a secret. `KEY=yes exec app` can
-// be a script, and then the value of the key is a switch.
-const judgedValue = (text: string, { end, start }: Span): string => {
+// The text that tells whether an argument holds a secret. `words` is the text
+// with each argument as one word. `KEY=yes exec app` can be a script, and then
+// the value of the key is a switch. A separator ends an empty value in
+// `dsn=host=db;password=;user=me`, but behind the first `=` of an argument it is
+// a part of the value.
+const judgedValue = (
+  text: string,
+  words: string,
+  { end, start }: Span
+): string => {
   const value = text.slice(start, end);
-  const first = text[start - 1] === "=" ? readAt(FIRST_WORD_RE, value, 0) : "";
 
-  return first || value;
+  if (words[start - 1] !== "=") {
+    return value;
+  }
+
+  const earlier = words.lastIndexOf("=", start - 2);
+  const isFirst = earlier === -1 || words.slice(earlier, start).includes(" ");
+
+  return (
+    readAt(FIRST_WORD_RE, value, 0) ||
+    (isFirst ? value.replace(SEPARATORS_RE, "_") : value)
+  );
 };
 
 /** The secrets in each argument of a command. */
@@ -1196,10 +1213,12 @@ export const findArgumentSecrets = (args: readonly string[]): Span[][] => {
     (argument, index) => asWord(argument, args[index - 1]) || EMPTY_WORD
   );
 
+  const line = words.join(" ");
+
   return splitByWord(
     words,
-    findWith(COMMAND_FINDERS, words.join(" "), "\\", (value) =>
-      judgedValue(written, value)
+    findWith(COMMAND_FINDERS, line, "\\", (value) =>
+      judgedValue(written, line, value)
     )
   );
 };
@@ -1254,7 +1273,10 @@ const findExecFormSecrets = (text: string): Span[] => {
   });
 
   return findWith(COMMAND_FINDERS, words, "\\", (value) =>
-    judgedValue(text, value).replaceAll(ESCAPED_CHARACTER_RE, "$<character>")
+    judgedValue(text, words, value).replaceAll(
+      ESCAPED_CHARACTER_RE,
+      "$<character>"
+    )
   );
 };
 
