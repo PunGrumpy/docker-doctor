@@ -199,6 +199,10 @@ describe("a command that runs beside or inside an echo", () => {
       `echo "COMMAND ${"x".repeat(10_000)}"`,
       "echo =(COMMAND)",
       "echo (COMMAND)",
+      'echo "BASH_CMDS[<(COMMAND)]"; [[ _ -eq 1 ]]',
+      "printf 'BASH_ALIASES[>(COMMAND)]' && [[ _ -gt 0 ]]",
+      'echo "& COMMAND" && echo "x%CMDCMDLINE%"',
+      'echo "a%CMDCMDLINE:~12,1%& COMMAND"',
       "{ echo start } always { COMMAND }",
       `echo \${ CI=1 COMMAND; }`,
       `echo \${| COMMAND; }`,
@@ -213,7 +217,7 @@ describe("a command that runs beside or inside an echo", () => {
 // A `$` in a flag of the RUN is none of its script, and an exec form has no shell.
 const SHELL_FORMS = PRINTING.filter((script) => !/^--|^\["|\n/u.test(script));
 
-test.each(["$", "`"])(
+test.each(["$", "`", "%NAME%", "<(", ">(", "=("])(
   "a printed command counts when its RUN has a %s anywhere",
   (mark) => {
     const scripts = SHELL_FORMS.flatMap((form) => {

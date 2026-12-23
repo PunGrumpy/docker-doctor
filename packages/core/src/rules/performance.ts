@@ -97,13 +97,18 @@ const SILENT_RE = new RegExp(
   "u"
 );
 
+// What takes a value or the output of a command into a script: a `$`, a backtick,
+// `%NAME%` in cmd.exe, `<(…)`, `>(…)`, and `=(…)` in zsh. Each shell has its own
+// ways to run a text with one.
+const EXPANSION_RE = /[$\u0060]|%[^%]+%|[<>=]\(/u;
+
 // The characters that end no command and no text in any shell. PowerShell takes
 // a curly quote for a straight one, and `^` escapes a quote in cmd.exe.
-const PLAIN = String.raw`[^\r\n"$&'();<>\\^\x60{|}\u2018-\u201e]`;
+const PLAIN = String.raw`[^\r\n"&'();<>\\^{|}\u2018-\u201e]`;
 
 const QUOTED = [
-  String.raw`"(?:[^\r\n"$\\\x60\u201c-\u201e]|\\[^\r\n"$\x60\u201c-\u201e])*"`,
-  String.raw`'(?:[^\r\n"$&'\\^\x60|\u2018-\u201e]|\\[^\r\n"$&'^\x60|\u2018-\u201e]|"[^\r\n"$&'\\^\x60|\u2018-\u201e]*")*'`,
+  String.raw`"(?:[^\r\n"\\\u201c-\u201e]|\\[^\r\n"\u201c-\u201e])*"`,
+  String.raw`'(?:[^\r\n"&'\\^|\u2018-\u201e]|\\[^\r\n"&'^|\u2018-\u201e]|"[^\r\n"&'\\^|\u2018-\u201e]*")*'`,
 ];
 
 // PowerShell and cmd.exe end a text at `\"`, so what stands between two of them
@@ -116,8 +121,7 @@ const ESCAPED_QUOTES = `"(?:${UNQUOTED}\\\\"${UNQUOTED}\\\\")+${UNQUOTED}"`;
 const REDIRECT = String.raw`>(?:&[12]|>?\s*/dev/(?:null|stderr|stdout|tty))(?![^\s;&|)])`;
 
 // The parts of a script that every shell splits into the same commands. A pipe,
-// a function or a `\` outside quotes is no such part. A `$` or a backtick is none
-// either, because each shell has its own ways to run a text with one.
+// a function or a `\` outside quotes is no such part.
 const PART_RE = new RegExp(
   [
     `${PLAIN}+`,
@@ -153,9 +157,10 @@ const isPlainScript = (script: string): boolean => {
 };
 
 // Whether a script does no more than print and test. `[[ _ -eq 1 ]]` and
-// `printf %n` evaluate a text, which runs nothing without a `$` or a backtick.
+// `printf %n` evaluate a text, which runs nothing without an expansion.
 const onlyPrints = (script: string, commands: readonly string[]): boolean =>
   script.length <= MAX_PRINTED_LENGTH &&
+  !EXPANSION_RE.test(script) &&
   commands.every(
     (command) => PRINTING_RE.test(command) || SILENT_RE.test(command)
   ) &&
