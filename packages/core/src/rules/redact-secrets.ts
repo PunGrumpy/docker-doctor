@@ -1074,6 +1074,18 @@ const splitByWord = (
   });
 };
 
+// `KEY=value` as an argument of its own. The secrets rule of a Compose file
+// judges the whole rest of such an entry, with its blanks and commas.
+const findEntryValue = (word: string, argument: string): Span[] => {
+  const start = word.indexOf("=") + 1;
+
+  return start > 0 &&
+    looksSecret(word.slice(0, start - 1)) &&
+    isMaskedSecretValue(argument.slice(start))
+    ? [{ end: argument.length, start }]
+    : [];
+};
+
 /** The secrets in each argument of a command. */
 export const findArgumentSecrets = (args: readonly string[]): Span[][] => {
   const written = args.map((argument) => argument || EMPTY_WORD).join(" ");
@@ -1082,12 +1094,17 @@ export const findArgumentSecrets = (args: readonly string[]): Span[][] => {
     (argument, index) => asWord(argument, args[index - 1]) || EMPTY_WORD
   );
 
-  return splitByWord(
+  const secrets = splitByWord(
     words,
     findWith(COMMAND_FINDERS, words.join(" "), "\\", ({ end, start }) =>
       written.slice(start, end)
     )
   );
+
+  return args.map((argument, index) => [
+    ...secrets[index],
+    ...findEntryValue(words[index], argument),
+  ]);
 };
 
 const EXEC_FORM_RE = /\[\s*["']/u;
