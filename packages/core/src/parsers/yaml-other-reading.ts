@@ -81,7 +81,7 @@ class KeyColumn {
   }
 }
 
-const TAG_END_RE = /[ \t\r\n]|$/uy;
+const TAG_END = [/[ \t\r\n]|$/uy];
 
 // go-yaml v3 reads on to the next blank, so commas and square brackets are a
 // part of the tag. Behind a comma, a list has the same items either way, but
@@ -89,10 +89,12 @@ const TAG_END_RE = /[ \t\r\n]|$/uy;
 // unless the tag takes a `[` as well, as in `[!x],[ b]`, or more of the list, as
 // in `[!x]: b]`. It refuses any `}`, and in braces the colon of the next key.
 // The colon of `b:c` ends no key, so there `b:c` is the value of the tag.
-const TAG_END_IN_BRACKETS_RE = /\]*(?:\}|,?(?:[ \t\r\n]|$))/uy;
+const TAG_END_IN_BRACKETS = [/\]*(?:\}|,?(?:[ \t\r\n]|$))/uy];
 
-const TAG_END_BEFORE_KEY_RE =
-  /,[ \t\r\n]+(?:\}|[\w.-]+[ \t]*:[ \t\r\n]|(?<quote>["'])[\w.-]+\k<quote>[ \t]*:)/uy;
+const TAG_END_BEFORE_KEY = [
+  /,[ \t\r\n]+(?:#.*[\r\n][ \t\r\n]*)*/uy,
+  /\}|[\w.-]+[ \t]*:[ \t\r\n]|(?<quote>["'])[\w.-]+\k<quote>[ \t]*:/uy,
+];
 
 const endsAlike = (
   bracket: string | undefined,
@@ -101,14 +103,21 @@ const endsAlike = (
 ): boolean => {
   const inBrackets =
     bracket === "{" && text[end] === ","
-      ? TAG_END_BEFORE_KEY_RE
-      : TAG_END_IN_BRACKETS_RE;
+      ? TAG_END_BEFORE_KEY
+      : TAG_END_IN_BRACKETS;
 
-  const pattern = bracket === undefined ? TAG_END_RE : inBrackets;
+  const patterns = bracket === undefined ? TAG_END : inBrackets;
+  let start = end;
 
-  pattern.lastIndex = end;
+  return patterns.every((pattern) => {
+    pattern.lastIndex = start;
 
-  return pattern.test(text);
+    const isMatch = pattern.test(text);
+
+    start = pattern.lastIndex;
+
+    return isMatch;
+  });
 };
 
 const describeMark = (

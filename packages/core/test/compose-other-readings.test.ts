@@ -169,6 +169,8 @@ test.each([
   ["a: {b: !x, c: d}\n", { a: { b: "", c: "d" } }],
   ["a: {b: !!str,\n  'c' : d}\n", { a: { b: "", c: "d" } }],
   ["a: {b: !x, }\n", { a: { b: "" } }],
+  ["a: {b: !x, # c\n  # d, e\n}\n", { a: { b: "" } }],
+  ["a: {b: !x, # c\n\n  d: e}\n", { a: { b: "", d: "e" } }],
 ])("reads the tag without a value in %j", (yaml, value) => {
   expect(read(yaml)).toEqual({ value });
 });
@@ -182,6 +184,7 @@ test.each([
   "a: [[!x]]: c]]\n",
   "a: {b: !x,c: d}\n",
   "a: {b: !x, true}\n",
+  "a: {b: !x, # c\n  true}\n",
   "a: {b: !x, c:d}\n",
   "a: {b: !x, c:}\n",
   "a: {b: !x, c :d}\n",
