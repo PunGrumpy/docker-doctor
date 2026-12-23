@@ -31,12 +31,28 @@ const TEXT_MARKS: Marks = {
   regex: /\\.|'[^']*'|"/gsu,
 };
 
+const CASE_END = "esac";
+
+// The bracket behind a pattern of a `case` closes nothing, and neither does one
+// in `${NAME%)}`. Without an `esac` behind it, `case` is an ordinary word.
 const COMMAND_MARKS: Marks = {
   closing: new Map([
     ['"', '"'],
     ["(", ")"],
+    ["${", "}"],
+    ["case", CASE_END],
   ]),
-  regex: /\\.|'[^']*'|["`()]/gsu,
+  regex:
+    /\\.|'[^']*'|["`()]|\$\{|(?<![^\s;&|()`])(?:case|esac)(?![^\s;&|()`])/gsu,
+};
+
+const PARAMETER_MARKS: Marks = {
+  closing: new Map([
+    ['"', '"'],
+    ["$(", ")"],
+    ["${", "}"],
+  ]),
+  regex: /\\.|'[^']*'|["}]|\$[({]/gsu,
 };
 
 const STRING_MARKS: Marks = {
@@ -48,11 +64,23 @@ const STRING_MARKS: Marks = {
 };
 
 const marksOf = (part: OpenPart | undefined): Marks => {
-  if (part === undefined) {
-    return TEXT_MARKS;
-  }
+  switch (part?.closing) {
+    case undefined: {
+      return TEXT_MARKS;
+    }
 
-  return part.closing === '"' ? STRING_MARKS : COMMAND_MARKS;
+    case '"': {
+      return STRING_MARKS;
+    }
+
+    case "}": {
+      return PARAMETER_MARKS;
+    }
+
+    default: {
+      return COMMAND_MARKS;
+    }
+  }
 };
 
 // The strings of a text and the commands in them, each behind those that it
@@ -60,6 +88,7 @@ const marksOf = (part: OpenPart | undefined): Marks => {
 const findClosedParts = (text: string): ClosedPart[] => {
   const closed: ClosedPart[] = [];
   const open: OpenPart[] = [];
+  const lastCaseEnd = text.lastIndexOf(CASE_END);
   let at = 0;
 
   while (at < text.length) {
@@ -94,7 +123,10 @@ const findClosedParts = (text: string): ClosedPart[] => {
         isString: mark === '"',
         start: part.start,
       });
-    } else if (opened !== undefined) {
+    } else if (
+      opened !== undefined &&
+      (opened !== CASE_END || at < lastCaseEnd)
+    ) {
       open.push({
         closing: opened,
         isInString: part?.closing === '"',

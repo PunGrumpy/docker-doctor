@@ -39,6 +39,30 @@ describe("a secret in a command that stands in double quotes", () => {
       `S="$(echo "$((1 + 2))" | deploy --token=*** go)" && ls`,
     ],
     [
+      `S="$(case "$A" in w) deploy --token="${FAKE_VALUE}" go ;; esac)" && ls`,
+      `S="$(case "$A" in w) deploy --token=*** go ;; esac)" && ls`,
+    ],
+    [
+      `S="$(case $A in (w|x) case b in *) deploy --token="${FAKE_VALUE}";; esac;; esac)" ls`,
+      `S="$(case $A in (w|x) case b in *) deploy --token=***;; esac;; esac)" ls`,
+    ],
+    [
+      `S="$(ls | echo \`case a in *) deploy --token="${FAKE_VALUE}";; esac\`)" ls`,
+      `S="$(ls | echo \`case a in *) deploy --token=***;; esac\`)" ls`,
+    ],
+    [
+      `S="$("$A" \${B%)} \${C#(} | deploy --token="${FAKE_VALUE}" go)" && ls`,
+      `S="$("$A" \${B%)} \${C#(} | deploy --token=*** go)" && ls`,
+    ],
+    [
+      `S="$(echo "\${A:-$(id -u "b)")}" | deploy --token="${FAKE_VALUE}")" && ls`,
+      `S="$(echo "\${A:-$(id -u "b)")}" | deploy --token=***)" && ls`,
+    ],
+    [
+      `S="$(grep case f; deploy --token="${FAKE_VALUE}" go)" && ls`,
+      `S="$(grep case f; deploy --token=*** go)" && ls`,
+    ],
+    [
       `API_KEY="abc$(id -u "me")def" MODE="prod" ./run`,
       `API_KEY=*** MODE="prod" ./run`,
     ],
@@ -83,6 +107,8 @@ const WRAPPERS: readonly ((command: string) => string)[] = [
   (command) => `echo "a $(${command}) b" "c d"`,
   (command) => `if [ -n "$(${command})" ]; then ls "e f"; fi`,
   (command) => `(cd "/a b" && S="$(${command})" ls)`,
+  (command) => `S="$(case "$A" in b) ${command} ;; esac)"`,
+  (command) => `S="$(echo "$A" \${B%)} && ${command})"`,
 ];
 
 test("a command in double quotes is masked as it is by itself", () => {
@@ -163,6 +189,13 @@ test.each([
   ["strings that never close", '"$(a "b" '.repeat(COUNT)],
   ["brackets", ['"$(', "(".repeat(COUNT), ")".repeat(COUNT), ')"'].join("")],
   ["backticks", '"`a "b"`" '.repeat(COUNT)],
+  [
+    "patterns of a case",
+    ['"$(case a in ', 'b) c "d" ;; '.repeat(COUNT), 'esac)"'].join(""),
+  ],
+  ["cases in each other", `${'"$(case a in b) '.repeat(COUNT)}esac`],
+  ["parameters", ['"$(a ', `\${B%)}`.repeat(COUNT), ')"'].join("")],
+  ["parameters in each other", ['"$(a ', `\${B:-`.repeat(COUNT)].join("")],
 ])(
   "ten thousand %s are read in linear time",
   (_name, script) => {
