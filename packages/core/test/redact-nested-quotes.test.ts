@@ -38,6 +38,7 @@ const COMMANDS = [
 // The ways to put a command into another, each with quotes around it.
 const WRAPPERS: readonly ((command: string) => string)[] = [
   (command) => `sh -c ${inDoubleQuotes(command)}`,
+  (command) => `sh -c "${command.replaceAll(/["\\$`]/gu, "\\$&")}"`,
   (command) => `sh -c ${inSingleQuotes(command, ESCAPED_QUOTE)}`,
   (command) => `sh -c ${inSingleQuotes(command, DOUBLE_QUOTED_QUOTE)}`,
   (command) => `sh -c ${inDoubleQuotes(command)} && echo "a b"`,

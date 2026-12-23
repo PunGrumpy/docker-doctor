@@ -1365,7 +1365,7 @@ const PRINTED_ESCAPES = new Map([
   [String.raw`\t`, "\\\t"],
 ]);
 
-const ESCAPES_IN_DOUBLE_QUOTES_RE = /\\(?=["\\nt])["\\nt]/gu;
+const ESCAPES_IN_DOUBLE_QUOTES_RE = /\\["$\\`nt]/gu;
 const ESCAPES_IN_SINGLE_QUOTES_RE = /\\(?=[nt])[nt]|'(?:\\'|"'")'/gu;
 
 // A string can hold a command with quotes of its own, as in
@@ -1785,7 +1785,7 @@ const SUBJECT_FINDERS: readonly Finder[] = [
   { find: findCommandPasswords, isSecret: isMaskedSecretValue, needs: "" },
 ];
 
-const CLOSING_QUOTES_RE = /^(?:\\*["'])+(?:$|[,\]])/u;
+const CLOSING_MARKS_RE = /^(?:\\*["'`])+(?:$|[,\]])/u;
 
 /**
  * Masks the text that a fingerprint is made from. Up to version 0.13, a value
@@ -1811,7 +1811,7 @@ export const redactSubject = (text: string): string => {
   const found = findTextSecrets(text).map(({ end, start }) => {
     const until = ends.get(start) ?? end;
 
-    return CLOSING_QUOTES_RE.test(text.slice(until, end))
+    return CLOSING_MARKS_RE.test(text.slice(until, end))
       ? { end: until, start }
       : { end, start };
   });

@@ -108,6 +108,10 @@ describe("a secret in a command that stands in double quotes", () => {
       String.raw`["sh", "-c", "S=$(su a -c 'deploy --token *** go')"]`,
     ],
     [
+      String.raw`sh -c "S=\"\$(deploy \"--token=${FAKE_VALUE}\" go)\" && ls"`,
+      String.raw`sh -c "S=\"\$(deploy \"--token=*** go)\" && ls"`,
+    ],
+    [
       `API_KEY="abc$(id -u "me")def" MODE="prod" ./run`,
       `API_KEY=*** MODE="prod" ./run`,
     ],

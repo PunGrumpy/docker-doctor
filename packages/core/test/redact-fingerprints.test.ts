@@ -139,6 +139,18 @@ test.each([
     String.raw`CMD ["sh", "-c", "[ \"$(deploy --token=${FAKE_VALUE} go)\" = ok ]"]`,
     "8b5ed48da6bcd8d0",
   ],
+  [
+    String.raw`RUN sh -c "S=\"\$(curl \"https://h.example/x?token=${FAKE_VALUE}\" -o y)\" && ls"`,
+    "069afb3fe1304548",
+  ],
+  [
+    `RUN sh -c "S=\\"\\\`deploy \\"--token=${FAKE_VALUE}\\" go\\\`\\" && ls"`,
+    "623a93152d6d4aaa",
+  ],
+  [
+    `RUN sh -c "S=\\\`deploy --token='${FAKE_VALUE}'\\\` && ls"`,
+    "29969d2fdaed9c7d",
+  ],
 ])("%s keeps its fingerprint", (instruction, fingerprint) => {
   expect(fingerprintOf(instruction)).toBe(fingerprint);
 });
