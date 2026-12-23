@@ -107,6 +107,20 @@ describe("a password in any quotes, in part or as a whole", () => {
       `echo "root:***\nme:***" | chpasswd`,
     ],
     [`export "API_KEY=a fakevalue1" && ./run`, `export "API_KEY=***" && ./run`],
+    [`export API_KEY="$A"-fakevalue1 && ./run`, `export API_KEY=*** && ./run`],
+    [
+      `export API_KEY="$A"-"fakevalue1" && ./run`,
+      `export API_KEY=*** && ./run`,
+    ],
+    [
+      `./run --token "$(cat a)"/"fakevalue1" --port 80`,
+      `./run --token *** --port 80`,
+    ],
+    [
+      String.raw`export API_KEY="\$fakevalue1"-"$A" && ./run`,
+      `export API_KEY=***"$A" && ./run`,
+    ],
+    [`curl -u "$NAME:$(cat b)" https://x.test`, `curl -u *** https://x.test`],
     [
       `docker run -e 'API_KEY=a fakevalue1' app`,
       `docker run -e 'API_KEY=***' app`,
@@ -121,6 +135,13 @@ describe("a password in any quotes, in part or as a whole", () => {
     String.raw`LABEL about="a \"small\" image" b="c"`,
     `echo root:"$PW" | chpasswd && echo "all set"`,
     `export "API_KEY=$KEY" "PATH=/app/bin dir"`,
+    `export API_KEY="$FIRST"-"$SECOND" && ./run`,
+    `export API_KEY="$FIRST"$SECOND && ./run`,
+    `export API_KEY="$(cat a)"-"$(cat b)" && ./run`,
+    `export API_KEY="$FIRST"."$(cat b)".$THIRD && ./run`,
+    `./run --token="$FIRST"/"$SECOND" --port 80`,
+    `./run --token "$FIRST"/"$SECOND" --port 80`,
+    `curl -u "$NAME":"$SECOND" https://x.test`,
   ])("leaves %s as written", (line) => {
     expect(redactSecrets(line)).toBe(line);
   });
@@ -149,6 +170,8 @@ describe("the scan of quotes on a long line", () => {
     String.raw`"x\"root:a b" | chpasswd `,
     `API_KEY=a"b c"`,
     `API_KEY="$A""b"`,
+    `API_KEY="$A"-"$B"`,
+    `API_KEY="$("b"`,
     `-u ""`,
     `'"`,
     `root:"a" | chpasswd `,

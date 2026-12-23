@@ -948,6 +948,17 @@ const findStringAtEnd = (
   return isAtEnd && !isInString ? last : undefined;
 };
 
+// A word of several parts that a shell fills in, with nothing but marks around
+// them, as in `"$A"-"$(cat b)"`. An escaped `$` names no variable.
+const PARTS = String.raw`(?=[^"']*(?:"[^"]*"|'[^']*')[\s\S])`;
+const MARK = String.raw`[^$\\\p{L}\p{N}_]`;
+const REFERENCE = String.raw`\$(?:\w+|\{\w+\}|\([^()]*\))`;
+
+const JOINED_REFERENCES_RE = new RegExp(
+  `^${PARTS}${MARK}*${REFERENCE}(?:${MARK}|${REFERENCE})*$`,
+  "u"
+);
+
 // A shell joins what touches, so `me:"two words"` is one word, and so is
 // `"two "'words'`. A value that ends in a string or beside one goes on to the
 // end of its word, unless only variables follow.
@@ -989,13 +1000,19 @@ const findCommandSecrets: FindSpans = (text, escapeCharacter) => {
     return isFound || isSecret(more) ? [{ end: word.end, start }] : [];
   };
 
-  return SHELL_FINDERS.flatMap(({ find, isSecret = () => true, needs }) =>
-    text.includes(needs)
-      ? find(text, escapeCharacter).flatMap((value) =>
-          readWord(value, isSecret)
-        )
-      : []
-  );
+  return SHELL_FINDERS.flatMap(({ find, isSecret, needs }) => {
+    const values = text.includes(needs) ? find(text, escapeCharacter) : [];
+
+    const spans = values.flatMap((value) =>
+      readWord(value, isSecret ?? (() => true))
+    );
+
+    return isSecret === undefined
+      ? spans
+      : spans.filter(
+          ({ end, start }) => !JOINED_REFERENCES_RE.test(text.slice(start, end))
+        );
+  });
 };
 
 // The password of a URL may hold a quote or a `;`, which would end the URL
