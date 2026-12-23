@@ -154,6 +154,80 @@ describe("an ENV value of any characters in any spelling", () => {
   });
 });
 
+// Outside quotes, a shell also gives a meaning to `;`, `(`, `*` and the like.
+const SHELL_SPELLINGS: readonly Spelling[] = [
+  (value, escapeCharacter) =>
+    escapeWith(escapeCharacter, value, /[^\w,=:/.+@%^-]/gu),
+  ...SPELLINGS.slice(1),
+];
+
+// What a shell reads as one value, with the place that it stands in.
+const SHELL_PLACES = [
+  ["RUN DB_PASSWORD=", " ./run"],
+  ["RUN (DB_PASSWORD=", " ./run)"],
+  ["RUN export A=b DB_PASSWORD=", " C=d"],
+  ["RUN login --password=", " --port 80"],
+  ["CMD login --password=", ""],
+] as const;
+
+describe("a shell value of any characters in any spelling", () => {
+  test.each(SHELL_PLACES)("never shows in %s<value>%s", (before, after) => {
+    for (let seed = 1; seed <= 500; seed += 1) {
+      const roll = createRandom(seed);
+
+      const pick = <T>(items: readonly T[]): T =>
+        items[Math.floor(roll() * items.length)];
+
+      const first = pick([",", ";", "&", "|", "=", ":", "#", "x"]);
+
+      const rest = Array.from({ length: 6 }, () => pick(VALUE_CHARACTERS));
+      const value = `${first}${rest.join("")}x`;
+      const line = `${before}${pick(SHELL_SPELLINGS)(value, "\\")}${after}`;
+
+      expect({ seed, shown: redactSecretLines([line]) }).toEqual({
+        seed,
+        shown: [`${before}***${after}`],
+      });
+    }
+  });
+});
+
+describe("a password that opens with a comma", () => {
+  test.each([
+    ["RUN DB_PASSWORD=,ab1= ./x", "RUN DB_PASSWORD=*** ./x"],
+    ["RUN DB_PASSWORD=,ab1=cd2 ./x", "RUN DB_PASSWORD=*** ./x"],
+    ["RUN x --password=,ab1c==", "RUN x --password=***"],
+    ['CMD ["x","--password=,ab1c=="]', 'CMD ["x","--password=***"]'],
+    ['ENV A=b O="--password=,ab1c=="', 'ENV A=b O="--password=***"'],
+  ])("is hidden in %s", (line, shown) => {
+    expect(redactSecretLines([line])).toEqual([shown]);
+  });
+});
+
+// An option such as `-o` takes a list of pairs with a comma between them.
+describe("an empty password in a list of pairs", () => {
+  test.each([
+    "RUN mount -o user=me,api_key=,uid=1 //nas/a /mnt",
+    "RUN mount -o user=me,api_key= //nas/a /mnt",
+    'CMD ["mount","-o","user=me,api_key=,uid=1","//nas/a","/mnt"]',
+  ])("hides nothing in %s", (line) => {
+    expect(redactSecretLines([line])).toEqual([line]);
+  });
+
+  test.each([
+    [
+      "RUN mount -o user=me,token=,api_key=ab1cd2 //nas/a /mnt",
+      "RUN mount -o user=me,token=,api_key=*** //nas/a /mnt",
+    ],
+    [
+      'CMD ["mount","-o","user=me,token=,api_key=ab1cd2","//nas/a","/mnt"]',
+      'CMD ["mount","-o","user=me,token=,api_key=***","//nas/a","/mnt"]',
+    ],
+  ])("leaves the next one hidden in %s", (line, shown) => {
+    expect(redactSecretLines([line])).toEqual([shown]);
+  });
+});
+
 // No rule reads a LABEL. BuildKit splits its words like those of an ENV.
 test("a LABEL is masked like an ENV with the same words", () => {
   const roll = createRandom(1);

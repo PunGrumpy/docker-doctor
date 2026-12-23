@@ -537,6 +537,15 @@ const findShellValues =
     });
   };
 
+// A list of pairs parts them with a comma, and `H=token=,region=eu` holds an
+// empty token. At the start of a word a comma belongs to the value, as in
+// `DB_PASSWORD=,ab=`.
+const LIST_SIGNS: ReadonlySet<string | undefined> = new Set(["=", ","]);
+const NEXT_PAIR_RE = /,+(?:[^\s=;&|,]+=|\s|$)/uy;
+
+const isEmptyInList = (text: string, key: number, value: number): boolean =>
+  LIST_SIGNS.has(text[key - 1]) && readAt(NEXT_PAIR_RE, text, value) !== "";
+
 // Under a key that is not a secret, only a quoted value is read, for the
 // `key=value` words it may hold. A chain such as `a=b=c=d` is scanned once.
 const findAssignedValues = (
@@ -553,9 +562,9 @@ const findAssignedValues = (
 
     const start = match.index + match[0].length;
 
-    const isSecret = looksSecret(
-      (match.groups?.key ?? "").replaceAll(QUOTING_RE, "")
-    );
+    const isSecret =
+      looksSecret((match.groups?.key ?? "").replaceAll(QUOTING_RE, "")) &&
+      !isEmptyInList(text, match.index, start);
 
     const value = isSecret
       ? readValue(text, start)
@@ -823,17 +832,21 @@ const REFERENCE_BEHIND_QUOTE_RE = /^["']+(?:\$\{?\w+\}?["']*)?$/u;
 // end of a long one lies behind the text that is judged.
 const OPENING_DEFAULT_RE = /^(?:[\\`"']*\$\{\w+:?-)+(?<text>[^}]*)/u;
 
+const isLiteral = (value: string): boolean =>
+  isMaskedSecretValue(value) ||
+  isMaskedSecretValue(OPENING_DEFAULT_RE.exec(value)?.groups?.text ?? "");
+
 const holdsSecret = (value: string): boolean => {
   const rest = value.replace(QUOTED_REFERENCE_RE, "");
 
-  if (VALUE_END_RE.test(rest) || REFERENCE_BEHIND_QUOTE_RE.test(value)) {
-    return false;
-  }
-
-  const text = OPENING_DEFAULT_RE.exec(value)?.groups?.text ?? "";
-
-  return isMaskedSecretValue(value) || isMaskedSecretValue(text);
+  return (
+    !(VALUE_END_RE.test(rest) || REFERENCE_BEHIND_QUOTE_RE.test(value)) &&
+    isLiteral(value)
+  );
 };
+
+const holdsShellSecret = (value: string): boolean =>
+  value.startsWith(",") ? isLiteral(value) : holdsSecret(value);
 
 // `find` gives the places where a secret can be, and `isSecret` judges the
 // value there. Without it, each place holds a secret. `needs` is a text that
@@ -858,7 +871,7 @@ const COMMAND_FINDERS: readonly Finder[] = [
   },
   {
     find: findAssignments(SHELL_ASSIGNMENT),
-    isSecret: holdsSecret,
+    isSecret: holdsShellSecret,
     needs: "=",
   },
   {
@@ -1033,7 +1046,7 @@ const findSecrets: FindSpans = (text, escapeCharacter) => {
   ];
 };
 
-const NOT_IN_A_WORD_RE = /[\s,;&|()<>"'`\\]/gu;
+const NOT_IN_A_WORD_RE = /[\s;&|()<>"'`\\]/gu;
 
 // `sh -c <script>`, and the healthcheck form `CMD-SHELL <script>`.
 const SCRIPT_FLAG_RE = /^(?:-\w*c|-command|\/c|cmd-shell)$/iu;
