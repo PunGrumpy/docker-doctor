@@ -139,6 +139,7 @@ export interface YamlObject {
 // which the parser refuses before it builds.
 const SET_TAG = "tag:yaml.org,2002:set";
 const ORDERED_MAP_TAG = "tag:yaml.org,2002:omap";
+const PAIRS_TAG = "tag:yaml.org,2002:pairs";
 
 const SCALAR_TYPES = new Set([
   "string",
@@ -277,6 +278,26 @@ class YamlBuilder {
     return target;
   }
 
+  // yaml takes each item of an `!!omap` or `!!pairs` list for a pair, so a
+  // list, an empty mapping or null becomes a key without a value. Compose
+  // reads the list as written and has no key to refuse there, so this leaves
+  // such an item out.
+  #itemsOf({ items, tag }: YAMLSeq): unknown[] {
+    if (tag !== ORDERED_MAP_TAG && tag !== PAIRS_TAG) {
+      return items;
+    }
+
+    return items.filter((item) => {
+      if (!isPair(item) || item.value !== null) {
+        return true;
+      }
+
+      const key = resolveNode(item.key, this.#targets);
+
+      return !(isCollection(key) || (isScalar(key) && key.value === null));
+    });
+  }
+
   #buildSeq(node: YAMLSeq): YamlValue[] {
     const seq: YamlValue[] = [];
 
@@ -285,7 +306,7 @@ class YamlBuilder {
     // yaml reads a pair in a flow sequence, as in `[a: 1]`, as a mapping.
     // Only the pairs tag keeps an item as a pair, and yaml builds it as a
     // mapping of its own.
-    for (const item of node.items) {
+    for (const item of this.#itemsOf(node)) {
       if (isPair(item)) {
         const map: YamlObject = {};
 
@@ -306,7 +327,7 @@ class YamlBuilder {
 
     this.#built.set(node, map);
 
-    for (const item of node.items) {
+    for (const item of this.#itemsOf(node)) {
       if (isPair(item)) {
         const key = this.#buildKey(nodeOrNull(item, "key"));
         const value = this.build(nodeOrNull(item, "value"));

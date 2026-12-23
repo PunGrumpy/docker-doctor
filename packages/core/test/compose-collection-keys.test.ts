@@ -40,6 +40,7 @@ const REFUSED: [string, string[], string][] = [
     ["x-a: !!omap", "  - [k]: v"],
     "line 2, column 5",
   ],
+  ["a list in pairs", ["x-a: !!pairs", "  - [k]: v"], "line 2, column 5"],
   ["a mapping in a flow list", ["x-a: [{k: v}: v]"], "line 1, column 7"],
   [
     "a list in a merged mapping",
@@ -69,6 +70,8 @@ const NULL_KEYS: [string, string[], string][] = [
   ],
   ["an alias to null", ["x-a: &a ~", "x-b: {*a : v}"], "line 2, column 7"],
   ["in a set", ["x-a: !!set", "  ? ~"], "line 2, column 5"],
+  ["in an ordered map", ["x-a: !!omap", "  - ~: v"], "line 2, column 5"],
+  ["in pairs", ["x-a: !!pairs", "  - ~: v"], "line 2, column 5"],
   ["in a flow list", ["x-a: [~: v]"], "line 1, column 7"],
 ];
 
@@ -140,6 +143,32 @@ describe("a mapping key that is null", () => {
 
     expect(readComposeFile(content, COMPOSE).document).toEqual({
       "x-a": { "": "a", null: "c", "~": "b" },
+    });
+  });
+});
+
+// `docker compose config` 2.40.3 reads each of these as the plain list.
+const PLAIN_ITEMS = [
+  "{}",
+  "{a: b}, {}",
+  "[]",
+  "[k]",
+  "~",
+  "a, ~",
+  "*list",
+  "*empty",
+];
+
+describe("an item of a tagged list that is no pair", () => {
+  test.each(
+    ["!!omap", "!!pairs"].flatMap((tag) =>
+      PLAIN_ITEMS.map((items) => `${tag} [${items}]`)
+    )
+  )("is no key to refuse in %s", (value) => {
+    const content = `x-list: &list [k]\nx-empty: &empty ~\nx-a: ${value}\nx-b: c\n`;
+
+    expect(readComposeFile(content, COMPOSE).document).toMatchObject({
+      "x-b": "c",
     });
   });
 });
