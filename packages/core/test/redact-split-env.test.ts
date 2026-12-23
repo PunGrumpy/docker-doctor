@@ -30,6 +30,7 @@ const SECRET_LINES = [
   `ENV DB_PASSWORD=ab&${FAKE_VALUE}|${FAKE_VALUE}`,
   `ENV DB_PASSWORD=ab" ${FAKE_VALUE}"${FAKE_VALUE}`,
   `ENV DSN host=db password=ab;${FAKE_VALUE}`,
+  `ENV DSN="host=db password=" API_TOKEN=${FAKE_VALUE}`,
   `ENV NAME=${FAKE_TOKEN}`,
   `ARG NAME="${FAKE_TOKEN}"`,
   `ONBUILD ENV DB_PASSWORD ${FAKE_VALUE}`,
@@ -236,6 +237,20 @@ describe("a split ENV shows all but the value", () => {
     [
       ["\uFEFF# note \\", "ARG DB_PASS\\", `WORD=${FAKE_VALUE}`],
       ["\uFEFF# note \\", "ARG DB_PASS\\", "WORD=***"],
+    ],
+    [
+      [
+        'ENV DSN="host=db password=\\',
+        '" \\',
+        `  API_TOKEN=${FAKE_VALUE} \\`,
+        "  PORT=80",
+      ],
+      [
+        'ENV DSN="host=db password=***',
+        '" \\',
+        "  API_TOKEN=*** \\",
+        "  PORT=80",
+      ],
     ],
     [
       ["RUN make && \\", "  env API_TOKEN image \\", "  && echo done"],

@@ -51,6 +51,7 @@ const PAIRS: readonly Spell[] = [
   ({ key, value }) => `URL=https://h.example/x?a=b ${key}=${value}`,
   ({ key, value }) => `URL="https://me:ab@h.example/x?a=b" ${key}=${value}`,
   () => "MODE=prod",
+  () => 'DSN="host=db password="',
   () => 'TITLE="a b"',
 ];
 

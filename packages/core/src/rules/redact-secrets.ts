@@ -729,14 +729,15 @@ const omitContinuations = (
 const withPlainBlanks = (text: string): string =>
   replaceNextLine(text).replaceAll("\r", " ");
 
-const withoutQuotesAtEnd = (text: string, { end, start }: Span): Span => {
+// No span for `password="`, where the quote is all that stands behind the key.
+const withoutQuotesAtEnd = (text: string, { end, start }: Span): Span[] => {
   let last = end;
 
   while (last > start && isQuote(text[last - 1])) {
     last -= 1;
   }
 
-  return { end: last, start };
+  return last > start ? [{ end: last, start }] : [];
 };
 
 // The variables that an ENV or ARG sets. `ENV KEY value` sets one, and its value
@@ -782,7 +783,7 @@ const findVariableSecrets = (
       }
 
       return variableEnd === undefined
-        ? [withoutQuotesAtEnd(args, { end, start })]
+        ? withoutQuotesAtEnd(args, { end, start })
         : [{ end: Math.max(end, variableEnd), start }];
     }
   );
