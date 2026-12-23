@@ -167,6 +167,8 @@ const SHELL_PLACES = [
   ["RUN (DB_PASSWORD=", " ./run)"],
   ["RUN export A=b DB_PASSWORD=", " C=d"],
   ["RUN login --password=", " --port 80"],
+  ["RUN login --password ", " --port 80"],
+  ["RUN echo password = ", " >> login"],
   ["CMD login --password=", ""],
 ] as const;
 

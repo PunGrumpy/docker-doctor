@@ -18,6 +18,9 @@ const COMMANDS = [
   String.raw`RUN printf "user: me\npassword: ·\n" > /app/config.yml`,
   String.raw`RUN printf "machine git.test\nlogin me\npassword ·\n" > ~/.netrc`,
   "RUN echo '-----BEGIN RSA PRIVATE KEY-----·-----END RSA PRIVATE KEY-----'",
+  'RUN if [ -n "$A" ]; then echo token = ·; else echo hello; fi',
+  "RUN echo password = · | tee -a app.conf && echo done",
+  `RUN python3 -c "import os; token = ·; print(token, 1)"`,
 ];
 
 describe("a credential file that a Dockerfile writes", () => {
@@ -37,6 +40,16 @@ describe("a credential file that a Dockerfile writes", () => {
         String.raw`RUN echo "${begin}\n${VALUE}\n${end}" > ~/.ssh/id_rsa`,
       ])
     ).toEqual([`RUN echo "${begin}***${end}" > ~/.ssh/id_rsa`]);
+  });
+
+  test("hides a setting with a quote in it up to the end of its string", () => {
+    expect(
+      redactSecretLines([
+        `RUN echo 'password = it"s two' >> app.conf && echo "user = me" >> app.conf`,
+      ])
+    ).toEqual([
+      `RUN echo 'password = ***' >> app.conf && echo "user = me" >> app.conf`,
+    ]);
   });
 
   test("hides the credentials in a heredoc", () => {
@@ -88,6 +101,25 @@ describe("a credential file that a Dockerfile writes", () => {
   });
 
   test.each([
+    ["password = it's two words", "password = ***"],
+    ['password = "two words', "password = ***"],
+    ["  password = two words # note", "  password = ***"],
+    ["#password = two words", "#password = ***"],
+    ["; password = two words", "; password = ***"],
+    ["user = me, password = two, id = 1", "user = me, password = *** id = 1"],
+    ["if x; then echo token = two; fi", "if x; then echo token = ***; fi"],
+    ["const token = get('two words'); run()", "const token = ***); run()"],
+    ['token = "$TOKEN" # note', 'token = "$TOKEN" # note'],
+  ])("reads the setting %s in a heredoc", (line, shown) => {
+    expect(redactSecretLines(["RUN <<EOF", line, "user = me", "EOF"])).toEqual([
+      "RUN <<EOF",
+      shown,
+      "user = me",
+      "EOF",
+    ]);
+  });
+
+  test.each([
     `RUN echo '{"auth":"$AUTH","password":"\${PW}"}' > config.json`,
     `RUN echo '{"tokens": "10", "user": "me"}' > config.json`,
     "RUN echo '<password></password><id>x</id>' > settings.xml",
@@ -95,6 +127,7 @@ describe("a credential file that a Dockerfile writes", () => {
     "RUN echo machine git.test login me password $PW > ~/.netrc",
     String.raw`RUN echo "-----BEGIN PRIVATE KEY-----\n$KEY\n-----END PRIVATE KEY-----"`,
     "RUN test -n password -a x = y",
+    `RUN python3 -c "token == 'abc' or exit(1)"`,
     'RUN grep -q "-----BEGIN PRIVATE KEY-----" /etc/ssl/private/server.pem && echo ok',
     "RUN grep -q -- '-----BEGIN RSA PRIVATE KEY-----' certs/production/server2/private/keys/deployment/Main.pem && echo ok",
     `RUN grep -q "-----BEGIN PRIVATE KEY-----" key && echo "${"0123456789abcdef".repeat(4)}  key" | sha256sum -c`,
@@ -165,6 +198,11 @@ describe("the scan for credential files on a long line", () => {
     "a  ",
     "a = ",
     "a = '",
+    "password = ",
+    'password = "',
+    '"password = ',
+    "password = 'a'b",
+    "#password = a\n",
     "password a\n",
     "login a password ",
     "login ",

@@ -373,8 +373,16 @@ const SINGLE_QUOTED_VARIABLE_RE =
 const JSON_PAIR_RE = /"(?<key>[\w.-]+)"\s*:\s*"(?<value>(?:[^"\\]|\\.)+)/gsu;
 const XML_ELEMENT_RE = /<(?<key>[\w.-]+)>(?<value>[^<]+)/gu;
 
+// The value of a setting is the rest of its line or of its string. Among the
+// words of a command it is one word, as in `echo token = <value>; exit`.
 const SETTING_LINE_RE =
-  /(?<![^\s"'])(?<key>[\w.-]+)[ \t]+=[ \t]*(?<value>"[^"\n]*"|'[^'\n]*'|[^\n"']+)/gu;
+  /^[ \t]*(?:[#;][ \t]*)?(?<key>\w[\w.-]*)[ \t]+=(?!=)[ \t]*(?<value>\S[^\r\n]*)/gmu;
+
+const QUOTED_SETTING_RE =
+  /(?<open>["'])[ \t]*(?<key>\w[\w.-]*)[ \t]+=(?!=)[ \t]*(?<value>(?:(?!\k<open>)[^\r\n])+)/gu;
+
+const SETTING_WORDS_RE = /(?<=[ \t])(?<key>\w[\w.-]*)[ \t]+=(?!=)[ \t]*/gu;
+const SETTING_WORD_RE = /"(?:[^"\\]|\\.)*"|'[^']*'|(?:[^\s;&|"'\\]|\\.)+/suy;
 
 // `machine <host> login <name> password <value>` in `~/.netrc`, where the
 // password can stand on a line of its own.
@@ -452,23 +460,23 @@ const isSecretHeader = ({
 
 // A trailing `# comment` is not part of the value: `${DB_PASSWORD} # note`
 // still names a variable.
-const isSecretMapping = ({
-  key = "",
-  sep = "",
-  value = "",
-}: Groups): boolean => {
+const withoutComment = (value: string): string => {
   const comment = value.search(COMMENT_START_RE);
 
-  return (
-    isSecretField(key, sep) &&
-    isLiteralCredential(comment === -1 ? value : value.slice(0, comment))
-  );
+  return comment === -1 ? value : value.slice(0, comment);
 };
+
+const isSecretMapping = ({ key = "", sep = "", value = "" }: Groups): boolean =>
+  isSecretField(key, sep) && isLiteralCredential(withoutComment(value));
+
+const isSecretSetting = ({ key = "", value = "" }: Groups): boolean =>
+  looksSecret(key) && isMaskedSecretValue(withoutComment(value).trimEnd());
 
 const isSecretEnv = ({ key = "", value = "" }: Groups): boolean =>
   looksSecret(key) && isMaskedSecretValue(value.trimEnd());
 
-const isSecretFlag = ({ flag = "" }: Groups): boolean => looksSecret(flag);
+const isSecretName = ({ flag = "", key = flag }: Groups): boolean =>
+  looksSecret(key);
 
 // Docker names two tokens in one word each.
 const DOCKER_TOKEN_RE = /^(?:identity|registry)token$/u;
@@ -884,9 +892,16 @@ const COMMAND_FINDERS: readonly Finder[] = [
     needs: "=",
   },
   {
-    find: findShellValues(SPACED_FLAG_RE, isSecretFlag),
+    find: findShellValues(SPACED_FLAG_RE, isSecretName),
     isSecret: isMaskedSecretValue,
     needs: "-",
+  },
+  {
+    find: findShellValues(SETTING_WORDS_RE, isSecretName, (text, start) =>
+      readAt(SETTING_WORD_RE, text, start)
+    ),
+    isSecret: isMaskedSecretValue,
+    needs: "=",
   },
   { find: findConfigSetValues, isSecret: isMaskedSecretValue, needs: "set" },
   { find: findCommandPasswords, isSecret: isMaskedSecretValue, needs: "" },
@@ -907,7 +922,8 @@ const TEXT_FINDERS: readonly Finder[] = [
   { find: findProviderTokens, needs: "" },
   { find: findValues(JSON_PAIR_RE, isSecretJson), needs: '"' },
   { find: findValues(XML_ELEMENT_RE, isSecretEnv), needs: "</" },
-  { find: findValues(SETTING_LINE_RE, isSecretEnv), needs: "=" },
+  { find: findValues(SETTING_LINE_RE, isSecretSetting), needs: "=" },
+  { find: findValues(QUOTED_SETTING_RE, isSecretSetting), needs: "=" },
   { find: findValues(NETRC_RE, isLiteralValue), needs: "password" },
   { find: findValues(NETRC_LINE_RE, isLiteralValue), needs: "password" },
   { find: findValues(PRIVATE_KEY_RE, holdsKeyLine), needs: "PRIVATE KEY" },
@@ -1661,7 +1677,7 @@ const SUBJECT_FINDERS: readonly Finder[] = [
     needs: "=",
   },
   {
-    find: findShellValues(SPACED_FLAG_RE, isSecretFlag, (text, start) =>
+    find: findShellValues(SPACED_FLAG_RE, isSecretName, (text, start) =>
       readAt(FLAG_VALUE_RE, text, start)
     ),
     isSecret: isMaskedSecretValue,
