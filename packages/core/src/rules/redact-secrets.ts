@@ -858,10 +858,15 @@ const readEnvArguments = (
   return keyword === "ENV" || keyword === "ARG" ? { args, keyword } : null;
 };
 
+// A heredoc or a Compose file may hold a Dockerfile, whose instructions the
+// parser does not list. In a script there, `env` is a command.
+const CAPITAL_ENV_RE = /^\s*(?:ARG|ENV|ONBUILD)\b/u;
+
 // The secrets of an ENV or ARG in joined lines. BuildKit takes each continuation
 // out, so `ENV DB_SEC\` and `RET=value` below it set DB_SECRET.
 const findEnvInstructionSecrets = (
   text: string,
+  isInstruction: boolean,
   escapeCharacter: EscapeCharacter
 ): Span[] => {
   const { joined, places } = omitContinuations(text, escapeCharacter);
@@ -875,14 +880,26 @@ const findEnvInstructionSecrets = (
 
   const start = line.length - env.args.length;
 
+  const variables =
+    isInstruction || CAPITAL_ENV_RE.test(line)
+      ? [
+          // The flags. ENV and ARG have none, but the rule reads them as
+          // variables.
+          ...findVariableSecrets("ARG", line.slice(0, start), escapeCharacter),
+          ...moveSpans(
+            findVariableSecrets(
+              env.keyword,
+              line.slice(start),
+              escapeCharacter
+            ),
+            start
+          ),
+        ]
+      : [];
+
   const spans = [
     ...(line === text ? [] : findSecrets(line, escapeCharacter)),
-    // The flags. ENV and ARG have none, but the rule reads them as variables.
-    ...findVariableSecrets("ARG", line.slice(0, start), escapeCharacter),
-    ...moveSpans(
-      findVariableSecrets(env.keyword, line.slice(start), escapeCharacter),
-      start
-    ),
+    ...variables,
   ];
 
   return moveSpans(spans, joined.indexOf(written)).map((span) => ({
@@ -998,9 +1015,6 @@ const escapeCharacterOf = ([
   return directive?.value === "`" ? "`" : "\\";
 };
 
-// A heredoc may write a Dockerfile, whose instructions the parser does not list.
-const CAPITAL_ENV_RE = /^\s*(?:ARG|ENV|ONBUILD)\b/u;
-
 // The indexes of the lines BuildKit joins into one, each run in order. A
 // comment or blank line is a run of its own, so the run around it holds
 // only the lines whose text BuildKit keeps. A line of text may end in a
@@ -1044,22 +1058,21 @@ const findJoinedRuns = (
 // as many lines as it had.
 const redactJoinedRuns = (
   lines: readonly string[],
+  instructions: ReadonlySet<number>,
   escapeCharacter: EscapeCharacter
 ): string[] => {
   const masked = [...lines];
-
-  const instructions = new Set(
-    readKnownInstructions(lines.join("\n"), escapeCharacter).map(
-      ({ line }) => line - 1
-    )
-  );
 
   for (const run of findJoinedRuns(lines, instructions, escapeCharacter)) {
     const text = run.map((index) => lines[index]).join("\n");
 
     const spans = [
       ...findSecrets(text, escapeCharacter),
-      ...findEnvInstructionSecrets(text, escapeCharacter),
+      ...findEnvInstructionSecrets(
+        text,
+        instructions.has(run[0]),
+        escapeCharacter
+      ),
     ];
 
     const joined = maskSpans(text, inOrder(spans)).split("\n");
@@ -1072,18 +1085,13 @@ const redactJoinedRuns = (
   return masked;
 };
 
-/**
- * Masks the lines of a file like `redactSecrets`, and also a secret value
- * that starts on a later line than its key: a YAML block scalar under a
- * secret key, the word after a secret flag that ends a line with `\`, or a
- * `config set` value on a line joined to its key with `\`. Lines are joined as
- * BuildKit joins them, with the escape character a Dockerfile sets. An ENV or
- * ARG, also one in a heredoc, is read as `no-secrets-in-env` reads it, and what
- * the rule reports is masked.
- */
-export const redactSecretLines = (lines: readonly string[]): string[] => {
-  const escapeCharacter = escapeCharacterOf(lines);
-  const joinedRuns = redactJoinedRuns(lines, escapeCharacter);
+// The instructions are the indexes of the lines where one starts.
+const redactLines = (
+  lines: readonly string[],
+  instructions: ReadonlySet<number>,
+  escapeCharacter: EscapeCharacter
+): string[] => {
+  const joinedRuns = redactJoinedRuns(lines, instructions, escapeCharacter);
   let continuation: Continuation = { kind: "none" };
 
   return lines.map((line, index) => {
@@ -1108,3 +1116,27 @@ export const redactSecretLines = (lines: readonly string[]): string[] => {
     return masked;
   });
 };
+
+/**
+ * Masks the lines of a file like `redactSecrets`, and also a secret value
+ * that starts on a later line than its key: a YAML block scalar under a
+ * secret key, the word after a secret flag that ends a line with `\`, or a
+ * `config set` value on a line joined to its key with `\`. Lines are joined as
+ * BuildKit joins them, with the escape character a Dockerfile sets. An ENV or
+ * ARG, also one in a heredoc, is read as `no-secrets-in-env` reads it, and what
+ * the rule reports is masked.
+ */
+export const redactSecretLines = (lines: readonly string[]): string[] => {
+  const escapeCharacter = escapeCharacterOf(lines);
+
+  const instructions = readKnownInstructions(
+    lines.join("\n"),
+    escapeCharacter
+  ).map(({ line }) => line - 1);
+
+  return redactLines(lines, new Set(instructions), escapeCharacter);
+};
+
+/** Masks the lines of a Compose file, which has no instructions of its own. */
+export const redactComposeLines = (lines: readonly string[]): string[] =>
+  redactLines(lines, new Set(), "\\");

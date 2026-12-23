@@ -1,7 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
-import { redactSecretLines } from "../src/rules/redact-secrets";
+import {
+  redactComposeLines,
+  redactSecretLines,
+} from "../src/rules/redact-secrets";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import { GO_SPACES } from "./go-spaces";
 
@@ -314,6 +317,42 @@ describe("a split ENV shows all but the value", () => {
   ])("%j", (lines, frame) => {
     expect(redactSecretLines(lines)).toEqual(frame);
   });
+});
+
+// The command as the frame shows it in a heredoc and in a Compose file.
+const inScripts = (command: string): string[][] => [
+  redactSecretLines(["RUN <<EOF", command, "EOF"]).slice(1, -1),
+  redactComposeLines(["    command: |", command]).slice(1),
+];
+
+// In a script, `env` runs a program, whose name can stand behind a variable's.
+describe("an env command in a script", () => {
+  test.each([
+    'env DB_PASSWORD="$(cat /run/db)" ./start',
+    "env --unset API_TOKEN /usr/local/bin/app",
+    "env --chdir=/app DB_PASSWORD ./start --port 80",
+  ])("%s stays as it is", (command) => {
+    expect(inScripts(command)).toEqual([[command], [command]]);
+  });
+
+  test("hides a password that it sets", () => {
+    const masked = ["env API_TOKEN=*** ./start"];
+
+    expect(inScripts(`env API_TOKEN=${FAKE_VALUE} ./start`)).toEqual([
+      masked,
+      masked,
+    ]);
+  });
+});
+
+test("an ENV of the Dockerfile in a Compose file is hidden whole", () => {
+  const above = ["      dockerfile_inline: |", "        FROM alpine:3.21"];
+  const line = `        ENV DB_PASSWORD=ab;${FAKE_VALUE} MODE=prod`;
+
+  expect(redactComposeLines([...above, line])).toEqual([
+    ...above,
+    "        ENV DB_PASSWORD=*** MODE=prod",
+  ]);
 });
 
 // The program that reads the variable takes the blank into the password.
