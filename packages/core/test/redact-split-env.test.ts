@@ -30,6 +30,7 @@ const SECRET_LINES = [
   `ENV DB_PASSWORD=ab&${FAKE_VALUE}|${FAKE_VALUE}`,
   `ENV DB_PASSWORD=ab" ${FAKE_VALUE}"${FAKE_VALUE}`,
   `ENV DSN host=db password=ab;${FAKE_VALUE}`,
+  `ENV DSN='host=db password="ab ${FAKE_VALUE}"c'`,
   `ENV DSN="host=db password=" API_TOKEN=${FAKE_VALUE}`,
   `ENV NAME=${FAKE_TOKEN}`,
   `ARG NAME="${FAKE_TOKEN}"`,
@@ -232,7 +233,7 @@ describe("a split ENV shows all but the value", () => {
     ],
     [
       ["ENV DB_PASSWORD \\", `\uFEFF#${FAKE_VALUE}`],
-      ["ENV DB_PASSWORD ***", "\uFEFF***"],
+      ["ENV DB_PASSWORD ***", "***"],
     ],
     [
       ["\uFEFF# note \\", "ARG DB_PASS\\", `WORD=${FAKE_VALUE}`],
@@ -290,6 +291,50 @@ describe("a split ENV shows all but the value", () => {
     ],
   ])("%j", (lines, frame) => {
     expect(redactSecretLines(lines)).toEqual(frame);
+  });
+});
+
+// The program that reads the variable takes the blank into the password.
+describe("a password with a blank inside a longer value", () => {
+  test.each([
+    [
+      String.raw`ENV DSN="host=db password=\"ab ${FAKE_VALUE}\""`,
+      String.raw`ENV DSN="host=db password=***"`,
+    ],
+    [
+      String.raw`ENV DSN="host=db password=ab\ ${FAKE_VALUE}" MODE=prod`,
+      String.raw`ENV DSN="host=db password=***" MODE=prod`,
+    ],
+    [
+      `ENV DSN='host=db password="ab ${FAKE_VALUE}" user=app'`,
+      "ENV DSN='host=db password=*** user=app'",
+    ],
+    [
+      String.raw`ENV DSN='host=db password="ab\" ${FAKE_VALUE}" user=app'`,
+      "ENV DSN='host=db password=***'",
+    ],
+    [
+      `ENV DSN="host=db password=" TITLE="" API_TOKEN=${FAKE_VALUE}`,
+      'ENV DSN="host=db password=" TITLE="" API_TOKEN=***',
+    ],
+    [`ENV API_TOKEN\uFEFFab ${FAKE_VALUE}`, "ENV API_TOKEN\uFEFF***"],
+    [`ENV API_TOKEN\uFEFFa=b ${FAKE_VALUE}`, "ENV API_TOKEN\uFEFF***"],
+    [`ENV API_TOKEN\uFEFF${FAKE_VALUE}`, "ENV API_TOKEN\uFEFF***"],
+    [
+      String.raw`ENV DSN host=db password=ab\ ${FAKE_VALUE}`,
+      "ENV DSN host=db password=***",
+    ],
+    [
+      String.raw`ENV DSN "host=db password=\"ab ${FAKE_VALUE}\""`,
+      'ENV DSN "host=db password=***"',
+    ],
+    [
+      `ENV DSN="host=db password=${FAKE_VALUE} user=app" MODE=prod`,
+      'ENV DSN="host=db password=*** user=app" MODE=prod',
+    ],
+  ])("%s", (line, frame) => {
+    expect(reportsSecret(`FROM alpine:3.21\n${line}`)).toBe(true);
+    expect(redactSecretLines([line])).toEqual([frame]);
   });
 });
 

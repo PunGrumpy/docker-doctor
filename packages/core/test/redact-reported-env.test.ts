@@ -45,6 +45,10 @@ const PAIRS: readonly Spell[] = [
   ({ key, value }) => `${key}=ab\\ ${value}`,
   ({ key, value }) => `DSN="host=db ${key}=${value}"`,
   ({ key, value }) => `DSN='host=db ${key}=ab;${value}'`,
+  ({ key, value }) => `DSN="host=db ${key}=\\"ab ${value}\\""`,
+  ({ key, value }) => `DSN="host=db ${key}=ab\\ ${value}"`,
+  ({ key, value }) => `DSN='host=db ${key}="ab\\" ${value}"'`,
+  ({ key, value }) => `DSN='host=db ${key}=ab"c ${value}" d'`,
   ({ key, value }) => `GET="-H 'Cookie: a=b' ${key}=${value}"`,
   ({ key, value }) => `GET='-H "Cookie: a=b; ${key}=${value}"'`,
   ({ key, value }) => `GET="curl -u me:ab ${key}=${value}"`,
@@ -60,6 +64,8 @@ const LEGACY_FORMS: readonly Spell[] = [
   ({ key, value }) => `${key} ab;${value} c`,
   ({ key, value }) => `${key} "Authorization: Bearer ${value}"`,
   ({ key, value }) => `DSN host=db ${key}=${value}`,
+  ({ key, value }) => `DSN host=db ${key}=ab\\ ${value}`,
+  ({ key, value }) => `DSN "host=db ${key}=\\"ab ${value}\\""`,
   ({ key, value }) => `GET curl --token ab ${key}=ab&${value}`,
 ];
 

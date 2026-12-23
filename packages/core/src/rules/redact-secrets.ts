@@ -729,71 +729,105 @@ const omitContinuations = (
 const withPlainBlanks = (text: string): string =>
   replaceNextLine(text).replaceAll("\r", " ");
 
-// No span for `password="`, where the quote is all that stands behind the key.
-const withoutQuotesAtEnd = (text: string, { end, start }: Span): Span[] => {
-  let last = end;
-
-  while (last > start && isQuote(text[last - 1])) {
-    last -= 1;
-  }
-
-  return last > start ? [{ end: last, start }] : [];
-};
-
 // The variables that an ENV or ARG sets. `ENV KEY value` sets one, and its value
-// is the rest of the text, so its words are no variables.
+// is the rest of the text.
 const findVariables = (
   instruction: string,
   args: string,
   escapeCharacter: EscapeCharacter
 ): EnvVariable[] => {
-  const variables = splitEnvWords(args, escapeCharacter).map(
-    ({ end, start }) => {
-      const [key] = args.slice(start, end).split("=", 1);
+  const words = splitEnvWords(args, escapeCharacter);
 
-      return { end, key, start: start + key.length + "=".length };
-    }
-  );
+  const variables = words.map(({ end, start }) => {
+    const [key] = args.slice(start, end).split("=", 1);
+
+    return { end, key, start: start + key.length + "=".length };
+  });
 
   const [first] = variables;
 
   return instruction === "ENV" && first !== undefined && first.start > first.end
-    ? []
+    ? words
+        .slice(1, 2)
+        .map(({ start }) => ({ end: args.length, key: first.key, start }))
     : variables;
 };
 
+// A value that a blank ends, or a closing quote. The quote behind it closes the
+// variable around it.
+const PLAIN_VALUE_RE =
+  /(?:"[^"'\\`]*"|'[^"'\\`]*'|[^\s"'\\`]+)(?=["']?(?:\s|$))/uy;
+
+// Where the value of a word inside a variable ends. When it is not plain, the
+// program that reads the variable decides how far a quote or an escape reaches,
+// so the rest of the variable counts.
+const innerValueEnd = (
+  args: string,
+  { end, start }: Span,
+  variableEnd: number
+): number => {
+  PLAIN_VALUE_RE.lastIndex = start;
+
+  const plain = PLAIN_VALUE_RE.exec(args);
+  const plainEnd = start + (plain?.[0].length ?? 0);
+
+  if (plain !== null && plainEnd <= variableEnd && end <= plainEnd + 1) {
+    return plainEnd;
+  }
+
+  const last = Math.max(end, variableEnd);
+
+  return isQuote(args[last - 1]) ? last - 1 : last;
+};
+
+// The secrets that `no-secrets-in-env` reports. The rule ends a value at a
+// blank, also inside quotes. To BuildKit, the value of a variable goes on there.
+const findReportedSecrets = (
+  instruction: string,
+  args: string,
+  variables: readonly EnvVariable[]
+): Span[] => {
+  const spans: Span[] = [];
+  let at = 0;
+
+  for (const { end, key, start } of findEnvSecrets(instruction, args)) {
+    while (at + 1 < variables.length && variables[at + 1].start <= start) {
+      at += 1;
+    }
+
+    // The rule takes a byte order mark for a blank, so it may find a value where
+    // BuildKit sees one word.
+    const variable = variables.at(at) ?? { end, start };
+
+    const last =
+      variable.start === start
+        ? variable.end
+        : innerValueEnd(args, { end, start }, variable.end);
+
+    // In `password="`, the closing quote is all that stands behind the key.
+    if (looksSecret(key) && last > start) {
+      spans.push({ end: last, start });
+    }
+  }
+
+  return spans;
+};
+
 // The secret values of an ENV or ARG, those that `no-secrets-in-env` reports
-// included. The rule ends a value at a blank, also inside quotes. To BuildKit,
-// the value of a variable goes on there, and a quote behind a word inside the
-// value closes the value.
+// included.
 const findVariableSecrets = (
   instruction: string,
   args: string,
   escapeCharacter: EscapeCharacter
 ): Span[] => {
   const variables = findVariables(instruction, args, escapeCharacter);
-  const ends = new Map(variables.map(({ end, start }) => [start, end]));
-
-  const reported = findEnvSecrets(instruction, args).flatMap(
-    ({ end, key, start }) => {
-      const variableEnd = ends.get(start);
-
-      if (!looksSecret(key)) {
-        return [];
-      }
-
-      return variableEnd === undefined
-        ? withoutQuotesAtEnd(args, { end, start })
-        : [{ end: Math.max(end, variableEnd), start }];
-    }
-  );
 
   const named = variables.filter(
     ({ end, key, start }) =>
       looksSecret(key) && isMaskedSecretValue(args.slice(start, end))
   );
 
-  return [...reported, ...named];
+  return [...findReportedSecrets(instruction, args, variables), ...named];
 };
 
 const moveSpans = (spans: readonly Span[], by: number): Span[] =>
