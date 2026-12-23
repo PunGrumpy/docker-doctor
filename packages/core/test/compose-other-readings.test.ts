@@ -159,12 +159,17 @@ test.each([
 });
 
 // To Compose 2.40 the comma is a part of each of these tags.
-test.each(["a: [!x,y b]\n", "a: {b: !x,c: d}\n", "a: {b: !x, true}\n"])(
-  "refuses the tag in %j",
-  (yaml) => {
-    expect(String(read(yaml).error)).toContain("A tag ends only at a blank");
-  }
-);
+test.each([
+  "a: [!x,y b]\n",
+  "a: [b, !x]: c]\n",
+  "a: {b: !x,c: d}\n",
+  "a: {b: !x, true}\n",
+  "a: {b: !x, c:d}\n",
+  "a: {b: !x, c:}\n",
+  "a: {b: !x, c :d}\n",
+])("refuses the tag in %j", (yaml) => {
+  expect(String(read(yaml).error)).toContain("A tag ends only at a blank");
+});
 
 // The last colon of these is a part of the item in Compose 2.40. Later versions
 // read a mapping there, and Compose then refuses the file.

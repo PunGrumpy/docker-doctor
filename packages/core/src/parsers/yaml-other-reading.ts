@@ -84,10 +84,14 @@ class KeyColumn {
 const TAG_END_RE = /[ \t\r\n]|$/uy;
 
 // go-yaml v3 reads a comma or a `]` behind a tag as a part of the tag, up to
-// the next blank. A list has the same items either way, but for an empty one.
-// In braces go-yaml v3 refuses a `}` there, and the colon of the next key.
-const TAG_END_IN_BRACKETS_RE = /[\]}]|,?(?:[ \t\r\n]|$)/uy;
-const TAG_END_BEFORE_KEY_RE = /,[ \t\r\n]+(?:\}|["']?[\w.-]+["']?[ \t]*:)/uy;
+// the next blank. A list has the same items either way, but for an empty one,
+// unless it goes on behind that `]`, as in `[!x]: b]`. In braces go-yaml v3
+// refuses a `}` there, and the colon of the next key. The colon of `b:c` ends
+// no key, so there `b:c` is the value of the tag.
+const TAG_END_IN_BRACKETS_RE = /[\]}](?!:)|,?(?:[ \t\r\n]|$)/uy;
+
+const TAG_END_BEFORE_KEY_RE =
+  /,[ \t\r\n]+(?:\}|[\w.-]+[ \t]*:[ \t\r\n]|(?<quote>["'])[\w.-]+\k<quote>[ \t]*:)/uy;
 
 const endsAlike = (
   bracket: string | undefined,
