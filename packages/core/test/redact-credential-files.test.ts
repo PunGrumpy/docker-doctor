@@ -2,9 +2,10 @@ import { describe, expect, test } from "bun:test";
 
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
 import { cpuMilliseconds } from "./cpu-time";
+import { createRandom } from "./random";
 
-// Each `·` is where the credential goes. It is long enough for a private key.
-const VALUE = "fakevalue1fakevalue1";
+// Each `·` is where the credential goes. It is as long as a line of a private key.
+const VALUE = "FakeKey1".repeat(8);
 
 const COMMANDS = [
   `RUN echo '{"auths":{"ghcr.io":{"auth":"·"}}}' > ~/.docker/config.json`,
@@ -94,8 +95,65 @@ describe("a credential file that a Dockerfile writes", () => {
     "RUN echo machine git.test login me password $PW > ~/.netrc",
     String.raw`RUN echo "-----BEGIN PRIVATE KEY-----\n$KEY\n-----END PRIVATE KEY-----"`,
     "RUN test -n password -a x = y",
+    'RUN grep -q "-----BEGIN PRIVATE KEY-----" /etc/ssl/private/server.pem && echo ok',
+    "RUN grep -q -- '-----BEGIN RSA PRIVATE KEY-----' certs/production/server2/private/keys/deployment/Main.pem && echo ok",
+    `RUN grep -q "-----BEGIN PRIVATE KEY-----" key && echo "${"0123456789abcdef".repeat(4)}  key" | sha256sum -c`,
   ])("leaves %s as written", (line) => {
     expect(redactSecretLines([line])).toEqual([line]);
+  });
+
+  test("leaves the lines behind a search for a private key as written", () => {
+    const lines = [
+      'RUN grep -q "-----BEGIN PRIVATE KEY-----" /etc/ssl/private/server.pem \\',
+      "  && apt-get install -y ordinaryword \\",
+      "  && echo done",
+    ];
+
+    expect(redactSecretLines(lines)).toEqual(lines);
+  });
+});
+
+const BASE64 =
+  "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+const KEY_LAYOUTS: ((lines: string[]) => string[])[] = [
+  (lines) => ["COPY <<EOF /root/.ssh/id_rsa", ...lines, "EOF"],
+  (lines) => [`RUN echo "${lines.join("\\n")}" > key`],
+  (lines) => [`RUN echo '${lines.join("' >> key; echo '")}' >> key`],
+  (lines) => [
+    "RUN printf '%s\\n' \\",
+    ...lines.map((line) => `  "${line}" \\`),
+    "  > key",
+  ],
+];
+
+const SEEDS = Array.from({ length: 200 }, (_item, index) => index + 1);
+
+describe("a private key of any length", () => {
+  test.each(SEEDS)("is hidden in every layout, seed %i", (seed) => {
+    const random = createRandom(seed);
+
+    const line = (length: number): string =>
+      Array.from({ length }, () =>
+        BASE64.charAt(Math.floor(random() * BASE64.length))
+      ).join("");
+
+    const key = [
+      ...Array.from({ length: 1 + Math.floor(random() * 4) }, () => line(64)),
+      line(4 + Math.floor(random() * 60)),
+    ];
+
+    for (const layout of KEY_LAYOUTS) {
+      const shown = redactSecretLines(
+        layout([
+          "-----BEGIN PRIVATE KEY-----",
+          ...key,
+          "-----END PRIVATE KEY-----",
+        ])
+      ).join("\n");
+
+      expect(key.filter((part) => shown.includes(part))).toEqual([]);
+    }
   });
 });
 

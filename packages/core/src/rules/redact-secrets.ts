@@ -388,7 +388,9 @@ const NETRC_LINE_RE = /^[ \t]*password[ \t]+(?<value>[^\s"']+)(?=[ \t]*$)/gmu;
 const PRIVATE_KEY_RE =
   /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY[A-Z0-9 ]{0,40}-----\s*(?<value>(?:(?!-----)[\s\S])+)/gu;
 
-const KEY_MATERIAL_RE = /[\w+/]{16}/u;
+// A line of a key has 64 characters or more. A path seldom has as many without a
+// dot, a dash or an underscore.
+const LONG_WORD_RE = /(?<![^\s"'\\])[A-Za-z\d+/]{48,}(?![\w+/.-])/gu;
 
 const COMMENT_START_RE = /[ \t]#/u;
 
@@ -477,8 +479,14 @@ const isSecretJson = ({ key = "", value = "" }: Groups): boolean =>
 const isLiteralValue = ({ value = "" }: Groups): boolean =>
   isMaskedSecretValue(value);
 
-const isKeyMaterial = ({ value = "" }: Groups): boolean =>
-  KEY_MATERIAL_RE.test(value);
+// A checksum has letters of one case.
+const isKeyLine = (word: string): boolean =>
+  /\d/u.test(word) &&
+  word !== word.toLowerCase() &&
+  word !== word.toUpperCase();
+
+const holdsKeyLine = ({ value = "" }: Groups): boolean =>
+  findMatches(value, LONG_WORD_RE).some(([word]) => isKeyLine(word));
 
 // For a pattern whose match ends with its `value` group.
 const findValues =
@@ -902,7 +910,7 @@ const TEXT_FINDERS: readonly Finder[] = [
   { find: findValues(SETTING_LINE_RE, isSecretEnv), needs: "=" },
   { find: findValues(NETRC_RE, isLiteralValue), needs: "password" },
   { find: findValues(NETRC_LINE_RE, isLiteralValue), needs: "password" },
-  { find: findValues(PRIVATE_KEY_RE, isKeyMaterial), needs: "PRIVATE KEY" },
+  { find: findValues(PRIVATE_KEY_RE, holdsKeyLine), needs: "PRIVATE KEY" },
 ];
 
 const findWith = (
