@@ -80,15 +80,22 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
 // What can stand between two commands.
-const COMMAND_LEAD_RE = /^(?:\s|[({]|(?:then|do|else)\b)*/u;
+const COMMAND_LEAD_RE =
+  /^(?:\s|[({!]|(?:if|then|elif|else|while|until|do|time)\b)*/u;
 
-// In `echo () {` the word names a function, and in `echo ) npm install;;` it is a
-// pattern of a `case`. `printf -v` sets a variable that a later command may run.
-const PRINTS_RE = /^(?:echo|printf(?!\s+["']*-["']*v))\s(?!\s*[()])/u;
+// In `echo ) npm install;;` the word is a pattern of a `case`. `printf -v` sets a
+// variable that a later command may run.
+const PRINTS_RE = /^(?:echo|printf(?!\s+["']*-["']*v))\s(?!\s*\))/u;
 
-// A substitution runs in the middle of a text, and `${run:=npm install}` or
-// `${run[0]:=npm install}` sets a variable that a later command may run.
-const KEEPS_OR_RUNS_TEXT_RE = /\$\(|`|\$\{!?\w+:?=|\]:?=/u;
+// The start of an expansion that only reads a variable, such as `${run}`,
+// `${run:-text}`, `${run[0]#text}` and `${run:0:3}`.
+const READS_VARIABLE_RE =
+  /\$\{[!#]?(?:\w+|[!#$*?@-])(?:\[[^[\]={]*\])?(?:\}|:?[+?-]|[#%/^,]|:[^:=])/gu;
+
+// A substitution runs in the middle of a text. An expansion of another form may
+// run it too, or set a variable that a later command runs, as
+// `${run:=npm install}` does.
+const KEEPS_OR_RUNS_TEXT_RE = /\$[({]|`/u;
 
 // What joins two commands or sends a text to stderr or a device. A file such as
 // `/dev/shm/install.sh` may run later.
@@ -96,15 +103,26 @@ const RUNS_NO_TEXT_RE =
   /&&|\|\||>&[12]|>\s*\/dev\/(?:null|stderr|stdout|tty)(?![\w./-])/gu;
 
 // Where a RUN may run what an `echo` prints, or where a quoted text may end
-// before `maskQuotedText` says so: a pipe, a file, a single `&`, a backslash
-// and an apostrophe in a word.
-const MAY_RUN_TEXT_RE = /[\\<>|&]|[$\w]'/u;
+// before `maskQuotedText` says so: a pipe, a file, a single `&`, a backslash, an
+// apostrophe in a word, and a function named `echo`.
+const MAY_RUN_TEXT_RE =
+  /[\\<>|&]|[$\w]'|(?:echo|printf)\s*\(|function\s+(?:echo|printf)\b/u;
 
-// Whether every `echo` and `printf` of a script only prints.
-const onlyPrints = (script: string, masked: string): boolean =>
-  !KEEPS_OR_RUNS_TEXT_RE.test(script) &&
-  !MAY_RUN_TEXT_RE.test(masked.replaceAll(RUNS_NO_TEXT_RE, " ")) &&
-  (masked.match(QUOTE_RE)?.length ?? 0) % 2 === 0;
+const DOUBLE_QUOTED_RE = /" *"/gu;
+
+// Whether every `echo` and `printf` of a script only prints. A shell expands
+// nothing in single quotes, so that text stays masked.
+const onlyPrints = (script: string, masked: string): boolean => {
+  const expanded = masked.replaceAll(DOUBLE_QUOTED_RE, (quoted, at: number) =>
+    script.slice(at, at + quoted.length)
+  );
+
+  return (
+    !KEEPS_OR_RUNS_TEXT_RE.test(expanded.replaceAll(READS_VARIABLE_RE, " ")) &&
+    !MAY_RUN_TEXT_RE.test(masked.replaceAll(RUNS_NO_TEXT_RE, " ")) &&
+    (masked.match(QUOTE_RE)?.length ?? 0) % 2 === 0
+  );
+};
 
 // The commands of a RUN, split at `&&`, `||`, `;` and `|` outside quotes. One
 // that only prints is left out, because `echo "run npm install first"`
@@ -115,6 +133,11 @@ const shellCommands = ({
   heredocHeader,
 }: DockerfileInstruction): string[] => {
   const script = stripRunFlags(args);
+
+  if (PRINTS_RE.test(`${parseExecForm(script)?.[0]} `)) {
+    return [];
+  }
+
   const masked = maskQuotedText(script);
   const commands: string[] = [];
   let start = 0;
