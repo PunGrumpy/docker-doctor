@@ -398,7 +398,7 @@ const PRIVATE_KEY_RE =
 
 // A line of a key has 64 characters or more. A path seldom has as many without a
 // dot, a dash or an underscore.
-const LONG_WORD_RE = /(?<![^\s"'\\])[A-Za-z\d+/]{48,}(?![\w+/.-])/gu;
+const LONG_WORD_RE = /(?<![\w+/.-])[A-Za-z\d+/]{48,}(?![\w+/.-])/gu;
 
 const COMMENT_START_RE = /[ \t]#/u;
 

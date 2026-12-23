@@ -223,6 +223,9 @@ const KEY_LAYOUTS: ((lines: string[]) => string[])[] = [
     ...lines.map((line) => `  "${line}" \\`),
     "  > key",
   ],
+  (lines) => [`RUN echo "${lines.join("|")}" | tr "|" "\\n" > key`],
+  (lines) => [`RUN echo "${lines.join(",")}" | tr , "\\n" > key`],
+  (lines) => [`RUN echo "${lines.join("<br>")}" | sed "s/<br>/\\n/g" > key`],
 ];
 
 const SEEDS = Array.from({ length: 200 }, (_item, index) => index + 1);
