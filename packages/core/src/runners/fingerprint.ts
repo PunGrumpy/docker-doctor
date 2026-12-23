@@ -12,7 +12,7 @@ import {
 
 import { parseDockerfile } from "../parsers/dockerfile-parser";
 import { allComposeRules, findRule } from "../rules/index";
-import { looksSecret, redactSecrets } from "../rules/redact-secrets";
+import { looksSecret, redactSubject } from "../rules/redact-secrets";
 import type { Diagnostic, FingerprintedDiagnostic } from "../types/index";
 
 // 64 bits. A collision needs billions of findings in one project.
@@ -33,7 +33,7 @@ const collapse = (text: string): string =>
 
 // A YAML node as text, keys sorted and the value under any secret-named key
 // masked, so comments, key order and a rotated secret leave it unchanged.
-// redactSecrets cannot mask the joined text, because its mapping pattern
+// redactSubject cannot mask the joined text, because its mapping pattern
 // needs each key at the start of a line.
 const canonicalText = (node: ParsedNode | null): string => {
   if (isMap(node)) {
@@ -162,7 +162,7 @@ const hash = (key: string, occurrence: number): string =>
  * occurrence index among findings that share all three. Rules marked
  * `anchor: "file"` have an empty subject. A Compose list item that is a
  * mapping is named by its parsed value with secret-named values masked, and
- * every subject passes through redactSecrets, so a rotated secret leaves the
+ * every subject passes through redactSubject, so a rotated secret leaves the
  * fingerprint alone.
  */
 export const fingerprintDiagnostics = (
@@ -191,7 +191,7 @@ export const fingerprintDiagnostics = (
       subjectsByFile.set(diagnostic.file, subjects);
     }
 
-    return redactSecrets(subjects(diagnostic.line));
+    return redactSubject(subjects(diagnostic.line));
   };
 
   const entries = diagnostics.map((diagnostic) => ({

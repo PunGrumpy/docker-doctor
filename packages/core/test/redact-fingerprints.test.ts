@@ -1,0 +1,66 @@
+import { expect, test } from "bun:test";
+
+import { fingerprintDiagnostics } from "../src/runners/fingerprint";
+
+const FAKE_VALUE = "Fk3v4lu3Zq9Xw7";
+
+const fingerprintOf = (instruction: string): string | undefined =>
+  fingerprintDiagnostics(
+    [
+      {
+        file: "Dockerfile",
+        help: "",
+        line: 2,
+        message: "",
+        rule: "docker-doctor/avoid-run-cd",
+        severity: "info",
+      },
+    ],
+    { Dockerfile: `FROM alpine:3.21\n${instruction}\n` }
+  ).at(0)?.fingerprint;
+
+// Version 0.13.0 gives these fingerprints. It hides each of the secrets, and the
+// text behind some of them too, so the baselines it saved hold these.
+test.each([
+  [
+    `RUN curl "https://h.example/x?token=${FAKE_VALUE}" -o x`,
+    "a7690eee4f38b470",
+  ],
+  [
+    `RUN curl 'https://h.example/x?a=1&password=${FAKE_VALUE}' -o x`,
+    "060873412b104fb9",
+  ],
+  [
+    `RUN curl -H "Cookie: a=b; token=${FAKE_VALUE}" https://h.example/x`,
+    "aaceb096f8547393",
+  ],
+  [
+    `RUN curl -H "Authorization: OAuth a=b, oauth_token=${FAKE_VALUE}" https://h.example/x`,
+    "2194800f6b98e107",
+  ],
+  [
+    `RUN curl -H "X-Trace: token=${FAKE_VALUE}" https://h.example/x`,
+    "f79f9a7e8c2acffb",
+  ],
+  [
+    `RUN curl -d "a=b&token=${FAKE_VALUE}" https://h.example/x`,
+    "d635028a50b92128",
+  ],
+  [`RUN deploy "--token=${FAKE_VALUE}" && ls`, "4637e05ede0b0c71"],
+  [`RUN deploy '--password ${FAKE_VALUE}' && ls`, "95029b8cd6114be4"],
+  [`RUN ["deploy", "--token=${FAKE_VALUE}", "--now"]`, "2247152beaab66b0"],
+  [
+    `RUN ["env","API_TOKEN=${FAKE_VALUE}","MODE=prod","deploy"]`,
+    "4f01f29dac8a810f",
+  ],
+  [`RUN export DSN="host=db password=${FAKE_VALUE}" && ls`, "df260aea8b461dc6"],
+  [
+    `RUN sh -c "curl -u me:${FAKE_VALUE} https://h.example/x" && ls`,
+    "247dc012cda0ff12",
+  ],
+  [`LABEL note="token=${FAKE_VALUE}" a=b`, "689fff2a58eebccb"],
+  [`ENV DB_PASSWORD="${FAKE_VALUE}" MODE=prod`, "3daa09bc922b6ff2"],
+  [`CMD ["serve", "--api-key=${FAKE_VALUE}", "--port=80"]`, "f82a981c6dcd8c90"],
+])("%s keeps its fingerprint", (instruction, fingerprint) => {
+  expect(fingerprintOf(instruction)).toBe(fingerprint);
+});

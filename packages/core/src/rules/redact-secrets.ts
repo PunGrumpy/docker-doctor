@@ -108,12 +108,14 @@ const readShellValue = (text: string, start: number): string => {
 const isQuote = (character: string | undefined): boolean =>
   character === '"' || character === "'";
 
+type ReadValue = (text: string, start: number) => string;
+
 // BuildKit ends a word of an ENV, ARG or LABEL only at a blank outside
 // quotes that no escape character covers, so `;`, `&` and `|` belong to the
 // value. A quote that nothing closes runs to the end of the instruction.
 const readPairValue =
-  (quoted: RegExp, bare: RegExp) =>
-  (text: string, start: number): string => {
+  (quoted: RegExp, bare: RegExp): ReadValue =>
+  (text, start) => {
     let end = start;
     let part: string;
 
@@ -130,7 +132,7 @@ const readPairValue =
 interface AssignmentForm {
   key: RegExp;
   quoted: RegExp;
-  readValue: (text: string, start: number) => string;
+  readValue: ReadValue;
 }
 
 // `KEY=value` in a shell, as a flag (`--password=value`) or in a list of
@@ -435,6 +437,8 @@ const isLiteralCookie = (value: string): boolean => {
 
 type Groups = Partial<Record<string, string>>;
 
+const isSecretFlag = ({ flag = "" }: Groups): boolean => looksSecret(flag);
+
 const isUserCredential = (value: string): boolean => {
   const unquoted = value.replaceAll(QUOTE_EDGES_RE, "");
 
@@ -518,7 +522,11 @@ const findQueries: FindSpans = (text) =>
 // hold a command with flags of its own. Any other value is read once, as in
 // `-u=-u=-u=`.
 const findShellValues =
-  (lead: RegExp, isSecretLead: (groups: Groups) => boolean = () => true) =>
+  (
+    lead: RegExp,
+    isSecretLead: (groups: Groups) => boolean = () => true,
+    readValue: ReadValue = readShellValue
+  ) =>
   (text: string): Span[] => {
     let read = 0;
 
@@ -528,7 +536,7 @@ const findShellValues =
       }
 
       const start = match.index + match[0].length;
-      const end = start + readShellValue(text, start).length;
+      const end = start + readValue(text, start).length;
 
       read = isQuote(text[start]) ? read : end;
 
@@ -575,8 +583,24 @@ const findAssignedValues = (
   });
 };
 
+// The finders of values that can hold pairs and that end at a quote. Such a pair
+// is hidden with them, and a value of its own would take the quote along.
+const PAIR_HOLDERS: readonly FindSpans[] = [
+  findQueries,
+  findValues(ATTACHED_USER_RE, ({ value = "" }) => isUserCredential(value)),
+  findValues(HEADER_RE, isSecretHeader),
+  findValues(ESCAPED_HEADER_RE, isSecretHeader),
+];
+
+const hideHolders = (text: string, escapeCharacter: EscapeCharacter): string =>
+  replaceSpans(
+    text,
+    PAIR_HOLDERS.flatMap((find) => find(text, escapeCharacter)),
+    hideValue
+  );
+
 const findPairValues: FindSpans = (text, escapeCharacter) =>
-  findMatches(text, PAIRS_RE).flatMap((match) => {
+  findMatches(hideHolders(text, escapeCharacter), PAIRS_RE).flatMap((match) => {
     const pairs = match.groups?.pairs ?? "";
     const from = match.index + match[0].length - pairs.length;
 
@@ -593,8 +617,13 @@ const withoutPairs = (
 ): string =>
   escapeCharacter === "`" ? text.replaceAll(PAIRS_RE, hideValue) : text;
 
-const findShellAssignments: FindSpans = (text, escapeCharacter) =>
-  findAssignedValues(withoutPairs(text, escapeCharacter), SHELL_ASSIGNMENT);
+const findAssignments =
+  (form: AssignmentForm): FindSpans =>
+  (text, escapeCharacter) =>
+    findAssignedValues(
+      withoutPairs(hideHolders(text, escapeCharacter), escapeCharacter),
+      form
+    );
 
 const isConfigSetKey = (word: string): boolean =>
   !(word.startsWith("-") || word.includes("=")) && looksSecret(word);
@@ -821,9 +850,13 @@ const COMMAND_FINDERS: readonly Finder[] = [
     isSecret: isUserCredential,
     needs: "-u",
   },
-  { find: findShellAssignments, isSecret: isMaskedSecretValue, needs: "=" },
   {
-    find: findShellValues(SPACED_FLAG_RE, ({ flag = "" }) => looksSecret(flag)),
+    find: findAssignments(SHELL_ASSIGNMENT),
+    isSecret: isMaskedSecretValue,
+    needs: "=",
+  },
+  {
+    find: findShellValues(SPACED_FLAG_RE, isSecretFlag),
     isSecret: isMaskedSecretValue,
     needs: "-",
   },
@@ -1213,6 +1246,45 @@ export const findTextSecrets = (
  */
 export const redactSecrets = (text: string): string =>
   maskSpans(text, findTextSecrets(text));
+
+const PLAIN_VALUE_RE = /"[^"]*"|'[^']*'|[^\s;&|]+/uy;
+
+const readPlainValue: ReadValue = (text, start) =>
+  readAt(PLAIN_VALUE_RE, text, start);
+
+const SUBJECT_FINDERS: readonly Finder[] = [
+  {
+    find: findAssignments({
+      key: KEY_RE,
+      quoted: /"[^"]*"|'[^']*'/uy,
+      readValue: readPlainValue,
+    }),
+    isSecret: isMaskedSecretValue,
+    needs: "=",
+  },
+  {
+    find: findShellValues(USER_FLAG_RE, undefined, readPlainValue),
+    isSecret: isUserCredential,
+    needs: "-",
+  },
+  {
+    find: findShellValues(SPACED_FLAG_RE, isSecretFlag, readPlainValue),
+    isSecret: isMaskedSecretValue,
+    needs: "-",
+  },
+];
+
+/**
+ * Masks the text that a fingerprint is made from. Up to version 0.13, a value
+ * went on to the next blank, so the mask hid the last quote of
+ * `"--token=<value>"` and the end of `["TOKEN=<value>","A=b"]` as well. It still
+ * does here, or a saved baseline would not know the finding any more.
+ */
+export const redactSubject = (text: string): string =>
+  maskSpans(text, [
+    ...findTextSecrets(text),
+    ...findWith(SUBJECT_FINDERS, text, "\\"),
+  ]);
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper
