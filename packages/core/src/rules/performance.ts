@@ -80,8 +80,10 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
 // An `echo` or `printf` at the start of a command. In `echo () {` it names a
-// function.
-const PRINTS_RE = /^(?:\s|[({]|(?:then|do|else)\b)*(?:echo|printf)\s(?!\s*\()/u;
+// function, in `echo ) npm install;;` it is a pattern of a `case`, and
+// `printf -v` sets a variable.
+const PRINTS_RE =
+  /^(?:\s|[({]|(?:then|do|else)\b)*(?:echo|printf)\s(?!\s*(?:[()]|-v\b))/u;
 
 const SUBSTITUTION_RE = /\$\(|`/u;
 

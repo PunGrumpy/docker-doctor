@@ -86,6 +86,8 @@ describe("a command that runs beside or inside an echo", () => {
       "echo-server COMMAND",
       "echo () { COMMAND; }; echo ready",
       "printf  () { COMMAND; } && printf ready",
+      'case "$1" in dev) true;; echo ) COMMAND;; esac',
+      'printf -v run "COMMAND"; $run',
       'sh -c "COMMAND"',
       "<<EOF\ntrue; echo start\nCOMMAND\nEOF",
       "<<EOF\necho start\nCOMMAND\nEOF",
