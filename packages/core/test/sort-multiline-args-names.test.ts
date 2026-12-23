@@ -139,6 +139,35 @@ describe("sort-multiline-args compares package names without versions", () => {
   });
 });
 
+describe("sort-multiline-args reads a list up to a template tag", () => {
+  test.each([
+    [
+      "a condition below a package",
+      [
+        "RUN yum -y install deltarpm \\",
+        '{% elif item.image in ["centos:8"] %}',
+      ],
+    ],
+    [
+      "a list of packages from a variable",
+      [`${APT} \\`, "  git \\", "  {{ packages }} \\", "  curl"],
+    ],
+    [
+      "a version inside a name",
+      [`${APT} \\`, "  python{{ version }}-dev \\", "  curl"],
+    ],
+    ["a comment", [`${APT} \\`, "  git \\", "  {# editors #} \\", "  curl"]],
+  ])("and %s is clean", (_name, run) => {
+    expect(reports(run)).toBe(false);
+  });
+
+  test("and reports the packages in front of it", () => {
+    const run = [`${APT} \\`, "  git \\", "  curl \\", "  {{ packages }}"];
+
+    expect(reports(run)).toBe(true);
+  });
+});
+
 test("a backslash with no space before it is not part of a name", () => {
   expect(reports([`${APT} \\`, "  python3\\", "  python3-pip"])).toBe(false);
 });

@@ -618,6 +618,9 @@ const SHELL_SEPARATOR_RE = /[;|]|&&/u;
 // `>/dev/null`, `2>&1` and `&>log` end a list of packages.
 const REDIRECT_RE = /^(?:\d*|&)[<>]/u;
 
+// Nothing here knows which packages `{{ packages }}` or `{% if dev %}` gives.
+const TEMPLATE_TAG_RE = /\{\{|\{%|^\{#/u;
+
 // A word, except the lone backslash that continues a line.
 const WORD_RE = /(?!\\(?:\s|$))\S+/gu;
 
@@ -691,9 +694,11 @@ interface PackageList {
   end: number;
 }
 
-// The words after the install verb up to the next shell separator, minus
-// options, their values and continuation backslashes. Everything past that
-// point belongs to another command, so it is not part of the list.
+const LIST_END_RES = [SHELL_SEPARATOR_RE, REDIRECT_RE, TEMPLATE_TAG_RE];
+
+// The words after the install verb up to the next shell separator or template
+// tag, minus options, their values and continuation backslashes. Everything
+// past that point is not part of the list, or is not known.
 const readPackageList = (verb: string, rest: string): PackageList => {
   const names: string[] = [];
   const valueOptions = valueOptionsFor(verb);
@@ -703,7 +708,7 @@ const readPackageList = (verb: string, rest: string): PackageList => {
   let isOptionValue = false;
 
   for (const { 0: word, index } of rest.matchAll(WORD_RE)) {
-    if (SHELL_SEPARATOR_RE.test(word) || REDIRECT_RE.test(word)) {
+    if (LIST_END_RES.some((regex) => regex.test(word))) {
       end = index;
       break;
     }
