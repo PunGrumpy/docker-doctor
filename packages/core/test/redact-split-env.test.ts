@@ -507,6 +507,19 @@ describe("a password that the rule does not report", () => {
       'ENV DSN="host=db pass"word=*** MODE=prod',
     ],
     [`ENV "DB_PASSWORD"=${FAKE_VALUE}`, 'ENV "DB_PASSWORD"=***'],
+    [`ENV DB_'PASSWORD' "ab ${FAKE_VALUE}" MODE=prod`, "ENV DB_'PASSWORD' ***"],
+    [
+      `ENV DSN='password="$PREFIX""${FAKE_VALUE}";user=app'`,
+      "ENV DSN='password=***'",
+    ],
+    [
+      `ENV DB_PASSWORD="$PREFIX"-"${FAKE_VALUE}" MODE=prod`,
+      "ENV DB_PASSWORD=*** MODE=prod",
+    ],
+    [
+      `ENV DSN="host=db;password=;${FAKE_VALUE} user=app"`,
+      'ENV DSN="host=db;password=*** user=app"',
+    ],
   ])("%s is hidden", (line, frame) => {
     expect(redactSecretLines([line])).toEqual([frame]);
   });
@@ -536,9 +549,38 @@ describe("a password that the rule does not report", () => {
     "ENV H=token=,region=eu",
     'ENV H="tenant=ab,token=,"',
     "ENV OPTS=--password-file=/run/secrets/db",
+    'ENV DSN="Server=db;Password=;User Id=sa;Database=app"',
+    String.raw`ENV DSN=Server=db;Password=;User\ Id=sa`,
+    `ENV CONFIG='{"query":"page=1&token=","user":"app"}'`,
+    `ENV DSN='host=db;password="\${DB_PASSWORD:-}";user=app'`,
+    'ENV DSN="host=db;password="$DB_PASSWORD;user=app',
+    `ENV DSN="host=db;password="\${DB_PASSWORD:?required}`,
+    `ENV DSN='host=db;password="$PREFIX""$DB_PASSWORD";user=app'`,
   ])("%s holds none", (line) => {
     expect(redactSecretLines([line])).toEqual([line]);
   });
+});
+
+// BuildKit drops the quotes and the escape characters of a key.
+test("a secret key is known wherever a quote or an escape stands in it", () => {
+  const key = "DB_PASSWORD";
+
+  const lines = Array.from({ length: key.length }, (_item, at) => {
+    const [first, rest] = [key.slice(0, at), key.slice(at)];
+
+    return [`${first}"${rest}"`, `${first}'${rest}'`, `${first}\\${rest}`];
+  })
+    .flat()
+    .flatMap((written) => [
+      `ARG ${written}=${FAKE_VALUE}`,
+      `ENV ${written}=${FAKE_VALUE}`,
+      `ENV ${written} ${FAKE_VALUE}`,
+      `ONBUILD ENV ${written} ${FAKE_VALUE}`,
+    ]);
+
+  expect(
+    lines.filter((line) => redactSecretLines([line])[0].includes(FAKE_VALUE))
+  ).toEqual([]);
 });
 
 const QUOTINGS = ["", '"', "'", '""', "''", '\\"', "\\'", "\\ ", "ab"];
