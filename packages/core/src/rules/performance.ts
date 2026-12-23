@@ -79,8 +79,9 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 // `.`, `..`, `./pkg`, `../pkg` and `/app`, each with optional `[extras]`.
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
-// An `echo` or `printf` at the start of a command.
-const PRINTS_RE = /^(?:\s|[({]|(?:then|do|else)\b)*(?:echo|printf)\s/u;
+// An `echo` or `printf` at the start of a command. In `echo () {` it names a
+// function.
+const PRINTS_RE = /^(?:\s|[({]|(?:then|do|else)\b)*(?:echo|printf)\s(?!\s*\()/u;
 
 const SUBSTITUTION_RE = /\$\(|`/u;
 

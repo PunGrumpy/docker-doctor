@@ -83,6 +83,8 @@ describe("a command that runs beside or inside an echo", () => {
       "echo Don't stop && COMMAND",
       "echo Don't stop && COMMAND && echo it's done",
       "echo-server COMMAND",
+      "echo () { COMMAND; }; echo ready",
+      "printf  () { COMMAND; } && printf ready",
       'sh -c "COMMAND"',
       "<<EOF\ntrue; echo start\nCOMMAND\nEOF",
       "<<EOF\necho start\nCOMMAND\nEOF",
