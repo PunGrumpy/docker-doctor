@@ -79,14 +79,16 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 // `.`, `..`, `./pkg`, `../pkg` and `/app`, each with optional `[extras]`.
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
-// An `echo` or `printf` at the start of a command. In `echo () {` it names a
-// function, and in `echo ) npm install;;` it is a pattern of a `case`.
-const PRINTS_RE =
-  /^(?:\s|[({]|(?:then|do|else)\b)*(?:echo|printf)\s(?!\s*[()])/u;
+// What can stand between two commands.
+const COMMAND_LEAD_RE = /^(?:\s|[({]|(?:then|do|else)\b)*/u;
 
-// A substitution runs in the middle of a text, and `printf -v` sets a variable
-// that a later command may run.
-const KEEPS_OR_RUNS_TEXT_RE = /\$\(|`|printf\s+["']*-["']*v/u;
+// In `echo () {` the word names a function, and in `echo ) npm install;;` it is a
+// pattern of a `case`. `printf -v` sets a variable that a later command may run.
+const PRINTS_RE = /^(?:echo|printf(?!\s+["']*-["']*v))\s(?!\s*[()])/u;
+
+// A substitution runs in the middle of a text, and `${run:=npm install}` sets a
+// variable that a later command may run.
+const KEEPS_OR_RUNS_TEXT_RE = /\$\(|`|\$\{[^$}=]*=/u;
 
 // What joins two commands or sends a text to stderr or a device. A file such as
 // `/dev/shm/install.sh` may run later.
@@ -125,7 +127,9 @@ const shellCommands = ({
   commands.push(script.slice(start));
 
   return heredocHeader === undefined && onlyPrints(script, masked)
-    ? commands.filter((command) => !PRINTS_RE.test(command))
+    ? commands.filter(
+        (command) => !PRINTS_RE.test(command.replace(COMMAND_LEAD_RE, ""))
+      )
     : commands;
 };
 
