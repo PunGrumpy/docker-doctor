@@ -79,56 +79,99 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 // `.`, `..`, `./pkg`, `../pkg` and `/app`, each with optional `[extras]`.
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
-// What can stand between two commands.
-const COMMAND_LEAD_RE =
-  /^(?:\s|[({!]|(?:if|then|elif|else|while|until|do|time)\b)*/u;
+// What can stand in front of a command.
+const LEAD = String.raw`(?:[\s!(){}]|(?:if|then|elif|else|while|until|do|time)\b)*`;
 
-// In `echo ) npm install;;` the word is a pattern of a `case`. `printf -v` sets a
-// variable that a later command may run, and so may a format in a variable.
-const PRINTS_RE = /^(?:echo|printf(?!\s*["']*[$`-]))\s(?!\s*\))/u;
+const COMMAND_NAME_RE = new RegExp(`^${LEAD}(?<name>[^\\s()]*)`, "u");
 
-const VARIABLE_RE = /\$(?:\w+|[!#$*?@-]|(?=\s))/gu;
+const PRINTERS = new Set(["echo", "printf"]);
 
-const EXPANSION_RE = /\$\{(?<inner>[^"$'()<>\\`{}]*)\}/gu;
+// What may stand beside an `echo`. None of these can run a text that another
+// command prints. `eval`, `trap`, `alias`, `$run` and `npm exec` can.
+const SILENT_COMMANDS = new Set([
+  "",
+  ":",
+  "[",
+  "[[",
+  "done",
+  "exit",
+  "false",
+  "fi",
+  "for",
+  "set",
+  "test",
+  "true",
+]);
 
-// `run`, `#run`, `runs[0]`, `run:-text`, `run%.*` and `run:0:3` between braces.
-// `run:=text` sets a variable that a later command may run.
-const READS_VARIABLE_RE =
-  /^#?\w+(?:\[[\d*:@]+\])?(?:$|:?[+?-]|[#%,/@^~]|:[\d :-]*$)/u;
+// The characters that end no command and no text in any shell. PowerShell takes
+// a curly quote for a straight one, and `^` escapes a quote in cmd.exe.
+const PLAIN = String.raw`[^\r\n"$&'();<>\\^\x60{|}\u2018-\u201e]`;
 
-// An apostrophe in a word, as in `echo Don't stop`, opens no quote in cmd.exe.
-const QUOTED_RE = /(?<!\w)'[^']*'|"(?:[^"$\\`]|\\[\s\S])*"?/gu;
+const VARIABLE = String.raw`\$(?:\w+|[!#$*?@-](?!\()|\{\w+(?::?[+?-]${PLAIN}*)?\}|(?=\s))`;
 
-// What joins two commands, or sends a text to stderr or a device. A file such as
-// `/dev/shm/install.sh` may run later.
-const HARMLESS_OPERATOR_RE =
-  /&&|\|\||&?>>?(?:&[12]|\s*\/dev\/(?:null|stderr|stdout|tty))(?![^\s;&|)])/gu;
+const QUOTED = [
+  String.raw`"(?:[^\r\n"$\\\x60\u201c-\u201e]|\\[^\r\n"$\x60\u201c-\u201e]|${VARIABLE})*"`,
+  String.raw`'(?:[^\r\n"$&'\\^\x60|\u2018-\u201e]|\\[^\r\n"$'\x60\u2018-\u201e]|"[^\r\n"$&'\\^\x60|\u2018-\u201e]*")*'`,
+];
 
-// What is left over when a text may run: a substitution, another expansion, a
-// pipe, a file, a `\` or `'` that may hide where a text ends. A `(` or `}` behind
-// a word is syntax of a function, zsh or PowerShell.
-const MAY_RUN_TEXT_RE = /[$&'<>\\`|]|[^\s(;]\s*[(}]/u;
+// PowerShell and cmd.exe end a text at `\"`, so what stands between two of them
+// has to be plain.
+const UNQUOTED = String.raw`(?:${PLAIN}|\\${PLAIN}|${VARIABLE})*`;
+const ESCAPED_QUOTES = `"(?:${UNQUOTED}\\\\"${UNQUOTED}\\\\")+${UNQUOTED}"`;
 
-// `$_` and `$BASH_COMMAND` hold a text of the script itself. The others give
-// `echo` another meaning, `eval` and `trap` also from a quoted text.
-const USES_OWN_TEXT_RE = /\b(?:_|(?:BA|Z)SH_\w+|alias|eval|function|trap)\b/u;
+// stderr or a device. The text in a file such as `/dev/shm/install.sh` may run
+// later.
+const REDIRECT = String.raw`>(?:&[12]|>?\s*/dev/(?:null|stderr|stdout|tty))(?![^\s;&|)])`;
 
-// Whether every `echo` and `printf` of a script only prints. A script with any
-// other form than those known to be harmless may run the text.
-const onlyPrints = (script: string): boolean => {
-  const rest = script
-    .replaceAll(VARIABLE_RE, ":")
-    .replaceAll(EXPANSION_RE, (written: string, inner: string) =>
-      READS_VARIABLE_RE.test(inner) ? ":" : written
-    )
-    .replaceAll(QUOTED_RE, ":")
-    .replaceAll(HARMLESS_OPERATOR_RE, ";");
+// The parts of a script that every shell splits into the same commands. A
+// substitution, a pipe, a function or a `\` outside quotes is no such part.
+const PART_RE = new RegExp(
+  [
+    `${PLAIN}+`,
+    VARIABLE,
+    ...QUOTED,
+    ESCAPED_QUOTES,
+    REDIRECT,
+    String.raw`(?:&&|\|\||;)${LEAD}`,
+    String.raw`\)`,
+  ].join("|"),
+  "uy"
+);
 
-  return (
-    !MAY_RUN_TEXT_RE.test(rest) &&
-    !USES_OWN_TEXT_RE.test(script.replaceAll(QUOTE_RE, ""))
-  );
+// On Node a text of 20 million characters overflows the stack of the pattern.
+const MAX_PRINTED_LENGTH = 10_000;
+
+// Whether a script consists of known parts. The `;` makes its start look like
+// that of any other command.
+const isPlainScript = (script: string): boolean => {
+  const text = `;${script}`;
+  let at = 0;
+
+  while (at < text.length) {
+    PART_RE.lastIndex = at;
+
+    if (!PART_RE.test(text)) {
+      return false;
+    }
+
+    at = PART_RE.lastIndex;
+  }
+
+  return true;
 };
+
+const commandName = (command: string): string =>
+  COMMAND_NAME_RE.exec(command)?.groups?.name ?? "";
+
+// Whether nothing in a script can run a text that it prints.
+const onlyPrints = (script: string, commands: readonly string[]): boolean =>
+  script.length <= MAX_PRINTED_LENGTH &&
+  commands.every((command) => {
+    const name = commandName(command);
+
+    return PRINTERS.has(name) || SILENT_COMMANDS.has(name);
+  }) &&
+  isPlainScript(script);
 
 // The commands of a RUN, split at `&&`, `||`, `;` and `|` outside quotes. One
 // that only prints is left out, because `echo "run npm install first"`
@@ -140,7 +183,7 @@ const shellCommands = ({
 }: DockerfileInstruction): string[] => {
   const script = stripRunFlags(args);
 
-  if (PRINTS_RE.test(parseExecForm(script)?.join(" ") ?? "")) {
+  if (PRINTERS.has(parseExecForm(script)?.[0] ?? "")) {
     return [];
   }
 
@@ -155,10 +198,8 @@ const shellCommands = ({
 
   commands.push(script.slice(start));
 
-  return heredocHeader === undefined && onlyPrints(script)
-    ? commands.filter(
-        (command) => !PRINTS_RE.test(command.replace(COMMAND_LEAD_RE, ""))
-      )
+  return heredocHeader === undefined && onlyPrints(script, commands)
+    ? commands.filter((command) => !PRINTERS.has(commandName(command)))
     : commands;
 };
 
