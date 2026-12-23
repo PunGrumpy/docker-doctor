@@ -30,6 +30,7 @@ describe("a command that a RUN only prints", () => {
     casesOf([
       'echo "Run COMMAND first"',
       "echo COMMAND",
+      'echo -v "COMMAND"',
       "printf 'COMMAND\\n'",
       "true && echo 'COMMAND'",
       "false || echo 'COMMAND failed' >&2",
@@ -88,6 +89,8 @@ describe("a command that runs beside or inside an echo", () => {
       "printf  () { COMMAND; } && printf ready",
       'case "$1" in dev) true;; echo ) COMMAND;; esac',
       'printf -v run "COMMAND"; $run',
+      'printf -vrun "COMMAND"; $run',
+      `printf '-v' run "COMMAND"; $run`,
       'sh -c "COMMAND"',
       "<<EOF\ntrue; echo start\nCOMMAND\nEOF",
       "<<EOF\necho start\nCOMMAND\nEOF",

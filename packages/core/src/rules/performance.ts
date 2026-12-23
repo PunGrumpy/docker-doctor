@@ -80,12 +80,13 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
 // An `echo` or `printf` at the start of a command. In `echo () {` it names a
-// function, in `echo ) npm install;;` it is a pattern of a `case`, and
-// `printf -v` sets a variable.
+// function, and in `echo ) npm install;;` it is a pattern of a `case`.
 const PRINTS_RE =
-  /^(?:\s|[({]|(?:then|do|else)\b)*(?:echo|printf)\s(?!\s*(?:[()]|-v\b))/u;
+  /^(?:\s|[({]|(?:then|do|else)\b)*(?:echo|printf)\s(?!\s*[()])/u;
 
-const SUBSTITUTION_RE = /\$\(|`/u;
+// A substitution runs in the middle of a text, and `printf -v` sets a variable
+// that a later command may run.
+const KEEPS_OR_RUNS_TEXT_RE = /\$\(|`|printf\s+["']*-["']*v/u;
 
 // What joins two commands or sends a text to stderr or a device. A file such as
 // `/dev/shm/install.sh` may run later.
@@ -99,7 +100,7 @@ const MAY_RUN_TEXT_RE = /[\\<>|&]|[$\w]'/u;
 
 // Whether every `echo` and `printf` of a script only prints.
 const onlyPrints = (script: string, masked: string): boolean =>
-  !SUBSTITUTION_RE.test(script) &&
+  !KEEPS_OR_RUNS_TEXT_RE.test(script) &&
   !MAY_RUN_TEXT_RE.test(masked.replaceAll(RUNS_NO_TEXT_RE, " ")) &&
   (masked.match(QUOTE_RE)?.length ?? 0) % 2 === 0;
 
