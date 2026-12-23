@@ -91,8 +91,7 @@ const PRINTING_RE = new RegExp(
   "u"
 );
 
-// What may stand beside an `echo`. `for`, and `set` with words, can give a name
-// to a `$`, so they are not known.
+// What may stand beside an `echo`.
 const SILENT_RE = new RegExp(
   `^${LEAD}(?:$|(?::|\\[\\[?|exit|false|fi|test|true)(?![^\\s()])|set(?:\\s+[-+](?:[Ea-z]*o\\s+)?[Ea-z]+)*[\\s)]*$)`,
   "u"
@@ -102,36 +101,26 @@ const SILENT_RE = new RegExp(
 // a curly quote for a straight one, and `^` escapes a quote in cmd.exe.
 const PLAIN = String.raw`[^\r\n"$&'();<>\\^\x60{|}\u2018-\u201e]`;
 
-// `$_` and `$BASH_COMMAND` hold the text of a command. zsh keeps what `=~` finds
-// in `$match`, and a `$` from there can open a substitution.
-const NAME = String.raw`(?!(?:_|match|MATCH)\b|BASH_|ZSH_)\w+`;
-
-// The name goes to its end. A pattern that may end it earlier can read the rest
-// as text, and then its time doubles with each variable. In zsh a `[` or a
-// modifier such as `:s/a/b/` behind it takes a part of the value, which can be
-// such a `$` too.
-const VARIABLE = String.raw`\$(?:${NAME}(?![\w[]|:[A-Za-z&])|[!#$*?@-](?![([])|\{${NAME}(?::?[+?-]${PLAIN}*)?\})`;
-
 const QUOTED = [
-  String.raw`"(?:[^\r\n"$\\\x60\u201c-\u201e]|\\[^\r\n"$\x60\u201c-\u201e]|${VARIABLE})*"`,
+  String.raw`"(?:[^\r\n"$\\\x60\u201c-\u201e]|\\[^\r\n"$\x60\u201c-\u201e])*"`,
   String.raw`'(?:[^\r\n"$&'\\^\x60|\u2018-\u201e]|\\[^\r\n"$&'^\x60|\u2018-\u201e]|"[^\r\n"$&'\\^\x60|\u2018-\u201e]*")*'`,
 ];
 
 // PowerShell and cmd.exe end a text at `\"`, so what stands between two of them
 // has to be plain.
-const UNQUOTED = String.raw`(?:${PLAIN}|\\${PLAIN}|${VARIABLE})*`;
+const UNQUOTED = String.raw`(?:${PLAIN}|\\${PLAIN})*`;
 const ESCAPED_QUOTES = `"(?:${UNQUOTED}\\\\"${UNQUOTED}\\\\")+${UNQUOTED}"`;
 
 // stderr or a device. The text in a file such as `/dev/shm/install.sh` may run
 // later.
 const REDIRECT = String.raw`>(?:&[12]|>?\s*/dev/(?:null|stderr|stdout|tty))(?![^\s;&|)])`;
 
-// The parts of a script that every shell splits into the same commands. A
-// substitution, a pipe, a function or a `\` outside quotes is no such part.
+// The parts of a script that every shell splits into the same commands. A pipe,
+// a function or a `\` outside quotes is no such part. A `$` or a backtick is none
+// either, because each shell has its own ways to run a text with one.
 const PART_RE = new RegExp(
   [
     `${PLAIN}+`,
-    VARIABLE,
     ...QUOTED,
     ESCAPED_QUOTES,
     REDIRECT,
@@ -163,8 +152,8 @@ const isPlainScript = (script: string): boolean => {
   return true;
 };
 
-// Whether nothing in a script can run a text that it prints. `[[ _ -eq 1 ]]` and
-// `printf %n` evaluate a text, so none may hold a substitution or build one.
+// Whether a script does no more than print and test. `[[ _ -eq 1 ]]` and
+// `printf %n` evaluate a text, which runs nothing without a `$` or a backtick.
 const onlyPrints = (script: string, commands: readonly string[]): boolean =>
   script.length <= MAX_PRINTED_LENGTH &&
   commands.every(

@@ -27,50 +27,44 @@ const casesOf = (scripts: string[]) =>
     scripts.map((script) => [rule, script.replaceAll(PLACEHOLDER_RE, command)])
   );
 
+const PRINTING = [
+  'echo "Run COMMAND first"',
+  "echo COMMAND",
+  'echo -v "COMMAND"',
+  "echo 'printf -v run COMMAND'",
+  'printf "COMMAND in /app\\n"',
+  'printf -- "--- COMMAND ---\\n"',
+  "printf '\\nCOMMAND\\n'",
+  'printf "%s\\n" "COMMAND"',
+  "printf %s COMMAND",
+  'echo "First x; then COMMAND && start (once), or a | b > c"',
+  "echo '==> COMMAND <package>; (see README)'",
+  `echo 'Run "COMMAND" first'`,
+  String.raw`echo "Run \"COMMAND\" in /app first\n"`,
+  "echo COMMAND >> /dev/stderr",
+  'echo "items[0]=COMMAND"',
+  "printf 'COMMAND\\n'",
+  "true && echo 'COMMAND'",
+  "false || echo 'COMMAND failed' >&2",
+  "true; echo 'COMMAND' \\\n  > /dev/stderr",
+  'if true; then echo "COMMAND"; elif [[ -n x ]]; then :; else echo "COMMAND"; fi',
+  '(echo "COMMAND")',
+  "{ echo 'COMMAND'; }",
+  '--mount=type=cache,target=/x echo "Run COMMAND first"',
+  "! echo COMMAND",
+  "if echo 'COMMAND'; then true; fi",
+  '[ -d x ] || { echo "Run COMMAND first" >&2; exit 1; }',
+  "test -f x || (echo 'Run COMMAND first' && exit 1)",
+  'set -e; if [ ! -d x ]; then echo "COMMAND"; exit 1; fi; true',
+  'set -Eeuo pipefail && echo "COMMAND"',
+  '(set -o pipefail -x +e; echo "COMMAND")',
+  "if test -f x; then (echo COMMAND); fi",
+  '["echo", "COMMAND"]',
+  '--mount=type=cache,target=/x ["printf", "COMMAND"]',
+];
+
 describe("a command that a RUN only prints", () => {
-  test.each(
-    casesOf([
-      'echo "Run COMMAND first"',
-      "echo COMMAND",
-      'echo -v "COMMAND"',
-      "echo 'printf -v run COMMAND'",
-      `echo "\${run:-COMMAND}"`,
-      `echo "\${run:-a=b} COMMAND"`,
-      `echo "\${run:-COMMAND --prefix=/tmp}"`,
-      `echo "COMMAND \${DIR} \${run:-[a]=b} $1 $? $$"`,
-      'echo "COMMAND in $_DIR"',
-      `echo "$APP: COMMAND on $HOST:8080, $IMAGE:$TAG or \${IMAGE}:latest"`,
-      `printf "COMMAND in \${DIR}\\n"`,
-      'printf -- "--- COMMAND ---\\n"',
-      "printf '\\nCOMMAND\\n'",
-      'printf "%s\\n" "COMMAND"',
-      "printf %s COMMAND",
-      'echo "First x; then COMMAND && start (once), or a | b > c"',
-      "echo '==> COMMAND <package>; (see README)'",
-      `echo 'Run "COMMAND" first'`,
-      String.raw`echo "Run \"COMMAND\" in $DIR first\n"`,
-      "echo COMMAND >> /dev/stderr",
-      'echo "items[0]=COMMAND"',
-      "printf 'COMMAND\\n'",
-      "true && echo 'COMMAND'",
-      "false || echo 'COMMAND failed' >&2",
-      "true; echo 'COMMAND' \\\n  > /dev/stderr",
-      'if true; then echo "COMMAND"; elif [[ -n $X ]]; then :; else echo "COMMAND"; fi',
-      '(echo "COMMAND")',
-      "{ echo 'COMMAND'; }",
-      '--mount=type=cache,target=/x echo "Run COMMAND first"',
-      "! echo COMMAND",
-      "if echo 'COMMAND'; then true; fi",
-      '[ -d x ] || { echo "Run COMMAND first" >&2; exit 1; }',
-      "test -f x || (echo 'Run COMMAND first' && exit 1)",
-      'set -e; if [ ! -d x ]; then echo "COMMAND"; exit 1; fi; true',
-      'set -Eeuo pipefail && echo "COMMAND"',
-      '(set -o pipefail -x +e; echo "COMMAND")',
-      "if test -f x; then (echo COMMAND); fi",
-      '["echo", "COMMAND"]',
-      '--mount=type=cache,target=/x ["printf", "COMMAND"]',
-    ])
-  )("gives no %s finding: %s", (rule, script) => {
+  test.each(casesOf(PRINTING))("gives no %s finding: %s", (rule, script) => {
     expect(rulesOf("COPY . .", `RUN ${script}`)).not.toContain(rule);
   });
 
@@ -168,6 +162,11 @@ describe("a command that runs beside or inside an echo", () => {
       'echo "$#path[path[$WORDCHARS:t:s/&;!#//:s/%^(){}<>//(COMMAND)]]"',
       'echo "path[$WORDCHARS:t:s/&;!#//:s/%^(){}<>//(COMMAND)]"; echo "$#path[_]"',
       'echo "path[$WORDCHARS:t:s/&;!#//:s/%^(){}<>//(COMMAND)]"; [[ _ -eq 1 ]]',
+      `printf %n "a[$?:s/0/\t/:q:s/'\\\\t'//(COMMAND)]"`,
+      `printf %d "path[$#:s/0/\t/:q:s/'\\\\t'//(COMMAND)]"`,
+      `echo "path[$?:s/0/\t/:q:s/'\\\\t'//(COMMAND)]"; [[ _ -eq 1 ]]`,
+      `printf %n "a[$*:P:h:h:s/\\//\t/:q:s/'\\\\t'//(COMMAND)]"`,
+      `printf %n "a[$X\u00E9:P:h:h:s/\\//\t/:q:s/'\\\\t'//(COMMAND)]"`,
       `echo 'runs[$(COMMAND)]'; [[ _ -eq 1 ]]`,
       `echo 'runs[$(COMMAND)]'; echo \${run:_:1}`,
       'option=-v; printf $option run "COMMAND"; $run',
@@ -210,6 +209,31 @@ describe("a command that runs beside or inside an echo", () => {
     expect(rulesOf("COPY . .", `RUN ${script}`)).toContain(rule);
   });
 });
+
+// A `$` in a flag of the RUN is none of its script, and an exec form has no shell.
+const SHELL_FORMS = PRINTING.filter((script) => !/^--|^\["|\n/u.test(script));
+
+test.each(["$", "`"])(
+  "a printed command counts when its RUN has a %s anywhere",
+  (mark) => {
+    const scripts = SHELL_FORMS.flatMap((form) => {
+      const script = form.replaceAll(PLACEHOLDER_RE, "npm install");
+
+      return Array.from(
+        { length: script.length + 1 },
+        (_item, at) => script.slice(0, at) + mark + script.slice(at)
+      );
+    });
+
+    expect(
+      scripts.filter(
+        (script) =>
+          script.includes("npm install") &&
+          !rulesOf("COPY . .", `RUN ${script}`).includes("order-layers")
+      )
+    ).toEqual([]);
+  }
+);
 
 const PRINTED = [
   "npm install",
