@@ -12,7 +12,7 @@ const rulesOf = (...instructions: string[]): string[] =>
     []
   ).map(({ rule }) => rule.replace("docker-doctor/", ""));
 
-// Each takes the place of COMMAND in turn.
+// Each takes the place of COMMAND in turn, but not that of $BASH_COMMAND.
 const RULES = [
   ["order-layers", "npm install"],
   ["order-layers", "pip install flask"],
@@ -20,9 +20,11 @@ const RULES = [
   ["use-multi-stage", "cargo build"],
 ];
 
+const PLACEHOLDER_RE = /(?<!_)COMMAND/gu;
+
 const casesOf = (scripts: string[]) =>
   RULES.flatMap(([rule, command]) =>
-    scripts.map((script) => [rule, script.replaceAll("COMMAND", command)])
+    scripts.map((script) => [rule, script.replaceAll(PLACEHOLDER_RE, command)])
   );
 
 describe("a command that a RUN only prints", () => {
@@ -36,7 +38,7 @@ describe("a command that a RUN only prints", () => {
       `echo "\${run:-a=b} COMMAND"`,
       `echo "\${run:-COMMAND --prefix=/tmp}"`,
       `echo "COMMAND \${DIR} \${run:-[a]=b} $1 $? $$"`,
-      'echo "$ COMMAND"',
+      'echo "COMMAND in $_DIR"',
       `printf "COMMAND in \${DIR}\\n"`,
       'printf -- "--- COMMAND ---\\n"',
       "printf '\\nCOMMAND\\n'",
@@ -52,18 +54,17 @@ describe("a command that a RUN only prints", () => {
       "true && echo 'COMMAND'",
       "false || echo 'COMMAND failed' >&2",
       "true; echo 'COMMAND' \\\n  > /dev/stderr",
-      'if true; then echo "COMMAND"; else echo "COMMAND"; fi',
-      "for i in 1 2; do echo 'COMMAND'; done",
+      'if true; then echo "COMMAND"; elif [[ -n $X ]]; then :; else echo "COMMAND"; fi',
       '(echo "COMMAND")',
       "{ echo 'COMMAND'; }",
       '--mount=type=cache,target=/x echo "Run COMMAND first"',
       "! echo COMMAND",
-      "time echo COMMAND",
       "if echo 'COMMAND'; then true; fi",
-      "while ! echo 'COMMAND'; do true; done",
       '[ -d x ] || { echo "Run COMMAND first" >&2; exit 1; }',
       "test -f x || (echo 'Run COMMAND first' && exit 1)",
       'set -e; if [ ! -d x ]; then echo "COMMAND"; exit 1; fi; true',
+      'set -Eeuo pipefail && echo "COMMAND"',
+      '(set -o pipefail -x +e; echo "COMMAND")',
       "if test -f x; then (echo COMMAND); fi",
       '["echo", "COMMAND"]',
       '--mount=type=cache,target=/x ["printf", "COMMAND"]',
@@ -143,6 +144,24 @@ describe("a command that runs beside or inside an echo", () => {
       "alias echo=''; eval 'echo COMMAND'",
       "trap '$BASH_COMMAND' DEBUG; echo COMMAND",
       'echo "COMMAND"; $_',
+      'echo "COMMAND"; [ "$_" ]',
+      `echo "COMMAND"; [ "\${_:-x}" ]`,
+      'echo "$BASH_COMMAND COMMAND"',
+      'echo "$ZSH_EXECUTION_STRING COMMAND"',
+      'set a; echo "COMMAND"',
+      'set -- a; echo "COMMAND"',
+      'set -A a b; echo "COMMAND"',
+      'set $ ; echo "a[$1(COMMAND)]"; [[ $_ -eq 1 ]]',
+      'set $ ; echo "$1(COMMAND)"; for PS4 in "$_"; do set -x; true; done',
+      'set $ ; printf %n "a[$1(COMMAND)]"',
+      'for x in $ ; do echo "a[$x(COMMAND)]"; test -v "$_"; done',
+      'for x in $ ; do printf %s%n hi "a[$x(COMMAND)]"; done',
+      '[[ "IFS=5" -eq 5 ]]; echo $BASH_COMMAND $5; echo "a[$_(COMMAND)]"; [[ $_ -eq 1 ]]',
+      'printf %n "a[$WORDCHARS[15](COMMAND)]"',
+      'echo "$path[path[$WORDCHARS[15](COMMAND)]]"',
+      'echo "$?[path[$WORDCHARS[15](COMMAND)]]"',
+      '[[ $WORDCHARS =~ "#(.)%" ]] && printf %n "a[$match(COMMAND)]"',
+      '[[ $WORDCHARS =~ "[^ -#%-~]" ]] && printf %n "a[$MATCH(COMMAND)]"',
       `echo 'runs[$(COMMAND)]'; echo \${run:_:1}`,
       'option=-v; printf $option run "COMMAND"; $run',
       'printf ""-v run "COMMAND"; $run',
@@ -308,7 +327,7 @@ const UNITS = [
   `\${ab}`,
   `\${ab:-c d}`,
   "$$",
-  "$ ",
+  "$_",
   "ab",
   " ",
   "\\n",

@@ -80,44 +80,36 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
 // What can stand in front of a command.
-const LEAD = String.raw`(?:[\s!(){}]|(?:if|then|elif|else|while|until|do|time)\b)*`;
-
-const COMMAND_NAME_RE = new RegExp(`^${LEAD}(?<name>[^\\s()]*)`, "u");
+const LEAD = String.raw`(?:[\s!(){}]|(?:if|then|elif|else)\b)*`;
 
 const PRINTERS = new Set(["echo", "printf"]);
 
-// A command that only prints. `printf -v` writes to a variable, and `\044` in
-// its text is the `$` of a `$(…)` that `set -x` or `[[` can run from there. So
-// the first word of a `printf` has to start like a text.
+// A command that only prints. `printf -v` keeps its text in a variable, so the
+// first word of a `printf` has to start like a text.
 const PRINTING_RE = new RegExp(
   `^${LEAD}(?:echo(?![^\\s()])|printf\\s+(?:--\\s|"[^"$-]|'[^'-]|[%A-Za-z]))`,
   "u"
 );
 
-// What may stand beside an `echo`. None of these can run a text that another
-// command prints. `eval`, `trap`, `alias`, `$run` and `npm exec` can.
-const SILENT_COMMANDS = new Set([
-  "",
-  ":",
-  "[",
-  "[[",
-  "done",
-  "exit",
-  "false",
-  "fi",
-  "for",
-  "set",
-  "test",
-  "true",
-]);
+// What may stand beside an `echo`. None of these keeps a text for a later
+// command. `for` and `set` do, unless `set` has only options.
+const SILENT_RE = new RegExp(
+  `^${LEAD}(?:$|(?::|\\[\\[?|exit|false|fi|test|true)(?![^\\s()])|set(?:\\s+[-+](?:[Ea-z]*o\\s+)?[Ea-z]+)*[\\s)]*$)`,
+  "u"
+);
 
 // The characters that end no command and no text in any shell. PowerShell takes
 // a curly quote for a straight one, and `^` escapes a quote in cmd.exe.
 const PLAIN = String.raw`[^\r\n"$&'();<>\\^\x60{|}\u2018-\u201e]`;
 
+// `$_` and `$BASH_COMMAND` hold the text of a command. zsh keeps what `=~` finds
+// in `$match`, and a `$` from there can open a substitution.
+const NAME = String.raw`(?!(?:_|match|MATCH)\b|BASH_|ZSH_)\w+`;
+
 // The name goes to its end. A pattern that may end it earlier can read the rest
-// as text, and then its time doubles with each variable.
-const VARIABLE = String.raw`\$(?:\w+(?!\w)|[!#$*?@-](?!\()|\{\w+(?::?[+?-]${PLAIN}*)?\}|(?=\s))`;
+// as text, and then its time doubles with each variable. In zsh a `[` behind it
+// takes one character of the value, which can be such a `$` too.
+const VARIABLE = String.raw`\$(?:${NAME}(?![\w[])|[!#$*?@-](?![([])|\{${NAME}(?::?[+?-]${PLAIN}*)?\})`;
 
 const QUOTED = [
   String.raw`"(?:[^\r\n"$\\\x60\u201c-\u201e]|\\[^\r\n"$\x60\u201c-\u201e]|${VARIABLE})*"`,
@@ -170,15 +162,12 @@ const isPlainScript = (script: string): boolean => {
   return true;
 };
 
-const commandName = (command: string): string =>
-  COMMAND_NAME_RE.exec(command)?.groups?.name ?? "";
-
-// Whether nothing in a script can run a text that it prints.
+// Whether nothing in a script can run a text that it prints. No command of such
+// a script can read what another one prints.
 const onlyPrints = (script: string, commands: readonly string[]): boolean =>
   script.length <= MAX_PRINTED_LENGTH &&
   commands.every(
-    (command) =>
-      PRINTING_RE.test(command) || SILENT_COMMANDS.has(commandName(command))
+    (command) => PRINTING_RE.test(command) || SILENT_RE.test(command)
   ) &&
   isPlainScript(script);
 
