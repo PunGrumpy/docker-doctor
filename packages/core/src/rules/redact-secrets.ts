@@ -1280,10 +1280,10 @@ const findExecFormSecrets = (text: string): Span[] => {
   );
 };
 
-// A string with the strings that `'\''` opens in it. To a shell these are
-// strings of their own, but to the command in the string they are its quotes.
+// A string with the strings that `'\''` or `'"'"'` opens in it. To a shell these
+// are strings of their own, but to the command in the string they are its quotes.
 const NESTING_STRING_RE =
-  /\\.|'(?<single>[^']*(?:'\\''[^']*)*)'|"(?<double>(?:[^"\\]|\\.)*)"/gsu;
+  /\\.|'(?<single>[^']*(?:'(?:\\'|"'")'[^']*)*)'|"(?<double>(?:[^"\\]|\\.)*)"/gsu;
 
 const QUOTING_IN_STRING_RE = /["'\\]/u;
 
@@ -1294,7 +1294,7 @@ const PRINTED_ESCAPES = new Map([
 ]);
 
 const ESCAPES_IN_DOUBLE_QUOTES_RE = /\\(?=["\\nt])["\\nt]/gu;
-const ESCAPES_IN_SINGLE_QUOTES_RE = /\\(?=[nt])[nt]|'\\''/gu;
+const ESCAPES_IN_SINGLE_QUOTES_RE = /\\(?=[nt])[nt]|'(?:\\'|"'")'/gu;
 
 // A string can hold a command with quotes of its own, as in
 // `sh -c 'curl -u me:"two words"'`, or an array in JSON, or the lines of a

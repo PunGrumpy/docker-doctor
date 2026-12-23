@@ -9,10 +9,12 @@ const CHARACTERS = `abcXYZ019;&|,=(){}<>*?#@!%^~+:/.' "\\$`.split("");
 const inDoubleQuotes = (text: string): string =>
   `"${text.replaceAll(/["\\]/gu, "\\$&")}"`;
 
-const QUOTE_IN_SINGLE_QUOTES = String.raw`'\''`;
+// The ways to write a single quote inside single quotes.
+const ESCAPED_QUOTE = String.raw`'\''`;
+const DOUBLE_QUOTED_QUOTE = `'"'"'`;
 
-const inSingleQuotes = (text: string): string =>
-  `'${text.replaceAll("'", QUOTE_IN_SINGLE_QUOTES)}'`;
+const inSingleQuotes = (text: string, quote: string): string =>
+  `'${text.replaceAll("'", quote)}'`;
 
 // The ways to write a part of a shell word.
 const SPELLINGS: readonly ((text: string) => string)[] = [
@@ -36,7 +38,8 @@ const COMMANDS = [
 // The ways to put a command into another, each with quotes around it.
 const WRAPPERS: readonly ((command: string) => string)[] = [
   (command) => `sh -c ${inDoubleQuotes(command)}`,
-  (command) => `sh -c ${inSingleQuotes(command)}`,
+  (command) => `sh -c ${inSingleQuotes(command, ESCAPED_QUOTE)}`,
+  (command) => `sh -c ${inSingleQuotes(command, DOUBLE_QUOTED_QUOTE)}`,
   (command) => `sh -c ${inDoubleQuotes(command)} && echo "a b"`,
   (command) => `CMD ["sh", "-c", ${inDoubleQuotes(command)}]`,
   (command) => `ENV START=${inDoubleQuotes(command)} PORT="80"`,
@@ -113,6 +116,14 @@ describe("a password in any quotes, in part or as a whole", () => {
       `su me -c 'API_KEY=*** ./run'`,
     ],
     [
+      `sh -c 'login --password '"'"'a fakevalue1'"'"' --port 80'`,
+      `sh -c 'login --password *** --port 80'`,
+    ],
+    [
+      `sh -c 'API_KEY='"'"'fakevalue1'"'"' ./run "a b"'`,
+      `sh -c 'API_KEY=*** ./run "a b"'`,
+    ],
+    [
       String.raw`echo 'password = it'\''s fakevalue1' > a && echo b`,
       `echo 'password = ***' > a && echo b`,
     ],
@@ -163,6 +174,7 @@ describe("a password in any quotes, in part or as a whole", () => {
     String.raw`CMD ["sh", "-c", "echo \"it's up\" && run --port \"80\""]`,
     String.raw`LABEL about="a \"small\" image" b="c"`,
     String.raw`echo 'it'\''s up' && login --password '$PW' && echo 'don'\''t'`,
+    `echo 'it'"'"'s up' && login --password "$PW" && echo 'don'"'"'t'`,
     `echo root:"$PW" | chpasswd && echo "all set"`,
     `export "API_KEY=$KEY" "PATH=/app/bin dir"`,
     `export API_KEY="$FIRST"-"$SECOND" && ./run`,
@@ -196,8 +208,10 @@ describe("the scan of quotes on a long line", () => {
     `-u ""`,
     `'"`,
     String.raw`'\''`,
+    `'"'"'`,
     String.raw`'a'\''b'`,
     String.raw`sh -c 'a '\''b `,
+    `sh -c 'a '"'"'b `,
     `root:"a" | chpasswd `,
     `export "API_KEY=a`,
   ])(
