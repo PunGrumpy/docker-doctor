@@ -52,6 +52,71 @@ describe("a credential file that a Dockerfile writes", () => {
     ]);
   });
 
+  test.each([
+    [
+      `RUN echo "[default]\\n\\`,
+      `aws_secret_access_key = ·" > ~/.aws/credentials && chmod 600 ~/.aws/credentials`,
+    ],
+    [
+      `RUN printf '[client]\\n\\`,
+      String.raw`password = ·\n' > ~/.my.cnf && apt-get install -y curl`,
+    ],
+    [
+      `RUN mysql -e "UPDATE user SET \\`,
+      `  password = ·" && service mysql stop`,
+    ],
+  ])("shows the command behind the setting that ends %s", (first, last) => {
+    expect(redactSecretLines([first, last.replace("·", VALUE)])).toEqual([
+      first,
+      last.replace(/·(?:\\n)?/u, "***"),
+    ]);
+  });
+
+  test("hides nothing but the value of a setting that ends a string", () => {
+    const characters = `aZ09;&|()<>=#,.*?!~ '"\\$`.split("");
+
+    for (let seed = 1; seed <= 500; seed += 1) {
+      const random = createRandom(seed);
+
+      const value = `_a${Array.from(
+        { length: 12 },
+        () => characters[Math.floor(random() * characters.length)]
+      ).join("")}`;
+
+      const inDoubleQuotes = value.replaceAll(/["\\$]/gu, "\\$&");
+      const inSingleQuotes = value.replaceAll("'", "");
+
+      expect(
+        [`password = ${inDoubleQuotes}"`, `password = ${inSingleQuotes}'`].map(
+          (setting) =>
+            redactSecretLines([
+              `RUN echo ${setting.slice(-1)}[default]\\n\\`,
+              `${setting} > app.conf && ls -l`,
+            ]).at(1)
+        )
+      ).toEqual([
+        `password = ***" > app.conf && ls -l`,
+        `password = ***' > app.conf && ls -l`,
+      ]);
+    }
+  });
+
+  test("hides a setting in a heredoc to the end of its line", () => {
+    expect(
+      redactSecretLines([
+        "COPY <<EOF /app.conf",
+        "note = it's here \\",
+        "password = ab'cd ef",
+        "EOF",
+      ])
+    ).toEqual([
+      "COPY <<EOF /app.conf",
+      "note = it's here \\",
+      "password = ***",
+      "EOF",
+    ]);
+  });
+
   test("hides the credentials in a heredoc", () => {
     expect(
       redactSecretLines([

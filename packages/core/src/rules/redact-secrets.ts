@@ -922,49 +922,16 @@ const SHELL_FINDERS: readonly Finder[] = [
   { find: findQueries, needs: "?" },
 ];
 
-const TEXT_FINDERS: readonly Finder[] = [
-  { find: findValues(DOUBLE_QUOTED_VARIABLE_RE, isSecretEnv), needs: '"' },
-  { find: findValues(SINGLE_QUOTED_VARIABLE_RE, isSecretEnv), needs: "'" },
-  { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
-  { find: findValues(ESCAPED_HEADER_RE, isSecretHeader), needs: ":" },
-  { find: findValues(ENV_SPACE_FORM_RE, isSecretEnv), needs: "" },
-  { find: findValues(MAPPING_LINE_RE, isSecretMapping), needs: ":" },
-  { find: findProviderTokens, needs: "" },
-  { find: findValues(JSON_PAIR_RE, isSecretJson), needs: '"' },
-  { find: findValues(XML_ELEMENT_RE, isSecretEnv), needs: "</" },
-  { find: findValues(SETTING_LINE_RE, isSecretSetting), needs: "=" },
-  { find: findValues(QUOTED_SETTING_RE, isSecretSetting), needs: "=" },
-  { find: findValues(NETRC_RE, isLiteralValue), needs: "password" },
-  { find: findValues(NETRC_LINE_RE, isLiteralValue), needs: "password" },
-  { find: findValues(PRIVATE_KEY_RE, holdsKeyLine), needs: "PRIVATE KEY" },
-];
-
-const findWith = (
-  finders: readonly Finder[],
-  text: string,
-  escapeCharacter: EscapeCharacter,
-  valueAt = ({ end, start }: Span): string => text.slice(start, end)
-): Span[] =>
-  finders.flatMap(({ find, isSecret, needs }) => {
-    const spans = text.includes(needs) ? find(text, escapeCharacter) : [];
-
-    return isSecret === undefined
-      ? spans
-      : spans.filter((span) => isSecret(valueAt(span)));
-  });
-
 // The strings of a shell command. An escaped character is a match of its own,
 // so an escaped quote opens none.
 const SHELL_STRING_RE =
   /\\.|'(?<single>[^']*)'|"(?<double>(?:[^"\\]|\\.)*)"/gsu;
 
-const SHELL_WORD_RE =
-  /(?:[^\t\n ;&|()<>`"'\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")*/suy;
-
-const VARIABLES_RE = /(?:"?\$(?:\w+|\{\w+\})"?)*/uy;
-
-// How far past its end a value is read to judge it. A word can hold many.
-const JUDGED_LENGTH = 1000;
+const findStrings = (text: string): Span[] =>
+  findMatches(text, SHELL_STRING_RE).map(({ 0: string, index }) => ({
+    end: index + string.length,
+    start: index,
+  }));
 
 // The last of the strings that starts at `place` or before it.
 const findStringAt = (
@@ -986,6 +953,71 @@ const findStringAt = (
 
   return strings[low - 1];
 };
+
+// The last line of a string can hold a setting, as in `echo "[default]\n\` above
+// `aws_secret_access_key = <value>" > ~/.aws/credentials`. The command goes on
+// behind that string.
+const findSettingsInCommand: FindSpans = (text) => {
+  const settings = findMatches(text, SETTING_LINE_RE).filter(({ groups }) =>
+    looksSecret(groups?.key ?? "")
+  );
+
+  const strings = settings.length === 0 ? [] : findStrings(text);
+
+  return settings.flatMap(({ 0: setting, groups, index }) => {
+    const lineEnd = index + setting.length;
+    const start = lineEnd - (groups?.value.length ?? 0);
+    const string = findStringAt(strings, start - 1);
+
+    const end =
+      string !== undefined && string.end > start
+        ? Math.min(string.end - 1, lineEnd)
+        : lineEnd;
+
+    return isSecretSetting({ ...groups, value: text.slice(start, end) })
+      ? [{ end, start }]
+      : [];
+  });
+};
+
+const TEXT_FINDERS: readonly Finder[] = [
+  { find: findValues(DOUBLE_QUOTED_VARIABLE_RE, isSecretEnv), needs: '"' },
+  { find: findValues(SINGLE_QUOTED_VARIABLE_RE, isSecretEnv), needs: "'" },
+  { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
+  { find: findValues(ESCAPED_HEADER_RE, isSecretHeader), needs: ":" },
+  { find: findValues(ENV_SPACE_FORM_RE, isSecretEnv), needs: "" },
+  { find: findValues(MAPPING_LINE_RE, isSecretMapping), needs: ":" },
+  { find: findProviderTokens, needs: "" },
+  { find: findValues(JSON_PAIR_RE, isSecretJson), needs: '"' },
+  { find: findValues(XML_ELEMENT_RE, isSecretEnv), needs: "</" },
+  { find: findSettingsInCommand, needs: "=" },
+  { find: findValues(QUOTED_SETTING_RE, isSecretSetting), needs: "=" },
+  { find: findValues(NETRC_RE, isLiteralValue), needs: "password" },
+  { find: findValues(NETRC_LINE_RE, isLiteralValue), needs: "password" },
+  { find: findValues(PRIVATE_KEY_RE, holdsKeyLine), needs: "PRIVATE KEY" },
+];
+
+const findWith = (
+  finders: readonly Finder[],
+  text: string,
+  escapeCharacter: EscapeCharacter,
+  valueAt = ({ end, start }: Span): string => text.slice(start, end)
+): Span[] =>
+  finders.flatMap(({ find, isSecret, needs }) => {
+    const spans = text.includes(needs) ? find(text, escapeCharacter) : [];
+
+    return isSecret === undefined
+      ? spans
+      : spans.filter((span) => isSecret(valueAt(span)));
+  });
+
+const SHELL_WORD_RE =
+  /(?:[^\t\n ;&|()<>`"'\\]|\\.|'[^']*'|"(?:[^"\\]|\\.)*")*/suy;
+
+const VARIABLES_RE = /(?:"?\$(?:\w+|\{\w+\})"?)*/uy;
+
+// How far past its end a value is read to judge it. A word can hold many.
+const JUDGED_LENGTH = 1000;
 
 // The string that a value touches or cuts with its end. A value that starts in
 // a string has none, because it ends where that string does.
@@ -1024,9 +1056,7 @@ const findCommandSecrets: FindSpans = (text, escapeCharacter) => {
     value: Span,
     isSecret: (value: string) => boolean
   ): Span[] => {
-    strings ??= findMatches(command, SHELL_STRING_RE).map(
-      ({ 0: string, index }) => ({ end: index + string.length, start: index })
-    );
+    strings ??= findStrings(command);
 
     const { end, start } = value;
     const isFound = isSecret(text.slice(start, end));
@@ -1963,6 +1993,9 @@ const moveToFile = (
   return moved;
 };
 
+// Outside a command, a quote can be a part of the value.
+const findSettingLines = findValues(SETTING_LINE_RE, isSecretSetting);
+
 // The secrets of a file, each run of joined lines read as one text.
 const findLineSecrets = (
   lines: readonly string[],
@@ -1979,7 +2012,10 @@ const findLineSecrets = (
         ...findRunSecrets(runLines, isInstruction, escapeCharacter),
         ...(isInstruction
           ? []
-          : findLowerEnvSecrets(runLines, escapeCharacter)),
+          : [
+              ...findLowerEnvSecrets(runLines, escapeCharacter),
+              ...findSettingLines(runLines.join("\n"), escapeCharacter),
+            ]),
       ],
       findRunParts(run, lines, lineStarts)
     );
