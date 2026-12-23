@@ -79,6 +79,11 @@ const HIDDEN = [
     4,
   ],
   [
+    "a capability behind a tag that holds two brackets",
+    "services:\n  web: {cap_add: [!x],[ ALL], image: 'nginx:1.27'}\n",
+    2,
+  ],
+  [
     "a token behind an anchor that holds a colon",
     service("    environment:\n      API_TOKEN: &a:Hunter2Hunter2\n"),
     5,
@@ -150,6 +155,16 @@ test.each([
   ["a: [!x]\n", { a: [""] }],
   ["a: [b, !x]\n", { a: ["b", ""] }],
   ["a: [!x, c]\n", { a: ["", "c"] }],
+  [
+    "a: [[b, !x], [c, !x]]\n",
+    {
+      a: [
+        ["b", ""],
+        ["c", ""],
+      ],
+    },
+  ],
+  ["a: [{b: !x},{c: [!x]}]\n", { a: [{ b: "" }, { c: [""] }] }],
   ["a: {b: !x}\n", { a: { b: "" } }],
   ["a: {b: !x, c: d}\n", { a: { b: "", c: "d" } }],
   ["a: {b: !!str,\n  'c' : d}\n", { a: { b: "", c: "d" } }],
@@ -162,6 +177,9 @@ test.each([
 test.each([
   "a: [!x,y b]\n",
   "a: [b, !x]: c]\n",
+  "a: {b: [!x],[ c]}\n",
+  "a: {b: [!x],:[ c]}\n",
+  "a: [[!x]]: c]]\n",
   "a: {b: !x,c: d}\n",
   "a: {b: !x, true}\n",
   "a: {b: !x, c:d}\n",
