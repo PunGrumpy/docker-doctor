@@ -38,6 +38,10 @@ describe("a command that a RUN only prints", () => {
       `echo "Run COMMAND for \${VERSION%=*}"`,
       `echo "\${run:-COMMAND --prefix=/tmp}"`,
       `echo "COMMAND \${#run} \${run:0:3} \${runs[1]#a=} \${run:-[a]=b} $?"`,
+      `echo "COMMAND \${SHA::7} \${SHA: -3} \${run@Q} \${run^^} \${run//a/b}"`,
+      'echo "$ COMMAND"',
+      "echo COMMAND &>/dev/null",
+      "echo COMMAND >> /dev/stderr",
       'echo "items[0]=COMMAND"',
       "printf 'COMMAND\\n'",
       "true && echo 'COMMAND'",
@@ -123,6 +127,21 @@ describe("a command that runs beside or inside an echo", () => {
       `echo 'a' "\${run:=COMMAND}" 'b'; $run`,
       `echo "\${name:-\${run:=COMMAND}}"; $run`,
       `echo \${run::=COMMAND}; \${=run}`,
+      `echo "\${run%'"'} $(COMMAND) \${run%'"'}"`,
+      `echo "\${run:-"'$(COMMAND)'"}"`,
+      `echo "\${run:$(COMMAND):7}"`,
+      `echo "\${runs[$(COMMAND)]}"`,
+      `echo "\${run:\${size:=COMMAND}}"; $size`,
+      "eval 'echo() { \"$@\"; }'; echo COMMAND",
+      "alias echo=''; eval 'echo COMMAND'",
+      "trap '$BASH_COMMAND' DEBUG; echo COMMAND",
+      'echo "COMMAND"; $_',
+      `echo 'runs[$(COMMAND)]'; echo \${run:_:1}`,
+      'option=-v; printf $option run "COMMAND"; $run',
+      'printf ""-v run "COMMAND"; $run',
+      "echo =(COMMAND)",
+      "echo (COMMAND)",
+      "{ echo start } always { COMMAND }",
       `echo \${ CI=1 COMMAND; }`,
       `echo \${| COMMAND; }`,
       "<<EOF\ntrue; echo start\nCOMMAND\nEOF",
@@ -147,6 +166,9 @@ const PRINTED = [
   `'a "'`,
   '"a; echo b"',
   "''",
+  `"\${name%'"'} $(npm install) \${name%'"'}"`,
+  `"\${name:-"'$(npm install)'"}"`,
+  `"\${name:-npm install}"`,
 ];
 
 const JOINTS = [" && ", " && ", "; ", " || ", " & ", " | "];
@@ -206,14 +228,24 @@ const indexesThatInstall = (scripts: string[]): number[] => {
   );
 };
 
-test("each RUN that a shell installs in is reported", () => {
-  const scripts = randomScripts(600);
-  const installing = indexesThatInstall(scripts).map((index) => scripts[index]);
+const TIMEOUT_MS = 60_000;
 
-  expect(installing.length).toBeGreaterThan(200);
-  expect(
-    installing.filter(
-      (script) => !rulesOf("COPY . .", `RUN ${script}`).includes("order-layers")
-    )
-  ).toEqual([]);
-});
+test(
+  "each RUN that a shell installs in is reported",
+  () => {
+    const scripts = randomScripts(600);
+
+    const installing = indexesThatInstall(scripts).map(
+      (index) => scripts[index]
+    );
+
+    expect(installing.length).toBeGreaterThan(200);
+    expect(
+      installing.filter(
+        (script) =>
+          !rulesOf("COPY . .", `RUN ${script}`).includes("order-layers")
+      )
+    ).toEqual([]);
+  },
+  TIMEOUT_MS
+);

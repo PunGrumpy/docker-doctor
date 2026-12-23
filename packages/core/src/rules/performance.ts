@@ -84,43 +84,49 @@ const COMMAND_LEAD_RE =
   /^(?:\s|[({!]|(?:if|then|elif|else|while|until|do|time)\b)*/u;
 
 // In `echo ) npm install;;` the word is a pattern of a `case`. `printf -v` sets a
-// variable that a later command may run.
-const PRINTS_RE = /^(?:echo|printf(?!\s+["']*-["']*v))\s(?!\s*\))/u;
+// variable that a later command may run, and so may a format in a variable.
+const PRINTS_RE = /^(?:echo|printf(?!\s*["']*[$`-]))\s(?!\s*\))/u;
 
-// The start of an expansion that only reads a variable, such as `${run}`,
-// `${run:-text}`, `${run[0]#text}` and `${run:0:3}`.
+const VARIABLE_RE = /\$(?:\w+|[!#$*?@-]|(?=\s))/gu;
+
+const EXPANSION_RE = /\$\{(?<inner>[^"$'()<>\\`{}]*)\}/gu;
+
+// `run`, `#run`, `runs[0]`, `run:-text`, `run%.*` and `run:0:3` between braces.
+// `run:=text` sets a variable that a later command may run.
 const READS_VARIABLE_RE =
-  /\$\{[!#]?(?:\w+|[!#$*?@-])(?:\[[^[\]={]*\])?(?:\}|:?[+?-]|[#%/^,]|:[^:=])/gu;
+  /^#?\w+(?:\[[\d*:@]+\])?(?:$|:?[+?-]|[#%,/@^~]|:[\d :-]*$)/u;
 
-// A substitution runs in the middle of a text. An expansion of another form may
-// run it too, or set a variable that a later command runs, as
-// `${run:=npm install}` does.
-const KEEPS_OR_RUNS_TEXT_RE = /\$[({]|`/u;
+// An apostrophe in a word, as in `echo Don't stop`, opens no quote in cmd.exe.
+const QUOTED_RE = /(?<!\w)'[^']*'|"(?:[^"$\\`]|\\[\s\S])*"?/gu;
 
-// What joins two commands or sends a text to stderr or a device. A file such as
+// What joins two commands, or sends a text to stderr or a device. A file such as
 // `/dev/shm/install.sh` may run later.
-const RUNS_NO_TEXT_RE =
-  /&&|\|\||>&[12]|>\s*\/dev\/(?:null|stderr|stdout|tty)(?![\w./-])/gu;
+const HARMLESS_OPERATOR_RE =
+  /&&|\|\||&?>>?(?:&[12]|\s*\/dev\/(?:null|stderr|stdout|tty))(?![^\s;&|)])/gu;
 
-// Where a RUN may run what an `echo` prints, or where a quoted text may end
-// before `maskQuotedText` says so: a pipe, a file, a single `&`, a backslash, an
-// apostrophe in a word, and a function named `echo`.
-const MAY_RUN_TEXT_RE =
-  /[\\<>|&]|[$\w]'|(?:echo|printf)\s*\(|function\s+(?:echo|printf)\b/u;
+// What is left over when a text may run: a substitution, another expansion, a
+// pipe, a file, a `\` or `'` that may hide where a text ends. A `(` or `}` behind
+// a word is syntax of a function, zsh or PowerShell.
+const MAY_RUN_TEXT_RE = /[$&'<>\\`|]|[^\s(;]\s*[(}]/u;
 
-const DOUBLE_QUOTED_RE = /" *"/gu;
+// `$_` and `$BASH_COMMAND` hold a text of the script itself. The others give
+// `echo` another meaning, `eval` and `trap` also from a quoted text.
+const USES_OWN_TEXT_RE = /\b(?:_|(?:BA|Z)SH_\w+|alias|eval|function|trap)\b/u;
 
-// Whether every `echo` and `printf` of a script only prints. A shell expands
-// nothing in single quotes, so that text stays masked.
-const onlyPrints = (script: string, masked: string): boolean => {
-  const expanded = masked.replaceAll(DOUBLE_QUOTED_RE, (quoted, at: number) =>
-    script.slice(at, at + quoted.length)
-  );
+// Whether every `echo` and `printf` of a script only prints. A script with any
+// other form than those known to be harmless may run the text.
+const onlyPrints = (script: string): boolean => {
+  const rest = script
+    .replaceAll(VARIABLE_RE, ":")
+    .replaceAll(EXPANSION_RE, (written: string, inner: string) =>
+      READS_VARIABLE_RE.test(inner) ? ":" : written
+    )
+    .replaceAll(QUOTED_RE, ":")
+    .replaceAll(HARMLESS_OPERATOR_RE, ";");
 
   return (
-    !KEEPS_OR_RUNS_TEXT_RE.test(expanded.replaceAll(READS_VARIABLE_RE, " ")) &&
-    !MAY_RUN_TEXT_RE.test(masked.replaceAll(RUNS_NO_TEXT_RE, " ")) &&
-    (masked.match(QUOTE_RE)?.length ?? 0) % 2 === 0
+    !MAY_RUN_TEXT_RE.test(rest) &&
+    !USES_OWN_TEXT_RE.test(script.replaceAll(QUOTE_RE, ""))
   );
 };
 
@@ -134,7 +140,7 @@ const shellCommands = ({
 }: DockerfileInstruction): string[] => {
   const script = stripRunFlags(args);
 
-  if (PRINTS_RE.test(`${parseExecForm(script)?.[0]} `)) {
+  if (PRINTS_RE.test(parseExecForm(script)?.join(" ") ?? "")) {
     return [];
   }
 
@@ -149,7 +155,7 @@ const shellCommands = ({
 
   commands.push(script.slice(start));
 
-  return heredocHeader === undefined && onlyPrints(script, masked)
+  return heredocHeader === undefined && onlyPrints(script)
     ? commands.filter(
         (command) => !PRINTS_RE.test(command.replace(COMMAND_LEAD_RE, ""))
       )
