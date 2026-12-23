@@ -62,6 +62,14 @@ test.each([
   [`ENV DB_PASSWORD="${FAKE_VALUE}" MODE=prod`, "3daa09bc922b6ff2"],
   [`CMD ["serve", "--api-key=${FAKE_VALUE}", "--port=80"]`, "f82a981c6dcd8c90"],
   ["RUN mount -o user=me,token=,uid=1 //nas/a /mnt", "8fdce8adb2eaac4b"],
+  [
+    `RUN if [ "$ARCH" = "arm64" ]; then sh -c "API_KEY=${FAKE_VALUE} ./build --mode prod"; fi`,
+    "23ae64be1043b2bd",
+  ],
+  [
+    'RUN [ "$CI" = "true" ] && ARGS="--with-credentials" ./configure --prefix=/usr',
+    "9600eb2a0c4d77fd",
+  ],
 ])("%s keeps its fingerprint", (instruction, fingerprint) => {
   expect(fingerprintOf(instruction)).toBe(fingerprint);
 });

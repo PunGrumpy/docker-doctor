@@ -1127,25 +1127,39 @@ const EXEC_FORM_RE = /\[\s*["']/u;
 
 // An escaped character is a match of its own, so the scan does not start
 // again at each escaped quote.
-const EXEC_FORM_PART_RE = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'|[[\],]/gsu;
+const EXEC_FORM_PART_RE = /\\.|"(?:[^"\\]|\\.)*"|'[^']*'|\S/gsu;
 const ESCAPED_CHARACTER_RE = /\\(?<character>.)/gsu;
 
 // `["login", "--password", "two words"]` is read as the words of a command
-// line, at the same places in the text.
+// line, at the same places in the text. An array holds strings with a comma
+// between them. What stands behind `[ "$A" = "b" ]` is a shell command and no
+// part of one.
 const findExecFormSecrets = (text: string): Span[] => {
   if (!EXEC_FORM_RE.test(text)) {
     return [];
   }
 
+  let expected: "comma" | "string" | null = null;
   let previous = "";
 
   const words = text.replaceAll(EXEC_FORM_PART_RE, (part) => {
-    // A bracket ends the command, like a `;` in a shell.
-    if (part.length === 1) {
-      return part === "," ? " " : ";";
+    if (part === "," && expected === "comma") {
+      expected = "string";
+
+      return " ";
     }
 
-    // An escaped character, or an empty argument, which is a word as it is.
+    // A `;` ends the command, as in a shell.
+    if (expected !== "string" || !isQuote(part[0]) || part.length === 1) {
+      expected = part === "[" ? "string" : null;
+      previous = "";
+
+      return ";".padEnd(part.length);
+    }
+
+    expected = "comma";
+
+    // An empty argument is a word as it is.
     if (part.length === 2) {
       return part;
     }

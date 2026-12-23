@@ -96,6 +96,57 @@ describe("a script in an array", () => {
   });
 });
 
+// `[` is also the name of a command, and its words have no comma between them.
+const CONDITIONS = [
+  '[ "$A" = "b" ]',
+  '[ "$A" ]',
+  "[ '$A' != 'b' ]",
+  '[[ "$A" == "b" ]]',
+  '[ "$A" = "b" -a "$B" = "c" ]',
+];
+
+const COMMANDS_BEHIND = [
+  `sh -c "API_KEY=${FAKE} ./build --mode prod"`,
+  `psql "host=db password=${FAKE} user=me"`,
+  `login --password "${FAKE}" --yes`,
+  `curl -u "me:${FAKE}" "https://x.test"`,
+  'ARGS="--with-credentials" ./configure --prefix=/usr',
+  'adduser "--disabled-password" "app"',
+  'echo "--token" "is, an option"',
+];
+
+describe("a command behind a shell test", () => {
+  test.each(CONDITIONS)("is masked behind %s as it is alone", (condition) => {
+    for (const command of COMMANDS_BEHIND) {
+      const [alone] = redactSecretLines([`RUN ${command}`]);
+
+      expect(redactSecretLines([`RUN ${condition} && ${command}`])).toEqual([
+        alone.replace("RUN ", () => `RUN ${condition} && `),
+      ]);
+    }
+  });
+
+  test("shows its words", () => {
+    expect(
+      redactSecretLines([
+        `RUN if [ "$ARCH" = "arm64" ]; then sh -c "API_KEY=${FAKE} ./build --mode prod"; fi`,
+      ])
+    ).toEqual([
+      'RUN if [ "$ARCH" = "arm64" ]; then sh -c "API_KEY=*** ./build --mode prod"; fi',
+    ]);
+  });
+
+  test("still masks a password in an array behind it", () => {
+    expect(
+      redactSecretLines([
+        `RUN [ "$A" = "b" ] && echo '["login","--password","${FAKE}"]' ["login","--password","${FAKE}"]`,
+      ])
+    ).toEqual([
+      `RUN [ "$A" = "b" ] && echo '["login","--password","***"]' ["login","--password","***"]`,
+    ]);
+  });
+});
+
 describe("an array that holds no password", () => {
   test.each([
     'CMD ["node", "server.js"]',
@@ -119,6 +170,8 @@ describe("the array scan on a long line", () => {
     ["secret flags", '"--token", '],
     ["escaped quotes in one open string", String.raw`\"`],
     ["open arrays", '["'],
+    ["shell tests", '[ "$A" = "b" ] '],
+    ["words behind an array", '"] word'],
   ])("reads 40,000 %s in linear time", (_name, unit) => {
     const milliseconds = cpuMilliseconds(() => {
       redactSecrets(`CMD ["${unit.repeat(40_000)}`);
