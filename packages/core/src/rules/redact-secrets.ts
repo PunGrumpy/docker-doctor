@@ -1219,10 +1219,12 @@ const splitByWord = (
 
 const FIRST_WORD_RE = /\w+(?=[\s;&|])/uy;
 const SEPARATORS_RE = /^[;&|]+(?=[^\s;&|])/u;
+const SCRIPT_START_RE = /(?:^| )[A-Za-z_]\w*=$/u;
 
 // The text that tells whether an argument holds a secret. `words` is the text
 // with each argument as one word. `KEY=yes exec app` can be a script, and then
-// the value of the key is a switch. A separator ends an empty value in
+// the value of the key is a switch. Behind a flag, as in `--user=John Doe:<value>`,
+// all of it is the value. A separator ends an empty value in
 // `dsn=host=db;password=;user=me`, but behind the first `=` of an argument it is
 // a part of the value.
 const judgedValue = (
@@ -1236,11 +1238,12 @@ const judgedValue = (
     return value;
   }
 
-  const earlier = words.lastIndexOf("=", start - 2);
-  const isFirst = earlier === -1 || words.slice(earlier, start).includes(" ");
+  const before = words.slice(words.lastIndexOf("=", start - 2) + 1, start);
+  const isFirst = before.length === start || before.includes(" ");
+  const isOfFlag = isFirst && !SCRIPT_START_RE.test(before);
 
   return (
-    readAt(FIRST_WORD_RE, value, 0) ||
+    (isOfFlag ? "" : readAt(FIRST_WORD_RE, value, 0)) ||
     (isFirst ? value.replace(SEPARATORS_RE, "_") : value)
   );
 };

@@ -39,11 +39,16 @@ const PIECES = [
   ...String.raw` ,;&|'"\$#()=:@/?*!%^~<>{}[]-+._aB7`.split(""),
   "$X",
   "user=",
+  "1;",
+  "true ",
 ];
 
 // A flag, a variable, a blank at the edge that a list of words loses, a URL, or
 // a separator and a blank, which end an empty value in `AUTH=; exec app`.
 const NO_LITERAL_RE = /^[-$\s]|\s$|^["']*\$|:\/\/|^[;&|]+\s/u;
+
+// `AUTH=true; exec app` can be a script, so a switch ends the value of a variable.
+const SWITCH_RE = /^(?:1|true)[\s;&|]/u;
 
 const FORMS: readonly ((array: string) => string)[] = [
   (array) => `CMD ${array}`,
@@ -88,9 +93,10 @@ describe("a password in a command written as an array", () => {
 
     for (let round = 0; round < ROUNDS; round += 1) {
       const value = `${createPieces()}${WORD}${createPieces()}`;
+      const command = COMMANDS[round % COMMANDS.length];
+      const isSwitch = command[0] === "env" && SWITCH_RE.test(value);
 
-      if (!NO_LITERAL_RE.test(value)) {
-        const command = COMMANDS[round % COMMANDS.length];
+      if (!(NO_LITERAL_RE.test(value) || isSwitch)) {
         const array = JSON.stringify(withPassword(command, value));
 
         shown.push(
@@ -106,6 +112,18 @@ describe("a password in a command written as an array", () => {
 
     expect(shown.length).toBeGreaterThan(ROUNDS);
     expect(shown.filter((line) => line.includes(WORD))).toEqual([]);
+  });
+
+  test.each([
+    ["login", "--password=", "1;"],
+    ["login", "--password=", "on the "],
+    ["curl", "--user=", "John Doe:"],
+    ["curl", "-u=", "John Doe:"],
+    ["curl", "--proxy-user=", "a;b:"],
+  ])("is masked in %s %s behind %j", (tool, flag, words) => {
+    expect(
+      redactSecretLines([`CMD ["${tool}", "${flag}${words}${FAKE}", "a"]`])
+    ).toEqual([`CMD ["${tool}", "${flag}***", "a"]`]);
   });
 
   test("is masked in single quotes, as YAML writes them", () => {
