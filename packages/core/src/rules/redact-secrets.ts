@@ -209,11 +209,16 @@ const ENV_SPACE_FORM_RE = new RegExp(
   "gimu"
 );
 
-// The start of an instruction whose pairs `no-secrets-in-env` reads.
-const ENV_OR_ARG_RE = new RegExp(
-  String.raw`^${BLANK}*(?:ONBUILD${BLANK}+${FLAG_END})?(?:ENV|ARG)${BLANK}`,
+// The start of an instruction that `no-secrets-in-env` reads.
+const ENV_OR_ARG = String.raw`(?:ONBUILD${BLANK}+${FLAG_END})?(?:ENV|ARG)${BLANK}`;
+
+const ENV_LINE_RE = new RegExp(
+  String.raw`(?<![^\n])${BLANK}*${ENV_OR_ARG}`,
   "iu"
 );
+
+const ENV_AT_RE = new RegExp(ENV_OR_ARG, "iuy");
+const NOT_BLANK_RE = new RegExp(String.raw`(?!${BLANK})[\s\S]`, "u");
 
 const TRAILING_COMMENT_RE = /[ \t]#.*$/u;
 
@@ -703,48 +708,104 @@ const findUrlsAndHeaders = (text: string): Reading => {
   return { rest, spans: found.flat() };
 };
 
-// BuildKit takes a continuation out of the line, so `ENV DB_SEC\` and
-// `RET value` below it set DB_SECRET. An ENV or ARG is read in the joined text,
-// as the rules read it.
-const findJoinedEnvValues = (
-  text: string,
-  escapeCharacter: EscapeCharacter
-): Span[] => {
-  const continuations = LINE_CONTINUATION_RE[escapeCharacter];
+// What a text holds between its `gaps`.
+const partsBetween = (text: string, gaps: readonly Span[]): Span[] => {
+  const parts: Span[] = [];
+  let from = 0;
 
-  if (!ENV_OR_ARG_RE.test(text.replaceAll(continuations, ""))) {
+  for (const { end, start } of gaps) {
+    parts.push({ end: start, start: from });
+    from = end;
+  }
+
+  parts.push({ end: text.length, start: from });
+
+  return parts;
+};
+
+const joinWithout = (text: string, gaps: readonly Span[]): string =>
+  replaceNextLine(
+    partsBetween(text, gaps)
+      .map(({ end, start }) => text.slice(start, end))
+      .join("")
+  );
+
+// The secrets of the first ENV or ARG in a text without its `gaps`.
+const findEnvSecrets = (text: string, gaps: readonly Span[]): Span[] => {
+  const joined = joinWithout(text, gaps);
+  const envStart = joined.search(ENV_LINE_RE);
+
+  if (envStart === -1) {
     return [];
   }
 
-  const parts: string[] = [];
-  const places: number[] = [];
-  let from = 0;
+  // Where each character of the joined text stands in the text.
+  const places = partsBetween(text, gaps).flatMap(({ end, start }) =>
+    Array.from({ length: end - start }, (_, index) => start + index)
+  );
 
-  const keep = (end: number): void => {
-    parts.push(text.slice(from, end));
+  const { rest, spans } = findUrlsAndHeaders(joined.slice(envStart));
 
-    for (let index = from; index < end; index += 1) {
-      places.push(index);
-    }
-  };
-
-  for (const { 0: gap, index } of text.matchAll(continuations)) {
-    keep(index);
-    from = index + gap.length;
-  }
-
-  keep(text.length);
-
-  const { rest, spans } = findUrlsAndHeaders(replaceNextLine(parts.join("")));
+  // The value of `ENV KEY value` is all that follows, a line that starts like
+  // an ENV included.
+  const envValues = findEnvValues(rest)
+    .slice(0, 1)
+    .map(({ start }) => ({ end: rest.length, start }));
 
   return [
     ...spans,
     ...findAssignedValues(rest, ASSIGNMENT_RE),
-    ...findEnvValues(rest),
+    ...envValues,
   ].map(({ end, start }) => ({
-    end: places[end - 1] + 1,
-    start: places[start],
+    end: places[envStart + end - 1] + 1,
+    start: places[envStart + start],
   }));
+};
+
+// The gaps above a line that starts an ENV or ARG. A break may split the
+// keyword, so it is looked for in the joined text.
+const findGapsAboveEnv = (text: string, gaps: readonly Span[]): Span[] => {
+  const joined = joinWithout(text, gaps);
+  let removed = 0;
+
+  return gaps.filter(({ end, start }, index) => {
+    const line = text.slice(end, gaps[index + 1]?.start);
+    const indent = line.search(NOT_BLANK_RE);
+
+    removed += end - start;
+    ENV_AT_RE.lastIndex = end - removed + indent;
+
+    return indent !== -1 && ENV_AT_RE.test(joined);
+  });
+};
+
+// BuildKit takes a continuation out of the line, so `ENV DB_SEC\` and
+// `RET value` below it set DB_SECRET. An ENV or ARG is read in the joined text,
+// as the rules read it. A line of text or of a heredoc may end in a backslash
+// above it, so it is also read from the first line that starts one, and from
+// each such line.
+const findJoinedEnvValues = (
+  text: string,
+  escapeCharacter: EscapeCharacter
+): Span[] => {
+  const gaps = Array.from(
+    text.matchAll(LINE_CONTINUATION_RE[escapeCharacter]),
+    ({ 0: gap, index }) => ({ end: index + gap.length, start: index })
+  );
+
+  const aboveEnv = findGapsAboveEnv(text, gaps);
+  const counts = new Set([0, Math.min(aboveEnv.length, 1), aboveEnv.length]);
+
+  return [...counts].flatMap((count) => {
+    const ended = new Set(aboveEnv.slice(0, count));
+
+    return findEnvSecrets(
+      text,
+      gaps.map((gap) =>
+        ended.has(gap) ? { end: gap.end - "\n".length, start: gap.start } : gap
+      )
+    );
+  });
 };
 
 const maskKeysAndCommands = (

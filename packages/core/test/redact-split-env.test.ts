@@ -53,8 +53,8 @@ const brokenAnywhere = (line: string): string[] =>
     )
   );
 
-const reportsSecret = (content: string): boolean =>
-  runDockerfileRules(parseDockerfile(content), "Dockerfile", []).some(
+const reportsSecret = (content: string, file = "Dockerfile"): boolean =>
+  runDockerfileRules(parseDockerfile(content, file), file, []).some(
     ({ rule }) => rule === "docker-doctor/no-secrets-in-env"
   );
 
@@ -101,6 +101,54 @@ describe("a secret in an ENV or ARG that a line break splits", () => {
   });
 });
 
+// A line that is no instruction can end in a backslash too. The parser drops it,
+// or takes it for the end of a heredoc, and starts the ENV in the next line.
+const LINES_ABOVE = [
+  { file: "Dockerfile", lines: "{{ extra }} \\\n", name: "a template line" },
+  { file: "Dockerfile.md", lines: "Set it: \\\n", name: "a line of text" },
+  { file: "Dockerfile.md", lines: "use\\\n", name: "a single word" },
+  {
+    file: "Dockerfile",
+    lines: "RUN cat <<'#'\necho \\\n#\n",
+    name: "a heredoc that ends in a comment sign",
+  },
+  {
+    file: "Dockerfile",
+    lines: "RUN cat <<'#'\nENV A b \\\n#\n",
+    name: "an ENV inside such a heredoc",
+  },
+] as const;
+
+const KEYWORD_RE = /^(?:ONBUILD )?(?:ENV|ARG) /u;
+
+const brokenBehindKeyword = (line: string): string[] => {
+  const start = KEYWORD_RE.exec(line)?.[0].length ?? 0;
+
+  return Array.from(
+    { length: line.length - start },
+    (_, index) =>
+      `${line.slice(0, start + index)}\\\n${line.slice(start + index)}`
+  );
+};
+
+describe("a split secret below a line that ends in a backslash", () => {
+  test.each(LINES_ABOVE)("$name", ({ file, lines }) => {
+    const files = SECRET_LINES.flatMap((line) =>
+      brokenBehindKeyword(line).map(
+        (instruction) => `FROM alpine:3.21\n${lines}${instruction}`
+      )
+    );
+
+    expect(files.filter((content) => !reportsSecret(content, file))).toEqual(
+      []
+    );
+
+    expect(
+      files.filter((content) => showsPieceOf(FAKE_VALUE, frameOf(content)))
+    ).toEqual([]);
+  });
+});
+
 describe("a split ENV shows all but the value", () => {
   test.each([
     [
@@ -122,6 +170,22 @@ describe("a split ENV shows all but the value", () => {
     [
       ["ENV DB_SEC\\", "RET=$FROM_BUILD \\", "  PORT=80"],
       ["ENV DB_SEC\\", "RET=$FROM_BUILD \\", "  PORT=80"],
+    ],
+    [
+      ["{{ extra }} \\", "ENV MODE=prod DB_SEC\\", `RET=${FAKE_VALUE} PORT=80`],
+      ["{{ extra }} \\", "ENV MODE=prod DB_SEC\\", "RET=*** PORT=80"],
+    ],
+    [
+      ["{{ extra }} \\", "EN\\", `V DB_SECRET ${FAKE_VALUE}`],
+      ["{{ extra }} \\", "EN\\", "V DB_SECRET ***"],
+    ],
+    [
+      ["echo $A \\", "#", "ARG DB_SEC\\", `RET=${FAKE_VALUE}`],
+      ["echo $A \\", "#", "ARG DB_SEC\\", "RET=***"],
+    ],
+    [
+      ["ENV DB_PASSWORD=ab\\", "env\\", `${FAKE_VALUE} \\`, "  PORT=80"],
+      ["ENV DB_PASSWORD=***", "", " \\", "  PORT=80"],
     ],
     [
       ['ENV H="Cookie: a=b; tok\\', `en=${FAKE_VALUE}" MODE=prod`],
