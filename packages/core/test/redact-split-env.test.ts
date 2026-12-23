@@ -345,6 +345,25 @@ describe("an env command in a script", () => {
   });
 });
 
+test("a password that opens with a keyword is hidden in a script", () => {
+  const login = [
+    "docker login -u me -p \\",
+    `  ENV-${FAKE_VALUE} registry.example`,
+  ];
+
+  const masked = ["docker login -u me -p \\", "  *** registry.example"];
+
+  expect(redactSecretLines(["RUN <<EOF", ...login, "EOF"])).toEqual([
+    "RUN <<EOF",
+    ...masked,
+    "EOF",
+  ]);
+  expect(redactComposeLines(["    command: |", ...login])).toEqual([
+    "    command: |",
+    ...masked,
+  ]);
+});
+
 test("an ENV of the Dockerfile in a Compose file is hidden whole", () => {
   const above = ["      dockerfile_inline: |", "        FROM alpine:3.21"];
   const line = `        ENV DB_PASSWORD=ab;${FAKE_VALUE} MODE=prod`;

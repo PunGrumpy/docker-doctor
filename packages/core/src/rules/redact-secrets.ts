@@ -860,7 +860,7 @@ const readEnvArguments = (
 
 // A heredoc or a Compose file may hold a Dockerfile, whose instructions the
 // parser does not list. In a script there, `env` is a command.
-const CAPITAL_ENV_RE = /^\s*(?:ARG|ENV|ONBUILD)\b/u;
+const CAPITAL_ENV_RE = /^\s*(?:ARG|ENV|ONBUILD)(?=[\s\\`]|$)/u;
 
 // The secrets of an ENV or ARG in joined lines. BuildKit takes each continuation
 // out, so `ENV DB_SEC\` and `RET=value` below it set DB_SECRET.
