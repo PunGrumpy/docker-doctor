@@ -85,11 +85,10 @@ const TAG_END = [/[ \t\r\n]|$/uy];
 
 // go-yaml v3 reads on to the next blank, so commas and square brackets are a
 // part of the tag. Behind a comma, a list has the same items either way, but
-// for an empty one. A `]` closes nothing there, so go-yaml v3 refuses the file,
-// unless the tag takes a `[` as well, as in `[!x],[ b]`, or more of the list, as
-// in `[!x]: b]`. It refuses any `}`, and in braces the colon of the next key.
-// The colon of `b:c` ends no key, so there `b:c` is the value of the tag.
-const TAG_END_IN_BRACKETS = [/\]*(?:\}|,?(?:[ \t\r\n]|$))/uy];
+// for an empty one. A `]` closes nothing there, so the list goes on, also in the
+// lines below. go-yaml v3 refuses any `}`, and in braces the colon of the next
+// key. The colon of `b:c` ends no key, so there `b:c` is the value of the tag.
+const TAG_END_IN_BRACKETS = [/\}|,?(?:[ \t\r\n]|$)/uy];
 
 const TAG_END_BEFORE_KEY = [
   /,[ \t\r\n]+(?:#.*[\r\n][ \t\r\n]*)*/uy,

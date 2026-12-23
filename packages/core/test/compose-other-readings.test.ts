@@ -84,6 +84,23 @@ const HIDDEN = [
     2,
   ],
   [
+    "a capability in the line below a tag that holds a bracket",
+    service("    cap_add: [!x]\n    ALL]#: x\n"),
+    4,
+  ],
+  [
+    "a socket in the line below a tag that holds a bracket",
+    service(
+      "    volumes: [!x]\n    /var/run/docker.sock:/var/run/docker.sock]#: x\n"
+    ),
+    4,
+  ],
+  [
+    "a token in the line below a tag that holds a bracket",
+    service("    environment: [!x]\n    API_TOKEN=Hunter2Hunter2]#: x\n"),
+    4,
+  ],
+  [
     "a token behind an anchor that holds a colon",
     service("    environment:\n      API_TOKEN: &a:Hunter2Hunter2\n"),
     5,
@@ -167,11 +184,11 @@ test.each(PLAIN)("reads %j", (yaml, value) => {
 // Compose 2.40 refuses these, or leaves the empty item out. Later versions read
 // what stands here.
 test.each([
-  ["a: [!x]\n", { a: [""] }],
-  ["a: [b, !x]\n", { a: ["b", ""] }],
+  ["a: [!x ]\n", { a: [""] }],
+  ["a: [b, !x ]\n", { a: ["b", ""] }],
   ["a: [!x, c]\n", { a: ["", "c"] }],
   [
-    "a: [[b, !x], [c, !x]]\n",
+    "a: [[b, !x ], [c, !x ]]\n",
     {
       a: [
         ["b", ""],
@@ -179,7 +196,7 @@ test.each([
       ],
     },
   ],
-  ["a: [{b: !x},{c: [!x]}]\n", { a: [{ b: "" }, { c: [""] }] }],
+  ["a: [{b: !x},{c: [!x ]}]\n", { a: [{ b: "" }, { c: [""] }] }],
   ["a: {b: !x}\n", { a: { b: "" } }],
   ["a: {b: !x, c: d}\n", { a: { b: "", c: "d" } }],
   ["a: {b: !!str,\n  'c' : d}\n", { a: { b: "", c: "d" } }],
@@ -190,8 +207,10 @@ test.each([
   expect(read(yaml)).toEqual({ value });
 });
 
-// To Compose 2.40 the comma is a part of each of these tags.
+// To Compose 2.40 the comma or the bracket is a part of each of these tags.
 test.each([
+  "a: [!x]\n",
+  "a: [[b, !x], c]\n",
   "a: [!x,y b]\n",
   "a: [b, !x]: c]\n",
   "a: {b: [!x],[ c]}\n",
