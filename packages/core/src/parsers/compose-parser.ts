@@ -359,14 +359,16 @@ const ownTaggedKeys = (map: YAMLMap, targets: AliasTargets): TaggedKey[] =>
   );
 
 // A tagged key below a pair, as the mapping that holds the pair names it.
-// compose-go drops the `<<` of a merge key from the path
-// (`loader/reset.go:106-109`).
+// compose-go drops the `<<` of a merge key from a path, but not from the start of
+// one (`loader/reset.go:106-109`). A path that starts with it, from a merge
+// key at the top of the document, names no setting.
 const throughPair = (pair: Pair, { offset, path }: TaggedKey): TaggedKey => {
   const name = keyOf(pair);
 
-  return name === MERGE_KEY
-    ? { offset: offsetOf(nodeOrNull(pair, "key")), path }
-    : { offset, path: [name, ...path] };
+  return {
+    offset: name === MERGE_KEY ? offsetOf(nodeOrNull(pair, "key")) : offset,
+    path: [name, ...(path[0] === MERGE_KEY ? path.slice(1) : path)],
+  };
 };
 
 // Finds the tagged keys below a node and drops its `!reset` values. compose-go
