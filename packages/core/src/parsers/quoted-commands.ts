@@ -26,9 +26,15 @@ interface Marks {
   regex: RegExp;
 }
 
+const JSON_STRING = String.raw`"(?:[^"\\]|\\.)*"`;
+
+// The strings of an array have escapes that are no part of a command in them, so
+// the array is one mark here and its strings are read apart.
+const ARRAY = String.raw`\[\s*${JSON_STRING}(?=\s*[,\]])(?:\s*,\s*${JSON_STRING})*`;
+
 const TEXT_MARKS: Marks = {
   closing: new Map([['"', '"']]),
-  regex: /\\.|'[^']*'|"/gsu,
+  regex: new RegExp(String.raw`\\.|'[^']*'|${ARRAY}|"`, "gsu"),
 };
 
 const CASE_END = "esac";

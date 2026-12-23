@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import {
   findTextSecrets,
+  hideSpans,
   redactSecretLines,
 } from "../src/rules/redact-secrets";
 import { cpuMilliseconds } from "./cpu-time";
@@ -63,6 +64,14 @@ describe("a secret in a command that stands in double quotes", () => {
       `S="$(grep case f; deploy --token=*** go)" && ls`,
     ],
     [
+      String.raw`["sh", "-c", "S=$(su a -c 'deploy --token \"b c\" go')"]`,
+      String.raw`["sh", "-c", "S=$(su a -c 'deploy --token *** go')"]`,
+    ],
+    [
+      String.raw`["sh", "-c", "S=$(su a -c 'deploy --token '\\''b c'\\'' go')"]`,
+      String.raw`["sh", "-c", "S=$(su a -c 'deploy --token *** go')"]`,
+    ],
+    [
       `API_KEY="abc$(id -u "me")def" MODE="prod" ./run`,
       `API_KEY=*** MODE="prod" ./run`,
     ],
@@ -101,6 +110,8 @@ const COMMANDS = [
   'docker login -p "·" r.test',
 ];
 
+const ESCAPED_QUOTE = String.raw`'\''`;
+
 const WRAPPERS: readonly ((command: string) => string)[] = [
   (command) => `S="$(${command})"`,
   (command) => `S=$(${command})`,
@@ -109,38 +120,71 @@ const WRAPPERS: readonly ((command: string) => string)[] = [
   (command) => `(cd "/a b" && S="$(${command})" ls)`,
   (command) => `S="$(case "$A" in b) ${command} ;; esac)"`,
   (command) => `S="$(echo "$A" \${B%)} && ${command})"`,
+  (command) => `su me -c '${command.replaceAll("'", ESCAPED_QUOTE)}' "a b"`,
 ];
+
+interface Sample {
+  command: string;
+  inAll: (command: string) => string;
+  password: string;
+}
+
+const createSample = (seed: number, characters: readonly string[]): Sample => {
+  const roll = createRandom(seed);
+
+  const pick = <T>(items: readonly T[]): T =>
+    items[Math.floor(roll() * items.length)];
+
+  const password = `_a${Array.from({ length: 12 }, () => pick(characters)).join("")}`;
+  const command = pick(COMMANDS).replace("·", () => password);
+
+  const wrappers = Array.from({ length: 1 + Math.floor(roll() * 3) }, () =>
+    pick(WRAPPERS)
+  );
+
+  const inAll = (text: string): string => {
+    let wrapped = text;
+
+    for (const wrap of wrappers) {
+      wrapped = wrap(wrapped);
+    }
+
+    return wrapped;
+  };
+
+  return { command, inAll, password };
+};
 
 test("a command in double quotes is masked as it is by itself", () => {
   for (let seed = 1; seed <= 500; seed += 1) {
-    const roll = createRandom(seed);
-
-    const pick = <T>(items: readonly T[]): T =>
-      items[Math.floor(roll() * items.length)];
-
-    const password = `_a${Array.from({ length: 12 }, () => pick(CHARACTERS)).join("")}`;
-    const command = pick(COMMANDS).replace("·", () => password);
-
-    const wrappers = Array.from({ length: 1 + Math.floor(roll() * 3) }, () =>
-      pick(WRAPPERS)
-    );
-
-    const inAll = (text: string): string => {
-      let wrapped = text;
-
-      for (const wrap of wrappers) {
-        wrapped = wrap(wrapped);
-      }
-
-      return wrapped;
-    };
-
+    const { command, inAll, password } = createSample(seed, CHARACTERS);
     const alone = shownIn(command)?.slice("RUN ".length) ?? "";
 
     expect(alone).not.toContain(password);
     expect({ seed, shown: shownIn(inAll(command)) }).toEqual({
       seed,
       shown: `RUN ${inAll(alone)}`,
+    });
+  }
+});
+
+// What the mask leaves of a password, with a star for each hidden character.
+const leftOf = (password: string, text: string): string => {
+  const at = text.indexOf(password);
+
+  return hideSpans(text, findTextSecrets(text)).slice(at, at + password.length);
+};
+
+test("a password in a string of an array is hidden as it is in a shell", () => {
+  const characters = CHARACTERS.filter((character) => character !== "'");
+
+  for (let seed = 1; seed <= 500; seed += 1) {
+    const { command, inAll, password } = createSample(seed, characters);
+    const line = `RUN ["sh", "-c", ${JSON.stringify(inAll(command))}]`;
+
+    expect({ left: leftOf(password, line), line }).toEqual({
+      left: leftOf(password, command),
+      line,
     });
   }
 });
@@ -196,6 +240,9 @@ test.each([
   ["cases in each other", `${'"$(case a in b) '.repeat(COUNT)}esac`],
   ["parameters", ['"$(a ', `\${B%)}`.repeat(COUNT), ')"'].join("")],
   ["parameters in each other", ['"$(a ', `\${B:-`.repeat(COUNT)].join("")],
+  ["strings in an array", ['["a"', `, "$(b 'c')"`.repeat(COUNT), "]"].join("")],
+  ["arrays that never end", `["a", "$(b 'c')", `.repeat(COUNT)],
+  ["brackets in front of a string", `["[`.repeat(COUNT)],
 ])(
   "ten thousand %s are read in linear time",
   (_name, script) => {
