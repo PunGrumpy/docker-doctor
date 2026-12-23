@@ -320,9 +320,9 @@ describe("a split ENV shows all but the value", () => {
 });
 
 // The command as the frame shows it in a heredoc and in a Compose file.
-const inScripts = (command: string): string[][] => [
-  redactSecretLines(["RUN <<EOF", command, "EOF"]).slice(1, -1),
-  redactComposeLines(["    command: |", command]).slice(1),
+const inScripts = (command: readonly string[]): string[][] => [
+  redactSecretLines(["RUN <<EOF", ...command, "EOF"]).slice(1, -1),
+  redactComposeLines(["    command: |", ...command]).slice(1),
 ];
 
 // In a script, `env` runs a program, whose name can stand behind a variable's.
@@ -332,36 +332,49 @@ describe("an env command in a script", () => {
     "env --unset API_TOKEN /usr/local/bin/app",
     "env --chdir=/app DB_PASSWORD ./start --port 80",
   ])("%s stays as it is", (command) => {
-    expect(inScripts(command)).toEqual([[command], [command]]);
+    expect(inScripts([command])).toEqual([[command], [command]]);
   });
 
   test("hides a password that it sets", () => {
     const masked = ["env API_TOKEN=*** ./start"];
 
-    expect(inScripts(`env API_TOKEN=${FAKE_VALUE} ./start`)).toEqual([
+    expect(inScripts([`env API_TOKEN=${FAKE_VALUE} ./start`])).toEqual([
       masked,
       masked,
     ]);
   });
 });
 
-test("a password that opens with a keyword is hidden in a script", () => {
-  const login = [
-    "docker login -u me -p \\",
-    `  ENV-${FAKE_VALUE} registry.example`,
-  ];
-
-  const masked = ["docker login -u me -p \\", "  *** registry.example"];
-
-  expect(redactSecretLines(["RUN <<EOF", ...login, "EOF"])).toEqual([
-    "RUN <<EOF",
-    ...masked,
-    "EOF",
-  ]);
-  expect(redactComposeLines(["    command: |", ...login])).toEqual([
-    "    command: |",
-    ...masked,
-  ]);
+// The shell takes such a line for the rest of the command above it.
+describe("a password in a script line that opens with a keyword", () => {
+  test.each([
+    [
+      ["docker login -u me -p \\", `  ENV-${FAKE_VALUE} registry.example`],
+      ["docker login -u me -p \\", "  *** registry.example"],
+    ],
+    [
+      ["docker login -u me -p \\", `  ENV\\!${FAKE_VALUE} registry.example`],
+      ["docker login -u me -p \\", "  *** registry.example"],
+    ],
+    [
+      ["npm config set _authToken \\", `  ARG\\$${FAKE_VALUE}`],
+      ["npm config set _authToken \\", "  ***"],
+    ],
+    [
+      ['export DB_PASSWORD="ab \\', `ENV ${FAKE_VALUE}"`],
+      ["export DB_PASSWORD=***", ""],
+    ],
+    [
+      ["echo 'root:ab\\", `ARG ${FAKE_VALUE}' | chpasswd`],
+      ["echo 'root:***", "' | chpasswd"],
+    ],
+    [
+      ['export A="b \\', `ENV API_TOKEN=${FAKE_VALUE} \\`, "  C=d"],
+      ['export A="b \\', "ENV API_TOKEN=*** \\", "  C=d"],
+    ],
+  ])("%j is hidden", (command, masked) => {
+    expect(inScripts(command)).toEqual([masked, masked]);
+  });
 });
 
 test("an ENV of the Dockerfile in a Compose file is hidden whole", () => {

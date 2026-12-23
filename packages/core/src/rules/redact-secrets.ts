@@ -1018,7 +1018,7 @@ const escapeCharacterOf = ([
 // The indexes of the lines BuildKit joins into one, each run in order. A
 // comment or blank line is a run of its own, so the run around it holds
 // only the lines whose text BuildKit keeps. A line of text may end in a
-// backslash too, as in a heredoc, and an instruction below it starts a run.
+// backslash too, and an instruction below it starts a run.
 const findJoinedRuns = (
   lines: readonly string[],
   instructions: ReadonlySet<number>,
@@ -1027,16 +1027,11 @@ const findJoinedRuns = (
   const runs: number[][] = [];
   let run: number[] = [];
 
-  const isStart = (index: number): boolean =>
-    run.length === 0 ||
-    instructions.has(index) ||
-    (!instructions.has(run[0]) && CAPITAL_ENV_RE.test(lines[index]));
-
   for (const [index, line] of lines.entries()) {
     if (isSkippedLine(line, index)) {
       runs.push([index]);
     } else {
-      if (isStart(index)) {
+      if (run.length === 0 || instructions.has(index)) {
         run = [];
         runs.push(run);
       }
@@ -1052,6 +1047,44 @@ const findJoinedRuns = (
   return runs;
 };
 
+const findJoinedSecrets = (
+  lines: readonly string[],
+  isInstruction: boolean,
+  escapeCharacter: EscapeCharacter
+): Span[] => {
+  const text = lines.join("\n");
+
+  return [
+    ...findSecrets(text, escapeCharacter),
+    ...findEnvInstructionSecrets(text, isInstruction, escapeCharacter),
+  ];
+};
+
+// The secrets of each ENV or ARG that starts below the first of these lines. A
+// heredoc may write a Dockerfile, where such a line starts an instruction. In a
+// script, the shell joins it to the line above, so what the joined lines hide
+// stays hidden.
+const findLowerEnvSecrets = (
+  lines: readonly string[],
+  escapeCharacter: EscapeCharacter
+): Span[] => {
+  const parts: { lines: string[]; start: number }[] = [];
+  let start = 0;
+
+  for (const [index, line] of lines.entries()) {
+    if (index > 0 && CAPITAL_ENV_RE.test(line)) {
+      parts.push({ lines: [], start });
+    }
+
+    parts.at(-1)?.lines.push(line);
+    start += line.length + "\n".length;
+  }
+
+  return parts.flatMap((part) =>
+    moveSpans(findJoinedSecrets(part.lines, false, escapeCharacter), part.start)
+  );
+};
+
 // `redactSecrets` reads a `config set` key and its value across a line
 // continuation, so each run of joined lines is masked as one text. A mask
 // keeps the line breaks of the value it hides, so the run splits back into
@@ -1064,18 +1097,15 @@ const redactJoinedRuns = (
   const masked = [...lines];
 
   for (const run of findJoinedRuns(lines, instructions, escapeCharacter)) {
-    const text = run.map((index) => lines[index]).join("\n");
+    const runLines = run.map((index) => lines[index]);
+    const isInstruction = instructions.has(run[0]);
 
     const spans = [
-      ...findSecrets(text, escapeCharacter),
-      ...findEnvInstructionSecrets(
-        text,
-        instructions.has(run[0]),
-        escapeCharacter
-      ),
+      ...findJoinedSecrets(runLines, isInstruction, escapeCharacter),
+      ...(isInstruction ? [] : findLowerEnvSecrets(runLines, escapeCharacter)),
     ];
 
-    const joined = maskSpans(text, inOrder(spans)).split("\n");
+    const joined = maskSpans(runLines.join("\n"), inOrder(spans)).split("\n");
 
     for (const [position, index] of run.entries()) {
       masked[index] = joined[position];
