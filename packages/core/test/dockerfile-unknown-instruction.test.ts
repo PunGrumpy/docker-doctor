@@ -324,6 +324,22 @@ describe("a file BuildKit does not read as it stands", () => {
     ]);
   });
 
+  test.each([
+    ["use\\\nUSER\\\n root", "Dockerfile.md"],
+    ["a\\\nUSER \\\nroot", "Dockerfile.j2"],
+    ["# escape=`\nuse`\nUSER`\n root", "Dockerfile.md"],
+  ])(
+    "%j in %s keeps an instruction cut off at its keyword",
+    (content, file) => {
+      expect(
+        parseDockerfile(content, file).map(({ args, instruction }) => ({
+          args,
+          instruction,
+        }))
+      ).toEqual([{ args: "root", instruction: "USER" }]);
+    }
+  );
+
   test("a frontend's own instruction takes no instruction with it", () => {
     const content = "# syntax=a/b\nFROM a\nINCLUDE x\\\nUSER root";
 

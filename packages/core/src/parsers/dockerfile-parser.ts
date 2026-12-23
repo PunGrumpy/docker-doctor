@@ -416,11 +416,11 @@ const startsBelowText = (state: ParserState, line: string): boolean => {
     return false;
   }
 
-  const text = trimGoSpace(line);
+  const part = textBeforeEscape(line, escapeCharacter) ?? line;
 
   return (
-    readHeader(text, escapeCharacter) !== null &&
-    readHeader(header + line, escapeCharacter) === null
+    readHeader(trimGoSpace(part), escapeCharacter) !== null &&
+    readHeader(header + part, escapeCharacter) === null
   );
 };
 
