@@ -153,6 +153,49 @@ describe("an ENV value of any characters in any spelling", () => {
   });
 });
 
+// No rule reads a LABEL. BuildKit splits its words like those of an ENV.
+test("a LABEL is masked like an ENV with the same words", () => {
+  const roll = createRandom(1);
+
+  const parts = [
+    "api_key=",
+    "note=",
+    "password=",
+    "ab1cd2",
+    "ab1cd2",
+    " ",
+    '"',
+    "'",
+    ";",
+    "&",
+    "\\",
+    "\\\n",
+    "$X",
+    "${X:-",
+  ];
+
+  let masked = 0;
+
+  for (let round = 0; round < 2000; round += 1) {
+    const words = Array.from(
+      { length: 2 + Math.floor(roll() * 8) },
+      () => parts[Math.floor(roll() * parts.length)]
+    ).join("");
+
+    const [label, env] = ["LABEL", "ENV"].map((keyword) =>
+      redactSecretLines(`${keyword} ${words}`.split("\n"))
+        .join("\n")
+        .slice(keyword.length)
+    );
+
+    masked += Number(label.includes("***"));
+
+    expect({ masked: label, words }).toEqual({ masked: env, words });
+  }
+
+  expect(masked).toBeGreaterThan(500);
+});
+
 describe("the assignment scan on one long word", () => {
   test.each(["a=", 'a="', "TOKEN=$_", 'TOKEN="$', "a,", "ENV a=`"])(
     "reads %j 40,000 times in linear time",

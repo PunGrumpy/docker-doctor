@@ -96,6 +96,17 @@ describe("a password over two lines of a heredoc", () => {
       "TWO",
     ]);
   });
+
+  test("never shows when its quote opens where another password ends", () => {
+    expect(
+      redactSecretLines([
+        "RUN <<EOF",
+        "export TOKEN='fakevalue1",
+        "export TOKEN=''abfakevalue2",
+        "EOF",
+      ])
+    ).toEqual(["RUN <<EOF", "export TOKEN=***", "", "EOF"]);
+  });
 });
 
 describe("the scan of a heredoc", () => {
