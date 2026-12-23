@@ -138,7 +138,7 @@ const collectionKeyText = (key: YAMLMap | YAMLSeq, doc: Document): string => {
     .replace(TRAILING_NEWLINE, "");
 };
 
-const nodeOrNull = (pair: Pair, side: "key" | "value"): Node | null => {
+export const nodeOrNull = (pair: Pair, side: "key" | "value"): Node | null => {
   const node = pair[side];
 
   return isNode(node) ? node : null;

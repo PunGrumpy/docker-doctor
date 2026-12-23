@@ -75,20 +75,25 @@ describe("createComposeLocator with !reset", () => {
   });
 });
 
+// A seeded generator, so every run writes the same files.
+const createRandom = (seed: number) => {
+  let state = seed;
+
+  return (limit: number): number => {
+    state = (state * 48_271) % 2_147_483_647;
+
+    return state % limit;
+  };
+};
+
 const NAME_RE = /"cap_add":\["(?<name>[A-E])"\]/u;
 
 // Five lists can set `cap_add` here: C, D under the same name in base64, E under
 // an alias of that name, and A and B through the merge key. Compose drops each
 // one with a `!reset` tag.
 test("the line is that of the list Compose keeps, in any order of the keys", () => {
-  let state = 11;
+  const random = createRandom(11);
   let found = 0;
-
-  const random = (limit: number): number => {
-    state = (state * 48_271) % 2_147_483_647;
-
-    return state % limit;
-  };
 
   const listOf = (name: string) =>
     random(2) === 0 ? `[${name}]` : "!reset []";
@@ -288,4 +293,79 @@ test("an empty value in a later document leaves the line of the value before it"
 
   expect(document).toMatchObject({ services: { web: { privileged: true } } });
   expect(privileged).toBe(4);
+});
+
+const TAGS = ["", "", "!reset ", "!override "] as const;
+
+// A second mapping can hold the tag of a setting: one that `services` merges, or
+// the same service under an alias of its name, which stands behind it.
+const taggedDocument = (
+  random: (limit: number) => number,
+  name: () => string
+): string[] => {
+  const setting = () => `cap_add: ${TAGS[random(TAGS.length)]}[${name()}]`;
+
+  const places = [
+    [`  <<: { web: { ${setting()} } }`],
+    [
+      "  web:",
+      ...[`    <<: { ${setting()} }`, `    ${setting()}`].filter(
+        () => random(3) > 0
+      ),
+      "    init: true",
+    ],
+    [`  *web : { ${setting()} }`],
+    [`  *w : { ${setting()} }`],
+  ];
+
+  return [
+    "x-names: [&web web, &w web]",
+    "services:",
+    ...places.filter(() => random(2) === 0).flat(),
+  ];
+};
+
+test("each item of a list is on the row that writes it, wherever the tags stand", () => {
+  const random = createRandom(7);
+  let found = 0;
+
+  for (let round = 0; round < 1000; round += 1) {
+    let items = 0;
+
+    const name = () => {
+      items += 1;
+
+      return `C${items}`;
+    };
+
+    const rows = [
+      "services:",
+      "  web:",
+      `    cap_add: [${name()}]`,
+      ...Array.from({ length: 1 + random(2) }, () => [
+        "---",
+        ...taggedDocument(random, name),
+      ]).flat(),
+    ];
+
+    const source = `${rows.join("\n")}\n`;
+    const { document } = readComposeFile(source, "compose.yml");
+    const read = JSON.stringify(document).match(/C\d+/gu) ?? [];
+    const locate = createComposeLocator(source);
+
+    expect({
+      lines: read.map((_item, index) =>
+        locate(["services", "web", "cap_add", index])
+      ),
+      source,
+    }).toEqual({
+      lines: read.map(
+        (item) => rows.findIndex((row) => row.includes(`[${item}]`)) + 1
+      ),
+      source,
+    });
+    found += read.length;
+  }
+
+  expect(found).toBeGreaterThan(1000);
 });
