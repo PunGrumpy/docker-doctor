@@ -53,12 +53,16 @@ export const isClosed = (quoted: string): boolean => {
 // The colon of `[user:]` or `[user :, b]`. go-yaml v3, which Compose 2.40 reads
 // with, takes it for the end of the text. The yaml package reads a mapping
 // there, and so does go-yaml v4.
-const LAST_COLON_RE = /[ \t]*:(?=[,\]])/uy;
-
 const lastColonAt = (text: string, offset: number): string => {
-  LAST_COLON_RE.lastIndex = offset;
+  let at = offset;
 
-  return LAST_COLON_RE.exec(text)?.[0] ?? "";
+  while (text[at] === " " || text[at] === "\t") {
+    at += 1;
+  }
+
+  const isLast = text.startsWith(":,", at) || text.startsWith(":]", at);
+
+  return isLast ? text.slice(offset, at + 1) : "";
 };
 
 const followBracket = (brackets: string[], token: string) => {
