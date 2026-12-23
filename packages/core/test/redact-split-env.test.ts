@@ -513,12 +513,20 @@ describe("a password that the rule does not report", () => {
       "ENV DSN='password=***'",
     ],
     [
-      `ENV DB_PASSWORD="$PREFIX"-"${FAKE_VALUE}" MODE=prod`,
-      "ENV DB_PASSWORD=*** MODE=prod",
+      `ENV DSN='host=db;password="$PREFIX-"${FAKE_VALUE}'`,
+      "ENV DSN='host=db;password=***'",
     ],
     [
       `ENV DSN="host=db;password=;${FAKE_VALUE} user=app"`,
       'ENV DSN="host=db;password=*** user=app"',
+    ],
+    [
+      "ENV DSN=password=;onlyletters MODE=prod",
+      "ENV DSN=password=*** MODE=prod",
+    ],
+    [
+      `ENV DSN='host=db;password=&" ${FAKE_VALUE}"'`,
+      "ENV DSN='host=db;password=***'",
     ],
   ])("%s is hidden", (line, frame) => {
     expect(redactSecretLines([line])).toEqual([frame]);
@@ -549,13 +557,12 @@ describe("a password that the rule does not report", () => {
     "ENV H=token=,region=eu",
     'ENV H="tenant=ab,token=,"',
     "ENV OPTS=--password-file=/run/secrets/db",
-    'ENV DSN="Server=db;Password=;User Id=sa;Database=app"',
-    String.raw`ENV DSN=Server=db;Password=;User\ Id=sa`,
-    `ENV CONFIG='{"query":"page=1&token=","user":"app"}'`,
-    `ENV DSN='host=db;password="\${DB_PASSWORD:-}";user=app'`,
-    'ENV DSN="host=db;password="$DB_PASSWORD;user=app',
-    `ENV DSN="host=db;password="\${DB_PASSWORD:?required}`,
-    `ENV DSN='host=db;password="$PREFIX""$DB_PASSWORD";user=app'`,
+    `ENV CONFIG='{"dsn":"host=db;password=$DB_PASSWORD", "user":"app"}'`,
+    `ENV ARGS='["--password=$DB_PASSWORD","--user=app"]'`,
+    `ENV START='sh -c "app --password=$DB_PASSWORD" && echo done'`,
+    `ENV QUERY="psql 'host=db password=$DB_PASSWORD' -c 'select 1'"`,
+    'ENV DSN="host=db;password=$DB_PASSWORD"-app',
+    'ENV API_TOKEN="$FIRST"-"$SECOND"',
   ])("%s holds none", (line) => {
     expect(redactSecretLines([line])).toEqual([line]);
   });

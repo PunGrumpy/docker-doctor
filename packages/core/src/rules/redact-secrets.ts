@@ -765,26 +765,23 @@ const ESCAPE_CHARACTERS: ReadonlySet<string | undefined> = new Set(["\\", "`"]);
 
 const NOT_PLAIN = -1;
 
-const readAt = (regex: RegExp, text: string, start: number): string => {
-  regex.lastIndex = start;
-
-  return regex.exec(text)?.[0] ?? "";
-};
-
 // Finds where a plain value ends. The starts have to come in order, because a run
 // of characters that holds many values is read once.
 const createPlainReader = (args: string): ((start: number) => number) => {
   let runEnd = 0;
 
   return (start) => {
-    const quoted = readAt(PLAIN_QUOTED_RE, args, start);
+    PLAIN_QUOTED_RE.lastIndex = start;
 
-    if (quoted !== "") {
-      return start + quoted.length;
+    const quoted = PLAIN_QUOTED_RE.exec(args);
+
+    if (quoted !== null) {
+      return start + quoted[0].length;
     }
 
     if (start >= runEnd) {
-      runEnd = start + readAt(PLAIN_RUN_RE, args, start).length;
+      PLAIN_RUN_RE.lastIndex = start;
+      runEnd = start + (PLAIN_RUN_RE.exec(args)?.[0].length ?? 0);
     }
 
     return runEnd === start || ESCAPE_CHARACTERS.has(args[runEnd])
@@ -871,80 +868,37 @@ const isSecretPairKey = (key: string): boolean => {
   );
 };
 
-// What can stand in front of the first literal character of a value: quotes,
-// variables, and the start of a default, as in `"${X:-`.
-const LEAD_MARK_RE = /[\\`]*["']|\}/uy;
-const LEAD_VARIABLE_RE = /\$(?:\w+|\{\w+(?:\}|:?-|:?[?+][^$}]*\}))/uy;
+// What follows a value. A password can start with one of the characters that
+// separate pairs, so these end a value only in front of the next pair or at the
+// end.
+const VALUE_END_RE = /^(?:\s|$|[;&|,]+(?:[^\s=;&|,]+=|\s|$))/u;
 
-const readLead = (args: string, start: number): string => {
-  let end = start;
-  let part: string;
+// An empty text or a variable in quotes.
+const QUOTED_REFERENCE_RE =
+  /^(?<outer>[\\`]?["'])(?<inner>["']?)(?:\$\{?\w+\}?)?\k<inner>\k<outer>/u;
 
-  do {
-    part =
-      readAt(LEAD_MARK_RE, args, end) || readAt(LEAD_VARIABLE_RE, args, end);
-    end += part.length;
-  } while (part !== "");
+// The first quote closes the text around the pair, as in `"password="$X`.
+const REFERENCE_BEHIND_QUOTE_RE = /^["']+(?:\$\{?\w+\}?["']*)?$/u;
 
-  return args.slice(start, end);
+// `${X:-ab}` at the start of a value holds a literal, whatever follows it. The
+// end of a long one lies behind the text that is judged.
+const OPENING_DEFAULT_RE = /^(?:[\\`"']*\$\{\w+:?-)+(?<text>[^}]*)/u;
+
+const holdsSecret = (value: string): boolean => {
+  const rest = value.replace(QUOTED_REFERENCE_RE, "");
+
+  if (VALUE_END_RE.test(rest) || REFERENCE_BEHIND_QUOTE_RE.test(value)) {
+    return false;
+  }
+
+  const text = OPENING_DEFAULT_RE.exec(value)?.groups?.text ?? "";
+
+  return isMaskedSecretValue(value) || isMaskedSecretValue(text);
 };
-
-const SEPARATORS_RE = /[;&|,]+/uy;
-const QUOTES_RE = /["']+/uy;
-const BLANK_RE = /\s/uy;
-const NEXT_JSON_KEY_RE = /,[\\`]*["'][\w.-]+[\\`]*["']\s*:/uy;
-
-// The next key may have blanks in it, as in `Password=;User Id=sa`.
-const NEXT_PAIR_RE = /(?:[^\s=;&|,]+|[a-z]+(?:[\\`]?\s[a-z]+)+)=/iuy;
-
-// Whether the text around a pair ends here, as in
-// `{"dsn":"password=","user":"app"}`.
-const endsText = (args: string, at: number): boolean =>
-  at === args.length || readAt(NEXT_JSON_KEY_RE, args, at) !== "";
-
-// Whether a value ends here. A password can start with one of the characters
-// that separate pairs, so these end a value only in front of the next pair or at
-// the end of the text.
-const endsValue = (args: string, at: number): boolean => {
-  const next = at + readAt(SEPARATORS_RE, args, at).length;
-  const behindQuotes = next + readAt(QUOTES_RE, args, next).length;
-
-  return (
-    endsText(args, behindQuotes) ||
-    readAt(BLANK_RE, args, behindQuotes) !== "" ||
-    (next > at && readAt(NEXT_PAIR_RE, args, next) !== "")
-  );
-};
-
-const QUOTE_RE = /["']/gu;
-const VARIABLE_END_RE = /[\w}]$/u;
 
 // How much of a value is read to judge it. One variable can hold many pairs, and
 // the value of each may reach to its end.
 const JUDGED_LENGTH = 1000;
-
-// Whether a value holds a literal. A variable at its start stands for all of
-// `$X-ab`. In `"$X"ab` and `${X:-ab}` the literal is judged by itself.
-const holdsSecret = (args: string, { end, start }: Span): boolean => {
-  const lead = readLead(args, start);
-  const from = start + lead.length;
-  const isQuoteOpen = findMatches(lead, QUOTE_RE).length % 2 === 1;
-
-  if (isQuoteOpen ? endsText(args, from) : endsValue(args, from)) {
-    return false;
-  }
-
-  const judge = (first: number): string =>
-    args.slice(first, Math.min(end, first + JUDGED_LENGTH));
-
-  if (!lead.includes("$")) {
-    return isMaskedSecretValue(judge(start));
-  }
-
-  const [literal] = judge(from).split("}", 1);
-
-  return !VARIABLE_END_RE.test(lead) && isMaskedSecretValue(literal);
-};
 
 // The pairs with a secret key, also those the rule skips, as in
 // `DSN="password=ab host=db"` or `DSN=password="ab cd"`. `password=""ab` starts
@@ -965,10 +919,11 @@ const findPairSecrets = (
       start >= (spans.at(-1)?.end ?? 0) &&
       isSecretPairKey(groups?.key ?? "")
     ) {
-      const value = { end: readEnd({ end: start, start }), start };
+      const end = readEnd({ end: start, start });
+      const judged = args.slice(start, Math.min(end, start + JUDGED_LENGTH));
 
-      if (holdsSecret(args, value)) {
-        spans.push(value);
+      if (holdsSecret(judged)) {
+        spans.push({ end, start });
       }
     }
   }
