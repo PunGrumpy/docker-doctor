@@ -12,6 +12,7 @@ import { applyIgnores } from "../src/runners/apply-ignores";
 import { runComposeRules } from "../src/runners/compose-runner";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import type { Diagnostic, FileIgnores } from "../src/types/index";
+import { cpuMilliseconds } from "./cpu-time";
 
 const NO_ROOT_USER = "docker-doctor/no-root-user";
 const UNKNOWN_NAME_TAIL = 500;
@@ -427,16 +428,20 @@ describe("applyIgnores", () => {
       diagnostic(NO_ROOT_USER, index + 1)
     );
 
-    const start = performance.now();
+    let suppressed = 0;
 
-    const result = applyIgnores(
-      findings,
-      ignoresFor({ directives, warnings: [] })
-    );
+    const milliseconds = cpuMilliseconds(() => {
+      const result = applyIgnores(
+        findings,
+        ignoresFor({ directives, warnings: [] })
+      );
 
-    expect(result.suppressed).toHaveLength(50_000);
+      suppressed = result.suppressed.length;
+    });
+
+    expect(suppressed).toBe(50_000);
     // Quadratic matching would take seconds here. A shared CI runner once
     // measured 268 ms for the linear version, so the bound leaves room.
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(milliseconds).toBeLessThan(1000);
   });
 });

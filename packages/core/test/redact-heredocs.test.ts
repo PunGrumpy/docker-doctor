@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecretLines } from "../src/rules/redact-secrets";
+import { cpuMilliseconds } from "./cpu-time";
 import { createRandom } from "./random";
 
 const DIRECTIVES = ["# escape=`", "# escape=\\", "FROM alpine:3.21"];
@@ -113,15 +114,13 @@ describe("the scan of a heredoc", () => {
   test.each(["it's", '"', '\\"', "a=\\", "RUN <<X", "# '"])(
     "reads 40,000 lines of %s in linear time",
     (line) => {
-      const start = performance.now();
+      const lines = Array.from({ length: 40_000 }, () => line);
 
-      redactSecretLines([
-        "RUN <<EOF",
-        ...Array.from({ length: 40_000 }, () => line),
-        "EOF",
-      ]);
+      const milliseconds = cpuMilliseconds(() => {
+        redactSecretLines(["RUN <<EOF", ...lines, "EOF"]);
+      });
 
-      expect(performance.now() - start).toBeLessThan(4000);
+      expect(milliseconds).toBeLessThan(4000);
     }
   );
 });

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+import { cpuMilliseconds } from "./cpu-time";
 
 // BuildKit joins a line that ends in the escape character and then spaces or
 // tabs, and skips comment and blank lines inside the join
@@ -199,9 +200,11 @@ describe("redactSecretLines on a long adversarial file", () => {
   test.each(adversarialLines)(
     "finishes 200,000 characters of $name within a second",
     ({ lines }) => {
-      const start = performance.now();
-      redactSecretLines(lines);
-      expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+      const milliseconds = cpuMilliseconds(() => {
+        redactSecretLines(lines);
+      });
+
+      expect(milliseconds).toBeLessThan(TIME_LIMIT_MS);
     }
   );
 });

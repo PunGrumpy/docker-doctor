@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+import { cpuMilliseconds } from "./cpu-time";
 
 // Each `·` is where the credential goes. It is long enough for a private key.
 const VALUE = "fakevalue1fakevalue1";
@@ -111,17 +112,20 @@ describe("the scan for credential files on a long line", () => {
     "login ",
     "-----BEGIN PRIVATE KEY-----",
   ])("reads %j 20,000 times in linear time", (unit) => {
-    const start = performance.now();
-    redactSecrets(unit.repeat(20_000));
+    const milliseconds = cpuMilliseconds(() => {
+      redactSecrets(unit.repeat(20_000));
+    });
 
-    expect(performance.now() - start).toBeLessThan(2000);
+    expect(milliseconds).toBeLessThan(2000);
   });
 
   test("reads a key header that never ends in linear time", () => {
     const header = `-----BEGIN ${"PRIVATE KEY ".repeat(20_000)}`;
-    const start = performance.now();
 
-    expect(redactSecrets(header)).toBe(header);
-    expect(performance.now() - start).toBeLessThan(2000);
+    const milliseconds = cpuMilliseconds(() => {
+      expect(redactSecrets(header)).toBe(header);
+    });
+
+    expect(milliseconds).toBeLessThan(2000);
   });
 });

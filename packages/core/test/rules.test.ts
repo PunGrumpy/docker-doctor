@@ -65,6 +65,7 @@ import {
   noAddRemote,
 } from "../src/rules/security";
 import type { ComposeMapping } from "../src/types/index";
+import { cpuMilliseconds, leastCpuMilliseconds } from "./cpu-time";
 
 // Environment keys that name a secret in part but only describe it: where it
 // lives, how long it lasts, which scheme guards it. Both secrets rules skip
@@ -831,15 +832,11 @@ describe("Security Rules", () => {
   test.each(hostileAddArgs)(
     "ADD arguments of 200,000 hostile characters are split in under 50 ms",
     (args) => {
-      const timings: number[] = [];
-
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const startedAt = performance.now();
+      const milliseconds = leastCpuMilliseconds(() => {
         parseAddArgs(args);
-        timings.push(performance.now() - startedAt);
-      }
+      });
 
-      expect(Math.min(...timings)).toBeLessThan(50);
+      expect(milliseconds).toBeLessThan(50);
     }
   );
 
@@ -1140,17 +1137,17 @@ describe("secret key words and value shapes", () => {
   });
 
   test("a 200,000 character run finishes quickly", () => {
-    const start = performance.now();
+    const milliseconds = cpuMilliseconds(() => {
+      for (const text of [
+        "a".repeat(200_000),
+        "sk-".repeat(70_000),
+        `sk-${"a1".repeat(9)}-`.repeat(10_000),
+      ]) {
+        containsProviderToken(text);
+      }
+    });
 
-    for (const text of [
-      "a".repeat(200_000),
-      "sk-".repeat(70_000),
-      `sk-${"a1".repeat(9)}-`.repeat(10_000),
-    ]) {
-      containsProviderToken(text);
-    }
-
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(milliseconds).toBeLessThan(1000);
   });
 
   test("Dockerfile ENV and ARG report a token under any key without its value", () => {
@@ -4582,15 +4579,12 @@ describe("Image Size Rules", () => {
     "avoid-dev-dependencies: a 200,000 character hostile instruction is scanned in under 50 ms",
     (line) => {
       const instructions = parseDockerfile(`FROM node:22\n${line}`);
-      const timings: number[] = [];
 
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const startedAt = performance.now();
+      const milliseconds = leastCpuMilliseconds(() => {
         avoidDevDependencies.check(instructions, "Dockerfile");
-        timings.push(performance.now() - startedAt);
-      }
+      });
 
-      expect(Math.min(...timings)).toBeLessThan(50);
+      expect(milliseconds).toBeLessThan(50);
     }
   );
 
@@ -5070,15 +5064,12 @@ describe("Best Practices Rules", () => {
     "use-pipefail: a 200,000 character hostile RUN is scanned in under 50 ms",
     (run) => {
       const instructions = parseDockerfile(`RUN ${run}`);
-      const timings: number[] = [];
 
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const startedAt = performance.now();
+      const milliseconds = leastCpuMilliseconds(() => {
         usePipefail.check(instructions, "Dockerfile");
-        timings.push(performance.now() - startedAt);
-      }
+      });
 
-      expect(Math.min(...timings)).toBeLessThan(50);
+      expect(milliseconds).toBeLessThan(50);
     }
   );
 
@@ -5666,30 +5657,24 @@ describe("Best Practices Rules", () => {
     "useradd-no-log-init: a 200,000 character hostile RUN is scanned in under 50 ms",
     (run) => {
       const instructions = parseDockerfile(`RUN ${run}`);
-      const timings: number[] = [];
 
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const startedAt = performance.now();
+      const milliseconds = leastCpuMilliseconds(() => {
         useraddNoLogInit.check(instructions, "Dockerfile");
-        timings.push(performance.now() - startedAt);
-      }
+      });
 
-      expect(Math.min(...timings)).toBeLessThan(50);
+      expect(milliseconds).toBeLessThan(50);
     }
   );
 
   test("useradd-no-log-init: a 200,000 character heredoc body is scanned in under 50 ms", () => {
     const body = "echo useradd -u 12345\n".repeat(9000);
     const instructions = parseDockerfile(`RUN <<EOF\n${body}EOF`);
-    const timings: number[] = [];
 
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const startedAt = performance.now();
+    const milliseconds = leastCpuMilliseconds(() => {
       useraddNoLogInit.check(instructions, "Dockerfile");
-      timings.push(performance.now() - startedAt);
-    }
+    });
 
-    expect(Math.min(...timings)).toBeLessThan(50);
+    expect(milliseconds).toBeLessThan(50);
   });
 
   test("require-healthcheck", () => {

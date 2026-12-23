@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+import { cpuMilliseconds } from "./cpu-time";
 import { createRandom } from "./random";
 
 // BuildKit ends a word of an ENV, ARG or LABEL only at a blank that no quote
@@ -200,10 +201,11 @@ describe("the assignment scan on one long word", () => {
   test.each(["a=", 'a="', "TOKEN=$_", 'TOKEN="$', "a,", "ENV a=`"])(
     "reads %j 40,000 times in linear time",
     (unit) => {
-      const start = performance.now();
-      redactSecrets(unit.repeat(40_000));
+      const milliseconds = cpuMilliseconds(() => {
+        redactSecrets(unit.repeat(40_000));
+      });
 
-      expect(performance.now() - start).toBeLessThan(1000);
+      expect(milliseconds).toBeLessThan(1000);
     }
   );
 });

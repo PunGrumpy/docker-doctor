@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { parseCompose } from "../src/parsers/compose-parser";
 import { redactComposeLines } from "../src/rules/redact-compose";
 import { runComposeRules } from "../src/runners/compose-runner";
+import { cpuMilliseconds } from "./cpu-time";
 import { createRandom } from "./random";
 
 const redact = (text: string): string =>
@@ -403,10 +404,11 @@ describe("the masking of a long Compose file", () => {
     ["a value with many blanks", `a: "b${repeat(" ")}\n${repeat(" ")}c"`],
     ["a list nested in lists", NESTED],
   ])("reads %s in linear time", (_name, text) => {
-    const start = performance.now();
-    redact(text);
+    const milliseconds = cpuMilliseconds(() => {
+      redact(text);
+    });
 
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(milliseconds).toBeLessThan(1000);
   });
 
   test("masks a file nested too deep for yaml line by line", () => {

@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+import { cpuMilliseconds } from "./cpu-time";
 
 // The code frame of `--verbose` prints the lines around a finding, so a
 // password a command takes as a plain argument reached the terminal and the
@@ -243,10 +244,11 @@ describe("the command password scan on a long line", () => {
     ["docker login before one open quote", "docker login "],
   ])("reads %s 20,000 times in linear time", (_name, unit) => {
     const text = `${unit.repeat(20_000)}"${"x ".repeat(20_000)}`;
-    const start = performance.now();
 
-    redactSecrets(text);
+    const milliseconds = cpuMilliseconds(() => {
+      redactSecrets(text);
+    });
 
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(milliseconds).toBeLessThan(1000);
   });
 });

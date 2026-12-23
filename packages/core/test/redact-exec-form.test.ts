@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+import { cpuMilliseconds } from "./cpu-time";
 
 const FAKE = "fakevaluefakevalue1";
 
@@ -119,9 +120,10 @@ describe("the array scan on a long line", () => {
     ["escaped quotes in one open string", String.raw`\"`],
     ["open arrays", '["'],
   ])("reads 40,000 %s in linear time", (_name, unit) => {
-    const start = performance.now();
-    redactSecrets(`CMD ["${unit.repeat(40_000)}`);
+    const milliseconds = cpuMilliseconds(() => {
+      redactSecrets(`CMD ["${unit.repeat(40_000)}`);
+    });
 
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(milliseconds).toBeLessThan(1000);
   });
 });

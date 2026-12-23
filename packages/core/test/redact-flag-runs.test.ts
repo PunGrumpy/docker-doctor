@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecrets } from "../src/rules/redact-secrets";
+import { cpuMilliseconds } from "./cpu-time";
 
 // A flag pattern that can start inside a word reads the rest of the word at
 // every dash.
@@ -12,11 +13,14 @@ describe("redactSecrets on a long word of dashes", () => {
     "reads %j 40,000 times in linear time and masks the flag after it",
     (unit) => {
       const word = unit.repeat(REPEATS);
-      const start = performance.now();
-      const masked = redactSecrets(`RUN ${word} --password fakevalue1`);
 
-      expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
-      expect(masked).toBe(`RUN ${word} --password ***`);
+      const milliseconds = cpuMilliseconds(() => {
+        expect(redactSecrets(`RUN ${word} --password fakevalue1`)).toBe(
+          `RUN ${word} --password ***`
+        );
+      });
+
+      expect(milliseconds).toBeLessThan(TIME_LIMIT_MS);
     }
   );
 });
@@ -28,11 +32,14 @@ describe("redactSecrets on a long word of user flags", () => {
     ["-u=a:b=", "-u=***"],
   ])("reads %j 40,000 times in linear time", (unit, masked) => {
     const word = unit.repeat(REPEATS);
-    const start = performance.now();
-    const shown = redactSecrets(`RUN curl ${word}`);
 
-    expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
-    expect(shown).toBe(`RUN curl ${masked || word}`);
+    const milliseconds = cpuMilliseconds(() => {
+      expect(redactSecrets(`RUN curl ${word}`)).toBe(
+        `RUN curl ${masked || word}`
+      );
+    });
+
+    expect(milliseconds).toBeLessThan(TIME_LIMIT_MS);
   });
 
   test("masks the credential of each flag", () => {

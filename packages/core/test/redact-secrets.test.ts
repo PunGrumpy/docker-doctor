@@ -6,6 +6,7 @@ import { allRules } from "../src/rules/index";
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
 import { holdsUrlPassword, isSecretKey } from "../src/rules/secret-keywords";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+import { cpuMilliseconds, leastCpuMilliseconds } from "./cpu-time";
 
 const PLACEHOLDER = "PLACEHOLDER_TOKEN_VALUE";
 
@@ -663,9 +664,11 @@ describe("redactSecrets on a long adversarial line", () => {
   test.each(adversarialInputs)(
     "finishes 200,000 characters of $name within a second",
     ({ text }) => {
-      const start = performance.now();
-      redactSecrets(text);
-      expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+      const milliseconds = cpuMilliseconds(() => {
+        redactSecrets(text);
+      });
+
+      expect(milliseconds).toBeLessThan(TIME_LIMIT_MS);
     }
   );
 });
@@ -673,12 +676,14 @@ describe("redactSecrets on a long adversarial line", () => {
 describe("provider token masking on a long line", () => {
   test("a 200,000 character run of a is masked or kept within a second", () => {
     const text = "a".repeat(ADVERSARIAL_LENGTH);
-    const start = performance.now();
 
-    expect(redactSecrets(text)).toBe(text);
-    expect(redactSecrets(`sk-1${text}`)).toBe("***");
-    expect(redactSecrets(`sk-${text}`)).toBe(`sk-${text}`);
-    expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+    const milliseconds = cpuMilliseconds(() => {
+      expect(redactSecrets(text)).toBe(text);
+      expect(redactSecrets(`sk-1${text}`)).toBe("***");
+      expect(redactSecrets(`sk-${text}`)).toBe(`sk-${text}`);
+    });
+
+    expect(milliseconds).toBeLessThan(TIME_LIMIT_MS);
   });
 });
 
@@ -702,9 +707,11 @@ describe("isSecretKey on a long key", () => {
   test.each(adversarialKeys)(
     "finishes 200,000 characters of $name within 50 ms",
     ({ text }) => {
-      const start = performance.now();
-      isSecretKey(text);
-      expect(performance.now() - start).toBeLessThan(STRICT_TIME_LIMIT_MS);
+      const milliseconds = leastCpuMilliseconds(() => {
+        isSecretKey(text);
+      });
+
+      expect(milliseconds).toBeLessThan(STRICT_TIME_LIMIT_MS);
     }
   );
 });
@@ -776,9 +783,11 @@ describe("holdsUrlPassword on a long line", () => {
   test.each(adversarialUrls)(
     "finishes 200,000 characters of $name within 50 ms",
     ({ text }) => {
-      const start = performance.now();
-      holdsUrlPassword("DATABASE_URL", text);
-      expect(performance.now() - start).toBeLessThan(STRICT_TIME_LIMIT_MS);
+      const milliseconds = leastCpuMilliseconds(() => {
+        holdsUrlPassword("DATABASE_URL", text);
+      });
+
+      expect(milliseconds).toBeLessThan(STRICT_TIME_LIMIT_MS);
     }
   );
 });
@@ -869,9 +878,11 @@ describe("socketProxyRisk on a long service", () => {
   test.each(adversarialProxies)(
     "finishes 200,000 characters of $name within 50 ms",
     ({ service }) => {
-      const start = performance.now();
-      socketProxyRisk(service);
-      expect(performance.now() - start).toBeLessThan(STRICT_TIME_LIMIT_MS);
+      const milliseconds = leastCpuMilliseconds(() => {
+        socketProxyRisk(service);
+      });
+
+      expect(milliseconds).toBeLessThan(STRICT_TIME_LIMIT_MS);
     }
   );
 });

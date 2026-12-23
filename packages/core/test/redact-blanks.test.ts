@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecretLines } from "../src/rules/redact-secrets";
+import { cpuMilliseconds } from "./cpu-time";
 
 const BYTE_ORDER_MARK = "\u{FEFF}";
 
@@ -79,10 +80,11 @@ describe("the code frame masks a value next to an unusual blank", () => {
   test.each(named([BYTE_ORDER_MARK, ...BLANKS]))(
     "a line of 100,000 %s is read in linear time",
     (_code, blank) => {
-      const start = performance.now();
-      redactSecretLines([`${blank.repeat(100_000)}ENV`]);
+      const milliseconds = cpuMilliseconds(() => {
+        redactSecretLines([`${blank.repeat(100_000)}ENV`]);
+      });
 
-      expect(performance.now() - start).toBeLessThan(1000);
+      expect(milliseconds).toBeLessThan(1000);
     }
   );
 });

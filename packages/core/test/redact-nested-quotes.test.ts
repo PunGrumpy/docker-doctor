@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecrets } from "../src/rules/redact-secrets";
+import { cpuMilliseconds } from "./cpu-time";
 import { createRandom } from "./random";
 
 const CHARACTERS = `abcXYZ019;&|,=(){}<>*?#@!%^~+:/.' "\\$`.split("");
@@ -158,17 +159,6 @@ describe("a password in any quotes, in part or as a whole", () => {
   });
 });
 
-// CPU time, because another program on the machine does not add to it.
-const cpuMilliseconds = (run: () => void): number => {
-  const before = process.cpuUsage();
-
-  run();
-
-  const { system, user } = process.cpuUsage(before);
-
-  return (system + user) / 1000;
-};
-
 const TIMEOUT_MS = 60_000;
 
 describe("the scan of quotes on a long line", () => {
@@ -193,11 +183,11 @@ describe("the scan of quotes on a long line", () => {
     (unit) => {
       const text = unit.repeat(20_000);
 
-      const spent = cpuMilliseconds(() => {
+      const milliseconds = cpuMilliseconds(() => {
         redactSecrets(text);
       });
 
-      expect(spent).toBeLessThan(2000);
+      expect(milliseconds).toBeLessThan(2000);
     },
     TIMEOUT_MS
   );
