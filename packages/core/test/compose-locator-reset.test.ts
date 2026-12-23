@@ -4,6 +4,7 @@ import {
   createComposeLocator,
   readComposeFile,
 } from "../src/parsers/compose-parser";
+import { composeField } from "../src/parsers/compose-value";
 
 describe("createComposeLocator with !reset", () => {
   test("a sequence index skips a !reset item the parsed document drops", () => {
@@ -261,16 +262,15 @@ test.each(FILES)(
       ...(adds ? [{ item: "B", line: 10 }] : []),
     ];
 
-    expect(document).toMatchObject({
-      services: { web: { image: "nginx", privileged: true } },
+    const listed = items.map(({ item }) => item);
+
+    expect(composeField(composeField(document, "services"), "web")).toEqual({
+      image: "nginx",
+      privileged: true,
+      ...(listed.length > 0 && { cap_add: listed }),
     });
-    expect(
-      JSON.stringify(document).includes(
-        `"cap_add":${JSON.stringify(items.map(({ item }) => item))}`
-      )
-    ).toBe(items.length > 0);
-    expect(items.map((_item, index) => capability(index))).toEqual(
-      items.map(({ line }) => line)
+    expect([0, 1, 2].map((index) => capability(index))).toEqual(
+      [0, 1, 2].map((index) => items[index]?.line)
     );
   }
 );
