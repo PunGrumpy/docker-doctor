@@ -116,22 +116,26 @@ interface ModelBinding {
   path: (string | number)[];
 }
 
-// The model a `provider: { type: model, options: { model } }` block names,
-// or null when the block is missing or is another kind of provider.
-const providerModel = (provider: ComposeValue | undefined): string | null => {
-  if (!isComposeMapping(provider)) {
-    return null;
+// The models a `provider: { type: model, options: { model } }` block names, each
+// with the rest of its path. Compose takes one value or a list for an option.
+const providerModels = (
+  provider: ComposeValue | undefined
+): { model: string; place: number[] }[] => {
+  if (composeField(provider, "type") !== "model") {
+    return [];
   }
 
-  const { type, options } = provider;
+  const option = composeField(composeField(provider, "options"), "model");
 
-  if (type !== "model" || !isComposeMapping(options)) {
-    return null;
+  if (isComposeString(option)) {
+    return [{ model: option, place: [] }];
   }
 
-  const { model } = options;
-
-  return isComposeString(model) ? model : null;
+  return isComposeSequence(option)
+    ? option.flatMap((model, index) =>
+        isComposeString(model) ? [{ model, place: [index] }] : []
+      )
+    : [];
 };
 
 // Top-level `models:` (Compose ≥ 2.38) plus the older service-level
@@ -156,12 +160,10 @@ const collectModelBindings = (composeContent: ComposeValue): ModelBinding[] => {
   }
 
   for (const [name, config] of composeServices(composeContent)) {
-    const model = providerModel(config.provider);
-
-    if (model !== null) {
+    for (const { model, place } of providerModels(config.provider)) {
       bindings.push({
         model,
-        path: ["services", name, "provider", "options", "model"],
+        path: ["services", name, "provider", "options", "model", ...place],
         subject: `Service '${name}' model provider`,
       });
     }
