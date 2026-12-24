@@ -393,8 +393,10 @@ const SINGLE_QUOTED_VARIABLE_RE =
 // `key = value` lines such as `~/.aws/credentials`.
 const JSON_PAIR_RE = /"(?<key>[\w.-]+)"\s*:\s*"(?<value>(?:[^"\\]|\\.)+)/gsu;
 
+// The quote of an attribute tells an element from the files that a command reads
+// and writes, as in `cmd <token A=b >file`.
 const XML_ELEMENT_RE =
-  /<(?<key>[\w.-]+)(?:\s[^<>=]*=[^<>]*)?>(?<value>[^<]+)/gu;
+  /<(?<key>[\w.-]+)(?:\s[^<>=]*=\s*\\?["'][^<>]*)?>(?<value>[^<]+)/gu;
 
 // The value of a setting is the rest of its line or of its string. Among the
 // words of a command it is one word, as in `echo token = <value>; exit`.
