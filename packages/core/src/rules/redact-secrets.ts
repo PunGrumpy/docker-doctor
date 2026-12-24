@@ -382,9 +382,12 @@ const JSON_PAIR_RE = /"(?<key>[\w.-]+)"\s*:\s*"(?<value>(?:[^"\\]|\\.)+)/gsu;
 
 // The closing tag tells an element from the files that a command reads and
 // writes, as in `cmd <token >file </dev/null`. In a `sed` script it is written
-// as `<\/token>`.
+// as `<\/token>`. The text can stand beside a comment or in CDATA sections. A few
+// of them at most, because a tag inside of one reads those behind it.
+const XML_COMMENT = String.raw`<!--(?:(?!-->|<!--)[\s\S])*-->`;
 const CDATA = String.raw`<!\[CDATA\[(?:(?!\]\]>|<!\[)[\s\S])*\]\]>`;
-const XML_ELEMENT = String.raw`<(?<name>(?:[\w.-]+:)?(?<key>[\w.-]+))(?:\s[^<>]*)?>(?<value>\s*${CDATA}\s*|[^<]+)(?=<\\*/\k<name>\s*>)`;
+const XML_TEXT = String.raw`[^<]*(?:(?:${XML_COMMENT}|${CDATA})[^<]*){0,4}`;
+const XML_ELEMENT = String.raw`<(?<name>(?:[\w.-]+:)?(?<key>[\w.-]+))(?:\s[^<>]*)?>(?<value>${XML_TEXT})(?=<\\*/\k<name>\s*>)`;
 const XML_ELEMENT_RE = new RegExp(XML_ELEMENT, "gu");
 
 // The value of a setting is the rest of its line or of its string. Among the
@@ -498,10 +501,13 @@ const isFileSecret = (value: string): boolean =>
 const isSecretSetting = ({ key = "", value = "" }: Groups): boolean =>
   looksSecret(key) && isFileSecret(withoutComment(value).trimEnd());
 
-const CDATA_MARKS_RE = /^\s*<!\[CDATA\[|\]\]>\s*$/gu;
+const XML_MARKS_RE = new RegExp(
+  String.raw`${XML_COMMENT}|<!\[CDATA\[|\]\]>`,
+  "gu"
+);
 
 const isSecretElement = ({ key = "", value = "" }: Groups): boolean =>
-  looksSecret(key) && isFileSecret(value.replaceAll(CDATA_MARKS_RE, "").trim());
+  looksSecret(key) && isFileSecret(value.replaceAll(XML_MARKS_RE, "").trim());
 
 const isSecretEnv = ({ key = "", value = "" }: Groups): boolean =>
   looksSecret(key) && isMaskedSecretValue(value.trimEnd());

@@ -220,6 +220,18 @@ describe("a credential file that a Dockerfile writes", () => {
       ["<password>", `<![CDATA[${VALUE}`, "]]>", "</password>"],
       ["<password>***", "", "", "</password>"],
     ],
+    [
+      [`<password>${VALUE}<!-- change me --></password>`, "<id>x</id>"],
+      ["<password>***</password>", "<id>x</id>"],
+    ],
+    [
+      ["<password>", `<!-- it's "new" -->`, VALUE, "</password>"],
+      ["<password>***", "", "", "</password>"],
+    ],
+    [
+      [`<password><![CDATA[a]]]]><![CDATA[>${VALUE}]]></password>`],
+      ["<password>***</password>"],
+    ],
   ])("hides the text of an element in %j", (lines, shown) => {
     expect(
       redactSecretLines(["COPY <<EOF /settings.xml", ...lines, "EOF"])
@@ -232,6 +244,8 @@ describe("a credential file that a Dockerfile writes", () => {
     `RUN echo "{\\"password\\":\\"\`cat pw\`\\"}" > config.json`,
     `RUN echo '<password>'"$PW"'</password>' > settings.xml`,
     `RUN echo '<password><![CDATA['"\${PW}"']]></password>' > settings.xml`,
+    `RUN echo '<password>'"$PW"'<!-- from CI --></password>' > settings.xml`,
+    "RUN echo '<password><!-- from CI --></password>' > settings.xml",
     String.raw`RUN printf '[client]\npassword = '"$PW"'\nuser = me\n' > ~/.my.cnf`,
     `RUN cat <token && [ "$A" = "b" ] && ls >ordinary.txt </dev/null`,
     "RUN cat <token>ordinary.txt </dev/null",
@@ -344,6 +358,9 @@ describe("the text of a secret element in an XML file", () => {
       [
         ["", ""],
         ["<![CDATA[", "]]>"],
+        ["<![CDATA[a]]]]><![CDATA[>", "]]>b"],
+        ["<!-- old -->", ""],
+        ["", "<!-- a > b --><!-- c -->"],
       ],
       random
     );
@@ -383,6 +400,8 @@ describe("the scan for credential files on a long line", () => {
     "<a>  ",
     "<a><![CDATA[",
     "<a><![CDATA[<a>]]>",
+    "<a><!--",
+    "<!--<a>-->",
     "<a>b<",
     "a  ",
     "a = ",
