@@ -240,10 +240,13 @@ export const volumeBindMount = (
 // `~` stands in for the name of the user, which no path in a file repeats.
 const HOME_PREFIX = /^~(?=\/|$)/u;
 
+// macOS keeps `/etc` and `/var` below `/private` and links them from the root.
+const MACOS_PRIVATE = /^\/private(?=\/(?:etc|var)(?:\/|$))/u;
+
 const normalizeHostPath = (hostPath: string): string => {
-  const collapsed = path.posix.normalize(
-    hostPath.replace(HOME_PREFIX, "/home/~")
-  );
+  const collapsed = path.posix
+    .normalize(hostPath.replace(HOME_PREFIX, "/home/~"))
+    .replace(MACOS_PRIVATE, "");
 
   return collapsed.length > 1
     ? collapsed.replace(/(?<!\/)\/+$/u, "")
@@ -368,8 +371,11 @@ const SYSTEM_DIRECTORIES = [
   "/boot",
   "/run",
   "/var/lib/containerd",
+  "/var/lib/containers",
   "/var/lib/docker",
+  "/var/lib/kubelet",
   "/var/run",
+  "/var/snap/docker",
 ] as const;
 
 // Directories whose children are ordinary application paths. `/var/www` and
@@ -383,6 +389,11 @@ const USER_HOME_DIRECTORY = /^\/(?:home|Users)\/[^/.][^/]*/u;
 // Docker Desktop for Windows mounts `C:\Users\alice`, the Windows spelling of
 // `/Users/alice`. Windows paths ignore case, so `c:/users` is the same one.
 const WINDOWS_USERS_DIRECTORY = /^[a-z]:\/users(?=\/|$)/iu;
+
+// The `C:` drive as WSL, Docker Desktop's VM and Git Bash name it. Another
+// letter can be an ordinary directory of a Linux host.
+const MOUNTED_WINDOWS_DRIVE =
+  /^(?:\/mnt|\/host_mnt|\/run\/desktop\/mnt\/host)?\/c(?=\/|$)/iu;
 
 const startsWithDirectory = (hostPath: string, directory: string): boolean =>
   hostPath === directory || hostPath.startsWith(`${directory}/`);
@@ -406,6 +417,7 @@ export const isReadOnlyExemptHostPath = (
 
 const foldHostPath = (hostPath: string): string =>
   normalizeHostPath(hostPath)
+    .replace(MOUNTED_WINDOWS_DRIVE, "C:")
     .replace(WINDOWS_USERS_DIRECTORY, "/Users")
     .replace(USER_HOME_DIRECTORY, "~");
 
