@@ -63,27 +63,16 @@ const readArgument = (
 
 const DECLARED_NAME_RE = /[^\s=]+/gu;
 
-// The arguments that the Dockerfile declares. The others change nothing.
-const readArguments = (
-  passed: ReadonlyMap<string, ComposeValue | undefined>,
+const declaredArguments = (
   instructions: readonly DockerfileInstruction[]
-): Map<string, string | null> => {
-  const declared = new Set(
+): Set<string> =>
+  new Set(
     instructions.flatMap((inst) =>
       inst.instruction === "ARG"
         ? (inst.args.match(DECLARED_NAME_RE) ?? [])
         : []
     )
   );
-
-  return new Map(
-    [...declared].flatMap((name) =>
-      passed.has(name)
-        ? [[name, readArgument(name, passed.get(name))] as const]
-        : []
-    )
-  );
-};
 
 /**
  * The instructions of a file up to the end of the target stage. BuildKit builds
@@ -118,14 +107,19 @@ const upToTarget = (
 const describeContainer = ({ path }: ComposeUnit): string =>
   `${path[0] === "jobs" ? "job" : "service"} '${path[1]}'`;
 
+// An argument that the Dockerfile does not declare changes nothing.
 const readBuild = (
   unit: ComposeUnit,
-  instructions: readonly DockerfileInstruction[]
+  declared: ReadonlySet<string>
 ): DockerfileBuild => {
   const { build } = unit.config;
 
   return {
-    args: readArguments(buildArguments(build), instructions),
+    args: new Map(
+      [...buildArguments(build)].flatMap(([name, value]) =>
+        declared.has(name) ? [[name, readArgument(name, value)] as const] : []
+      )
+    ),
     service: describeContainer(unit),
     target: settledText(composeField(build, "target")) ?? undefined,
   };
@@ -153,7 +147,7 @@ const inlineDockerfilePath = (
 // Services can share one text and each pass other arguments. Past this many
 // characters no further build of that text is judged, or a small file would
 // take time quadratic in its size.
-const MAX_JUDGED_LENGTH = 1_000_000;
+const MAX_JUDGED_LENGTH = 250_000;
 
 // What the builds judged so far say about one text.
 interface JudgedText {
@@ -205,15 +199,28 @@ const withoutFound = (
   return fresh;
 };
 
+// Many services can share one long text, so it is read once.
+interface SharedText extends InlineDockerfile {
+  declared: ReadonlySet<string>;
+  /** By where the text is written. A line can hold the texts of many services. */
+  judged: Map<string, JudgedText>;
+}
+
 const createReader = (
   file: string,
   onWarning?: (message: string) => void
-): ((written: string) => InlineDockerfile | null) => {
-  const read = new Map<string, InlineDockerfile | null>();
+): ((written: string) => SharedText | null) => {
+  const read = new Map<string, SharedText | null>();
 
-  const readText = (written: string): InlineDockerfile | null => {
+  const readText = (written: string): SharedText | null => {
     try {
-      return readInlineDockerfile(written);
+      const dockerfile = readInlineDockerfile(written);
+
+      return {
+        ...dockerfile,
+        declared: declaredArguments(dockerfile.instructions),
+        judged: new Map(),
+      };
     } catch (error: unknown) {
       if (!(error instanceof ParseError)) {
         throw error;
@@ -261,7 +268,6 @@ export const checkInlineDockerfiles = (
   onWarning?: (message: string) => void
 ): Diagnostic[] => {
   const readText = createReader(file, onWarning);
-  const judgedTexts = new Map<string, JudgedText>();
 
   return startedContainers(content).flatMap((unit) => {
     const written =
@@ -279,18 +285,18 @@ export const checkInlineDockerfiles = (
       return [];
     }
 
-    const { directives, instructions, text } = dockerfile;
+    const { declared, directives, instructions, text } = dockerfile;
 
     const syntax =
       frontendArgument(unit.config.build) === undefined
         ? directives.syntax
         : undefined;
 
-    const build = readBuild(unit, instructions);
+    const build = readBuild(unit, declared);
     const runsAsOther = setsOtherUser(unit);
     const dockerfilePath = inlineDockerfilePath(unit, file);
-    const textKey = String(place?.line ?? path.join("/"));
-    const judged = judgedTexts.get(textKey) ?? newJudgedText();
+    const placeKey = String(place?.line ?? path.join("/"));
+    const judged = dockerfile.judged.get(placeKey) ?? newJudgedText();
 
     const buildKey = JSON.stringify([
       build.target,
@@ -300,7 +306,7 @@ export const checkInlineDockerfiles = (
       syntax,
     ]);
 
-    judgedTexts.set(textKey, judged);
+    dockerfile.judged.set(placeKey, judged);
 
     if (!isNewBuild(judged, buildKey, text.length)) {
       return [];

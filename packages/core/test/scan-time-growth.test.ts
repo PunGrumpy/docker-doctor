@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { readComposeIgnores } from "../src/parsers/compose-ignores";
 import { overlayCompose } from "../src/parsers/compose-overlay";
 import {
   createComposeLocator,
@@ -204,6 +205,45 @@ const INPUTS: [name: string, size: number, prepare: Prepare][] = [
 
       return () => {
         scan({ [COMPOSE]: base, [OVERRIDE]: override });
+      };
+    },
+  ],
+  [
+    "an inline Dockerfile that many services share",
+    1000,
+    (size) => {
+      const lines = repeat(
+        size,
+        (index) => `        ARG A${index}=${"b".repeat(60)}\n`
+      );
+
+      const services = repeat(size, (index) => `  s${index}: *app\n`);
+      const text = `        FROM alpine:3.20\n${lines}        USER app\n`;
+      const app = `  app: &app\n    build:\n      dockerfile_inline: |\n${text}`;
+
+      return () => {
+        scan({ [COMPOSE]: `services:\n${app}${services}` });
+      };
+    },
+  ],
+  [
+    "an inline Dockerfile that each service builds with other arguments",
+    1000,
+    (size) => {
+      const labels = repeat(size, (index) => `    LABEL l${index}=x\n`);
+      const text = `    FROM alpine:3.20\n    ARG U\n${labels}    USER $$U\n`;
+
+      const services = repeat(
+        size,
+        (index) =>
+          `  s${index}: { build: { <<: *build, args: { U: u${index} } } }\n`
+      );
+
+      const yaml = `x-build: &build\n  dockerfile_inline: |\n${text}services:\n${services}`;
+
+      return () => {
+        readComposeIgnores(yaml);
+        scan({ [COMPOSE]: yaml });
       };
     },
   ],

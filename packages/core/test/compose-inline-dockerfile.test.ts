@@ -14,7 +14,6 @@ import { runComposeFiles } from "../src/runners/compose-runner";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import { fingerprintDiagnostics } from "../src/runners/fingerprint";
 import type { Diagnostic, RuleSeverity } from "../src/types/index";
-import { cpuNow } from "./cpu-time";
 
 const FILE = "compose.yaml";
 const DOCKERFILE_RULES = new Set(allDockerfileRules.map(({ key }) => key));
@@ -604,37 +603,3 @@ describe("the fingerprints of dockerfile_inline", () => {
     );
   });
 });
-
-const LIMIT_MS = 6000;
-const TIMEOUT_MS = 60_000;
-
-test(
-  "services that share one long text and pass other arguments are judged fast",
-  () => {
-    const count = 3000;
-
-    const yaml = [
-      "x-build: &build",
-      "  dockerfile_inline: |",
-      "    FROM a:1",
-      "    ARG U",
-      ...Array.from({ length: count }, (_, index) => `    LABEL l${index}=x`),
-      "    USER $$U",
-      "services:",
-      ...Array.from(
-        { length: count },
-        (_, index) =>
-          `  s${index}: { build: { <<: *build, args: { U: u${index} } } }`
-      ),
-      "",
-    ].join("\n");
-
-    const start = cpuNow();
-
-    readComposeIgnores(yaml);
-    scan(yaml);
-
-    expect(cpuNow() - start).toBeLessThan(LIMIT_MS);
-  },
-  TIMEOUT_MS
-);

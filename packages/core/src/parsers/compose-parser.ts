@@ -11,7 +11,7 @@ import {
 } from "yaml";
 
 import { ParseError } from "../errors";
-import type { ComposeLocator, ComposeValue } from "../types/index";
+import type { ComposeLocator, ComposeText, ComposeValue } from "../types/index";
 import type { MergeRule } from "./compose-overlay";
 import {
   mergeEntries,
@@ -1152,14 +1152,24 @@ export const createComposeLocator = (content: string): ComposeLocator => {
     return offset === null ? undefined : lineCounter.linePos(offset).line;
   };
 
+  // Services share a text through an alias, and it can be long.
+  const places = new Map<Node, ComposeText>();
+
+  const placeOf = (text: Scalar<string>): ComposeText => {
+    textKeys ??= findKeys(documents);
+
+    const place =
+      places.get(text) ?? placeText(text, textKeys.get(text), lineCounter);
+
+    places.set(text, place);
+
+    return place;
+  };
+
   locate.textAt = (path) => {
     const node = findPlace(path, merged).values.at(-1)?.node;
 
-    textKeys ??= findKeys(documents);
-
-    return isText(node)
-      ? placeText(node, textKeys.get(node), lineCounter)
-      : undefined;
+    return isText(node) ? placeOf(node) : undefined;
   };
 
   return locate;
