@@ -1794,16 +1794,17 @@ const findReportedSecrets = (
   return readEnvSecrets(instruction, args, {
     escapeCharacter,
     lookup: (name) => facts?.values.get(name),
-  }).flatMap(({ secrets }) =>
-    secrets.flatMap(({ mayGoOn, places }) =>
+  }).flatMap(({ hidden, secrets }) => [
+    ...hidden,
+    ...secrets.flatMap(({ mayGoOn, places }) =>
       mayGoOn
         ? places.map(({ end, start }) => ({
             end: readEnd({ end, start }),
             start,
           }))
         : places
-    )
-  );
+    ),
+  ]);
 };
 
 const PAIR_KEY_RE = /(?<![^\s=;&|,(])(?<key>[^\s=;&|,(]+)=/gu;

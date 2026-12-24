@@ -365,7 +365,11 @@ const PASSWORD_PLACEHOLDER_RE = /#\{|\{\{|%s|%\(|^<[^<>]*>$/u;
 // `*_FILE` names a path that holds the value.
 const FILE_POINTER_KEY_RE = /[_-]file$/iu;
 
-const isLiteralPassword = (password: string): boolean => {
+export const isFilePointer = (key: string): boolean =>
+  FILE_POINTER_KEY_RE.test(key);
+
+/** Whether the password of a URL is in the file. */
+export const isLiteralPassword = (password: string): boolean => {
   if (password === "" || PASSWORD_PLACEHOLDER_RE.test(password)) {
     return false;
   }
@@ -379,7 +383,7 @@ const isLiteralPassword = (password: string): boolean => {
  * password and a placeholder are not literal passwords.
  */
 export const findUrlPasswords = (key: string, value: string): SecretPlace[] =>
-  FILE_POINTER_KEY_RE.test(key)
+  isFilePointer(key)
     ? []
     : findMatches(value, URL_USERINFO_RE).flatMap(
         ({ 0: url, groups, index }) => {

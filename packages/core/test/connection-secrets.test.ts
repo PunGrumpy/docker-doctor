@@ -1,0 +1,155 @@
+import { describe, expect, test } from "bun:test";
+
+import { parseCompose } from "../src/parsers/compose-parser";
+import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { findConnectionSecrets } from "../src/rules/connection-secrets";
+import { redactComposeLines } from "../src/rules/redact-compose";
+import { redactSecretLines } from "../src/rules/redact-secrets";
+import { runComposeRules } from "../src/runners/compose-runner";
+import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+import type { Diagnostic } from "../src/types/index";
+import { cpuMilliseconds } from "./cpu-time";
+
+const SECRET = "Hunter2Zq9Xw";
+
+const secretFindings = (diagnostics: readonly Diagnostic[]): Diagnostic[] =>
+  diagnostics.filter(({ rule }) => rule.includes("secrets"));
+
+const inQuotes = (value: string): string =>
+  value.replaceAll('"', String.raw`\"`);
+
+const inYaml = (value: string): string => JSON.stringify(`SETTING=${value}`);
+
+const DOCKERFILE = {
+  kind: "Dockerfile",
+  report: (text: string) =>
+    secretFindings(runDockerfileRules(parseDockerfile(text), "Dockerfile", [])),
+  show: (text: string) => redactSecretLines(text.split("\n")).join("\n"),
+  write: (value: string) =>
+    `FROM alpine:3.21\nENV SETTING="${inQuotes(value)}"\n`,
+};
+
+const LEGACY = {
+  ...DOCKERFILE,
+  kind: "Dockerfile in the legacy form",
+  write: (value: string) =>
+    `FROM alpine:3.21\nENV SETTING "${inQuotes(value)}"\n`,
+};
+
+const COMPOSE = {
+  kind: "Compose file",
+  report: (text: string) =>
+    secretFindings(
+      runComposeRules(parseCompose(text, "compose.yml"), "compose.yml")
+    ),
+  show: (text: string) => redactComposeLines(text.split("\n")).join("\n"),
+  write: (value: string) =>
+    `services:\n  web:\n    environment:\n      SETTING: ${JSON.stringify(value)}\n`,
+};
+
+const LIST = {
+  ...COMPOSE,
+  kind: "Compose list",
+  write: (value: string) =>
+    `services:\n  web:\n    environment:\n      - ${inYaml(value)}\n`,
+};
+
+const KINDS = [DOCKERFILE, LEGACY, COMPOSE, LIST];
+
+const HOLDING = [
+  `Server=db;Database=app;User Id=sa;Password=${SECRET}`,
+  `Server=db;Password=${SECRET};Encrypt=false`,
+  `Server=db;Password="${SECRET};a";Encrypt=false`,
+  `Server=db;Pwd=a ${SECRET};Encrypt=false`,
+  `password=${SECRET};host=db`,
+  `DefaultEndpointsProtocol=https;AccountName=app;AccountKey=${SECRET}==`,
+  `host=db user=app password=${SECRET} dbname=app`,
+  `host=db user=app password='a ${SECRET}' dbname=app`,
+  `jdbc:postgresql://db:5432/app?user=app&password=${SECRET}`,
+  `jdbc:sqlserver://db:1433;user=sa;password=${SECRET};encrypt=false`,
+  `https://hooks.example.test/deploy?token=${SECRET}`,
+  `https://hooks.example.test/deploy?a=b&access_token=${SECRET}&c=d`,
+  `https://hooks.example.test/deploy?api_key=${SECRET}#top`,
+  `app:${SECRET}@tcp(db:3306)/app`,
+  `app:a/${SECRET}@unix(/run/db.sock)/app`,
+  `Authorization: Bearer ${SECRET}`,
+  `{"db":{"user":"app","password":"${SECRET}"}}`,
+  `{"db": {"password" : "a b ${SECRET}"}}`,
+];
+
+const HOLDING_NONE = [
+  "Server=db;Password=;Encrypt=false",
+  `Server=db;Password=\${PW};Encrypt=false`,
+  "Server=db;Password=<password>;Encrypt=false",
+  "host=db user=app password=$PW dbname=app",
+  `jdbc:postgresql://db:5432/app?user=app&password=\${PW}&ssl=true`,
+  "mongodb://db/app?authSource=admin&authMechanism=PLAIN",
+  "https://api.example.test/oauth/token?grant_type=password",
+  "https://hooks.example.test/deploy?token={token}",
+  "Usage: curl https://hooks.example.test/deploy?token=TOKEN",
+  `app:\${PW}@tcp(db:3306)/app`,
+  "app@tcp(db:3306)/app",
+  `Authorization: Bearer \${TOKEN}`,
+  '{"db":{"user":"app","password":""}}',
+  `{"db":{"user":"app","password":"\${PW}"}}`,
+  '{"type":"object","required":["password"]}',
+  "bframes=3:pass=2;pass=1",
+  "sh -c 'password=$(cat /run/pw) ./run'",
+  "token=,region=eu",
+  "--password-policy=strong --token-ttl=30",
+  "password_file=/run/secrets/pg sslmode=require",
+];
+
+describe.each(KINDS)("a value in a $kind", ({ report, show, write }) => {
+  test.each(HOLDING)("holds a secret in %s", (value) => {
+    const text = write(value);
+    const findings = report(text);
+
+    expect(findings).toHaveLength(1);
+    expect(`${show(text)}${JSON.stringify(findings)}`).not.toContain(SECRET);
+  });
+
+  test.each(HOLDING_NONE)("holds no secret in %s", (value) => {
+    expect(report(write(value))).toEqual([]);
+  });
+
+  test("hides each of several secrets", () => {
+    const text = write(
+      `Server=db;Password=${SECRET}; password=x7${SECRET} {"token":"${SECRET}"}`
+    );
+
+    expect(report(text).length).toBeGreaterThan(0);
+    expect(show(text)).not.toContain(SECRET);
+  });
+});
+
+test("the name of a file that holds a connection string is no secret", () => {
+  expect(
+    COMPOSE.report(
+      `services:\n  web:\n    environment:\n      DSN_FILE: "db?password=${SECRET}"\n`
+    )
+  ).toEqual([]);
+});
+
+test("200,000 characters of pairs are read in linear time", () => {
+  const units = [
+    "?password=a",
+    ";password=",
+    ';password="',
+    "&token='",
+    '"password":"',
+    '"password" ',
+    "authorization: bearer ",
+    "a:@tcp(",
+    "password",
+    '"a\\"',
+  ];
+
+  const milliseconds = cpuMilliseconds(() => {
+    for (const unit of units) {
+      findConnectionSecrets("A", unit.repeat(200_000 / unit.length));
+    }
+  });
+
+  expect(milliseconds).toBeLessThan(1500);
+});
