@@ -47,14 +47,12 @@ import type {
   RuleSeverity,
 } from "../types/index";
 import { isAnalyzableCompose } from "./analyzable";
+import type { BuildSettings, BuildsInput } from "./compose-builds";
+import { checkInlineDockerfiles, ELSEWHERE } from "./compose-builds";
 import { withDotEnv } from "./compose-dotenv";
 import { extendOwnFile } from "./compose-own-file";
+import type { RuleSettings } from "./dockerfile-runner";
 import { resolveSeverity } from "./resolve-severity";
-
-interface RuleSettings {
-  rulesConfig?: Record<string, RuleSeverity>;
-  categoriesConfig?: Record<string, RuleSeverity>;
-}
 
 // What one rule reads for one file: the services to judge, the locator for
 // their lines, and the project they belong to when that is more than the
@@ -67,10 +65,11 @@ interface RuleInput {
 
 type InputFor = (rule: ComposeRule) => readonly RuleInput[];
 
-// A line no file has. A rule that judges the merged project finds every
-// risky value in it, and a file's locator answers this for a value the other
-// file of the pair set, so the finding is reported once, by that other file.
-const ELSEWHERE = -1;
+// The project that a file's builds are part of, as Compose merges it.
+interface FileInputs {
+  builds: BuildsInput;
+  inputFor: InputFor;
+}
 
 const applyRules = (
   file: string,
@@ -326,7 +325,10 @@ const locateWriters = (
 
   const writtenPath = writtenPaths(document);
 
-  return (path) => locate(writtenPath(path));
+  return Object.assign(
+    ((path) => locate(writtenPath(path))) satisfies ComposeLocator,
+    { textAt: (path: LocatorPath) => locate.textAt?.(writtenPath(path)) }
+  );
 };
 
 // A value the `.env` file sets is not written in the Compose file, so the
@@ -359,11 +361,16 @@ export const runComposeRules = (
     locate: locateWriters(locate, asWritten),
   };
 
-  return applyRules(
-    file,
-    (rule) => [AS_WRITTEN_RULES.has(rule) ? written : input],
-    { categoriesConfig, rulesConfig }
-  );
+  const settings = { categoriesConfig, rulesConfig };
+
+  return [
+    ...applyRules(
+      file,
+      (rule) => [AS_WRITTEN_RULES.has(rule) ? written : input],
+      settings
+    ),
+    ...checkInlineDockerfiles(file, input, settings),
+  ];
 };
 
 // The rules that report a setting a service lacks, each with the settings
@@ -548,17 +555,20 @@ const judgedInput = (source: ComposeSource): RuleInput => {
   };
 };
 
-const ownInputs = (source: ComposeSource): InputFor => {
+const ownInputs = (source: ComposeSource): FileInputs => {
   const judged = judgedInput(source);
 
-  return (rule) => {
-    if (EFFECTIVE_SERVICE_RULES.has(rule)) {
-      return [judged];
-    }
+  return {
+    builds: ownInput(source),
+    inputFor: (rule) => {
+      if (EFFECTIVE_SERVICE_RULES.has(rule)) {
+        return [judged];
+      }
 
-    return PROJECT_RULES.has(rule)
-      ? [ownInput(source)]
-      : documentInputs(source);
+      return PROJECT_RULES.has(rule)
+        ? [ownInput(source)]
+        : documentInputs(source);
+    },
   };
 };
 
@@ -724,13 +734,12 @@ const valueSources = (
 
 // One file's locator for a rule that judges the merged project: the line
 // of each value this file set, and ELSEWHERE for the rest.
-const locateOwnValues =
-  (
-    side: Side,
-    locate: ComposeLocator | undefined,
-    owner: (path: LocatorPath) => ValueSource
-  ): ComposeLocator =>
-  (path) => {
+const locateOwnValues = (
+  side: Side,
+  locate: ComposeLocator | undefined,
+  owner: (path: LocatorPath) => ValueSource
+): ComposeLocator => {
+  const find: ComposeLocator = (path) => {
     const source = owner(path);
 
     if (source.side !== side) {
@@ -741,6 +750,17 @@ const locateOwnValues =
       ? undefined
       : locateNearest(locate, source.path);
   };
+
+  find.textAt = (path) => {
+    const source = owner(path);
+
+    return source.side === side
+      ? locate?.textAt?.(source.path)
+      : { line: ELSEWHERE };
+  };
+
+  return find;
+};
 
 // The images the project pulls because the override takes away the `build` that
 // made them. Neither file shows one on its own: the base builds the image, and
@@ -828,7 +848,7 @@ const withExtendsResolved = (compose: ComposeFile): ComposeFile => ({
 const pairInputs = (
   base: ComposeSource,
   override: ComposeSource
-): [InputFor, InputFor] => {
+): [FileInputs, FileInputs] => {
   // Compose resolves `extends` in each file before it merges the two, so a
   // service does not inherit what the override sets on its parent.
   const resolvedBase = withExtendsResolved(base.compose);
@@ -876,25 +896,35 @@ const pairInputs = (
     return { ...source, path: writtenPath(source.path) };
   };
 
+  const inBaseFile = {
+    content: project,
+    locate: locateOwnValues("base", base.locate, owner),
+  };
+
+  const inOverrideFile = {
+    content: project,
+    locate: locateOwnValues("override", override.locate, owner),
+  };
+
   for (const rule of MERGED_SERVICE_RULES) {
-    baseInputs.set(rule, {
-      content: project,
-      locate: locateOwnValues("base", base.locate, owner),
-    });
-    overrideInputs.set(rule, {
-      content: project,
-      locate: locateOwnValues("override", override.locate, owner),
-    });
+    baseInputs.set(rule, inBaseFile);
+    overrideInputs.set(rule, inOverrideFile);
   }
 
   return [
-    inputsFor(base, project, baseInputs),
-    inputsFor(
-      override,
-      project,
-      overrideInputs,
-      unbuiltImages(project, base, override)
-    ),
+    {
+      builds: inBaseFile,
+      inputFor: inputsFor(base, project, baseInputs),
+    },
+    {
+      builds: inOverrideFile,
+      inputFor: inputsFor(
+        override,
+        project,
+        overrideInputs,
+        unbuiltImages(project, base, override)
+      ),
+    },
   ];
 };
 
@@ -946,9 +976,9 @@ const extendsBase = (base: ComposeSource, overlay: ComposeSource): boolean => {
 const pairedInputs = (
   sources: readonly ComposeSource[],
   onWarning?: (message: string) => void
-): Map<string, InputFor> => {
+): Map<string, FileInputs> => {
   const byFile = new Map(sources.map((source) => [source.file, source]));
-  const inputs = new Map<string, InputFor>();
+  const inputs = new Map<string, FileInputs>();
 
   for (const { base, override } of pairComposeFiles(
     sources.map((source) => source.file),
@@ -1000,7 +1030,7 @@ const pairedInputs = (
  */
 export const runComposeFiles = (
   sources: readonly ComposeSource[],
-  settings: RuleSettings = {},
+  settings: BuildSettings = {},
   onWarning?: (message: string) => void
 ): Map<string, Diagnostic[]> => {
   const reads = sources.map((parsed) => {
@@ -1025,19 +1055,22 @@ export const runComposeFiles = (
   const results = new Map<string, Diagnostic[]>();
 
   for (const { source, written } of reads) {
-    const inputFor = paired.get(source.file) ?? ownInputs(source);
+    const { builds, inputFor } = paired.get(source.file) ?? ownInputs(source);
 
     results.set(
       source.file,
       isAnalyzableCompose(source.compose.document)
-        ? applyRules(
-            source.file,
-            (rule) =>
-              AS_WRITTEN_RULES.has(rule)
-                ? documentInputs(written)
-                : inputFor(rule),
-            settings
-          )
+        ? [
+            ...applyRules(
+              source.file,
+              (rule) =>
+                AS_WRITTEN_RULES.has(rule)
+                  ? documentInputs(written)
+                  : inputFor(rule),
+              settings
+            ),
+            ...checkInlineDockerfiles(source.file, builds, settings, onWarning),
+          ]
         : []
     );
   }

@@ -537,7 +537,7 @@ const toSequence = (value: ComposeValue): readonly ComposeValue[] => {
 
 // The `KEY`, value pairs of a `KEY=VALUE` list or a mapping. A bare `KEY`
 // has a null value.
-const keyValues = (
+export const keyValues = (
   value: ComposeValue
 ): [string, ComposeValue | undefined][] => {
   if (isComposeMapping(value)) {

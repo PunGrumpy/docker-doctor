@@ -834,7 +834,7 @@ const runRulesEngine = async (
 
   const composeDiagnostics = runComposeFiles(
     composeSources,
-    { categoriesConfig, rulesConfig },
+    { categoriesConfig, projectFiles: projectFilesList, rulesConfig },
     (message) => {
       printWarning(`Warning: ${message}`);
     }

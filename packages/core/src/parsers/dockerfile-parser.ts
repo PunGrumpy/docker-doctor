@@ -471,8 +471,11 @@ const processInstructionLine = (
   }
 };
 
-// A frontend other than Docker's may know more instructions.
-const usesDockerfileSyntax = (content: string): boolean => {
+/**
+ * Whether Docker's own frontend reads the text. Another frontend may know more
+ * instructions.
+ */
+export const usesDockerfileSyntax = (content: string): boolean => {
   const { syntax } = parseDockerfileDirectives(content);
 
   return (
