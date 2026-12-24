@@ -12,10 +12,13 @@ import type {
   ComposeValue,
   Diagnostic,
 } from "../types/index";
+import type { FileMount } from "./compose-file-mounts";
+import { composeFileMounts } from "./compose-file-mounts";
 import type { HostPathScope, VolumeMount } from "./compose-mounts";
 import {
   bindMountSource,
   classifyHostPath,
+  isBroadDirectoryOrSocket,
   isComposeTrue,
   isReadOnlyExemptHostPath,
   mountedVolumeName,
@@ -256,6 +259,45 @@ const MCP_GATEWAY_SOCKET_HELP =
 const mountPlace = ({ target }: VolumeMount): string =>
   hasText(target) ? ` at '${target}'` : "";
 
+const socketMountMessage = (
+  label: string,
+  mount: VolumeMount,
+  proxyRisk: string | undefined
+): string => {
+  const place = mountPlace(mount);
+
+  if (dockerSocketMount(mount) === "directory") {
+    return `Service ${label} bind-mounts '${mount.source}'${place}, which contains the Docker socket. A read-only mount still lets the container connect to it, so anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
+  }
+
+  return proxyRisk === undefined
+    ? `Service ${label} bind-mounts the Docker socket${place}. Anything running in this container can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`
+    : `Service ${label} bind-mounts the Docker socket${place}, and its socket proxy ${proxyRisk}. The exemption for read-only socket proxies does not apply.`;
+};
+
+const isReadOnlyProxy = (config: ComposeMapping): boolean =>
+  isSocketProxy(config) && socketProxyRisk(config) === undefined;
+
+// The configs and secrets that hand a container the Docker socket, each once,
+// however many containers use them.
+const socketFileMounts = (composeContent: ComposeValue): FileMount[] => {
+  const found = new Map<string, FileMount>();
+
+  for (const file of composeFileMounts(composeContent)) {
+    const kind = dockerSocketMount(file.mount);
+
+    if (
+      kind !== undefined &&
+      !found.has(file.owner) &&
+      !(kind === "socket" && isReadOnlyProxy(file.container))
+    ) {
+      found.set(file.owner, file);
+    }
+  }
+
+  return [...found.values()];
+};
+
 export const noDockerSocketMount: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -284,7 +326,7 @@ export const noDockerSocketMount: ComposeRule = {
       }
 
       const proxyRisk = socketProxyRisk(config);
-      const proxyExempt = isSocketProxy(config) && proxyRisk === undefined;
+      const proxyExempt = isReadOnlyProxy(config);
 
       for (const [index, volume] of volumes.entries()) {
         const mount = volumeMount(volume);
@@ -294,26 +336,35 @@ export const noDockerSocketMount: ComposeRule = {
           continue;
         }
 
-        const place = mountPlace(mount);
-        let message = `Service ${label} bind-mounts the Docker socket${place}. Anything running in this container can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
-
-        if (kind === "directory") {
-          message = `Service ${label} bind-mounts '${mount.source}'${place}, which contains the Docker socket. A read-only mount still lets the container connect to it, so anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
-        } else if (proxyRisk !== undefined) {
-          message = `Service ${label} bind-mounts the Docker socket${place}, and its socket proxy ${proxyRisk}. The exemption for read-only socket proxies does not apply.`;
-        }
-
         diagnostics.push(
           createDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
-            message,
+            socketMountMessage(label, mount, proxyRisk),
             help,
             context?.locate?.([...path, "volumes", index])
           )
         );
       }
+    }
+
+    for (const { mount, owner, path } of socketFileMounts(composeContent)) {
+      const socket =
+        dockerSocketMount(mount) === "directory"
+          ? `'${mount.source}', which contains the Docker socket,`
+          : "the Docker socket";
+
+      diagnostics.push(
+        createDiagnostic(
+          file,
+          this.key,
+          this.defaultSeverity,
+          `${owner} bind-mounts ${socket} into each container that uses it. The mount is read-only, but a container can still connect to the socket and control the Docker daemon: start privileged containers, read every volume, and escape to the host.`,
+          this.help,
+          context?.locate?.(path)
+        )
+      );
     }
 
     return diagnostics;
@@ -490,6 +541,31 @@ const broadVolumes = (
   return broad;
 };
 
+interface BroadFile {
+  broad: BroadMount;
+  owner: string;
+  path: readonly string[];
+}
+
+// The configs and secrets whose file is a broad host directory, each once.
+// no-docker-socket-mount reports the directory of the Docker socket.
+const broadFiles = (composeContent: ComposeValue): BroadFile[] => {
+  const files = new Map<string, BroadFile>();
+
+  for (const { mount, owner, path } of composeFileMounts(composeContent)) {
+    const broad =
+      files.has(owner) || dockerSocketMount(mount) !== undefined
+        ? null
+        : broadBindMount(mount);
+
+    if (broad && isBroadDirectoryOrSocket(broad.source)) {
+      files.set(owner, { broad, owner, path });
+    }
+  }
+
+  return [...files.values()];
+};
+
 // The host path of a writable bind mount outside the project, or null.
 const writableHostPath = (mount: VolumeMount): string | null => {
   if (mount.readOnly || dockerSocketMount(mount) !== undefined) {
@@ -554,10 +630,23 @@ export const noBroadBindMount: ComposeRule = {
       );
     }
 
+    for (const { broad, owner, path } of broadFiles(composeContent)) {
+      diagnostics.push(
+        createDiagnostic(
+          file,
+          this.key,
+          this.defaultSeverity,
+          `${owner} bind-mounts '${broad.source}', ${broad.reason}. Each container that uses it can read everything under it.`,
+          this.help,
+          context?.locate?.(path)
+        )
+      );
+    }
+
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "Mount the narrowest directory the service actually reads (`./data`, not `~` or `/`), and add `:ro` unless the service must write to it. For a named volume, narrow its `driver_opts.device`. Host paths the service only needs at build time belong in the image instead.",
+  help: "Mount the narrowest directory the service actually reads (`./data`, not `~` or `/`), and add `:ro` unless the service must write to it. For a named volume, narrow its `driver_opts.device`. For a config or a secret, set `file` to the one file it stands for. Host paths the service only needs at build time belong in the image instead.",
   key: "docker-doctor/no-broad-bind-mount",
   message: "Do not bind-mount broad host directories into services",
 };

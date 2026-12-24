@@ -824,7 +824,28 @@ const pairInputs = (
   ];
 };
 
-const sharesService = (base: ComposeSource, overlay: ComposeSource) => {
+const RESOURCE_ROOTS = ["configs", "secrets", "volumes"];
+
+// An overlay with no services of its own can still change what the base's
+// services mount, through a volume, config or secret both files name.
+const sharesResource = (base: ComposeValue, overlay: ComposeValue): boolean =>
+  composeServices(overlay).length === 0 &&
+  RESOURCE_ROOTS.some((root) => {
+    const inBase = composeField(base, root);
+    const inOverlay = composeField(overlay, root);
+
+    return (
+      isComposeMapping(inBase) &&
+      isComposeMapping(inOverlay) &&
+      Object.keys(inOverlay).some((name) => name in inBase)
+    );
+  });
+
+const extendsBase = (base: ComposeSource, overlay: ComposeSource): boolean => {
+  if (sharesResource(base.compose.document, overlay.compose.document)) {
+    return true;
+  }
+
   const inBase = new Set(
     composeServices(base.compose.document).map(([name]) => name)
   );
@@ -860,8 +881,8 @@ const pairedInputs = (
   }
 
   // `-f base -f overlay` loads no default override, and the base keeps the
-  // input it has without the overlay. An overlay that names none of the
-  // base's services, or of the services its base includes, is likely a
+  // input it has without the overlay. An overlay whose services are
+  // none of the base's, nor of the ones its base includes, is likely a
   // project of its own, so it is judged alone.
   for (const { base, overlay } of pairNamedOverlays(
     sources.map((source) => source.file)
@@ -872,7 +893,7 @@ const pairedInputs = (
     if (
       baseSource === undefined ||
       overlaySource === undefined ||
-      !sharesService(baseSource, overlaySource)
+      !extendsBase(baseSource, overlaySource)
     ) {
       continue;
     }

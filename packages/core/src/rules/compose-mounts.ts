@@ -394,15 +394,18 @@ export const isReadOnlyExemptHostPath = (
   mount.readOnly &&
   READ_ONLY_EXEMPT_HOST_PATHS.has(normalizeHostPath(hostPath));
 
+const foldHostPath = (hostPath: string): string =>
+  normalizeHostPath(hostPath)
+    .replace(WINDOWS_USERS_DIRECTORY, "/Users")
+    .replace(USER_HOME_DIRECTORY, "~");
+
 /**
  * Classifies where on the host a bind-mount source points. `project` is a
  * relative path that stays inside the Compose project directory; everything
  * else reaches outside it.
  */
 export const classifyHostPath = (hostPath: string): HostPathScope => {
-  const normalized = normalizeHostPath(hostPath)
-    .replace(WINDOWS_USERS_DIRECTORY, "/Users")
-    .replace(USER_HOME_DIRECTORY, "~");
+  const normalized = foldHostPath(hostPath);
 
   if (normalized === "~") {
     return "home";
@@ -448,4 +451,47 @@ export const classifyHostPath = (hostPath: string): HostPathScope => {
   }
 
   return "host";
+};
+
+// Directories of a home that hold keys, tokens and the configuration of
+// other tools.
+const HOME_CREDENTIAL_DIRECTORIES = [
+  "~/.aws",
+  "~/.azure",
+  "~/.config",
+  "~/.config/gcloud",
+  "~/.docker",
+  "~/.gnupg",
+  "~/.kube",
+  "~/.ssh",
+];
+
+const BROAD_DIRECTORIES: ReadonlySet<string> = new Set([
+  "/",
+  "~",
+  ...EXACT_SYSTEM_DIRECTORIES,
+  ...HOME_CREDENTIAL_DIRECTORIES,
+  ...SYSTEM_DIRECTORIES,
+]);
+
+const BROAD_PATHS = [
+  /\.sock$/u,
+  /^\.\.(?:\/\.\.)*$/u,
+  /^\/(?:proc|sys)\//u,
+  WINDOWS_DRIVE_ROOT,
+];
+
+/**
+ * Whether a host path outside the project names a socket or a directory known
+ * to be broad. A config or a secret stands for one file, and `~/.npmrc`,
+ * `../db.txt` and `/etc/ssl/private/site.key` are ordinary ones. The path does
+ * not say whether another name is a file, so such a name is not judged.
+ */
+export const isBroadDirectoryOrSocket = (hostPath: string): boolean => {
+  const folded = foldHostPath(hostPath);
+
+  return (
+    BROAD_DIRECTORIES.has(folded) ||
+    BROAD_PATHS.some((pattern) => pattern.test(folded))
+  );
 };
