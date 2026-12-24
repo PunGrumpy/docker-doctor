@@ -340,6 +340,56 @@ describe("the build around dockerfile_inline", () => {
   });
 });
 
+const withContexts = (text: string, contexts: string): string[] =>
+  withBuild(text, `      additional_contexts: ${contexts}`);
+
+describe("a named context of the build", () => {
+  test.each([
+    "{ base: service:base }",
+    "[base=service:base]",
+    "{ base: ../base }",
+    `{ base: "\${BASE}" }`,
+    "{ base: docker-image://gcr.io/distroless/static-debian12:nonroot }",
+  ])("takes the place of the base image with %p", (contexts) => {
+    for (const image of ["base", "base:latest", "docker.io/library/base"]) {
+      expect(withContexts(`FROM ${image}`, contexts)).toEqual([]);
+    }
+  });
+
+  test("brings the user of its own image", () => {
+    expect(
+      withContexts("FROM base", "{ base: docker-image://alpine:3.21 }")
+    ).toEqual(["no-root-user:5"]);
+  });
+
+  test("changes no user that the Dockerfile sets", () => {
+    expect(
+      withContexts("FROM base\nUSER root", "{ base: service:base }")
+    ).toEqual(["no-root-user:6"]);
+  });
+
+  test.each(["{ other: service:base }", "{ base:2: service:base }", "{}"])(
+    "keeps the base image with %p",
+    (contexts) => {
+      expect(withContexts("FROM base", contexts)).toEqual([
+        "no-root-user:5",
+        "pin-image-version:5",
+      ]);
+    }
+  );
+
+  test("takes the place of the image of a COPY and a mount", () => {
+    const text =
+      "FROM a:1\nCOPY --from=tools:latest /a /a\nRUN --mount=from=tools:latest,target=/t ls\nUSER b";
+
+    expect(withContexts(text, "{}")).toEqual([
+      "pin-image-version:6",
+      "pin-image-version:7",
+    ]);
+    expect(withContexts(text, "{ tools: service:tools }")).toEqual([]);
+  });
+});
+
 const ROOT_TEXT = "FROM alpine:3.21\nUSER root";
 
 const onOneLine = (...written: string[]): string =>

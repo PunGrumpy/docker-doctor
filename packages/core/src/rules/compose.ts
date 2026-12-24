@@ -1,4 +1,4 @@
-import { additionalContexts } from "../parsers/compose-build";
+import { additionalContexts, contextImage } from "../parsers/compose-build";
 import {
   composeField,
   isComposeMapping,
@@ -413,26 +413,20 @@ const ownImage = ({ config, path, subject }: ComposeUnit): PulledImage[] =>
       ]
     : [];
 
-const IMAGE_CONTEXT = "docker-image://";
-
 // `additional_contexts` can put an image in the place of a base image or of a
 // `COPY --from`, whatever tag the Dockerfile writes.
 const contextImages = ({ config, path, subject }: ComposeUnit): PulledImage[] =>
   [...additionalContexts(config.build)].flatMap(([name, value]) => {
-    const resolved = isComposeString(value) ? applyFoldsAndDefaults(value) : "";
-    const image = resolved.slice(IMAGE_CONTEXT.length);
+    const written = isComposeString(value) ? value : "";
+    const image = contextImage(applyFoldsAndDefaults(written));
 
-    return isComposeString(value) &&
-      resolved.startsWith(IMAGE_CONTEXT) &&
-      !isScratch(image)
+    return image !== undefined && !isScratch(image)
       ? [
           {
             path: [...path, "build", "additional_contexts", name],
             resolved: image,
             subject: `${subject} build context '${name}'`,
-            written: value.startsWith(IMAGE_CONTEXT)
-              ? value.slice(IMAGE_CONTEXT.length)
-              : image,
+            written: contextImage(written) ?? image,
           },
         ]
       : [];

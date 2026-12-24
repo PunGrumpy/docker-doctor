@@ -2,7 +2,9 @@ import nodePath from "node:path";
 
 import { ParseError } from "../errors";
 import {
+  additionalContexts,
   buildArguments,
+  contextImage,
   frontendArgument,
   settledText,
 } from "../parsers/compose-build";
@@ -125,6 +127,16 @@ const upToTarget = (
     : instructions.slice(0, next);
 };
 
+// The image of the project has no user that this file shows.
+const readContext = (
+  value: ComposeValue | undefined,
+  isBuiltImage: (image: string) => boolean
+): string | null => {
+  const image = contextImage(settledText(value) ?? "") ?? null;
+
+  return image !== null && isBuiltImage(image) ? null : image;
+};
+
 const describeContainer = ({ path }: ComposeUnit): string =>
   `${path[0] === "jobs" ? "job" : "service"} '${path[1]}'`;
 
@@ -146,6 +158,11 @@ const readBuild = (
 
         return declared.has(name) ? [[name, known] as const] : [];
       })
+    ),
+    contexts: new Map(
+      [...additionalContexts(build)].map(
+        ([name, value]) => [name, readContext(value, isBuiltImage)] as const
+      )
     ),
     service: describeContainer(unit),
     target: settledText(composeField(build, "target")) ?? undefined,
@@ -337,6 +354,7 @@ export const checkInlineDockerfiles = (
     const buildKey = JSON.stringify([
       build.target,
       [...build.args],
+      [...build.contexts],
       runsAsOther,
       dockerfilePath,
       syntax,
@@ -522,6 +540,7 @@ export const checkBuiltDockerfiles = (
     const buildKey = JSON.stringify([
       build.target,
       [...build.args],
+      [...build.contexts],
       judgesUser,
     ]);
 

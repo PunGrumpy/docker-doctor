@@ -234,6 +234,12 @@ export const resolvesToNoReference = (
 // The reserved empty base, not a real image: nothing to pin a tag on, no
 // distribution to slim down, and no image config to inherit. One definition
 // so the rules cannot disagree about a given FROM line.
+const HUB_PREFIX_RE = /^(?:(?:index\.)?docker\.io\/)?(?:library\/)?/u;
+
+/** The name under which a build can put a named context in the place of an image. */
+export const contextName = (image: string): string =>
+  image.replace(HUB_PREFIX_RE, "").replace(/:latest$/u, "");
+
 export const isScratch = (base: string | null): boolean =>
   base?.toLowerCase() === "scratch";
 

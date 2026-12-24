@@ -107,6 +107,15 @@ describe("the arguments that a service passes to a Dockerfile", () => {
     ]);
   });
 
+  test("leave a named context unknown that nobody knows", () => {
+    const text = "ARG BASE=node:22\nFROM $BASE\n";
+    const args = "      args: { BASE: base }\n      additional_contexts:";
+
+    expect(scan(`${args} { base: service:base }`, text)).toEqual([]);
+    expect(scan(`${args} { base: docker-image://node:22 }`, text)).toEqual([]);
+    expect(scan(args, text)).toEqual(["Dockerfile:2 pin-image-version"]);
+  });
+
   test("leave an image that the project builds alone", () => {
     const text = "ARG BASE=node:22\nFROM $BASE\nUSER node\n";
     const app = "  app: { image: my-app, build: { context: app } }\n";

@@ -162,6 +162,12 @@ export interface ComposeText {
 export interface DockerfileBuild {
   /** Null for a value that only the environment knows. */
   args: ReadonlyMap<string, string | null>;
+  /**
+   * The named contexts that take the place of an image, each with the image it
+   * stands for. Null for a directory, for the image of another service and for a
+   * value that only the environment knows.
+   */
+  contexts: ReadonlyMap<string, string | null>;
   service: string;
   target?: string;
 }

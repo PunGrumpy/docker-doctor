@@ -7,12 +7,14 @@ import type { BuildOptions } from "../parsers/build-scope";
 import { readGlobalScope } from "../parsers/build-scope";
 import { splitBuilderFlags } from "../parsers/builder-flags";
 import {
+  DEFAULT_ESCAPE,
   DOCKERFILE_FRONTENDS,
   parseFrontendImage,
 } from "../parsers/dockerfile-directives";
 import type { Word } from "../parsers/expand-word";
 import { isKnown } from "../parsers/expand-word";
 import {
+  contextName,
   createStageLookup,
   isDistrolessNonroot,
   isDockerSandboxTemplate,
@@ -84,12 +86,45 @@ const imageBelow = (stage: Stage): string => {
   return lowest.base;
 };
 
-const runsAsRoot = (stage: Stage): boolean =>
-  stage.user === undefined
-    ? !defaultsToNonroot(imageBelow(stage))
-    : isRootUser(stage.user.word);
-
 type RuleContext = Parameters<DockerfileRule["check"]>[2];
+
+// The image that a named context of the build puts in the place of this one. Null for
+// one that nobody knows, and undefined when the build takes the image as written.
+const replacementOf = (
+  image: string,
+  context: RuleContext
+): string | null | undefined =>
+  context?.build?.contexts.get(contextName(image));
+
+// The image whose user the stage keeps. Undefined when nobody knows it, as with an
+// argument that only the environment sets.
+const knownImageBelow = (
+  stage: Stage,
+  context: RuleContext
+): string | undefined => {
+  const image = imageBelow(stage);
+  const replacement = replacementOf(image, context);
+
+  if (replacement !== undefined) {
+    return replacement ?? undefined;
+  }
+
+  const isUnknown =
+    image.includes("$") &&
+    [...(context?.build?.args.values() ?? [])].includes(null);
+
+  return isUnknown ? undefined : image;
+};
+
+const runsAsRoot = (stage: Stage, context: RuleContext): boolean => {
+  if (stage.user !== undefined) {
+    return isRootUser(stage.user.word);
+  }
+
+  const image = knownImageBelow(stage, context);
+
+  return image !== undefined && !defaultsToNonroot(image);
+};
 
 const buildOptions = (context: RuleContext): BuildOptions => ({
   buildArgs: context?.build?.args,
@@ -115,24 +150,13 @@ const describeUser = ({ user }: Stage, build: string): string => {
   return `, since 'USER ${user.written}' resolves to ${resolved} ${build}`;
 };
 
-// A build can pass an argument that nobody knows, and then the user of the base
-// image that it names is not known either.
-const hasUnknownBase = (stage: Stage, context: RuleContext): boolean =>
-  stage.user === undefined &&
-  imageBelow(stage).includes("$") &&
-  [...(context?.build?.args.values() ?? [])].includes(null);
-
 export const noRootUser: DockerfileRule = {
   anchor: "file",
   category: "Security",
   check(instructions, file, context) {
     const stage = resolveStages(instructions, buildOptions(context)).at(-1);
 
-    if (
-      stage === undefined ||
-      !runsAsRoot(stage) ||
-      hasUnknownBase(stage, context)
-    ) {
+    if (stage === undefined || !runsAsRoot(stage, context)) {
       return [];
     }
 
@@ -247,7 +271,7 @@ const readMountSource = (flag: string): string | undefined => {
 // `latest` is reported.
 const describeImageSources = (
   { args, heredocHeader, instruction }: DockerfileInstruction,
-  escapeCharacter = "\\"
+  context: RuleContext
 ): string[] => {
   const header = heredocHeader ?? args;
   const problems: string[] = [];
@@ -255,6 +279,7 @@ const describeImageSources = (
   const judge = (source: string | undefined, action: string): void => {
     if (
       source !== undefined &&
+      replacementOf(source, context) === undefined &&
       mutableRefIssue(parseImageRef(source)) === "latest"
     ) {
       problems.push(
@@ -266,6 +291,9 @@ const describeImageSources = (
   if (instruction === "COPY") {
     judge(readCopySource(header), "COPY takes");
   } else if (instruction === "RUN") {
+    const { escape: escapeCharacter = DEFAULT_ESCAPE } =
+      context?.directives ?? {};
+
     for (const flag of splitBuilderFlags(header, escapeCharacter).flags) {
       judge(readMountSource(flag), "RUN mounts");
     }
@@ -296,7 +324,7 @@ export const pinImageVersion: DockerfileRule = {
     };
 
     for (const inst of instructions) {
-      const problems = describeImageSources(inst, escapeCharacter);
+      const problems = describeImageSources(inst, context);
 
       for (const problem of problems) {
         report(inst.line, problem);
@@ -319,7 +347,10 @@ export const pinImageVersion: DockerfileRule = {
           inst.line
         );
 
-        if (issue !== undefined) {
+        if (
+          issue !== undefined &&
+          replacementOf(resolved, context) === undefined
+        ) {
           report(
             inst.line,
             describeBasePinIssue(

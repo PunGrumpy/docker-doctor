@@ -68,6 +68,14 @@ export const additionalContexts = (
 ): Map<string, ComposeValue | undefined> =>
   entriesOf(composeField(build, "additional_contexts"));
 
+const IMAGE_CONTEXT = "docker-image://";
+
+/** The image that the value of a named context stands for. */
+export const contextImage = (value: string): string | undefined =>
+  value.startsWith(IMAGE_CONTEXT)
+    ? value.slice(IMAGE_CONTEXT.length)
+    : undefined;
+
 export const FRONTEND_ARGUMENT = "BUILDKIT_SYNTAX";
 
 /**
