@@ -6,7 +6,7 @@ import type {
 import { readDockerfileValue, UNKNOWN } from "../parsers/variable-value";
 import type { SecretPlace } from "./secret-keywords";
 import { isLiteralSecret, isSecretKey } from "./secret-keywords";
-import { findSecretsInValue } from "./variable-secrets";
+import { findNamedSecrets, findDirectSecrets } from "./variable-secrets";
 
 /** A secret in the arguments of an ENV or ARG. */
 export interface EnvSecret {
@@ -89,6 +89,11 @@ const readPairValue = (text: string): string => {
   return end !== -1 && value.includes("=", end) ? value.slice(0, end) : text;
 };
 
+const isWhole = (
+  { end, start }: SecretPlace,
+  { length }: VariableValue
+): boolean => end - start === length;
+
 // The `key=value` words of a value, as in `PGCONNINFO="host=db password=..."`.
 const findSecretWords = (value: VariableValue): EnvSecret[] =>
   [...value.text.matchAll(WORD_RE)].flatMap(({ 0: word, index }) => {
@@ -112,22 +117,38 @@ const findSecretWords = (value: VariableValue): EnvSecret[] =>
       : [];
   });
 
-const findSecretsOf = (key: string, value: VariableValue): EnvSecret[] => {
-  const places = findSecretsInValue(key, value);
-  const words = findSecretWords(value);
+interface FoundSecrets {
+  /** The places of secrets that another finding stands for. */
+  hidden: readonly SecretPlace[];
+  secrets: readonly EnvSecret[];
+}
 
-  if (places.length === 0) {
-    return words;
+// A secret word names its finding. Without one, the variable does.
+const findSecretsOf = (key: string, value: VariableValue): FoundSecrets => {
+  const direct = findDirectSecrets(key, value);
+
+  if (direct[0] !== undefined && isWhole(direct[0], value)) {
+    return {
+      hidden: [],
+      secrets: [{ key, mayGoOn: false, places: direct }],
+    };
   }
 
-  const isWhole = places[0].end - places[0].start === value.length;
-  const secret = { key, mayGoOn: false, places };
+  const words = findSecretWords(value);
+  const named = findNamedSecrets(key, value);
+  const places = words.length === 0 ? [...direct, ...named] : direct;
 
-  return isWhole ? [secret] : [secret, ...words];
+  return {
+    hidden: words.length === 0 ? [] : named,
+    secrets:
+      places.length === 0 ? words : [{ key, mayGoOn: false, places }, ...words],
+  };
 };
 
 /** A variable that an ENV or ARG sets, as BuildKit reads it. */
 export interface EnvReading {
+  /** The places of secrets that another finding stands for. */
+  hidden: readonly SecretPlace[];
   key: string;
   /** The variables that are a part of its value. */
   names: ReadonlySet<string>;
@@ -152,13 +173,22 @@ export const readEnvSecrets = (
     const key = text.includes(UNKNOWN) ? variable.key : text;
     const value = readDockerfileValue(args.slice(from, end), context);
 
-    const secrets = findSecretsOf(key, value).map((secret) => ({
-      ...secret,
-      places: secret.places.map((place) => ({
+    const { hidden, secrets } = findSecretsOf(key, value);
+
+    const moved = (places: readonly SecretPlace[]): SecretPlace[] =>
+      places.map((place) => ({
         end: from + place.end,
         start: from + place.start,
-      })),
-    }));
+      }));
 
-    return { key, names: value.names, secrets, text: value.text };
+    return {
+      hidden: moved(hidden),
+      key,
+      names: value.names,
+      secrets: secrets.map((secret) => ({
+        ...secret,
+        places: moved(secret.places),
+      })),
+      text: value.text,
+    };
   });
