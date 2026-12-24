@@ -68,12 +68,7 @@ export {
   type ScoreResult,
 } from "./scoring";
 
-export {
-  ConfigError,
-  type DockerDoctorError,
-  FileNotFoundError,
-  ParseError,
-} from "./errors";
+export { ConfigError, ParseError } from "./errors";
 
 export type {
   ComposeLocator,

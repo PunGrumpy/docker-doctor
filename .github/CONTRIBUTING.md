@@ -18,7 +18,7 @@ Docker Doctor is a monorepo managed with [Bun](https://bun.sh) workspaces and [T
   - `src/rules/`: rule definitions (Security, Performance, Best Practices, Compose, Image Size)
   - `src/runners/`: rule orchestration and severity resolution
   - `src/schemas/`: hand-rolled config validator (`validateConfig`)
-  - `src/errors/`: `ConfigError`, `ParseError`, `FileNotFoundError`
+  - `src/errors/`: `ConfigError`, `ParseError`
   - `src/report.ts` and `src/scoring.ts`: report assembly and scoring
 - `packages/docker-doctor` (published): the `@docker-doctor/cli` package, bundled by `tsdown`
   - `src/cli.ts`: flag parsing, scan orchestration, exit codes
