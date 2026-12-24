@@ -30,7 +30,7 @@ export interface Stage {
   adds: StageAdd[];
   /** The base with the value of each variable that the file settles. */
   base: string;
-  /** The FROM, or the last USER below it. */
+  /** The FROM, or the last USER that the stage runs, as behind an ONBUILD. */
   line: number;
   name: string | undefined;
   /** The stage of this file that the base names. */
@@ -102,7 +102,7 @@ const runInstruction = (
   } else if (instruction === "ONBUILD") {
     const trigger = toTriggerInstruction(inst);
 
-    // The trigger runs in another build, which does not see these variables.
+    // An image keeps the trigger for builds that do not see these variables.
     if (trigger?.instruction === "ADD") {
       stage.adds.push(readAdd(trigger, createImageScope(), options));
     }
@@ -160,6 +160,25 @@ const splitStages = (
   return stages;
 };
 
+// Where the stages built on this one start, which is behind its triggers. They run
+// once for all of them, as many stages can share one with many triggers.
+const startChildren = (stage: OpenStage, build: Build): void => {
+  const start: OpenStage = { ...stage, adds: [] };
+
+  for (const inst of stage.children.length > 0 ? stage.instructions : []) {
+    const trigger = toTriggerInstruction(inst);
+
+    if (trigger !== null) {
+      runInstruction(trigger, start, build);
+    }
+  }
+
+  for (const child of stage.children) {
+    child.line = start.user === stage.user ? child.line : start.line;
+    child.user = start.user;
+  }
+};
+
 // Runs each stage behind the one it builds on. The steps stand in for recursion,
 // since a file can build thousands of stages on each other.
 const runStages = (stages: readonly OpenStage[], build: Build): void => {
@@ -173,14 +192,14 @@ const runStages = (stages: readonly OpenStage[], build: Build): void => {
       runInstruction(inst, stage, build);
     }
 
+    startChildren(stage, build);
+
     // The last step is the first to run.
     steps.push(() => {
       scope.restore(start);
     });
 
     for (const child of stage.children) {
-      child.user = stage.user;
-
       steps.push(() => {
         runStage(child);
       });
@@ -202,7 +221,8 @@ const runStages = (stages: readonly OpenStage[], build: Build): void => {
  * The stages of a Dockerfile in file order, with the words of each one as
  * BuildKit resolves them (`dispatch` in frontend/dockerfile/dockerfile2llb/
  * convert.go). An `ARG` or `ENV` counts from its line on, and a stage built on
- * another one starts with the variables and the user of that one.
+ * another one starts with the variables and the user of that one, and then runs
+ * its ONBUILD triggers.
  */
 export const resolveStages = (
   instructions: readonly DockerfileInstruction[],
