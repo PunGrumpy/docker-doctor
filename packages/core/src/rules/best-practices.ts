@@ -1,4 +1,5 @@
 import { parseCopyArgs } from "../parsers/add-args";
+import { splitBuildKitWords } from "../parsers/buildkit-words";
 import { parseExecForm } from "../parsers/exec-form";
 import {
   collectGlobalArgDefaults,
@@ -14,6 +15,8 @@ import {
 } from "../parsers/run-commands";
 import { readShellScript } from "../parsers/shell-script";
 import { splitShellWords } from "../parsers/shell-words";
+import { visitWithVariables } from "../parsers/stage-variables";
+import type { StageVariables } from "../parsers/stage-variables";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -562,36 +565,60 @@ export const usePipefail: DockerfileRule = {
 // is how a path with spaces is written: `WORKDIR "/my app"`.
 const SURROUNDING_QUOTES_RE = /^(?<quote>["'])(?<inner>.*)\k<quote>$/u;
 
+const ABSOLUTE_PATH_RE = /^(?:[/\\]|[A-Za-z]:)/u;
+
+// A path of Windows, whose separator BuildKit's lexer would read as an escape.
+const WINDOWS_PATH_RE = /^(?:\\|[A-Za-z]:)/u;
+
+// The path without its quotes, which may stand around a part of it only:
+// `"${APP_HOME}"/data`. Undefined when a part of it is not known.
+const workdirPath = (
+  written: string,
+  variables: StageVariables
+): string | undefined => {
+  const text =
+    splitBuildKitWords(written, false)
+      ?.map((word) => word.text)
+      .join(" ") ?? written;
+
+  const path = variables.expand(text);
+
+  return path === "" || path.startsWith("$") ? undefined : path;
+};
+
 export const absoluteWorkdir: DockerfileRule = {
   category: BEST_PRACTICES,
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const inst of instructions) {
-      if (inst.instruction === "WORKDIR") {
-        const trimmed = inst.args.trim();
+    visitWithVariables(instructions, (inst, variables) => {
+      const written = inst.args.trim();
 
-        const path =
-          SURROUNDING_QUOTES_RE.exec(trimmed)?.groups?.inner ?? trimmed;
-
-        const isAbsolute = /^(?:\/|\\|\$|[a-zA-Z]:)/u.test(path);
-
-        if (!isAbsolute) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              `WORKDIR specifies a relative path '${path}'. For clarity and reliability, always use absolute paths.`,
-              this.help,
-              inst.line
-            )
-          );
-        }
+      if (inst.instruction !== "WORKDIR" || WINDOWS_PATH_RE.test(written)) {
+        return;
       }
-    }
 
-    return diagnostics;
+      const path = workdirPath(written, variables);
+
+      if (path !== undefined && !ABSOLUTE_PATH_RE.test(path)) {
+        const shown =
+          SURROUNDING_QUOTES_RE.exec(written)?.groups?.inner ?? written;
+
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `WORKDIR specifies a relative path '${shown}'. For clarity and reliability, always use absolute paths.`,
+            this.help,
+            inst.line
+          )
+        );
+      }
+    });
+
+    // The visit goes from stage to stage, and a report follows the file.
+    return diagnostics.toSorted((a, b) => (a.line ?? 0) - (b.line ?? 0));
   },
   defaultSeverity: "warning",
   help: "Always specify absolute paths for WORKDIR instructions (e.g. `WORKDIR /app`).",

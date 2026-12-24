@@ -71,7 +71,7 @@ export const rulePageContent: RulePages = {
       title: "Dockerfile — destination is unambiguous",
     },
     intro:
-      "`WORKDIR app` doesn't mean `/app` — it means \"`app` relative to wherever the previous `WORKDIR` (or the base image's default) left us\". The directory your files actually land in depends on instruction order and on the base image, and both can change under you. This rule flags `WORKDIR` instructions with relative paths.",
+      "`WORKDIR app` doesn't mean `/app` — it means \"`app` relative to wherever the previous `WORKDIR` (or the base image's default) left us\". The directory your files actually land in depends on instruction order and on the base image, and both can change under you. This rule flags `WORKDIR` instructions with relative paths. A variable counts with the value it has in a plain `docker build`, from an `ENV` or from the default of an `ARG`. A path that starts with an unknown variable is not reported.",
     notes:
       "`WORKDIR` also creates the directory if it doesn't exist, so there's never a need for `RUN mkdir -p /app` before it. Use `WORKDIR` for all directory context instead of `cd` inside `RUN` — that half of the pattern is covered by [avoid-run-cd](/docs/reference/rules/avoid-run-cd).",
     why: "Relative `WORKDIR`s compound: `WORKDIR app` after an inherited `WORKDIR /usr/src` puts you in `/usr/src/app`, and a later refactor or base-image bump silently moves every `COPY`, `RUN`, and `CMD` that follows. That failure mode — files in an unexpected directory, runtime `MODULE_NOT_FOUND` errors, nothing obviously wrong in the diff — costs an afternoon. `WORKDIR /app` costs one character and can never mean anything else.",
