@@ -122,10 +122,11 @@ const findAuthorizations = (text: string): SecretPlace[] =>
       : [];
   });
 
-const GO_ADDRESS_RE = /@(?:tcp6?|unix)\(/u;
-const USER_RE = /^[^\s:/@]+:/u;
+const GO_ADDRESS_RE = /@(?:cloudsql\(|(?:tcp6?|unix)?[(/])/u;
+const USER_RE = /^[^\s:/@]+:(?!\/\/)/u;
 
-// `app:hunter2@tcp(db:3306)/app`, as the MySQL driver of Go takes it.
+// `app:hunter2@tcp(db:3306)/app`, as the MySQL driver of Go takes it. The address and
+// the network in front of it may be left out, as in `app:hunter2@/app`.
 const findGoPassword = (text: string): SecretPlace[] => {
   const end = text.search(GO_ADDRESS_RE);
   const start = USER_RE.exec(text)?.[0].length ?? end;
