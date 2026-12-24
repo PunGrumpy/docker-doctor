@@ -1,4 +1,5 @@
 import { isPinnedGitSource, parseCopyArgs } from "../parsers/add-args";
+import { splitBuilderFlags } from "../parsers/builder-flags";
 import {
   DOCKERFILE_FRONTENDS,
   parseFrontendImage,
@@ -23,7 +24,11 @@ import {
 import type { Stage, StageWord } from "../parsers/stage-words";
 import { resolveStages } from "../parsers/stage-words";
 import { hasText } from "../text";
-import type { Diagnostic, DockerfileRule } from "../types/index";
+import type {
+  Diagnostic,
+  DockerfileInstruction,
+  DockerfileRule,
+} from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
 import { findEnvSecrets } from "./env-secrets";
 
@@ -179,23 +184,61 @@ const describeBasePinIssue = (
 };
 
 const COPY_FROM_FLAG = "--from=";
+const MOUNT_FLAG = "--mount=";
+const MOUNT_FROM_RE = /^from=(?<source>.*)$/isu;
 
-// `COPY --from` also takes a stage name, a stage number or a named build
-// context, so a source with no tag may not be an image at all. Only an
-// explicit `latest` is reported.
-const describeCopyFromIssue = (args: string): string | undefined => {
-  const source = parseCopyArgs(args)
+const readCopySource = (args: string): string | undefined =>
+  parseCopyArgs(args)
     .flags.find((flag) => flag.startsWith(COPY_FROM_FLAG))
     ?.slice(COPY_FROM_FLAG.length);
 
-  return hasText(source) && mutableRefIssue(parseImageRef(source)) === "latest"
-    ? `COPY takes files from image '${source}', which uses the mutable 'latest' tag.`
-    : undefined;
+// The `from=` of a `--mount`. BuildKit reads the keys in any case, and the last
+// of two counts.
+const readMountSource = (flag: string): string | undefined => {
+  const fields = flag.startsWith(MOUNT_FLAG)
+    ? flag.slice(MOUNT_FLAG.length).split(",")
+    : [];
+
+  const from = fields.findLast((field) => MOUNT_FROM_RE.test(field));
+
+  return MOUNT_FROM_RE.exec(from ?? "")?.groups?.source;
+};
+
+// `COPY --from` and `RUN --mount=from=` also take a stage name or a named build
+// context, so a source with no tag may not be an image at all. Only an explicit
+// `latest` is reported.
+const describeImageSources = (
+  { args, heredocHeader, instruction }: DockerfileInstruction,
+  escapeCharacter = "\\"
+): string[] => {
+  const header = heredocHeader ?? args;
+  const problems: string[] = [];
+
+  const judge = (source: string | undefined, action: string): void => {
+    if (
+      source !== undefined &&
+      mutableRefIssue(parseImageRef(source)) === "latest"
+    ) {
+      problems.push(
+        `${action} files from image '${source}', which uses the mutable 'latest' tag.`
+      );
+    }
+  };
+
+  if (instruction === "COPY") {
+    judge(readCopySource(header), "COPY takes");
+  } else if (instruction === "RUN") {
+    for (const flag of splitBuilderFlags(header, escapeCharacter).flags) {
+      judge(readMountSource(flag), "RUN mounts");
+    }
+  }
+
+  return problems;
 };
 
 export const pinImageVersion: DockerfileRule = {
   category: "Security",
-  check(instructions, file) {
+  check(instructions, file, context) {
     const diagnostics: Diagnostic[] = [];
     const isEarlierStage = createStageLookup(instructions);
     const argDefaults = collectGlobalArgDefaults(instructions);
@@ -214,13 +257,10 @@ export const pinImageVersion: DockerfileRule = {
     };
 
     for (const inst of instructions) {
-      const copyProblem =
-        inst.instruction === "COPY"
-          ? describeCopyFromIssue(inst.args)
-          : undefined;
+      const problems = describeImageSources(inst, context?.directives?.escape);
 
-      if (copyProblem !== undefined) {
-        report(inst.line, copyProblem);
+      for (const problem of problems) {
+        report(inst.line, problem);
       }
 
       const imagePart =
@@ -247,7 +287,8 @@ export const pinImageVersion: DockerfileRule = {
   defaultSeverity: "warning",
   help: "Specify a concrete tag instead of `latest` or no tag (e.g., `node:22.2.0-alpine` instead of `node`).",
   key: "docker-doctor/pin-image-version",
-  message: "Pin images in FROM and COPY --from to a specific tag or digest",
+  message:
+    "Pin images in FROM, COPY --from and RUN --mount to a specific tag or digest",
 };
 
 // Docker reads a source as remote only when it begins with one of these,
@@ -400,6 +441,7 @@ export const noUnsafeBuildFeatures: DockerfileRule = {
 // each ONBUILD trigger, which the image stores and every child build runs.
 export const onbuildTriggerRules: ReadonlySet<DockerfileRule> = new Set([
   noSecretsInEnv,
+  pinImageVersion,
   noUnsafeBuildFeatures,
 ]);
 
