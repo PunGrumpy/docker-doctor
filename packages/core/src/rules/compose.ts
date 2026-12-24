@@ -120,6 +120,15 @@ export const requireResourceLimits: ComposeRule = {
   message: "Define resource limits for services",
 };
 
+// Every container of a project by the path of its service, job or step.
+const containersByPath = (project: ComposeValue): Map<string, ComposeMapping> =>
+  new Map(
+    composeContainers(project).map(({ config, path }) => [
+      path.join("/"),
+      config,
+    ])
+  );
+
 // The services some service waits on to finish (`condition:
 // service_completed_successfully`). They are one-shot jobs, and a restart
 // policy such as `restart: always` would run them again forever.
@@ -257,22 +266,43 @@ const dependenciesWithoutHealthcheck = (
 const withoutHealthcheckHelp = (dependencies: readonly string[]): string =>
   `No \`healthcheck\` is set on \`${dependencies.join("`, `")}\`. Unless the image sets a \`HEALTHCHECK\`, \`condition: service_healthy\` stops \`docker compose up\` with an error. Add a \`healthcheck\` first, then use \`condition: service_healthy\`. A one-shot job that exits fits \`condition: service_completed_successfully\`, and \`condition: service_started\` waits only for the container to start, as the list does now.`;
 
+// The entries that wait for a start only. Compose turns the list into a mapping
+// to merge it with the one of the other file, which can give an entry a
+// condition.
+const withoutCondition = (
+  dependsOn: readonly ComposeValue[],
+  merged: ComposeValue | undefined
+): readonly ComposeValue[] =>
+  isComposeMapping(merged)
+    ? dependsOn.filter((dependency) => {
+        const condition = isComposeString(dependency)
+          ? composeField(merged[dependency], "condition")
+          : undefined;
+
+        return condition === undefined || condition === "service_started";
+      })
+    : dependsOn;
+
 export const useDependsOnCondition: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const project = context?.project ?? composeContent;
     const services = new Map(composeServices(project));
+    const merged = containersByPath(project);
     const diagnostics: Diagnostic[] = [];
 
     for (const { config, path, subject } of composeContainers(composeContent)) {
-      if (
-        isComposeSequence(config.depends_on) &&
-        namesOrdinaryService(config.depends_on, services)
-      ) {
-        const missing = dependenciesWithoutHealthcheck(
-          config.depends_on,
-          services
-        );
+      if (!isComposeSequence(config.depends_on)) {
+        continue;
+      }
+
+      const dependsOn = withoutCondition(
+        config.depends_on,
+        merged.get(path.join("/"))?.depends_on
+      );
+
+      if (namesOrdinaryService(dependsOn, services)) {
+        const missing = dependenciesWithoutHealthcheck(dependsOn, services);
 
         diagnostics.push(
           createDiagnostic(
@@ -344,13 +374,7 @@ export const pinServiceImage: ComposeRule = {
     const diagnostics: Diagnostic[] = [];
     const project = context?.project ?? composeContent;
     const built = builtImages(project);
-
-    const merged = new Map(
-      composeContainers(project).map((unit) => [
-        unit.path.join("/"),
-        unit.config,
-      ])
-    );
+    const merged = containersByPath(project);
 
     for (const { config, path, subject } of startedContainers(composeContent)) {
       const { image } = config;

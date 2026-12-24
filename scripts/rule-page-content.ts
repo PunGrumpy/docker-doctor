@@ -748,7 +748,7 @@ export const rulePageContent: RulePages = {
       title: "compose.yaml — app waits until postgres is actually ready",
     },
     intro:
-      "Short-form `depends_on: [db]` controls start **order**, not readiness: Compose starts the app the instant the database _container_ exists — several seconds before the database inside it accepts connections. The app's first connection attempt fails, and you're in crash-loop-until-the-race-resolves territory. This rule flags short-form `depends_on` lists.",
+      "Short-form `depends_on: [db]` controls start **order**, not readiness: Compose starts the app the instant the database _container_ exists — several seconds before the database inside it accepts connections. The app's first connection attempt fails, and you're in crash-loop-until-the-race-resolves territory. This rule flags short-form `depends_on` lists. A list whose entries all get a condition from the other file of an override pair passes, because Compose merges the two.",
     notes: [
       "The conditions: `service_healthy` (wait for the healthcheck to pass — what you want for databases and queues), `service_started` (the old short-form behavior), and `service_completed_successfully` (wait for a one-shot task like a migration job to exit 0 — handy for `migrate → app` sequences). Startup ordering complements, but doesn't replace, connection retry logic in the app: services can still become unready _later_.",
       "A list that names only services with a `provider:` mapping is accepted. Compose does not wait on a provider service, so a condition on it would change nothing.",
