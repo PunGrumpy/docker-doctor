@@ -54,7 +54,14 @@ const LIST = {
     `services:\n  web:\n    environment:\n      - ${inYaml(value)}\n`,
 };
 
-const KINDS = [DOCKERFILE, LEGACY, COMPOSE, LIST];
+const BUILD_ARGUMENTS = {
+  ...COMPOSE,
+  kind: "list of build arguments",
+  write: (value: string) =>
+    `services:\n  web:\n    build:\n      context: .\n      args:\n        - ${inYaml(value)}\n`,
+};
+
+const KINDS = [DOCKERFILE, LEGACY, COMPOSE, LIST, BUILD_ARGUMENTS];
 
 const HOLDING = [
   `Server=db;Database=app;User Id=sa;Password=${SECRET}`,
@@ -62,6 +69,8 @@ const HOLDING = [
   `Server=db;Password="${SECRET};a";Encrypt=false`,
   `Server=db;Pwd=a ${SECRET};Encrypt=false`,
   `password=${SECRET};host=db`,
+  `Pwd=${SECRET};Server=db`,
+  `AccountKey=${SECRET}==;AccountName=app`,
   `DefaultEndpointsProtocol=https;AccountName=app;AccountKey=${SECRET}==`,
   `host=db user=app password=${SECRET} dbname=app`,
   `host=db user=app password='a ${SECRET}' dbname=app`,
@@ -72,6 +81,10 @@ const HOLDING = [
   `https://hooks.example.test/deploy?api_key=${SECRET}#top`,
   `app:${SECRET}@tcp(db:3306)/app`,
   `app:a/${SECRET}@unix(/run/db.sock)/app`,
+  `app:${SECRET}@/app?parseTime=true`,
+  `app:${SECRET}@tcp/app`,
+  `app:${SECRET}@(db:3306)/app`,
+  `app:${SECRET}@cloudsql(project:region:db)/app`,
   `Authorization: Bearer ${SECRET}`,
   `{"db":{"user":"app","password":"${SECRET}"}}`,
   `{"db": {"password" : "a b ${SECRET}"}}`,
@@ -89,6 +102,11 @@ const HOLDING_NONE = [
   "Usage: curl https://hooks.example.test/deploy?token=TOKEN",
   `app:\${PW}@tcp(db:3306)/app`,
   "app@tcp(db:3306)/app",
+  "app@/app",
+  `app:\${PW}@/app`,
+  "postgresql://app@/app?host=/run/postgresql",
+  `postgresql://app:\${PW}@/app?host=/run/postgresql`,
+  "@app/web:@app/api",
   `Authorization: Bearer \${TOKEN}`,
   '{"db":{"user":"app","password":""}}',
   `{"db":{"user":"app","password":"\${PW}"}}`,

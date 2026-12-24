@@ -23,6 +23,7 @@ import { devDependencyRuns } from "./dev-dependencies";
 import {
   APK_CACHE,
   APT_CACHE,
+  collectUnshippedTargets,
   DNF_CACHE,
   findCacheLeft,
 } from "./package-cache";
@@ -182,6 +183,7 @@ export const cleanPackageCache: DockerfileRule = {
     const diagnostics: Diagnostic[] = [];
 
     const pipRuns = pipCacheRuns(instructions);
+    const unshipped = collectUnshippedTargets(instructions);
 
     for (const inst of shippedRuns(instructions)) {
       if (pipRuns.has(inst)) {
@@ -198,7 +200,7 @@ export const cleanPackageCache: DockerfileRule = {
       }
 
       for (const { cache, describe } of PACKAGE_CACHES) {
-        const left = findCacheLeft(inst, cache);
+        const left = findCacheLeft(inst, cache, unshipped.get(inst) ?? []);
 
         if (left !== undefined) {
           diagnostics.push(

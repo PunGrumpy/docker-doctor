@@ -2,6 +2,9 @@
 // it runs and what joins them. A stack takes the place of recursion, since a
 // hostile RUN can nest thousands of `$(`.
 
+import { isHeredocEnd } from "./dockerfile-parser";
+import type { HeredocOpener } from "./dockerfile-parser";
+
 export interface ShellCommand {
   /** The words with a `_` for each `*`, `?`, `[` and `{` that a quote protects. */
   patterns: string[];
@@ -44,6 +47,9 @@ export interface ShellScript {
 interface PartialWord {
   // Whether no quote and no backslash is a part of the word.
   isBare: boolean;
+  // The last character. To look it up in a word that grows piece by piece would
+  // copy the whole word each time.
+  last: string;
   pattern: string;
   text: string;
 }
@@ -51,14 +57,17 @@ interface PartialWord {
 // What a `case` waits for: its `in`, the `)` behind a pattern, or its `;;`.
 type CasePart = "subject" | "pattern" | "body";
 
+type Redirect = "" | "file" | "heredoc" | "tabbed heredoc";
+
 interface CommandFrame {
   cases: CasePart[];
   close: "" | ")" | "`";
-  isRedirected: boolean;
   isTest: boolean;
   kind: "command";
   namesFunction: boolean;
   patterns: string[];
+  // What the next word is for, when it stands behind a redirection.
+  redirect: Redirect;
   word: PartialWord | null;
   words: string[];
 }
@@ -72,6 +81,15 @@ interface TextFrame {
   kind: TextKind;
 }
 
+// A heredoc whose body starts behind the next line break.
+interface Heredoc extends Pick<HeredocOpener, "name" | "stripTabs"> {
+  /** The command that reads it. */
+  words: string[];
+}
+
+/** Whether the command runs what it reads, as `bash -e` does. */
+export type RunsStdin = (words: string[]) => boolean;
+
 interface Lexer {
   at: number;
   closers?: Map<number, number>;
@@ -79,8 +97,10 @@ interface Lexer {
   readonly events: ShellEvent[];
   readonly frames: (CommandFrame | TextFrame)[];
   hasFunction: boolean;
+  heredocs: Heredoc[];
   readonly lastApostrophe: number;
   readonly lastCaseEnd: number;
+  readonly runsStdin: RunsStdin;
   readonly script: CommandFrame;
   readonly text: string;
 }
@@ -130,11 +150,12 @@ const COMMENT_RE = /[^\n]*/uy;
 const EMPTY_BRACKETS_RE = /\(\s*\)/uy;
 const REDIRECT_RE = /&>>?|<<<|<<-?|<&|<>|<|>>|>&|>\||>/uy;
 const CASE_BREAK_RE = /;;&?|;&/uy;
-const ANSI_STRING_RE = /\$'(?:[^'\\]|\\[\s\S])*'?/uy;
+const ANSI_STRING_START = "$'";
+const ANSI_STRING_STOP_RE = /['\\]/gu;
 const BLANK_RE = /\s/u;
 const DESCRIPTOR_RE = /^\d+$/u;
 const ARRAY_START_RE = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/u;
-const PATTERN_START_RE = /[!*+?@]$/u;
+const PATTERN_STARTS = new Set(["!", "*", "+", "?", "@"]);
 const GLOB_CHARS_RE = /[*?[{]/gu;
 const STRING_ESCAPES = new Set(['"', "$", "`", "\\"]);
 const OUTPUT = "$()";
@@ -149,11 +170,11 @@ const lengthAt = (lexer: Lexer, pattern: RegExp): number => {
 const createCommandFrame = (close: CommandFrame["close"]): CommandFrame => ({
   cases: [],
   close,
-  isRedirected: false,
   isTest: false,
   kind: "command",
   namesFunction: false,
   patterns: [],
+  redirect: "",
   word: null,
   words: [],
 });
@@ -163,7 +184,8 @@ const currentCommand = (lexer: Lexer): CommandFrame =>
 
 const addText = (lexer: Lexer, text: string, isBare: boolean): void => {
   const frame = currentCommand(lexer);
-  frame.word ??= { isBare: true, pattern: "", text: "" };
+  frame.word ??= { isBare: true, last: "", pattern: "", text: "" };
+  frame.word.last = text.at(-1) ?? frame.word.last;
   frame.word.text += text;
   frame.word.pattern += isBare ? text : text.replaceAll(GLOB_CHARS_RE, "_");
   frame.word.isBare &&= isBare;
@@ -246,8 +268,16 @@ const endWord = (lexer: Lexer): void => {
 
   frame.word = null;
 
-  if (frame.isRedirected) {
-    frame.isRedirected = false;
+  if (frame.redirect !== "") {
+    if (frame.redirect !== "file") {
+      lexer.heredocs.push({
+        name: word.text,
+        stripTabs: frame.redirect === "tabbed heredoc",
+        words: frame.words,
+      });
+    }
+
+    frame.redirect = "";
   } else if (frame.namesFunction) {
     frame.namesFunction = false;
   } else if (frame.isTest) {
@@ -264,8 +294,8 @@ const endCommand = (lexer: Lexer): void => {
   endWord(lexer);
 
   const frame = currentCommand(lexer);
-  frame.isRedirected = false;
   frame.isTest = false;
+  frame.redirect = "";
 
   if (frame.words.length > 0) {
     lexer.events.push({
@@ -484,8 +514,14 @@ const readInText = (lexer: Lexer, frame: TextFrame): void => {
   }
 };
 
+const HEREDOC_REDIRECTS = new Map<string, Redirect>([
+  ["<<", "heredoc"],
+  ["<<-", "tabbed heredoc"],
+]);
+
 const readRedirect = (lexer: Lexer, char: string, length: number): void => {
   const frame = currentCommand(lexer);
+  const operator = lexer.text.slice(lexer.at, lexer.at + length);
 
   if (
     frame.word !== null &&
@@ -501,20 +537,29 @@ const readRedirect = (lexer: Lexer, char: string, length: number): void => {
   if (lexer.text[lexer.at] === "(" && char !== "&") {
     openOutput(lexer, ")", 1);
   } else {
-    frame.isRedirected = true;
+    frame.redirect = HEREDOC_REDIRECTS.get(operator) ?? "file";
   }
 };
 
 // `a=(b c)` and `@(b|c)`. A `!` in front of a command turns its result around.
-const opensGroup = (start: string, wordsBefore: number): boolean =>
-  ARRAY_START_RE.test(start) ||
-  (PATTERN_START_RE.test(start) && (start !== "!" || wordsBefore > 0));
+const opensGroup = (
+  { last, text }: PartialWord,
+  wordsBefore: number
+): boolean => {
+  if (last === "=") {
+    return ARRAY_START_RE.test(text);
+  }
+
+  const isNegation = last === "!" && text.length === 1 && wordsBefore === 0;
+
+  return PATTERN_STARTS.has(last) && !isNegation;
+};
 
 const readOpenBracket = (lexer: Lexer): void => {
   const frame = currentCommand(lexer);
   const { word } = frame;
 
-  if (word?.isBare === true && opensGroup(word.text, frame.words.length)) {
+  if (word?.isBare === true && opensGroup(word, frame.words.length)) {
     openText(lexer, "group", 1, 1);
 
     return;
@@ -640,12 +685,39 @@ const readOperator = (lexer: Lexer, char: string): void => {
   }
 };
 
+// The body of a heredoc is a text, unless a shell runs it.
+const skipHeredocs = (lexer: Lexer): void => {
+  const { heredocs, text } = lexer;
+  let reader: string[] | undefined;
+
+  lexer.heredocs = [];
+
+  for (const heredoc of heredocs) {
+    if (heredoc.words !== reader && lexer.runsStdin(heredoc.words)) {
+      return;
+    }
+
+    reader = heredoc.words;
+
+    let isOpen = true;
+
+    while (isOpen && lexer.at < text.length) {
+      const lineBreak = text.indexOf("\n", lexer.at);
+      const end = lineBreak === -1 ? text.length : lineBreak;
+
+      isOpen = !isHeredocEnd(text.slice(lexer.at, end), heredoc);
+      lexer.at = end + 1;
+    }
+  }
+};
+
 const readBlank = (lexer: Lexer, char: string): void => {
   const frame = currentCommand(lexer);
   lexer.at += 1;
 
   if (char === "\n" && !frame.isTest) {
     endCommand(lexer);
+    skipHeredocs(lexer);
   } else {
     endWord(lexer);
   }
@@ -668,6 +740,22 @@ const readHash = (lexer: Lexer): void => {
   } else {
     addWritten(lexer, 1);
   }
+};
+
+// A `$'…'`, in which a backslash protects an apostrophe. A pattern for all of it
+// overflows the stack of Node.js on a long one.
+const readAnsiString = (lexer: Lexer): void => {
+  const { text } = lexer;
+  const start = lexer.at + ANSI_STRING_START.length;
+  let end = start;
+
+  while (end < text.length && text[end] !== "'") {
+    ANSI_STRING_STOP_RE.lastIndex = text[end] === "\\" ? end + 2 : end;
+    end = ANSI_STRING_STOP_RE.exec(text)?.index ?? text.length;
+  }
+
+  addText(lexer, text.slice(start, end), false);
+  lexer.at = end + 1;
 };
 
 const readInCommand = (lexer: Lexer): void => {
@@ -693,14 +781,10 @@ const readInCommand = (lexer: Lexer): void => {
     }
 
     case "$": {
-      const ansi = lengthAt(lexer, ANSI_STRING_RE);
-
-      if (ansi === 0) {
-        readDollar(lexer);
+      if (lexer.text.startsWith(ANSI_STRING_START, lexer.at)) {
+        readAnsiString(lexer);
       } else {
-        const string = lexer.text.slice(lexer.at + 2, lexer.at + ansi);
-        addText(lexer, string.replace(/'$/u, ""), false);
-        lexer.at += ansi;
+        readDollar(lexer);
       }
 
       break;
@@ -731,7 +815,12 @@ const readInCommand = (lexer: Lexer): void => {
   }
 };
 
-export const readShellScript = (text: string): ShellScript => {
+const runsNothing: RunsStdin = () => false;
+
+export const readShellScript = (
+  text: string,
+  runsStdin = runsNothing
+): ShellScript => {
   const script = createCommandFrame("");
 
   const lexer: Lexer = {
@@ -740,8 +829,10 @@ export const readShellScript = (text: string): ShellScript => {
     events: [],
     frames: [script],
     hasFunction: false,
+    heredocs: [],
     lastApostrophe: text.lastIndexOf("'"),
     lastCaseEnd: text.lastIndexOf(CASE_END),
+    runsStdin,
     script,
     text,
   };

@@ -38,6 +38,14 @@ describe("clean-package-cache with the apt spelling", () => {
     ).toEqual([]);
   });
 
+  test("reads the variables of a cache mount", () => {
+    const install =
+      "RUN --mount=type=cache,target=$LISTS apt-get update && apt-get install -y curl";
+
+    expect(messages(`ARG LISTS=/var/lib/apt\n${install}`)).toEqual([]);
+    expect(messages(`ARG LISTS=/srv\n${install}`)).toHaveLength(1);
+  });
+
   test("ignores other apt tools", () => {
     expect(messages("RUN apt-cache policy curl && apt list")).toEqual([]);
   });
