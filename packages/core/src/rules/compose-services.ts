@@ -1,5 +1,6 @@
 import { extendService } from "../parsers/compose-overlay";
 import {
+  composeField,
   isComposeMapping,
   isComposeSequence,
   isComposeString,
@@ -234,14 +235,39 @@ export const composeContainers = (
     ...listedUnits(name, config, "pre_start", "step"),
   ]);
 
+// `docker compose watch` runs the `exec` of a `sync+exec` trigger as it runs a
+// hook (docker/compose `internal/devwatch/watch.go`).
+const watchHooks = (name: string, config: ComposeMapping): ComposeUnit[] => {
+  const triggers = composeField(config.develop, "watch");
+
+  return isComposeSequence(triggers)
+    ? triggers.flatMap((trigger, index) => {
+        const exec = composeField(trigger, "exec");
+
+        return composeField(trigger, "action") === "sync+exec" &&
+          isComposeMapping(exec)
+          ? [
+              {
+                config: exec,
+                label: `'${name}' watch exec ${index + 1}`,
+                path: ["services", name, "develop", "watch", index, "exec"],
+              },
+            ]
+          : [];
+      })
+    : [];
+};
+
 /**
- * The `post_start` and `pre_stop` hooks of every service. Each is a command
- * run inside the service's container, so of the security settings it has
- * only `privileged` and `environment`.
+ * The `post_start` and `pre_stop` hooks of every service and the commands its
+ * `develop.watch` triggers run. Each is a command run inside the service's
+ * container, so of the security settings it has only `privileged` and
+ * `environment`.
  */
 export const composeHooks = (composeContent: ComposeValue): ComposeUnit[] =>
-  composeServices(composeContent).flatMap(([name, config]) =>
-    ["post_start", "pre_stop"].flatMap((key) =>
+  composeServices(composeContent).flatMap(([name, config]) => [
+    ...["post_start", "pre_stop"].flatMap((key) =>
       listedUnits(name, config, key, "hook")
-    )
-  );
+    ),
+    ...watchHooks(name, config),
+  ]);
