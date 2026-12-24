@@ -5,6 +5,7 @@ import {
   createComposeLocator,
   readComposeFile,
 } from "../src/parsers/compose-parser";
+import { runComposeFiles } from "../src/runners/compose-runner";
 import { leastCpuMilliseconds } from "./cpu-time";
 
 const COMPOSE = "compose.yaml";
@@ -18,6 +19,16 @@ const TIMEOUT_MS = 120_000;
 
 const repeat = (count: number, line: (index: number) => string): string =>
   Array.from({ length: count }, (_, index) => line(index)).join("");
+
+const scan = (files: Record<string, string>): void => {
+  runComposeFiles(
+    Object.entries(files).map(([file, content]) => ({
+      compose: readComposeFile(content, file),
+      file,
+      locate: createComposeLocator(content),
+    }))
+  );
+};
 
 const locateEach = (
   content: string,
@@ -122,6 +133,69 @@ const INPUTS: [name: string, size: number, prepare: Prepare][] = [
 
       return () => {
         readComposeFile(`services:\n${services}${documents}`, COMPOSE);
+      };
+    },
+  ],
+  [
+    "a chain of services that extend each other",
+    100,
+    (size) => {
+      const services = repeat(
+        size,
+        (index) => `  s${index + 1}: {extends: {service: s${index}}}\n`
+      );
+
+      return () => {
+        scan({
+          [COMPOSE]: `services:\n  s0: {image: nginx, cap_add: [ALL]}\n${services}`,
+        });
+      };
+    },
+  ],
+  [
+    "a long list of mounts",
+    1500,
+    (size) => {
+      const items = repeat(
+        size,
+        (index) => `      - /etc/a${index}:/b${index}\n`
+      );
+
+      return () => {
+        scan({
+          [COMPOSE]: `services:\n  web:\n    image: nginx\n    volumes:\n${items}`,
+        });
+      };
+    },
+  ],
+  [
+    "a long list of secrets",
+    1000,
+    (size) => {
+      const items = repeat(
+        size,
+        (index) => `      - DB_PASSWORD_${index}=abc${index}\n`
+      );
+
+      return () => {
+        scan({
+          [COMPOSE]: `services:\n  web:\n    image: nginx\n    environment:\n${items}`,
+        });
+      };
+    },
+  ],
+  [
+    "a base and an override with long lists",
+    300,
+    (size) => {
+      const items = (name: string): string =>
+        repeat(size, (index) => `      - /etc/${name}${index}:/${index}\n`);
+
+      const base = `services:\n  web:\n    image: nginx\n    volumes:\n${items("a")}`;
+      const override = `services:\n  web:\n    volumes:\n${items("b")}`;
+
+      return () => {
+        scan({ [COMPOSE]: base, [OVERRIDE]: override });
       };
     },
   ],
