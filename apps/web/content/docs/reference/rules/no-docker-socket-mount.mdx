@@ -67,7 +67,7 @@ If the service genuinely needs the Docker API, put a filtering socket proxy betw
 - **Know what a section grants.** `CONTAINERS=1` is not list-only. Through GET calls a client can also read the logs and download the files of every container, and `POST=0` does not stop that.
 - **Keep the proxy off the network.** Do not publish its port, and reach it from the app over an internal network.
 
-The rule does not report a raw socket mount on those three proxy images when they come from Docker Hub, `ghcr.io`, or `lscr.io` and the proxy is read-only, because a proxy has to mount the socket. It still reports a service with `build:`, and the same image name on any other registry, so a private mirror needs its own ignore entry.
+The rule does not report a raw socket mount on those three proxy images when they come from Docker Hub, `ghcr.io`, or `lscr.io` and the proxy is read-only, because a proxy has to mount the socket. It still reports a service with `build:`, and the same image name on any other registry, so a private mirror needs its own ignore entry. The exemption is for the proxy alone. A service that takes its mounts with `volumes_from`, and a `pre_start` step of the proxy that runs another image, hold the raw socket and are reported.
 
 The rule treats a proxy as read-only until it finds a common write path. It then reports the mount again and names the reason. The paths below are the common ones, not a complete list, so a proxy that matches none of them can still be wider than the service needs.
 

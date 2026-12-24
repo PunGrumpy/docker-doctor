@@ -12,8 +12,8 @@ import type {
   ComposeValue,
   Diagnostic,
 } from "../types/index";
-import type { FileMount } from "./compose-file-mounts";
 import { composeFileMounts } from "./compose-file-mounts";
+import { inheritedSockets, isReadOnlyProxy } from "./compose-inherited-sockets";
 import type { HostPathScope, VolumeMount } from "./compose-mounts";
 import {
   bindMountSource,
@@ -34,12 +34,13 @@ import {
   isMcpGateway,
   pflagBool,
 } from "./compose-ports";
+import type { ComposeUnit } from "./compose-services";
 import {
   composeContainers,
   composeHooks,
   composeServices,
 } from "./compose-services";
-import { isSocketProxy, socketProxyRisk } from "./compose-socket-proxy";
+import { socketProxyRisk } from "./compose-socket-proxy";
 import { createDiagnostic } from "./create-diagnostic";
 import {
   containsProviderToken,
@@ -275,99 +276,117 @@ const socketMountMessage = (
     : `Service ${label} bind-mounts the Docker socket${place}, and its socket proxy ${proxyRisk}. The exemption for read-only socket proxies does not apply.`;
 };
 
-const isReadOnlyProxy = (config: ComposeMapping): boolean =>
-  isSocketProxy(config) && socketProxyRisk(config) === undefined;
+interface SocketFinding {
+  help?: string;
+  message: string;
+  path: readonly (string | number)[];
+}
 
-// The configs and secrets that hand a container the Docker socket, each once,
-// however many containers use them.
-const socketFileMounts = (composeContent: ComposeValue): FileMount[] => {
-  const found = new Map<string, FileMount>();
+const ownSocketFindings = ({
+  config,
+  label,
+  path,
+}: ComposeUnit): SocketFinding[] => {
+  const help = isMcpGateway(config) ? MCP_GATEWAY_SOCKET_HELP : undefined;
+  const findings: SocketFinding[] = [];
 
-  for (const file of composeFileMounts(composeContent)) {
-    const kind = dockerSocketMount(file.mount);
+  if (isComposeTrue(config.use_api_socket)) {
+    findings.push({
+      help,
+      message: `Service ${label} sets use_api_socket. Compose mounts the Docker socket into this container and copies your registry credentials into it, so anything running there can control the Docker daemon and push or pull as you.`,
+      path: [...path, "use_api_socket"],
+    });
+  }
 
-    if (
-      kind !== undefined &&
-      !found.has(file.owner) &&
-      !(kind === "socket" && isReadOnlyProxy(file.container))
-    ) {
-      found.set(file.owner, file);
+  const { volumes } = config;
+
+  if (!isComposeSequence(volumes)) {
+    return findings;
+  }
+
+  const proxyRisk = socketProxyRisk(config);
+  const proxyExempt = isReadOnlyProxy(config);
+
+  for (const [index, volume] of volumes.entries()) {
+    const mount = volumeMount(volume);
+    const kind = mount && dockerSocketMount(mount);
+
+    if (kind && !(kind === "socket" && proxyExempt)) {
+      findings.push({
+        help,
+        message: socketMountMessage(label, mount, proxyRisk),
+        path: [...path, "volumes", index],
+      });
     }
   }
 
-  return [...found.values()];
+  return findings;
+};
+
+const inheritedSocketFindings = (
+  composeContent: ComposeValue
+): SocketFinding[] =>
+  inheritedSockets(composeContent).map(({ label, path, source }) => {
+    const origin =
+      source === undefined
+        ? "gets every mount of its service"
+        : `takes the mounts of service '${source}' with volumes_from`;
+
+    return {
+      message: `Service ${label} ${origin}, so it holds the raw Docker socket that only the socket proxy may have. Anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`,
+      path,
+    };
+  });
+
+// The configs and secrets that hand a container the Docker socket, each once,
+// however many containers use them.
+const fileSocketFindings = (composeContent: ComposeValue): SocketFinding[] => {
+  const findings = new Map<string, SocketFinding>();
+
+  for (const { mount, owner, path, unit } of composeFileMounts(
+    composeContent
+  )) {
+    const kind = dockerSocketMount(mount);
+
+    if (
+      kind === undefined ||
+      findings.has(owner) ||
+      (kind === "socket" && isReadOnlyProxy(unit.config))
+    ) {
+      continue;
+    }
+
+    const socket =
+      kind === "directory"
+        ? `'${mount.source}', which contains the Docker socket,`
+        : "the Docker socket";
+
+    findings.set(owner, {
+      message: `${owner} bind-mounts ${socket} into each container that uses it. The mount is read-only, but a container can still connect to the socket and control the Docker daemon: start privileged containers, read every volume, and escape to the host.`,
+      path,
+    });
+  }
+
+  return [...findings.values()];
 };
 
 export const noDockerSocketMount: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
-    const diagnostics: Diagnostic[] = [];
-
-    for (const { config, label, path } of composeContainers(composeContent)) {
-      const help = isMcpGateway(config) ? MCP_GATEWAY_SOCKET_HELP : this.help;
-
-      if (isComposeTrue(config.use_api_socket)) {
-        diagnostics.push(
-          createDiagnostic(
-            file,
-            this.key,
-            this.defaultSeverity,
-            `Service ${label} sets use_api_socket. Compose mounts the Docker socket into this container and copies your registry credentials into it, so anything running there can control the Docker daemon and push or pull as you.`,
-            help,
-            context?.locate?.([...path, "use_api_socket"])
-          )
-        );
-      }
-
-      const { volumes } = config;
-
-      if (!isComposeSequence(volumes)) {
-        continue;
-      }
-
-      const proxyRisk = socketProxyRisk(config);
-      const proxyExempt = isReadOnlyProxy(config);
-
-      for (const [index, volume] of volumes.entries()) {
-        const mount = volumeMount(volume);
-        const kind = mount && dockerSocketMount(mount);
-
-        if (!kind || (kind === "socket" && proxyExempt)) {
-          continue;
-        }
-
-        diagnostics.push(
-          createDiagnostic(
-            file,
-            this.key,
-            this.defaultSeverity,
-            socketMountMessage(label, mount, proxyRisk),
-            help,
-            context?.locate?.([...path, "volumes", index])
-          )
-        );
-      }
-    }
-
-    for (const { mount, owner, path } of socketFileMounts(composeContent)) {
-      const socket =
-        dockerSocketMount(mount) === "directory"
-          ? `'${mount.source}', which contains the Docker socket,`
-          : "the Docker socket";
-
-      diagnostics.push(
-        createDiagnostic(
-          file,
-          this.key,
-          this.defaultSeverity,
-          `${owner} bind-mounts ${socket} into each container that uses it. The mount is read-only, but a container can still connect to the socket and control the Docker daemon: start privileged containers, read every volume, and escape to the host.`,
-          this.help,
-          context?.locate?.(path)
-        )
-      );
-    }
-
-    return diagnostics;
+    return [
+      ...composeContainers(composeContent).flatMap(ownSocketFindings),
+      ...inheritedSocketFindings(composeContent),
+      ...fileSocketFindings(composeContent),
+    ].map(({ help, message, path }) =>
+      createDiagnostic(
+        file,
+        this.key,
+        this.defaultSeverity,
+        message,
+        help ?? this.help,
+        context?.locate?.(path)
+      )
+    );
   },
   defaultSeverity: "error",
   help: "Prefer a read-only filtering socket proxy and reach it over an internal network. The rule treats a proxy as read-only until it finds a common write path, such as POST together with CONTAINERS, EXEC, BUILD, SERVICES, PLUGINS, SWARM, AUTH or SECRETS, a wollomatic -allowPOST, -allowPUT or -allowDELETE, a port published on every interface, or host networking. That list is not complete, so turn on only the API sections the service needs. use_api_socket is the same socket plus your registry credentials, so it is not a safer option.",

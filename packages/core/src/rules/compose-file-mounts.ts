@@ -4,20 +4,21 @@ import {
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
-import type { ComposeMapping, ComposeValue } from "../types/index";
+import type { ComposeValue } from "../types/index";
 import type { VolumeMount } from "./compose-mounts";
 import { applyFoldsAndDefaults } from "./compose-mounts";
+import type { ComposeUnit } from "./compose-services";
 import { composeContainers } from "./compose-services";
 
 /** The host file of a top-level config or secret, in one container. */
 export interface FileMount {
-  /** The container that mounts it. */
-  container: ComposeMapping;
   mount: VolumeMount;
   /** The config or secret, as a message names it. */
   owner: string;
   /** Where the host path is written. */
   path: readonly string[];
+  /** The container that mounts it. */
+  unit: ComposeUnit;
 }
 
 const FILE_RESOURCES = [
@@ -60,8 +61,8 @@ export const composeFileMounts = (
   return FILE_RESOURCES.flatMap(({ noun, root, targetDir }) => {
     const resources = composeField(composeContent, root);
 
-    return containers.flatMap(({ config }) => {
-      const grants = config[root];
+    return containers.flatMap((unit) => {
+      const grants = unit.config[root];
 
       if (!isComposeSequence(grants)) {
         return [];
@@ -81,7 +82,6 @@ export const composeFileMounts = (
 
         return [
           {
-            container: config,
             mount: {
               readOnly: true,
               source,
@@ -90,6 +90,7 @@ export const composeFileMounts = (
             },
             owner: `${noun} '${name}'`,
             path: [root, name, "file"],
+            unit,
           },
         ];
       });
