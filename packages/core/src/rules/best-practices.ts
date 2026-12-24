@@ -416,8 +416,24 @@ export const useExecForm: DockerfileRule = {
 const isShellForm = (inst: DockerfileInstruction): boolean =>
   runExecForm(inst) === null;
 
-const runsCd = (inst: DockerfileInstruction): boolean =>
-  runCommandWords(inst).some(([command]) => command === "cd");
+// `cd ..`, `cd -`, `cd /` and a bare `cd`.
+const LEAVING_CD_RE = /^(?:\/|-|~|\$HOME|\$OLDPWD|\.\.(?:\/\.\.)*\/?)$/u;
+
+// Whether a `cd` still holds where the RUN ends. The one in a `( )` ends with it,
+// and `cd src && make && cd ..` goes back.
+const runsCd = (inst: DockerfileInstruction): boolean => {
+  const targets = readRunScript(inst).commands.flatMap(
+    ({ isInSubshell, words: [program, ...args] }) =>
+      program === "cd" && !isInSubshell
+        ? [args.find((arg) => arg === "-" || !arg.startsWith("-")) ?? "~"]
+        : []
+  );
+
+  return (
+    targets.length === 1 ||
+    (targets.length > 1 && !LEAVING_CD_RE.test(targets.at(-1) ?? ""))
+  );
+};
 
 // SHELL takes exec form; joined, its argv is the prefix every shell-form RUN
 // is wrapped in (e.g. /bin/bash -o pipefail -c). Any other spelling is

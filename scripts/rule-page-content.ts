@@ -113,7 +113,7 @@ export const rulePageContent: RulePages = {
     intro:
       'Every `RUN` starts a fresh shell, so `RUN cd /app` changes directory for that one instruction and is forgotten by the next line — the most common "why is my file not where I put it" surprise in Dockerfile debugging. This rule flags `cd` used inside `RUN` to establish directory context.',
     notes:
-      "A `cd` can be legitimate _within_ one compound command when you need a temporary directory change mid-pipeline (`RUN tar xzf src.tar.gz && cd src && make install && cd .. && rm -rf src`). The rule's target is `cd` standing in for `WORKDIR` — directory context that the next instruction depends on.",
+      "A `cd` can be legitimate _within_ one compound command when you need a temporary directory change mid-pipeline (`RUN tar xzf src.tar.gz && cd src && make install && cd .. && rm -rf src`). The rule does not report a RUN that goes back at its end like this, nor a `cd` in a subshell, as in `RUN (cd /opt/tool && ./install.sh)`. The rule's target is `cd` standing in for `WORKDIR` — directory context that the next instruction depends on.",
     why: '`cd` inside `RUN` either does nothing beyond its own line (a standalone `RUN cd /app` is a pure no-op) or buries the directory context mid-command where readers and tools can\'t see it. `WORKDIR` is the Dockerfile-native way to say "operations happen here": it persists across all subsequent `RUN`, `COPY`, `CMD`, and `ENTRYPOINT` instructions, creates the directory if needed, and appears at the top level of the file where directory context belongs.',
   },
 
