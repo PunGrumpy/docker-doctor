@@ -1899,6 +1899,15 @@ const SKIPPED_LINE_RE = /^\p{White_Space}*(?:#[^\n]*)?$/u;
 const isSkippedLine = (line: string, index: number): boolean =>
   SKIPPED_LINE_RE.test(index === 0 ? stripLeadingBom(line) : line);
 
+// The front of `don't`, `it's` or `they'll`. The quote in `-p's 3cret'` and the
+// one in `--token=a's 3cret'` open a string.
+const CONTRACTION_RE =
+  /(?<![\p{L}\p{N}_.=:$-])\p{L}[\p{L}\p{N}_.-]*'(?=(?:[dmst]|ll|re|ve)(?![\p{L}\p{N}_']))/giu;
+
+/** The text of a comment at the same places. The mark in `don't` opens no string. */
+export const withoutApostrophes = (comment: string): string =>
+  comment.replaceAll(CONTRACTION_RE, (front) => `${front.slice(0, -1)}_`);
+
 const INDENT_RE = /^[ \t]*/u;
 
 // `|-`, `>2` or `| # note`. Split at the first blank instead of stripping
@@ -2100,7 +2109,12 @@ const findLineSecrets = (
   escapeCharacter: EscapeCharacter
 ): Span[] =>
   findJoinedRuns(lines, instructions, escapeCharacter).flatMap((run) => {
-    const runLines = run.map((index) => lines[index]);
+    const runLines = run.map((index) =>
+      isSkippedLine(lines[index], index)
+        ? withoutApostrophes(lines[index])
+        : lines[index]
+    );
+
     const isInstruction = instructions.has(run[0]);
 
     return moveToFile(
