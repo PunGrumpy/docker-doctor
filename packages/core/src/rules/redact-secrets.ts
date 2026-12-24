@@ -12,6 +12,10 @@ import { splitEnvWords } from "../parsers/env-words";
 import { replaceNextLine, trimGoSpace } from "../parsers/go-space";
 import { readOnbuildTrigger } from "../parsers/onbuild-trigger";
 import { ARRAY_START, findQuotedCommands } from "../parsers/quoted-commands";
+import {
+  findCommandStringEnd,
+  findShellStrings,
+} from "../parsers/shell-strings";
 import { findMatches } from "../text";
 import type { DockerfileInstruction } from "../types";
 import { findEnvSecrets } from "./env-secrets";
@@ -944,17 +948,6 @@ const SHELL_FINDERS: readonly Finder[] = [
   { find: findQueries, needs: "?" },
 ];
 
-// The strings of a shell command. An escaped character is a match of its own,
-// so an escaped quote opens none.
-const SHELL_STRING_RE =
-  /\\.|'(?<single>[^']*)'|"(?<double>(?:[^"\\]|\\.)*)"/gsu;
-
-const findStrings = (text: string): Span[] =>
-  findMatches(text, SHELL_STRING_RE).map(({ 0: string, index }) => ({
-    end: index + string.length,
-    start: index,
-  }));
-
 // The last of the strings that starts at `place` or before it.
 const findStringAt = (
   strings: readonly Span[],
@@ -984,7 +977,7 @@ const findSettingsInCommand: FindSpans = (text) => {
     looksSecret(groups?.key ?? "")
   );
 
-  const strings = settings.length === 0 ? [] : findStrings(text);
+  const strings = settings.length === 0 ? [] : findShellStrings(text);
 
   return settings.flatMap(({ 0: setting, groups, index }) => {
     const lineEnd = index + setting.length;
@@ -1078,7 +1071,7 @@ const findCommandSecrets: FindSpans = (text, escapeCharacter) => {
     value: Span,
     isSecret: (value: string) => boolean
   ): Span[] => {
-    strings ??= findStrings(command);
+    strings ??= findShellStrings(command);
 
     const { end, start } = value;
     const isFound = isSecret(text.slice(start, end));
@@ -1352,11 +1345,6 @@ const findExecFormSecrets = (text: string): Span[] => {
   );
 };
 
-// A string with the strings that `'\''` or `'"'"'` opens in it. To a shell these
-// are strings of their own, but to the command in the string they are its quotes.
-const NESTING_STRING_RE =
-  /\\.|'(?<single>[^']*(?:'(?:\\'|"'")'[^']*)*)'|"(?<double>(?:[^"\\]|\\.)*)"/gsu;
-
 const QUOTING_IN_STRING_RE = /["'\\]/u;
 
 // `printf` and `echo` print `\n` as a line break and `\t` as a tab.
@@ -1375,17 +1363,18 @@ const findNestedSecrets = (
   text: string,
   find: (command: string) => Span[]
 ): Span[] =>
-  findMatches(text, NESTING_STRING_RE).flatMap((match) => {
-    const { double = "", single = "" } = match.groups ?? {};
-    const script = single || double;
-    const from = match.index + 1;
+  findShellStrings(text, findCommandStringEnd).flatMap((string) => {
+    const from = string.start + 1;
+    const script = text.slice(from, string.end - 1);
 
     if (!QUOTING_IN_STRING_RE.test(script)) {
       return [];
     }
 
     const escapes =
-      single === "" ? ESCAPES_IN_DOUBLE_QUOTES_RE : ESCAPES_IN_SINGLE_QUOTES_RE;
+      text[string.start] === "'"
+        ? ESCAPES_IN_SINGLE_QUOTES_RE
+        : ESCAPES_IN_DOUBLE_QUOTES_RE;
 
     // An escape stands for its last character.
     const marks = findMatches(script, escapes).map(({ 0: escaped, index }) => ({
