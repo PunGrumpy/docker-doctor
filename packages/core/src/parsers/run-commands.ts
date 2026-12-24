@@ -614,7 +614,10 @@ export const runExecForm = (inst: DockerfileInstruction): string[] | null =>
 export interface RunCommand {
   /** The `NAME=value` words in front of the command. */
   assignments: string[];
-  /** Whether a `( )` or a `$( )` in the RUN holds the command. */
+  /**
+   * Whether the command runs in a `( )`, in a `$( )`, or in a shell that is one
+   * command of several, as in `useradd app && su app -c "…"`.
+   */
   isInSubshell: boolean;
   kind: "command";
   /** The words with a `_` for each `*`, `?`, `[` and `{` in quotes. */
@@ -748,7 +751,12 @@ const readEvents = (
 
       if (inner !== undefined) {
         events.push({ kind: "shell", words: command.words });
-        open.push({ depth: 0, events: onInner(inner), isInSubshell, next: 0 });
+        open.push({
+          depth: 0,
+          events: onInner(inner),
+          isInSubshell: isInSubshell || script.events.length > 1,
+          next: 0,
+        });
       }
     } else {
       script.depth += depthChange(event);

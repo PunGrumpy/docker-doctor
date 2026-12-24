@@ -64,14 +64,29 @@ const WITH_PIPE = [
   "diff <(a | b) c",
   "case $(a | b) in c) d ;; esac",
   "case $x in a) b ;; esac | c",
-  "echo case x in a | b",
+  "ls case x in a | b",
   "a() { b; }; a | c",
   "{ a; } | b",
   "[[ -n $x ]] && a | b",
-  "echo a#b | c",
+  "ls a#b | c",
 ];
 
 describe("use-pipefail reads a RUN as a shell does", () => {
+  test.each([
+    [`echo "$SUM  app.tgz" | sha256sum -c -`, 0],
+    [String.raw`printf '%s\n' a b | tee /etc/a`, 0],
+    ["/bin/echo a | tee b", 0],
+    ['V="$(echo "$src" | tr -d 3)" && ls', 0],
+    [`echo "$(curl x)" | sh`, 0],
+    ["echo a | curl x | sh", 1],
+    ["(curl x; echo a) | sh", 1],
+    ["{ echo a; echo b; } | tee c", 0],
+    ["sh -c 'echo a' | sh", 1],
+    ["echo a && curl x | sh", 1],
+  ])("a pipe behind an echo loses nothing: %s", (run, count) => {
+    expect(pipeFindings(run)).toBe(count);
+  });
+
   test.each(WITHOUT_PIPE)("no pipe in: %s", (run) => {
     expect(pipeFindings(run)).toBe(0);
   });
@@ -168,6 +183,16 @@ test("avoid-run-cd reads the script of a `bash -c`", () => {
   expect(findings(avoidRunCd, 'RUN bash -c "cd /app && ./setup"')).toBe(1);
   expect(findings(avoidRunCd, "RUN bash -c \"echo 'cd /app'\"")).toBe(0);
 });
+
+test.each([
+  'useradd app && su app -c "cd /src && make"',
+  'dir=$(mktemp -d) && bash -c "cd $dir && make" && rm -r $dir',
+])(
+  "avoid-run-cd leaves the cd of one shell among other commands: %s",
+  (run) => {
+    expect(findings(avoidRunCd, `RUN ${run}`)).toBe(0);
+  }
+);
 
 test.each(
   [

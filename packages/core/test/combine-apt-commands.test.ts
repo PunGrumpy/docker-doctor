@@ -30,6 +30,16 @@ describe("combine-apt-update-install reads the commands of a RUN", () => {
     expect(missing(`RUN apt-get update && ${install}`)).toEqual([]);
   });
 
+  test.each([
+    ["apt-get install --update -y curl", []],
+    ["apt-get install -yU curl", []],
+    ["apt-get -U install curl && apt-get install -y git", []],
+    ["apt-get install -y git && apt-get install -yU curl", ["update"]],
+    ["apt-get install -y --no-upgrade curl", ["update"]],
+  ])("an install can run the update itself: %s", (run, expected) => {
+    expect(missing(`RUN ${run}`)).toEqual(expected);
+  });
+
   test("and those of an exec form", () => {
     expect(missing('RUN ["apt-get", "update"]')).toEqual(["install"]);
     expect(missing('RUN ["apt-get", "install", "-y", "curl"]')).toEqual([

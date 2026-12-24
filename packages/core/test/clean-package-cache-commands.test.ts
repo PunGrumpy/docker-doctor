@@ -118,6 +118,15 @@ describe.each(MANAGERS)(
   }
 );
 
+test("an apk without the network keeps nothing", () => {
+  expect(
+    findings(
+      "apk add --no-cache -t .deps gcc && apk add --no-network $run && apk del .deps"
+    )
+  ).toEqual([]);
+  expect(findings("apk --no-network add a && apk add b")).toHaveLength(1);
+});
+
 test("every apk add needs its own --no-cache", () => {
   expect(findings("apk add --no-cache curl && apk add git")).toHaveLength(1);
   expect(findings("apk update && apk add --no-cache curl")).toHaveLength(1);
