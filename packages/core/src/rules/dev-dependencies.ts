@@ -3,6 +3,7 @@ import path from "node:path";
 import { collectStages } from "../parsers/build-stages";
 import { installsNodeProject, readNodeCommand } from "../parsers/node-packages";
 import type { NodeCommand } from "../parsers/node-packages";
+import { joinPaths, normalizePath } from "../parsers/posix-path";
 import { baseName, readRunScript } from "../parsers/run-commands";
 import type { RunCommand } from "../parsers/run-commands";
 import { envAssignments, visitWithVariables } from "../parsers/stage-variables";
@@ -245,8 +246,8 @@ const UNKNOWN_DIRECTORY = "$PWD";
 // A directory as the RUN names it: `.` is the WORKDIR.
 const inDirectory = (directory: string, to: string): string => {
   const joined = path.posix.isAbsolute(to)
-    ? path.posix.normalize(to)
-    : path.posix.join(directory, to);
+    ? normalizePath(to)
+    : joinPaths(directory, to);
 
   if (joined.length > MAX_PATH_LENGTH) {
     return UNKNOWN_DIRECTORY;

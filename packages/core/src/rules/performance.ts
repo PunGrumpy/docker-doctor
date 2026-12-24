@@ -1,9 +1,8 @@
-import path from "node:path";
-
 import { parseCopyArgs } from "../parsers/add-args";
 import { collectStages, shippedStages } from "../parsers/build-stages";
 import { parseExecForm } from "../parsers/exec-form";
 import { installsNodeProject, readNodeCommand } from "../parsers/node-packages";
+import { joinPaths } from "../parsers/posix-path";
 import {
   onlyPrints,
   runText,
@@ -222,7 +221,7 @@ const contextSources = (
 
     return src === "" || src.startsWith("<<")
       ? []
-      : [path.posix.join("/", src).slice(1)];
+      : [joinPaths("/", src).slice(1)];
   });
 };
 

@@ -5,6 +5,7 @@ import {
   isComposeMapping,
   isComposeString,
 } from "../parsers/compose-value";
+import { joinPaths, normalizePath } from "../parsers/posix-path";
 import { applyFoldsAndDefaults } from "../rules/compose-mounts";
 import { CONTAINER_ROOTS } from "../rules/compose-services";
 import type { ComposeValue } from "../types/index";
@@ -18,8 +19,8 @@ const namesFile = (
   // compose-go reads a null `file` as none.
   reference === null ||
   (isComposeString(reference) &&
-    posix.join(posix.dirname(file), applyFoldsAndDefaults(reference)) ===
-      posix.normalize(file));
+    joinPaths(posix.dirname(file), applyFoldsAndDefaults(reference)) ===
+      normalizePath(file));
 
 const extendWithinFile = (
   config: ComposeValue | undefined,
