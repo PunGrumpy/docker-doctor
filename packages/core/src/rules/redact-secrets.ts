@@ -387,8 +387,12 @@ const JSON_PAIR_RE = /"(?<key>[\w.-]+)"\s*:\s*"(?<value>(?:[^"\\]|\\.)+)/gsu;
 const XML_COMMENT = String.raw`<!--(?:(?!-->|<!--)[\s\S])*-->`;
 const CDATA = String.raw`<!\[CDATA\[(?:(?!\]\]>|<!\[CDATA\[)[\s\S])*\]\]>`;
 const XML_TEXT = String.raw`[^<]*(?:(?:${XML_COMMENT}|${CDATA})[^<]*){0,4}`;
-const XML_ELEMENT = String.raw`<(?<name>(?:[\w.-]+:)?(?<key>[\w.-]+))(?:\s[^<>]*)?>(?<value>${XML_TEXT})(?=<\\*/\k<name>\s*>)`;
-const XML_ELEMENT_RE = new RegExp(XML_ELEMENT, "gu");
+const XML_TAG = String.raw`<(?<name>(?:[\w.-]+:)?(?<key>[\w.-]+))(?:\s[^<>]*)?>`;
+const XML_VALUE = String.raw`(?<value>${XML_TEXT})(?=<\\*/\k<name>\s*>)`;
+
+// A match takes the opening tag alone, because a comment or a CDATA section in the
+// text can hold an element too.
+const XML_ELEMENT_RE = new RegExp(`${XML_TAG}(?=${XML_VALUE})`, "gu");
 
 // The value of a setting is the rest of its line or of its string. Among the
 // words of a command it is one word, as in `echo token = <value>; exit`.
@@ -549,6 +553,17 @@ const findValues =
         ? [{ end, start: end - (groups.value?.length ?? 0) }]
         : [];
     });
+
+const findElements: FindSpans = (text) =>
+  findMatches(text, XML_ELEMENT_RE).flatMap(
+    ({ 0: tag, groups = {}, index }) => {
+      const start = index + tag.length;
+
+      return isSecretElement(groups)
+        ? [{ end: start + groups.value.length, start }]
+        : [];
+    }
+  );
 
 const findUserinfo = (text: string): Span[] =>
   findMatches(text, URL_USERINFO_RE).map((match) => {
@@ -1204,7 +1219,7 @@ const TEXT_FINDERS: readonly Finder[] = [
   { find: findProviderTokens, needs: "" },
   { find: findChpasswdValues, needs: "chpasswd" },
   { find: findValues(JSON_PAIR_RE, isSecretJson), needs: '"' },
-  { find: findValues(XML_ELEMENT_RE, isSecretElement), needs: "<" },
+  { find: findElements, needs: "<" },
   { find: findSettingsInCommand, needs: "=" },
   { find: findValues(QUOTED_SETTING_RE, isSecretSetting), needs: "=" },
   { find: findValues(NETRC_RE, isNetrcSecret), needs: "password" },
@@ -2164,7 +2179,7 @@ const COMMAND_END_RE = new RegExp(
     String.raw`"(?:[^"\\]|\\.)*"`,
     String.raw`(?<![^\s;&|()])#[^\n]*`,
     "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?:(?!-----END).)*",
-    XML_ELEMENT,
+    XML_TAG + XML_VALUE,
     String.raw`(?<end>\n)`,
   ].join("|"),
   "gsu"

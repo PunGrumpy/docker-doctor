@@ -252,6 +252,26 @@ describe("a credential file that a Dockerfile writes", () => {
       [`<password><![CDATA[a<![b<!--${VALUE}]]></password>`],
       ["<password>***</password>"],
     ],
+    [
+      [`<server><!-- <password>${VALUE}</password> --></server>`],
+      ["<server><!-- <password>***</password> --></server>"],
+    ],
+    [
+      [`<password><!-- <password>${VALUE}</password> --></password>`],
+      ["<password><!-- <password>***</password> --></password>"],
+    ],
+    [
+      [`<note>x<![CDATA[<password>${VALUE}</password>]]></note>`],
+      ["<note>x<![CDATA[<password>***</password>]]></note>"],
+    ],
+    [
+      ["<server>", "<!-- old", "<password>", VALUE, "</password>", "-->"],
+      ["<server>", "<!-- old", "<password>***", "", "</password>", "-->"],
+    ],
+    [
+      ["<a>", "<!-- old", "<password>", VALUE, "</password>", "-->", "</a>"],
+      ["<a>", "<!-- old", "<password>***", "", "</password>", "-->", "</a>"],
+    ],
   ])("hides the text of an element in %j", (lines, shown) => {
     expect(
       redactSecretLines(["COPY <<EOF /settings.xml", ...lines, "EOF"])
@@ -421,6 +441,9 @@ describe("the scan for credential files on a long line", () => {
     "<a><![CDATA[<a>]]>",
     "<a><![CDATA[<![",
     "<a><![",
+    "<a>b</a>",
+    "<a><!--<a>b</a>-->",
+    "<a><![CDATA[<a>b</a>]]>",
     "<a><!--",
     "<!--<a>-->",
     "<a>b<",
