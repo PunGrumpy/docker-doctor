@@ -385,7 +385,7 @@ const JSON_PAIR_RE = /"(?<key>[\w.-]+)"\s*:\s*"(?<value>(?:[^"\\]|\\.)+)/gsu;
 // as `<\/token>`. The text can stand beside a comment or in CDATA sections. A few
 // of them at most, because a tag inside of one reads those behind it.
 const XML_COMMENT = String.raw`<!--(?:(?!-->|<!--)[\s\S])*-->`;
-const CDATA = String.raw`<!\[CDATA\[(?:(?!\]\]>|<!\[)[\s\S])*\]\]>`;
+const CDATA = String.raw`<!\[CDATA\[(?:(?!\]\]>|<!\[CDATA\[)[\s\S])*\]\]>`;
 const XML_TEXT = String.raw`[^<]*(?:(?:${XML_COMMENT}|${CDATA})[^<]*){0,4}`;
 const XML_ELEMENT = String.raw`<(?<name>(?:[\w.-]+:)?(?<key>[\w.-]+))(?:\s[^<>]*)?>(?<value>${XML_TEXT})(?=<\\*/\k<name>\s*>)`;
 const XML_ELEMENT_RE = new RegExp(XML_ELEMENT, "gu");

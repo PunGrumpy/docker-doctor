@@ -232,6 +232,10 @@ describe("a credential file that a Dockerfile writes", () => {
       [`<password><![CDATA[a]]]]><![CDATA[>${VALUE}]]></password>`],
       ["<password>***</password>"],
     ],
+    [
+      [`<password><![CDATA[a<![b<!--${VALUE}]]></password>`],
+      ["<password>***</password>"],
+    ],
   ])("hides the text of an element in %j", (lines, shown) => {
     expect(
       redactSecretLines(["COPY <<EOF /settings.xml", ...lines, "EOF"])
@@ -400,6 +404,8 @@ describe("the scan for credential files on a long line", () => {
     "<a>  ",
     "<a><![CDATA[",
     "<a><![CDATA[<a>]]>",
+    "<a><![CDATA[<![",
+    "<a><![",
     "<a><!--",
     "<!--<a>-->",
     "<a>b<",
