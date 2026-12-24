@@ -333,8 +333,8 @@ describe("the build around dockerfile_inline", () => {
     ["1000", []],
     ['"1000:0"', []],
     [`"\${UID}"`, []],
-    ["root", ["no-root-user:5"]],
-    ["0", ["no-root-user:5"]],
+    ["root", ["no-root-user:5", "no-root-user:6"]],
+    ["0", ["no-root-user:5", "no-root-user:6"]],
     ['""', ["no-root-user:5"]],
   ])("runs the container as the user %s of the service", (user, expected) => {
     expect(withBuild("FROM a:1", `    user: ${user}`)).toEqual(expected);

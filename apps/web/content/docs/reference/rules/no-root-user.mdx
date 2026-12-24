@@ -10,6 +10,8 @@ Unless a Dockerfile says otherwise, every process in the container runs as root.
 
 The rule reads `USER` the way BuildKit does. Quotes and escape characters count for nothing, `00` is UID `0`, and a variable stands for the value that an `ARG` or `ENV` above it sets, in the same stage or in one it builds on. A variable that the file declares in another place only, such as above the first `FROM`, is empty, and Docker runs an empty user as root. One that no line declares is not reported, because the base image may set it, as the Jupyter images do for `USER $NB_UID`. Nor is an `ARG` with no default, as in `ARG UID` and `USER $UID`, because the build may pass it. An `ONBUILD USER` counts for a stage of the same file that builds on the stage with it.
 
+The `user` of a Compose service replaces the one of the image, so `user: root` or `user: "0:0"` is reported in the Compose file, whatever its Dockerfile says. A service that another one waits on with `condition: service_completed_successfully`, a Swarm job, a `pre_start` step and a hook may run as root, since that is how a volume gets its owner.
+
 ## What the rule catches
 
 ```dockerfile title="Dockerfile — runs as root"

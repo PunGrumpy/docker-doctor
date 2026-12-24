@@ -167,6 +167,16 @@ const JOB_MODES: ReadonlySet<ComposeValue | undefined> = new Set([
   "replicated-job",
 ]);
 
+/** Tells the services of a project that run once and end. */
+export const oneShotTest = (
+  project: ComposeValue
+): ((name: string, config: ComposeMapping) => boolean) => {
+  const oneShot = oneShotServices(project);
+
+  return (name, config) =>
+    oneShot.has(name) || JOB_MODES.has(composeField(config.deploy, "mode"));
+};
+
 // Compose applies no policy when `restart` is empty or defaults to nothing.
 // A variable with no default is set where the project runs, so it counts.
 const setsRestart = (value: ComposeValue | undefined): boolean =>
@@ -178,14 +188,10 @@ export const requireRestartPolicy: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
-    const oneShot = oneShotServices(context?.project ?? composeContent);
+    const isOneShot = oneShotTest(context?.project ?? composeContent);
 
     for (const [name, config] of composeServices(composeContent)) {
-      if (
-        oneShot.has(name) ||
-        isProviderService(config) ||
-        JOB_MODES.has(composeField(config.deploy, "mode"))
-      ) {
+      if (isOneShot(name, config) || isProviderService(config)) {
         continue;
       }
 

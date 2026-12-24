@@ -38,6 +38,7 @@ import {
   resolveExtends,
 } from "../rules/compose-services";
 import type { ContainerRoot, ParentOf } from "../rules/compose-services";
+import { noRootServiceUser } from "../rules/compose-user";
 import { allComposeRules } from "../rules/index";
 import type {
   ComposeLocator,
@@ -72,6 +73,9 @@ interface FileInputs {
   inputFor: InputFor;
 }
 
+// The Dockerfile rules that judge a setting of a Compose file too.
+const SHARED_RULES = [noRootServiceUser, noUnsafeComposeBuild];
+
 const applyRules = (
   file: string,
   inputFor: InputFor,
@@ -79,7 +83,7 @@ const applyRules = (
 ): Diagnostic[] => {
   const diagnostics: Diagnostic[] = [];
 
-  for (const rule of [...allComposeRules, noUnsafeComposeBuild]) {
+  for (const rule of [...allComposeRules, ...SHARED_RULES]) {
     const severity = resolveSeverity(rule, rulesConfig, categoriesConfig);
 
     if (severity === "off") {
@@ -413,6 +417,7 @@ const MERGED_SERVICE_RULES: ReadonlySet<ComposeRule> = new Set([
   noExposedUnauthenticatedService,
   noHostNamespaces,
   noPrivilegedService,
+  noRootServiceUser,
   noUnsafeComposeBuild,
   noWeakenedConfinement,
   noWeakenedMcpGateway,

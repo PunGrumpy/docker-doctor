@@ -16,9 +16,10 @@ import {
 } from "../parsers/inline-dockerfile";
 import type { ComposeUnit } from "../rules/compose-services";
 import { startedContainers } from "../rules/compose-services";
+import { readServiceUser } from "../rules/compose-user";
 import { allDockerfileRules } from "../rules/index";
 import { looksSecret, redactSecrets } from "../rules/redact-secrets";
-import { isRootUserName, noRootUser } from "../rules/security";
+import { noRootUser } from "../rules/security";
 import type {
   ComposeLocator,
   ComposeText,
@@ -132,15 +133,8 @@ const readBuild = (
 
 // Compose starts the container as the `user` of the service, whatever the image
 // says. A user that nobody knows may not be root.
-const setsOtherUser = ({ config: { user } }: ComposeUnit): boolean => {
-  if (user === undefined || user === null || user === "") {
-    return false;
-  }
-
-  const [name = ""] = settledText(user)?.split(":", 1) ?? ["unknown"];
-
-  return !isRootUserName(name);
-};
+const setsOtherUser = ({ config }: ComposeUnit): boolean =>
+  readServiceUser(config)?.isRoot === false;
 
 // Where the image build looks for a `.dockerignore`. Undefined for a context
 // that is no directory of the scan.
