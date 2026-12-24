@@ -15,6 +15,7 @@ import { ARRAY_START, findQuotedCommands } from "../parsers/quoted-commands";
 import {
   findCommandStringEnd,
   findShellStrings,
+  findStringEnd,
 } from "../parsers/shell-strings";
 import { findMatches } from "../text";
 import type { DockerfileInstruction } from "../types";
@@ -300,29 +301,22 @@ const PASSWORD_COMMAND_RE =
 const PASSWORD_ARGUMENT_WORD_LIMIT = 12;
 
 // `echo 'root:<value>' | chpasswd`, also with `printf` and through `sudo`.
-// The scan starts at the pipe and reads the word before it, within a fixed
-// window, so a line with many pipes or many words is read once.
+// The scan starts at the pipe and reads back to the start of the string or the
+// word before it, within a fixed window, so many pipes on a line cost little.
 const CHPASSWD_PIPE_RE = /\|[ \t]*(?:sudo[ \t]+)?chpasswd(?![\w-])/gu;
 const CHPASSWD_WINDOW = 1024;
 
-// What ends the window: entries inside quotes, or one unquoted
-// `user:<value>` word. Inside quotes a value may hold a blank or a `;`, and
-// a line break or `\n` parts one entry from the next.
-const CHPASSWD_QUOTED_RES: readonly RegExp[] = [
-  /'(?<inner>[^']+)'[ \t]*$/u,
-  /"(?<inner>[^"]+)"[ \t]*$/u,
-  /(?<!\\)"(?<inner>(?:[^"\\]|\\.)+)"[ \t]*$/su,
-];
-
 // A user name in front of the last string, `echo root:"two words" | chpasswd`,
 // and what the value holds between them. Both stand in one word.
-const LAST_WORD_RE = /(?<!\S)\S*$/u;
 const CHPASSWD_USER_BEFORE_RE = /(?:^|["'])[^\s:"'|;&/]+:(?<value>.*)$/u;
 
+// One entry without quotes.
 const CHPASSWD_WORD_RE =
-  /(?:^|\s)[^\s:"'|;&/]+:(?<value>[^\s"'|;&\\]+)(?<tail>(?:\\n)?[ \t]*)$/u;
+  /^[^\s:"'|;&/]+:(?<value>[^\s"'|;&\\]+)(?<tail>(?:\\n)?)$/u;
 
-// A user name holds no colon, and no `/`, which a `sed 's/^/root:/'` has.
+// Inside quotes a value may hold a blank or a `;`, and a line break or `\n`
+// parts one entry from the next. A user name holds no colon, and no `/`, which
+// a `sed 's/^/root:/'` has.
 const CHPASSWD_USER_RE = /^[^\s:"'/]+$/u;
 const CHPASSWD_ENTRY_RE = /(?:(?!\\n)[^\n])+/gu;
 
@@ -821,36 +815,80 @@ const findQuotedChpasswdValues = (inner: string, from: number): Span[] =>
       : [];
   });
 
+const BLANK_RE = /[ \t]/u;
+const NOT_A_SPACE_RE = /\S/u;
+
+// The place in front of the characters before `end` that the pattern matches.
+const skipBack = (text: string, end: number, character: RegExp): number => {
+  let place = end;
+
+  while (place > 0 && character.test(text[place - 1])) {
+    place -= 1;
+  }
+
+  return place;
+};
+
+// Where the string that ends the text can open. In a script that stands in a
+// string itself, each quote has a backslash in front of it. Elsewhere such a
+// quote is a character of the string.
+const findLastOpenings = (text: string): number[] => {
+  const close = text.length - 1;
+  const quote = text[close];
+
+  if (!isQuote(quote)) {
+    return [];
+  }
+
+  const nearest = text.lastIndexOf(quote, close - 1);
+  let opening = nearest;
+
+  while (text[opening - 1] === "\\") {
+    opening = text.lastIndexOf(quote, opening - 1);
+  }
+
+  return [
+    nearest,
+    ...(opening !== nearest && findStringEnd(text, opening) === text.length
+      ? [opening]
+      : []),
+  ].filter((place) => place !== -1 && place < close - 1);
+};
+
 const findChpasswdValues = (text: string): Span[] =>
-  findMatches(text, CHPASSWD_PIPE_RE).flatMap((pipe) => {
-    const windowStart = Math.max(0, pipe.index - CHPASSWD_WINDOW);
-    const entries = text.slice(windowStart, pipe.index);
+  findMatches(text, CHPASSWD_PIPE_RE).flatMap(({ index: pipe }) => {
+    const from = Math.max(0, pipe - CHPASSWD_WINDOW);
+    const entries = text.slice(from, skipBack(text, pipe, BLANK_RE));
+    const openings = findLastOpenings(entries);
 
-    const quoted = CHPASSWD_QUOTED_RES.flatMap((regex) => {
-      const match = regex.exec(entries);
+    if (openings.length === 0) {
+      const word = entries.slice(
+        skipBack(entries, entries.length, NOT_A_SPACE_RE)
+      );
 
-      return match === null ? [] : [match];
-    });
+      const { tail = "", value = "" } =
+        CHPASSWD_WORD_RE.exec(word)?.groups ?? {};
 
-    if (quoted.length > 0) {
-      return quoted.flatMap(({ groups, index }) => {
-        const end = windowStart + index;
-        const [word = ""] = LAST_WORD_RE.exec(entries.slice(0, index)) ?? [];
-        const value = CHPASSWD_USER_BEFORE_RE.exec(word)?.groups?.value;
+      const end = from + entries.length - tail.length;
 
-        return [
-          ...findQuotedChpasswdValues(groups?.inner ?? "", end + 1),
-          ...(value === undefined ? [] : [{ end, start: end - value.length }]),
-        ];
-      });
+      return [{ end, start: end - value.length }];
     }
 
-    const { tail = "", value = "" } =
-      CHPASSWD_WORD_RE.exec(entries)?.groups ?? {};
+    return openings.flatMap((opening) => {
+      const end = from + opening;
 
-    const end = pipe.index - tail.length;
+      const word = entries.slice(
+        skipBack(entries, opening, NOT_A_SPACE_RE),
+        opening
+      );
 
-    return [{ end, start: end - value.length }];
+      const value = CHPASSWD_USER_BEFORE_RE.exec(word)?.groups?.value;
+
+      return [
+        ...findQuotedChpasswdValues(entries.slice(opening + 1, -1), end + 1),
+        ...(value === undefined ? [] : [{ end, start: end - value.length }]),
+      ];
+    });
   });
 
 const findCommandPasswords: FindSpans = (text) =>
