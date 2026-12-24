@@ -47,6 +47,7 @@ import type {
 } from "../types/index";
 import { isAnalyzableCompose } from "./analyzable";
 import { withDotEnv } from "./compose-dotenv";
+import { extendOwnFile } from "./compose-own-file";
 import { resolveSeverity } from "./resolve-severity";
 
 interface RuleSettings {
@@ -335,12 +336,13 @@ export const runComposeRules = (
     return [];
   }
 
-  const content = withDotEnv(dotenv)(composeContent);
+  const content = extendOwnFile(withDotEnv(dotenv)(composeContent), file);
   const input = { content, locate: locateWriters(locate, content) };
+  const asWritten = extendOwnFile(composeContent, file);
 
   const written = {
-    content: composeContent,
-    locate: locateWriters(locate, composeContent),
+    content: asWritten,
+    locate: locateWriters(locate, asWritten),
   };
 
   return applyRules(
@@ -744,6 +746,18 @@ const inputsFor =
       : documentInputs(source);
   };
 
+const mapDocuments = (
+  source: ComposeSource,
+  read: (document: ComposeValue) => ComposeValue
+): ComposeSource => ({
+  ...source,
+  compose: {
+    ...source.compose,
+    document: read(source.compose.document),
+    documents: source.compose.documents.map((document) => read(document)),
+  },
+});
+
 const withExtendsResolved = (compose: ComposeFile): ComposeFile => ({
   ...compose,
   document: resolveExtends(compose.document),
@@ -917,20 +931,18 @@ export const runComposeFiles = (
   settings: RuleSettings = {},
   onWarning?: (message: string) => void
 ): Map<string, Diagnostic[]> => {
-  const reads = sources.map((written) => {
-    const interpolate = withDotEnv(written.dotenv);
-    const { compose } = written;
+  const reads = sources.map((parsed) => {
+    const { dotenv, file } = parsed;
+    const interpolate = withDotEnv(dotenv);
 
-    const source: ComposeSource = {
-      ...written,
-      compose: {
-        ...compose,
-        document: interpolate(compose.document),
-        documents: compose.documents.map((document) => interpolate(document)),
-      },
+    return {
+      source: mapDocuments(parsed, (document) =>
+        extendOwnFile(interpolate(document), file)
+      ),
+      written: mapDocuments(parsed, (document) =>
+        extendOwnFile(document, file)
+      ),
     };
-
-    return { source, written };
   });
 
   const paired = pairedInputs(
