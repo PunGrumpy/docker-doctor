@@ -33,7 +33,7 @@ const UNSHIPPED_MOUNTS = new Set(["type=cache", "type=tmpfs"]);
 
 // A directory under a cache mount or a tmpfs is not in the layer, so nothing has
 // to be removed there. Docker's own apt example relies on that.
-const unshippedTargets = (inst: DockerfileInstruction): string[] => {
+export const unshippedTargets = (inst: DockerfileInstruction): string[] => {
   const targets: string[] = [];
 
   for (const flag of splitBuilderFlags(inst.args, "\\").flags) {

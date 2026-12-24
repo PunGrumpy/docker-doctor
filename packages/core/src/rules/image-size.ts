@@ -27,6 +27,7 @@ import {
   findCacheLeft,
 } from "./package-cache";
 import type { PackageCommand } from "./package-managers";
+import { pipCacheRuns } from "./pip-cache";
 
 const IMAGE_SIZE = "Image Size" satisfies RuleCategory;
 
@@ -180,7 +181,22 @@ export const cleanPackageCache: DockerfileRule = {
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
 
+    const pipRuns = pipCacheRuns(instructions);
+
     for (const inst of shippedRuns(instructions)) {
+      if (pipRuns.has(inst)) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            "Running 'pip install' without '--no-cache-dir'. This keeps the download cache of pip inside the image layer.",
+            this.help,
+            inst.line
+          )
+        );
+      }
+
       for (const { cache, describe } of PACKAGE_CACHES) {
         const left = findCacheLeft(inst, cache);
 
@@ -202,7 +218,7 @@ export const cleanPackageCache: DockerfileRule = {
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "For apt-get or apt, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf, append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same for yum and microdnf.",
+  help: "For apt-get or apt, append `&& rm -rf /var/lib/apt/lists/*`. For apk, use `apk add --no-cache`. For dnf, append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same for yum and microdnf. For pip, use `pip install --no-cache-dir`.",
   key: "docker-doctor/clean-package-cache",
   message: "Clean up package manager cache in the same RUN layer",
 };
