@@ -11,7 +11,8 @@ const SCORE = 50;
 
 // Splitting the file again for every finding takes about 4 seconds on this
 // input. One split per file takes about 0.1 second. The bound is loose
-// because CI runners are several times slower than a laptop.
+// because CI runners are several times slower than a laptop. It counts
+// processor time, because the clock also counts the other jobs of the machine.
 const VERBOSE_BUDGET_MS = 1000;
 
 describe("verbose code frames", () => {
@@ -41,7 +42,7 @@ describe("verbose code frames", () => {
       printed.push(text ?? "");
     });
 
-    const startedAt = performance.now();
+    const startedAt = process.cpuUsage();
 
     try {
       await formatTerminal(
@@ -56,12 +57,12 @@ describe("verbose code frames", () => {
       log.mockRestore();
     }
 
-    const elapsed = performance.now() - startedAt;
+    const { system, user } = process.cpuUsage(startedAt);
 
     expect(printed.some((text) => text.includes("RUN echo step-20000"))).toBe(
       true
     );
-    expect(elapsed).toBeLessThan(VERBOSE_BUDGET_MS);
+    expect((system + user) / 1000).toBeLessThan(VERBOSE_BUDGET_MS);
   });
 
   test("a code frame masks a Cookie header and an attached -u password", async () => {
