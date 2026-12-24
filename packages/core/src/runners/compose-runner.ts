@@ -18,6 +18,7 @@ import {
   requireRestartPolicy,
   useDependsOnCondition,
 } from "../rules/compose";
+import { noUnsafeComposeBuild } from "../rules/compose-builds";
 import { hasIncludes, undefinedModelReference } from "../rules/compose-models";
 import { noExposedUnauthenticatedService } from "../rules/compose-ports";
 import {
@@ -78,7 +79,7 @@ const applyRules = (
 ): Diagnostic[] => {
   const diagnostics: Diagnostic[] = [];
 
-  for (const rule of allComposeRules) {
+  for (const rule of [...allComposeRules, noUnsafeComposeBuild]) {
     const severity = resolveSeverity(rule, rulesConfig, categoriesConfig);
 
     if (severity === "off") {
@@ -412,6 +413,7 @@ const MERGED_SERVICE_RULES: ReadonlySet<ComposeRule> = new Set([
   noExposedUnauthenticatedService,
   noHostNamespaces,
   noPrivilegedService,
+  noUnsafeComposeBuild,
   noWeakenedConfinement,
   noWeakenedMcpGateway,
 ]);

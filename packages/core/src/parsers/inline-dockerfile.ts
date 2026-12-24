@@ -5,7 +5,7 @@ import type {
   DockerfileDirectives,
   DockerfileInstruction,
 } from "../types/index";
-import { fillVariables } from "./compose-host-variables";
+import { fillDefaults, frontendArgument } from "./compose-build";
 import { countLines } from "./compose-text";
 import {
   composeField,
@@ -14,7 +14,9 @@ import {
 } from "./compose-value";
 import {
   DEFAULT_ESCAPE,
+  DOCKERFILE_FRONTENDS,
   parseDockerfileDirectives,
+  parseFrontendImage,
 } from "./dockerfile-directives";
 import { parseDockerfile, usesDockerfileSyntax } from "./dockerfile-parser";
 
@@ -24,26 +26,6 @@ export interface InlineDockerfile {
   /** The text that Compose builds, with its own variables filled in. */
   text: string;
 }
-
-/**
- * A setting as Compose reads it: each variable with its default, and `$$` as
- * `$`. `unknown` stands for a variable that only the environment sets.
- */
-export const fillDefaults = (
-  text: string,
-  unknown: (name: string) => string
-): string =>
-  fillVariables(
-    text,
-    (name, operator, word) => {
-      if (operator.endsWith("-")) {
-        return word;
-      }
-
-      return operator.endsWith("+") ? "" : unknown(name);
-    },
-    "$"
-  );
 
 // A line that starts with a value nobody knows can be any instruction or none.
 const hideUnknownLines = (text: string, unknownStart: string): string =>
@@ -134,6 +116,17 @@ export const inlineTextOf = (
   return isComposeString(text) && text.trim() !== "" ? text : undefined;
 };
 
+// Another frontend may read a text that the one of Docker refuses.
+const selectsOtherFrontend = (container: ComposeValue | undefined): boolean => {
+  const frontend = frontendArgument(composeField(container, "build"));
+
+  return (
+    frontend !== undefined &&
+    (frontend === null ||
+      !DOCKERFILE_FRONTENDS.has(parseFrontendImage(frontend).name))
+  );
+};
+
 /**
  * Throws for the first text that BuildKit refuses, as the build of its service
  * fails and no rule can read it.
@@ -152,7 +145,11 @@ export const refuseBrokenDockerfiles = (
       : []) {
       const text = inlineTextOf(config);
 
-      if (text === undefined || read.has(text)) {
+      if (
+        text === undefined ||
+        read.has(text) ||
+        selectsOtherFrontend(config)
+      ) {
         continue;
       }
 

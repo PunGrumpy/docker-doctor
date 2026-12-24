@@ -400,7 +400,7 @@ const RUN_FLAG_TOKEN = /(?:"[^"]*"|'[^']*'|\\.|[^\s"'])+/gu;
 const QUOTE = /["']/gu;
 const UNSAFE_RUN_FLAGS = new Set(["--network=host", "--security=insecure"]);
 
-const isTrustedFrontend = (syntax: string): boolean => {
+export const isTrustedFrontend = (syntax: string): boolean => {
   const { digest, name, registry } = parseFrontendImage(syntax);
 
   return (

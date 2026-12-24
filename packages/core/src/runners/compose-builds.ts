@@ -1,16 +1,15 @@
 import nodePath from "node:path";
 
 import { ParseError } from "../errors";
-import { keyValues } from "../parsers/compose-overlay";
 import {
-  composeField,
-  isComposeMapping,
-  isComposeSequence,
-} from "../parsers/compose-value";
+  buildArguments,
+  frontendArgument,
+  settledText,
+} from "../parsers/compose-build";
+import { composeField } from "../parsers/compose-value";
 import { parseFromArgs } from "../parsers/image-ref";
 import type { InlineDockerfile } from "../parsers/inline-dockerfile";
 import {
-  fillDefaults,
   inlineLineShift,
   inlineTextOf,
   readInlineDockerfile,
@@ -49,28 +48,6 @@ export interface BuildSettings extends RuleSettings {
   projectFiles?: string[];
 }
 
-// The value of a setting, or null when only the environment knows it.
-const settledText = (value: ComposeValue | undefined): string | null => {
-  if (
-    value === undefined ||
-    value === null ||
-    isComposeMapping(value) ||
-    isComposeSequence(value)
-  ) {
-    return null;
-  }
-
-  let isSettled = true;
-
-  const text = fillDefaults(String(value), () => {
-    isSettled = false;
-
-    return "";
-  });
-
-  return isSettled ? text : null;
-};
-
 // A message can quote the value of an argument, so a secret counts as unknown.
 const readArgument = (
   name: string,
@@ -87,13 +64,9 @@ const DECLARED_NAME_RE = /[^\s=]+/gu;
 
 // The arguments that the Dockerfile declares. The others change nothing.
 const readArguments = (
-  args: ComposeValue | undefined,
+  passed: ReadonlyMap<string, ComposeValue | undefined>,
   instructions: readonly DockerfileInstruction[]
 ): Map<string, string | null> => {
-  const passed = new Map(
-    isComposeMapping(args) || isComposeSequence(args) ? keyValues(args) : []
-  );
-
   const declared = new Set(
     instructions.flatMap((inst) =>
       inst.instruction === "ARG"
@@ -148,14 +121,12 @@ const readBuild = (
   unit: ComposeUnit,
   instructions: readonly DockerfileInstruction[]
 ): DockerfileBuild => {
-  const { args, target } = isComposeMapping(unit.config.build)
-    ? unit.config.build
-    : {};
+  const { build } = unit.config;
 
   return {
-    args: readArguments(args, instructions),
+    args: readArguments(buildArguments(build), instructions),
     service: describeContainer(unit),
-    target: settledText(target) ?? undefined,
+    target: settledText(composeField(build, "target")) ?? undefined,
   };
 };
 
@@ -255,7 +226,7 @@ const createReader = (
       }
 
       onWarning?.(
-        `Skipped a dockerfile_inline of ${file}, which cannot be read with the values of its .env file: ${error.message}`
+        `Skipped a dockerfile_inline of ${file}, which cannot be read: ${error.message}`
       );
 
       return null;
@@ -315,6 +286,12 @@ export const checkInlineDockerfiles = (
     }
 
     const { directives, instructions, text } = dockerfile;
+
+    const syntax =
+      frontendArgument(unit.config.build) === undefined
+        ? directives.syntax
+        : undefined;
+
     const build = readBuild(unit, instructions);
     const runsAsOther = setsOtherUser(unit);
     const dockerfilePath = inlineDockerfilePath(unit, file);
@@ -326,6 +303,7 @@ export const checkInlineDockerfiles = (
       [...build.args],
       runsAsOther,
       dockerfilePath,
+      syntax,
     ]);
 
     judgedTexts.set(textKey, judged);
@@ -343,17 +321,13 @@ export const checkInlineDockerfiles = (
       line: inst.line + (shift ?? 0),
     }));
 
-    const { syntax } = directives;
-
     const diagnostics = checkDockerfile(
       {
         build,
-        directives: syntax
-          ? {
-              ...directives,
-              syntax: { ...syntax, line: syntax.line + (shift ?? 0) },
-            }
-          : directives,
+        directives: {
+          ...directives,
+          syntax: syntax && { ...syntax, line: syntax.line + (shift ?? 0) },
+        },
         file: dockerfilePath ?? file,
         instructions: placed,
         projectFiles:
