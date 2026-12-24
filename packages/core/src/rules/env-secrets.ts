@@ -3,7 +3,7 @@ import type {
   DockerfileContext,
   VariableValue,
 } from "../parsers/variable-value";
-import { readDockerfileValue } from "../parsers/variable-value";
+import { readDockerfileValue, UNKNOWN } from "../parsers/variable-value";
 import type { SecretPlace } from "./secret-keywords";
 import { isLiteralSecret, isSecretKey } from "./secret-keywords";
 import { findSecretsInValue } from "./variable-secrets";
@@ -18,7 +18,6 @@ export interface EnvSecret {
 }
 
 interface EnvVariable extends SecretPlace {
-  isLegacy: boolean;
   key: string;
 }
 
@@ -52,7 +51,7 @@ const readVariables = (
 
     return start === undefined
       ? []
-      : [{ end: words.at(-1)?.end ?? start, isLegacy: true, key, start }];
+      : [{ end: words.at(-1)?.end ?? start, key, start }];
   }
 
   return words.flatMap(({ end, start }) => {
@@ -62,7 +61,6 @@ const readVariables = (
       ? [
           {
             end,
-            isLegacy: false,
             key: args.slice(start, start + equals),
             start: start + equals + 1,
           },
@@ -73,31 +71,50 @@ const readVariables = (
 
 const WORD_RE = /\S+/gu;
 
-// The `key=value` words of a value, as in `PGCONNINFO="host=db password=..."`, from the
-// word at `from` on.
-const findSecretWords = (value: VariableValue, from: number): EnvSecret[] =>
-  [...value.text.matchAll(WORD_RE)]
-    .slice(from)
-    .flatMap(({ 0: word, index }) => {
-      const equals = word.indexOf("=");
-      const key = word.slice(0, Math.max(equals, 0));
+const NAME_BREAK_RE = /[?&;,"']/u;
 
-      const place = {
-        end: index + word.length,
-        start: index + equals + 1,
-      };
+// The name at the end of `https://api.example.com/v1?access_token`.
+const lastName = (key: string): string =>
+  key.replaceAll(UNKNOWN, ";").split(NAME_BREAK_RE).at(-1) ?? key;
 
-      return isSecretKey(key) && isLiteralSecret(word.slice(equals + 1))
-        ? [{ key, mayGoOn: true, places: [value.locate(place)] }]
-        : [];
-    });
+const OPENING_QUOTE_RE = /^["']/u;
+const PAIR_END_RE = /["',;&]/u;
 
-const findSecretsOf = (
-  { isLegacy, key }: EnvVariable,
-  value: VariableValue
-): EnvSecret[] => {
+// The value of a pair, without the pairs behind it in the same word, as in
+// `token=,region=eu` or `["--password=$PW","--user=app"]`.
+const readPairValue = (text: string): string => {
+  const value = text.replace(OPENING_QUOTE_RE, "");
+  const end = value.search(PAIR_END_RE);
+
+  return end !== -1 && value.includes("=", end) ? value.slice(0, end) : text;
+};
+
+// The `key=value` words of a value, as in `PGCONNINFO="host=db password=..."`.
+const findSecretWords = (value: VariableValue): EnvSecret[] =>
+  [...value.text.matchAll(WORD_RE)].flatMap(({ 0: word, index }) => {
+    const equals = word.indexOf("=");
+    const key = word.slice(0, Math.max(equals, 0));
+
+    const place = {
+      end: index + word.length,
+      start: index + equals + 1,
+    };
+
+    return isSecretKey(key) &&
+      isLiteralSecret(readPairValue(word.slice(equals + 1)))
+      ? [
+          {
+            key: lastName(key),
+            mayGoOn: true,
+            places: [value.locate(place)],
+          },
+        ]
+      : [];
+  });
+
+const findSecretsOf = (key: string, value: VariableValue): EnvSecret[] => {
   const places = findSecretsInValue(key, value);
-  const words = findSecretWords(value, isLegacy ? 0 : 1);
+  const words = findSecretWords(value);
 
   if (places.length === 0) {
     return words;
@@ -129,10 +146,13 @@ export const readEnvSecrets = (
   context: DockerfileContext
 ): EnvReading[] =>
   readVariables(instruction, args, context.escapeCharacter).map((variable) => {
-    const { end, key, start: from } = variable;
+    const { end, start: from } = variable;
+    // BuildKit takes the quotes out of a key too.
+    const { text } = readDockerfileValue(variable.key, context);
+    const key = text.includes(UNKNOWN) ? variable.key : text;
     const value = readDockerfileValue(args.slice(from, end), context);
 
-    const secrets = findSecretsOf(variable, value).map((secret) => ({
+    const secrets = findSecretsOf(key, value).map((secret) => ({
       ...secret,
       places: secret.places.map((place) => ({
         end: from + place.end,
