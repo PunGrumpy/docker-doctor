@@ -3,6 +3,8 @@ export interface DockerfileInstruction {
   args: string;
   line: number;
   raw: string;
+  /** What escapes a character, when the file sets another one than a backslash. */
+  escapeCharacter?: string;
   /** The joined arguments before any inline heredoc content. */
   heredocHeader?: string;
   /** How many lines of `raw` stand before the first heredoc body. */

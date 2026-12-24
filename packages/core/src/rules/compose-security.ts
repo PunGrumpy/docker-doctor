@@ -5,6 +5,7 @@ import {
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
+import { readComposeValue } from "../parsers/variable-value";
 import { hasText } from "../text";
 import type {
   ComposeMapping,
@@ -44,12 +45,7 @@ import {
 } from "./compose-services";
 import { socketProxyRisk } from "./compose-socket-proxy";
 import { createDiagnostic } from "./create-diagnostic";
-import {
-  containsProviderToken,
-  holdsUrlPassword,
-  isLiteralComposeSecretValue,
-  isSecretKey,
-} from "./secret-keywords";
+import { findSecretsInValue } from "./variable-secrets";
 
 export const noPrivilegedService: ComposeRule = {
   category: "Compose",
@@ -750,9 +746,7 @@ const literalValue = (value: ComposeValue | undefined): string | undefined => {
 };
 
 const isSecretAssignment = (key: string, value: string): boolean =>
-  containsProviderToken(value) ||
-  holdsUrlPassword(key, value) ||
-  (isSecretKey(key) && isLiteralComposeSecretValue(value));
+  findSecretsInValue(key, readComposeValue(value)).length > 0;
 
 // The key of a "KEY=value" list entry whose value is a literal secret, or
 // null. A bare "KEY" passes the host value through and holds no literal.
