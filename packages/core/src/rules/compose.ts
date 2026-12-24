@@ -1,3 +1,4 @@
+import { additionalContexts } from "../parsers/compose-build";
 import {
   composeField,
   isComposeMapping,
@@ -6,6 +7,7 @@ import {
   isComposeString,
 } from "../parsers/compose-value";
 import {
+  isScratch,
   mutableRefIssue,
   parseImageRef,
   resolvesToNoReference,
@@ -16,7 +18,12 @@ import type {
   ComposeValue,
   Diagnostic,
 } from "../types/index";
-import { applyFoldsAndDefaults, isComposeTrue } from "./compose-mounts";
+import {
+  applyFoldsAndDefaults,
+  isComposeTrue,
+  volumeMount,
+} from "./compose-mounts";
+import type { ComposeUnit } from "./compose-services";
 import {
   composeContainers,
   composeServices,
@@ -368,67 +375,171 @@ const runsLocalImage = (
   );
 };
 
+// An image that a container needs, and how a message names what needs it.
+interface PulledImage {
+  path: (string | number)[];
+  /** With each variable at its default. */
+  resolved: string;
+  subject: string;
+  written: string;
+}
+
+// With `build:` present, `image` only names the locally built artifact, so
+// there is nothing to pin.
+const ownImage = ({ config, path, subject }: ComposeUnit): PulledImage[] =>
+  isComposeString(config.image) && !("build" in config)
+    ? [
+        {
+          path: [...path, "image"],
+          resolved: applyFoldsAndDefaults(config.image),
+          subject,
+          written: config.image,
+        },
+      ]
+    : [];
+
+const IMAGE_CONTEXT = "docker-image://";
+
+// `additional_contexts` can put an image in the place of a base image or of a
+// `COPY --from`, whatever tag the Dockerfile writes.
+const contextImages = ({ config, path, subject }: ComposeUnit): PulledImage[] =>
+  [...additionalContexts(config.build)].flatMap(([name, value]) => {
+    const resolved = isComposeString(value) ? applyFoldsAndDefaults(value) : "";
+    const image = resolved.slice(IMAGE_CONTEXT.length);
+
+    return isComposeString(value) &&
+      resolved.startsWith(IMAGE_CONTEXT) &&
+      !isScratch(image)
+      ? [
+          {
+            path: [...path, "build", "additional_contexts", name],
+            resolved: image,
+            subject: `${subject} build context '${name}'`,
+            written: value.startsWith(IMAGE_CONTEXT)
+              ? value.slice(IMAGE_CONTEXT.length)
+              : image,
+          },
+        ]
+      : [];
+  });
+
+// The source of a volume with `type: image` is an image, or the name of a
+// service, which stands for the image of that service.
+const volumeImages = (
+  { config, path, subject }: ComposeUnit,
+  { image }: ComposeMapping,
+  services: ReadonlySet<string>
+): PulledImage[] =>
+  (isComposeSequence(config.volumes) ? config.volumes : []).flatMap(
+    (volume, index) => {
+      const mount = volumeMount(volume);
+      const written = mount?.type === "image" ? mount.source : undefined;
+      const resolved = applyFoldsAndDefaults(written ?? "");
+
+      return written === undefined ||
+        services.has(resolved) ||
+        image === written
+        ? []
+        : [
+            {
+              path: [...path, "volumes", index, "source"],
+              resolved,
+              subject: `${subject} volume`,
+              written,
+            },
+          ];
+    }
+  );
+
+const describePinIssue = (
+  { resolved, subject, written }: Omit<PulledImage, "path">,
+  issue: NonNullable<ReturnType<typeof mutableRefIssue>>
+): string => {
+  const problem =
+    issue === "untagged"
+      ? "does not specify a tag"
+      : "uses the mutable 'latest' tag";
+
+  const detail =
+    resolved === written
+      ? `${subject} image '${written}' ${problem}.`
+      : `${subject} image '${written}' resolves to '${resolved}' by default, which ${problem}.`;
+
+  return `${detail} Every pull may fetch a different image.`;
+};
+
 export const pinServiceImage: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
-    const diagnostics: Diagnostic[] = [];
     const project = context?.project ?? composeContent;
     const built = builtImages(project);
     const merged = containersByPath(project);
+    const services = new Set(composeServices(project).map(([name]) => name));
 
-    for (const { config, path, subject } of startedContainers(composeContent)) {
-      const { image } = config;
+    // Services can share a volume or a build through an alias or `extends`.
+    const reported = new Set<string>();
 
-      // With `build:` present, `image` only names the locally built
-      // artifact — there is nothing to pin.
-      if (!isComposeString(image) || "build" in config) {
-        continue;
-      }
-
-      const [root, name, ...step] = path;
-
-      // A step takes the service's policy unless it sets one. The other file
-      // of a pair can set the service's.
-      const policyHolder =
-        step.length > 0 && isComposeString(config.pull_policy)
-          ? config
-          : (merged.get(`${root}/${name}`) ?? config);
-
-      const resolved = applyFoldsAndDefaults(image);
+    const report = (
+      { path, resolved, subject, written }: PulledImage,
+      policyHolder: ComposeMapping
+    ): Diagnostic[] => {
       const ref = parseImageRef(resolved);
 
       const issue =
-        resolvesToNoReference(image, resolved) ||
+        resolvesToNoReference(written, resolved) ||
         ref.isVariable ||
         runsLocalImage(policyHolder, resolved, built)
           ? undefined
           : mutableRefIssue(ref);
 
-      if (issue !== undefined) {
-        const problem =
-          issue === "untagged"
-            ? "does not specify a tag"
-            : "uses the mutable 'latest' tag";
+      return issue === undefined
+        ? []
+        : [
+            createDiagnostic(
+              file,
+              this.key,
+              this.defaultSeverity,
+              describePinIssue({ resolved, subject, written }, issue),
+              this.help,
+              context?.locate?.(path)
+            ),
+          ];
+    };
 
-        const detail =
-          resolved === image
-            ? `${subject} image '${image}' ${problem}.`
-            : `${subject} image '${image}' resolves to '${resolved}' by default, which ${problem}.`;
+    const reportOnce = (
+      image: PulledImage,
+      policyHolder: ComposeMapping
+    ): Diagnostic[] =>
+      report(image, policyHolder).filter(({ line }) => {
+        const place = `${line} ${image.written}`;
+        const isFirst = line === undefined || !reported.has(place);
 
-        diagnostics.push(
-          createDiagnostic(
-            file,
-            this.key,
-            this.defaultSeverity,
-            `${detail} Every pull may fetch a different image.`,
-            this.help,
-            context?.locate?.([...path, "image"])
-          )
-        );
-      }
-    }
+        reported.add(place);
 
-    return diagnostics;
+        return isFirst;
+      });
+
+    return startedContainers(composeContent).flatMap((unit) => {
+      const { config, path } = unit;
+      const [root, name, ...step] = path;
+      const service = merged.get(`${root}/${name}`) ?? config;
+
+      // A step takes the policy of its service unless it sets one. The other
+      // file of a pair can set the one of the service.
+      const policyHolder =
+        step.length > 0 && isComposeString(config.pull_policy)
+          ? config
+          : service;
+
+      return [
+        ...ownImage(unit).flatMap((image) => report(image, policyHolder)),
+        ...volumeImages(unit, service, services).flatMap((image) =>
+          reportOnce(image, service)
+        ),
+        // No policy of a service reaches the pull of its build.
+        ...contextImages(unit).flatMap((image) => reportOnce(image, {})),
+      ];
+    });
   },
   defaultSeverity: "warning",
   help: "Pin the image to a specific tag or digest (e.g. `nginx:1.27-alpine`) so deploys are reproducible and a rollback actually rolls back.",

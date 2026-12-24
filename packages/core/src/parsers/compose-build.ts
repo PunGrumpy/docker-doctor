@@ -49,16 +49,24 @@ export const settledText = (value: ComposeValue | undefined): string | null => {
   return isSettled ? text : null;
 };
 
+const entriesOf = (
+  value: ComposeValue | undefined
+): Map<string, ComposeValue | undefined> =>
+  new Map(
+    isComposeMapping(value) || isComposeSequence(value) ? keyValues(value) : []
+  );
+
 /** The arguments that `build.args` passes, as written. */
 export const buildArguments = (
   build: ComposeValue | undefined
-): Map<string, ComposeValue | undefined> => {
-  const args = composeField(build, "args");
+): Map<string, ComposeValue | undefined> =>
+  entriesOf(composeField(build, "args"));
 
-  return new Map(
-    isComposeMapping(args) || isComposeSequence(args) ? keyValues(args) : []
-  );
-};
+/** The named contexts of a build, as written. */
+export const additionalContexts = (
+  build: ComposeValue | undefined
+): Map<string, ComposeValue | undefined> =>
+  entriesOf(composeField(build, "additional_contexts"));
 
 export const FRONTEND_ARGUMENT = "BUILDKIT_SYNTAX";
 
