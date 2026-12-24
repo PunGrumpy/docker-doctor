@@ -8,7 +8,11 @@ import {
   volumeMount,
 } from "./compose-mounts";
 import type { ComposeUnit } from "./compose-services";
-import { startedContainers, composeServices } from "./compose-services";
+import {
+  composeServices,
+  servicesByContainerName,
+  startedContainers,
+} from "./compose-services";
 import { isSocketProxy, socketProxyRisk } from "./compose-socket-proxy";
 
 /** A proxy that may hold the raw socket, as it only passes reads on. */
@@ -84,18 +88,6 @@ const volumeSources = (
         return text?.split(":", 1)[0];
       })
     : [];
-
-/** The services by the `container_name` they set. */
-export const servicesByContainerName = (
-  services: readonly [string, ComposeMapping][]
-): Map<string, string> =>
-  new Map(
-    services.flatMap(([name, { container_name: container }]) => {
-      const text = resolvedComposeString(container);
-
-      return text === undefined ? [] : [[text, name] as const];
-    })
-  );
 
 // `holders` and every service that takes their mounts, directly or through
 // another service. Each service is visited once.

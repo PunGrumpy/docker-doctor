@@ -6,6 +6,7 @@ import {
   isComposeString,
 } from "../parsers/compose-value";
 import type { ComposeMapping, ComposeValue } from "../types/index";
+import { resolvedComposeString } from "./compose-mounts";
 
 // A service with a `provider` mapping is run by a Compose plugin or a
 // platform, not as a container, so container settings mean nothing on it.
@@ -342,3 +343,20 @@ export const startedContainers = (
 /** The hooks that run in those containers. */
 export const startedHooks = (composeContent: ComposeValue): ComposeUnit[] =>
   withoutProvided(composeContent, composeHooks(composeContent));
+
+/** The services by the `container_name` they set. */
+export const servicesByContainerName = (
+  services: Iterable<readonly [string, ComposeMapping]>
+): Map<string, string> => {
+  const names = new Map<string, string>();
+
+  for (const [name, { container_name: container }] of services) {
+    const text = resolvedComposeString(container);
+
+    if (text !== undefined) {
+      names.set(text, name);
+    }
+  }
+
+  return names;
+};

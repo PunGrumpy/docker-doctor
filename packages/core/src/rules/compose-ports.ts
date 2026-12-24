@@ -24,7 +24,11 @@ import {
   resolvedComposeString,
   volumeMount,
 } from "./compose-mounts";
-import { composeServices, isProviderService } from "./compose-services";
+import {
+  composeServices,
+  isProviderService,
+  servicesByContainerName,
+} from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
 // Every spelling of the unspecified address: nothing, `0.0.0.0`, `::`, `::0`
@@ -455,17 +459,32 @@ const exposingPath = (
   return index === -1 ? undefined : ["ports", index];
 };
 
-const NETWORK_SERVICE_PREFIX = "service:";
+type ServiceLookup = (config: ComposeMapping) => string | undefined;
 
-const sharedNetworkService = (config: ComposeMapping): string | undefined => {
-  const mode = resolvedComposeString(config.network_mode);
+// The service whose network a service joins: `service:<name>`, or
+// `container:<name>` with the `container_name` of a service. The name of a
+// container that no service sets is not in the file.
+const networkOwners = (
+  services: ReadonlyMap<string, ComposeMapping>
+): ServiceLookup => {
+  const byContainerName = servicesByContainerName(services);
 
-  return mode !== undefined && mode.startsWith(NETWORK_SERVICE_PREFIX)
-    ? mode.slice(NETWORK_SERVICE_PREFIX.length)
-    : undefined;
+  return (config) => {
+    const mode = resolvedComposeString(config.network_mode) ?? "";
+    const separator = mode.indexOf(":");
+    const name = mode.slice(separator + 1);
+
+    if (mode.startsWith("service:")) {
+      return name;
+    }
+
+    return mode.startsWith("container:")
+      ? byContainerName.get(name)
+      : undefined;
+  };
 };
 
-// With `network_mode: service:<name>` the container lives in the network
+// With `network_mode: service:<name>` or `container:<name>` it lives in the network
 // stack of `<name>`, so the ports that service publishes reach it. A chain
 // is followed to its end. A loop or a missing service is invalid Compose and
 // has no publisher. Each service is resolved once per check and the walk is
@@ -473,7 +492,8 @@ const sharedNetworkService = (config: ComposeMapping): string | undefined => {
 // not overflow the stack.
 const publisherResolver = (
   services: ReadonlyMap<string, ComposeMapping>,
-  project: ComposeValue
+  project: ComposeValue,
+  ownerOf: ServiceLookup
 ): ((name: string) => string | undefined) => {
   const memo = new Map<string, string | undefined>();
 
@@ -489,8 +509,7 @@ const publisherResolver = (
     ) {
       const config = services.get(current);
 
-      const shared =
-        config === undefined ? undefined : sharedNetworkService(config);
+      const shared = config === undefined ? undefined : ownerOf(config);
 
       if (config !== undefined) {
         walked.add(current);
@@ -525,7 +544,7 @@ const exposure = (
   name: string,
   config: ComposeMapping,
   project: ComposeValue,
-  publisherOf: (name: string) => string | undefined
+  sharedPublisher: ServiceLookup
 ): Exposure | undefined => {
   const product = exposedProduct(config);
 
@@ -543,8 +562,7 @@ const exposure = (
     };
   }
 
-  const shared = sharedNetworkService(config);
-  const publisher = shared === undefined ? undefined : publisherOf(shared);
+  const publisher = sharedPublisher(config);
 
   return publisher === undefined
     ? undefined
@@ -561,13 +579,18 @@ export const noExposedUnauthenticatedService: ComposeRule = {
 
     const project = context?.project ?? composeContent;
 
-    const publisherOf = publisherResolver(
-      new Map(composeServices(project)),
-      project
-    );
+    const services = new Map(composeServices(project));
+    const ownerOf = networkOwners(services);
+    const publisherOf = publisherResolver(services, project, ownerOf);
+
+    const sharedPublisher: ServiceLookup = (config) => {
+      const owner = ownerOf(config);
+
+      return owner === undefined ? undefined : publisherOf(owner);
+    };
 
     for (const [name, config] of composeServices(composeContent)) {
-      const found = exposure(name, config, project, publisherOf);
+      const found = exposure(name, config, project, sharedPublisher);
 
       if (found !== undefined) {
         diagnostics.push(
