@@ -4,6 +4,7 @@ import {
   createComposeLocator,
   readComposeFile,
 } from "../src/parsers/compose-parser";
+import { leastCpuMilliseconds } from "./cpu-time";
 
 const FILE = "compose.yaml";
 const DEPTH = 1000;
@@ -32,11 +33,15 @@ describe("the reading of a deeply nested Compose file", () => {
         (_, index) => `x-${index}: ${value}\n`
       ).join("");
 
-      const start = performance.now();
+      const elapsed = leastCpuMilliseconds(() => {
+        readComposeFile(content, FILE);
+        createComposeLocator(content);
+      }, LIMIT_MS);
+
       const { document } = readComposeFile(content, FILE);
       const locate = createComposeLocator(content);
 
-      expect(performance.now() - start).toBeLessThan(LIMIT_MS);
+      expect(elapsed).toBeLessThan(LIMIT_MS);
       expect(Object.keys(document ?? {})).toHaveLength(VALUES);
       expect(locate([`x-${VALUES - 1}`])).toBeGreaterThanOrEqual(VALUES);
     },
