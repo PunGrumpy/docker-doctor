@@ -54,7 +54,14 @@ const LIST = {
     `services:\n  web:\n    environment:\n      - ${inYaml(value)}\n`,
 };
 
-const KINDS = [DOCKERFILE, LEGACY, COMPOSE, LIST];
+const BUILD_ARGUMENTS = {
+  ...COMPOSE,
+  kind: "list of build arguments",
+  write: (value: string) =>
+    `services:\n  web:\n    build:\n      context: .\n      args:\n        - ${inYaml(value)}\n`,
+};
+
+const KINDS = [DOCKERFILE, LEGACY, COMPOSE, LIST, BUILD_ARGUMENTS];
 
 const HOLDING = [
   `Server=db;Database=app;User Id=sa;Password=${SECRET}`,
@@ -62,6 +69,8 @@ const HOLDING = [
   `Server=db;Password="${SECRET};a";Encrypt=false`,
   `Server=db;Pwd=a ${SECRET};Encrypt=false`,
   `password=${SECRET};host=db`,
+  `Pwd=${SECRET};Server=db`,
+  `AccountKey=${SECRET}==;AccountName=app`,
   `DefaultEndpointsProtocol=https;AccountName=app;AccountKey=${SECRET}==`,
   `host=db user=app password=${SECRET} dbname=app`,
   `host=db user=app password='a ${SECRET}' dbname=app`,

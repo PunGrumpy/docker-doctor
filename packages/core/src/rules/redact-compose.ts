@@ -286,14 +286,22 @@ const valuesUnder = (
 
 // The secrets rule splits an entry such as `API_TOKEN=<value>` at its first `=`
 // and judges the whole rest, with its blanks and commas.
-const findEntryValue = (entry: string): Span[] => {
+const findEntrySecrets = (entry: string): Span[] => {
   const start = entry.indexOf("=") + 1;
 
-  return start > 0 &&
-    looksSecret(entry.slice(0, start - 1)) &&
-    isSecretText(entry.slice(start))
+  if (start === 0) {
+    return [];
+  }
+
+  const key = entry.slice(0, start - 1);
+  const value = entry.slice(start);
+
+  return looksSecret(key) && isSecretText(value)
     ? [{ end: entry.length, start }]
-    : [];
+    : findSecretsInValue(key, readComposeText(value)).map((place) => ({
+        end: start + place.end,
+        start: start + place.start,
+      }));
 };
 
 const findSecretEntries = (
@@ -309,7 +317,7 @@ const findSecretEntries = (
   return [...entries].flatMap((scalar) =>
     scalar === undefined
       ? []
-      : [{ scalar, spans: findEntryValue(scalar.source ?? "") }]
+      : [{ scalar, spans: findEntrySecrets(scalar.source ?? "") }]
   );
 };
 
