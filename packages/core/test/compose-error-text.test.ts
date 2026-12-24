@@ -29,6 +29,7 @@ describe("the message of a Compose file that yaml cannot read", () => {
     ["an alias", `*${SECRET}`, "Unresolved alias"],
     ["a tag", `!x!${SECRET} y`, "Could not resolve tag at"],
     ["a tag with no name", `!${SECRET}!`, "Unresolved tag at"],
+    ["a tag with a broken escape", `!!%FF${SECRET} y`, "Unresolved tag at"],
     ["an escape", `"\\U${SECRET}"`, "Invalid escape sequence"],
   ])(
     "places a password read as %s and does not quote it",

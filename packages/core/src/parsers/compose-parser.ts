@@ -70,7 +70,9 @@ const describeYamlError = (
   }
 
   const [said] = cause.message.split(YAML_QUOTE_RE, 1);
-  const message = said === "" ? "Unresolved tag" : said;
+  // A tag with a broken escape, such as `!!%FF`, fails in the engine, and yaml
+  // hands on the text of that error, which differs between engines.
+  const message = said === "" || said === "URIError" ? "Unresolved tag" : said;
   const [start] = cause.pos;
 
   const { col, line } = lineCounter.linePos(
