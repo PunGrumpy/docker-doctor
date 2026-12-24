@@ -61,6 +61,22 @@ describe("a credential file that a Dockerfile writes", () => {
     ).toEqual([`RUN echo "${begin}***${end}" > ~/.ssh/id_rsa`]);
   });
 
+  // A file keeps them as they are, and `API_TOKEN=` hides such a value too.
+  test.each([
+    ['{"password":"<value>"}', '{"password":"***"}'],
+    ["<password><value></password>", "<password>***</password>"],
+    ["password = <value>", "password = ***"],
+    ["machine h login me password <value>", "machine h login me password ***"],
+  ])("hides a value between backticks in %s", (line, shown) => {
+    expect(
+      redactSecretLines([
+        "COPY <<'EOF' /app/file",
+        line.replace("<value>", `\`${VALUE}\``),
+        "EOF",
+      ])
+    ).toEqual(["COPY <<'EOF' /app/file", shown, "EOF"]);
+  });
+
   test("hides a setting with a quote in it up to the end of its string", () => {
     expect(
       redactSecretLines([
@@ -245,7 +261,6 @@ describe("a credential file that a Dockerfile writes", () => {
   test.each([
     `RUN echo '{"auth":"$AUTH","password":"\${PW}"}' > config.json`,
     `RUN echo '{"auth":"'"$AUTH"'","password":"'$(cat pw)'"}' > config.json`,
-    `RUN echo "{\\"password\\":\\"\`cat pw\`\\"}" > config.json`,
     `RUN echo '<password>'"$PW"'</password>' > settings.xml`,
     `RUN echo '<password><![CDATA['"\${PW}"']]></password>' > settings.xml`,
     `RUN echo '<password>'"$PW"'<!-- from CI --></password>' > settings.xml`,

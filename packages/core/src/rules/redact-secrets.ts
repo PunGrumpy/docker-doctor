@@ -488,10 +488,10 @@ const isSecretMapping = ({ key = "", sep = "", value = "" }: Groups): boolean =>
 
 // A string in single quotes ends for a variable and goes on behind it, as in
 // `'{"auth":"'"$AUTH"'"}'`. A value there can be the quote alone.
-const VARIABLE = String.raw`\$(?:\w+|\{\w+\}|\([^()]*\))|\x60[^\x60]*\x60`;
+const VARIABLE = String.raw`\$(?:\w+|\{\w+\}|\([^()]*\))`;
 
 const VARIABLE_BETWEEN_STRINGS_RE = new RegExp(
-  String.raw`^(?:[\\"']*["'])?(?:(?:${VARIABLE})[\\"']*)?$`,
+  String.raw`^(?:[\\"']*["'])?(?:${VARIABLE}[\\"']*)?$`,
   "u"
 );
 
