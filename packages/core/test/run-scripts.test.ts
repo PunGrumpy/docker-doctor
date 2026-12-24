@@ -159,6 +159,55 @@ describe("use-pipefail reads a RUN as a shell does", () => {
   });
 });
 
+const inScript = (...lines: string[]): string =>
+  ["<<END", ...lines, "END"].join("\n");
+
+describe("a heredoc inside of a script", () => {
+  test.each(
+    [
+      ["cat > /x <<'IN'", "a | b", "IN"],
+      ["cat <<-IN > /x", "\ta | b", "\tIN"],
+      ['cat <<"A B" <<C', "a | b", "A B", "a | b", "C"],
+      ["x=$(cat <<IN", "a | b", "IN", ")"],
+      ["cat <<IN && ls", "don't", "a | b", "IN"],
+      ["sudo tee /bin/sh <<IN", "a | b", "IN"],
+      ["cat <<IN", "a | b"],
+    ].map((lines) => [lines])
+  )("is a text: %j", (lines) => {
+    expect(pipeFindings(inScript(...lines))).toBe(0);
+  });
+
+  test.each(
+    [
+      ["cat > /x <<'IN'", "don't", "IN", "a | b"],
+      ["cat <<IN", "\tIN", "IN", "a | b"],
+      ["cat <<IN\r", "x\r", "IN\r", "a | b\r"],
+      ["cat <<< IN", "a | b"],
+      ["bash -e <<IN", "a | b", "IN"],
+      ["sudo -u app sh <<IN", "a | b", "IN"],
+      ["su app <<IN", "a | b", "IN"],
+      ["cat | bash <<A", "a | b", "A"],
+    ].map((lines) => [lines])
+  )("hides nothing else: %j", (lines) => {
+    expect(pipeFindings(inScript(...lines))).toBe(1);
+  });
+
+  test("hides nothing of the script that a shell reads behind another one", () => {
+    expect(pipeFindings("cat <<A > /x && bash <<B\ntext\nA\na | b\nB")).toBe(1);
+  });
+
+  test("is read in linear time", () => {
+    const run = "cat <<A <<B\nx\n".repeat(20_000);
+    const instructions = parseDockerfile(`RUN <<END\n${run}END\n`);
+
+    expect(
+      leastCpuMilliseconds(() => {
+        usePipefail.check([...instructions], "Dockerfile");
+      }, 1000)
+    ).toBeLessThan(1000);
+  });
+});
+
 test.each([
   ["CMD exec run --match 'a|b&c'", 0],
   ['CMD exec run "$(a | b)"', 0],

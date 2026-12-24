@@ -4,7 +4,12 @@ import type { HeredocOpener } from "./dockerfile-parser";
 import { parseExecForm } from "./exec-form";
 import { stripRunFlags } from "./run-flags";
 import { readShellScript } from "./shell-script";
-import type { ShellCommand, ShellEvent, ShellJoint } from "./shell-script";
+import type {
+  RunsStdin,
+  ShellCommand,
+  ShellEvent,
+  ShellJoint,
+} from "./shell-script";
 import { splitShellCommands, splitShellWords } from "./shell-words";
 
 const ENV_ASSIGNMENT_WORD_RE = /^[A-Za-z_]\w*=/u;
@@ -572,7 +577,10 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   // An apostrophe in a comment would read as an open quote.
   const script = body.filter((line) => !COMMENT_LINE_RE.test(line));
 
-  return [...(wholeCommand ? [] : [header]), ...script]
+  // The shell reader would take the body for the one of an earlier opener.
+  const command = headerWords(header, openers, 0, header.length);
+
+  return [...(wholeCommand ? [] : [command]), ...script]
     .join("\n")
     .replace(CONTINUATION_RE, " ");
 };
@@ -689,6 +697,15 @@ const innerScript = (words: string[]): InnerScript | undefined => {
     : { text, words: words.slice(0, operand + 1) };
 };
 
+// Whether the command runs its stdin, as in `sudo bash -e <<EOF`.
+const runsStdin: RunsStdin = (words) => {
+  const [program = "", ...args] = words.slice(programIndex(words));
+
+  return baseName(program) === "su"
+    ? suReadsStdin(args)
+    : SHELL_NAME_RE.test(program) && !readShellOptions(args).runsArgument;
+};
+
 const NO_WORDS: string[] = [];
 
 const readCommand = (
@@ -794,7 +811,7 @@ export const readRunScript = (inst: DockerfileInstruction): RunScript => {
   let hasFunction = false;
 
   const readText = (text: string): ShellEvent[] => {
-    const script = readShellScript(text);
+    const script = readShellScript(text, runsStdin);
     hasFunction ||= script.hasFunction;
 
     return script.events;
