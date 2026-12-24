@@ -235,9 +235,43 @@ const SURROUNDING_QUOTES_RE = /^(?<quote>["'])(?<inner>.*)\k<quote>$/su;
 // is not read as the default separator.
 const INTERPOLATION_DEFAULT_RE = /^\$\{[A-Za-z_]\w*:?-(?<fallback>.*)\}$/su;
 
-// `GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp.json` names the file
-// that holds the credential, like a `_FILE` key does.
+// `REDIS_AUTH=none` turns a check off or on.
+const SETTING_VALUE = /^(?:none|null|nil|disabled?|enabled?)$/iu;
+
+// `GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp.json` names the file that holds the
+// credential, like a `_FILE` key does. So does `./gcp.json` or `C:\\secrets\\gcp.json`.
 const ABSOLUTE_PATH = /^\/[^\s]*$/u;
+const RELATIVE_PATH = /^(?:\.{1,2}|~)[\\/]/u;
+const WINDOWS_PATH = /^[a-z]:[\\/][\w .\\/-]+$/iu;
+
+const FILE_NAME =
+  /^[\w./\\-]+\.(?:cer|conf|crt|env|ini|jks|json|key|p12|pem|pfx|pub|toml|txt|ya?ml)$/iu;
+
+const BASE64_RE = /^[A-Za-z\d+/]+(?<padding>={0,2})$/u;
+const MIN_KEY_SEGMENT = 16;
+
+const isMixed = (text: string): boolean =>
+  /[a-z]/u.test(text) && /[A-Z]/u.test(text) && /\d/u.test(text);
+
+// One in 64 base64 keys starts with `/`. A path has no `=` at its end, and no long part
+// of letters in both cases with digits.
+const isBase64Key = (text: string): boolean => {
+  const padding = BASE64_RE.exec(text)?.groups?.padding;
+
+  return (
+    padding !== undefined &&
+    (padding !== "" ||
+      text
+        .split("/")
+        .some((part) => part.length >= MIN_KEY_SEGMENT && isMixed(part)))
+  );
+};
+
+const PATHS = [RELATIVE_PATH, WINDOWS_PATH, FILE_NAME];
+
+const isPath = (text: string): boolean =>
+  PATHS.some((regex) => regex.test(text)) ||
+  (ABSOLUTE_PATH.test(text) && !isBase64Key(text));
 
 const isLiteralText = (text: string): boolean =>
   text.length > 0 &&
@@ -283,14 +317,16 @@ const DOLLARS_RE = /^\$+$/u;
 
 const EXEMPT_VALUES = [
   SWITCH_VALUE,
+  SETTING_VALUE,
   SLOT_RE,
   DOLLARS_RE,
-  ABSOLUTE_PATH,
   CREDENTIAL_FREE_URL,
 ];
 
 const isWholeSecret = (text: string): boolean =>
-  text !== "" && !EXEMPT_VALUES.some((regex) => regex.test(text));
+  text !== "" &&
+  !isPath(text) &&
+  !EXEMPT_VALUES.some((regex) => regex.test(text));
 
 const LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/gu;
 const URL_START_RE = /^[a-z][a-z0-9+.-]*:\/\//iu;
