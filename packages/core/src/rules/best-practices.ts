@@ -74,6 +74,9 @@ const AUTO_EXTRACT_SUFFIXES = [
   ".tar.gz",
   ".tgz",
   ".tar.bz2",
+  ".tb2",
+  ".tz2",
+  ".taz",
   ".tbz2",
   ".tbz",
   ".tar.xz",
@@ -89,6 +92,15 @@ const TRAILING_VARIABLE = /\$\w+$/u;
 // The variable may hold an archive suffix.
 const endsInVariable = (src: string): boolean =>
   TRAILING_VARIABLE.test(src) || (src.endsWith("}") && src.includes("${"));
+
+// `rootfs.tar.*` and `rootfs.t?z` match archives of any compression.
+const mayMatchArchive = (src: string): boolean => {
+  const name = src.slice(src.lastIndexOf("/") + 1);
+  const glob = Math.max(...["*", "?", "["].map((it) => name.lastIndexOf(it)));
+  const head = name.slice(0, Math.max(0, glob));
+
+  return head.includes(".tar") || head.endsWith(".t");
+};
 
 const isPlainCopy = (inst: DockerfileInstruction): boolean => {
   const { flags, operands } = parseCopyArgs(inst.heredocHeader ?? inst.args);
@@ -113,6 +125,7 @@ const isPlainCopy = (inst: DockerfileInstruction): boolean => {
       return (
         !unpack ||
         (!endsInVariable(src) &&
+          !mayMatchArchive(lower) &&
           !AUTO_EXTRACT_SUFFIXES.some((suffix) => lower.endsWith(suffix)))
       );
     })
