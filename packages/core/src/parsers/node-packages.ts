@@ -259,3 +259,29 @@ export const readNodeCommand = (words: string[]): NodeCommand | undefined => {
         verb: syntax.verbs.get(verb) ?? verb,
       };
 };
+
+const INSTALL_VERBS = new Set(["ci", "install"]);
+
+// Options with which an install touches no node_modules of the project. `-g`
+// installs a tool instead.
+const NO_PROJECT_INSTALL_OPTIONS = new Set([
+  "--dry-run",
+  "--global",
+  "--location=global",
+  "--lockfile-only",
+  "--mode=update-lockfile",
+  "--package-lock-only",
+  "-g",
+]);
+
+/**
+ * Whether the command installs what the project lists. A word behind the verb, as
+ * in `npm install express`, names packages.
+ */
+export const installsNodeProject = (
+  command: NodeCommand | undefined
+): boolean =>
+  command !== undefined &&
+  INSTALL_VERBS.has(command.verb) &&
+  command.operands.length === 0 &&
+  !command.options.some((option) => NO_PROJECT_INSTALL_OPTIONS.has(option));

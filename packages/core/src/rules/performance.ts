@@ -1,11 +1,13 @@
 import { parseCopyArgs } from "../parsers/add-args";
 import { parseExecForm } from "../parsers/exec-form";
+import { installsNodeProject, readNodeCommand } from "../parsers/node-packages";
 import {
   onlyPrints,
   runText,
   splitAtSeparators,
 } from "../parsers/printed-commands";
 import { runCommandWords } from "../parsers/run-commands";
+import { splitShellWords } from "../parsers/shell-words";
 import { isDefaultYarnInstall } from "../parsers/yarn-args";
 import type {
   Diagnostic,
@@ -14,7 +16,16 @@ import type {
 } from "../types/index";
 import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
 
-const BUILD_SCRIPT_RE = /(?:npm\s+run|yarn|bun\s+run|cargo)\s+build/u;
+// `npm run build-info` prints something about a build. A script such as
+// `build:prod` or `build-storybook` is one.
+const BUILD_NAME = String.raw`build(?!-(?:date|env|hash|id|info|meta|metadata|name|number|stamp|tag|time|version)(?![\w-]))`;
+
+const BUILD_SCRIPT_RE = new RegExp(
+  String.raw`(?:npm\s+run|yarn|bun\s+run|cargo)\s+${BUILD_NAME}`,
+  "u"
+);
+
+const BUILD_NAME_RE = new RegExp(`^${BUILD_NAME}`, "u");
 
 const COPY_ALL_SOURCES = new Set([".", "", "*", "src"]);
 
@@ -38,6 +49,7 @@ const NO_DEPS_FLAGS = new Set(["--no-deps", "--no-dependencies"]);
 const WHITESPACE_RE = /\s+/u;
 const WHITESPACE_RUNS_RE = /\s+/gu;
 const QUOTE_RE = /["']/gu;
+const COMMAND_SUBSTITUTION_RE = /[<>$]\(|\u0060/u;
 const LEADING_DOT_SLASH_RE = /^\.\//u;
 
 // The manifests and lockfiles that the install commands read. `pnpm install` is
@@ -84,7 +96,17 @@ const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 const shellCommands = (inst: DockerfileInstruction): string[] =>
   onlyPrints(inst) ? [] : splitAtSeparators(runText(inst));
 
+// An install from a local store, which `pnpm fetch` or `pip wheel` has filled in a
+// layer above the copy. A `$(…)` in it may run another command.
+const isOffline = (words: string[]): boolean =>
+  (words.includes("--offline") && readNodeCommand(words) !== undefined) ||
+  (words.includes("--no-index") && words.includes("install"));
+
+const isOfflineText = (command: string): boolean =>
+  !COMMAND_SUBSTITUTION_RE.test(command) && isOffline(splitShellWords(command));
+
 const startsWithInstall = (words: string[]): boolean =>
+  installsNodeProject(readNodeCommand(words)) ||
   (words[0] === "yarn" && isDefaultYarnInstall(words.slice(1))) ||
   LEADING_INSTALL_RE.test(words.join(" "));
 
@@ -212,11 +234,13 @@ const refetchesPackages = (
   shellCommands(inst).some(
     (command) =>
       matchedInstallCommands(command).length > 0 &&
+      !isOfflineText(command) &&
       !installsOnlyTheProject(pipInstallWords(command), dependenciesInstalled)
   ) ||
   runCommandWords(inst).some(
     (words) =>
       startsWithInstall(words) &&
+      !isOffline(words) &&
       !installsOnlyTheProject(pip3InstallWords(words), dependenciesInstalled)
   );
 
@@ -225,15 +249,41 @@ const BUILD_TOOLS = new Set(["make", "cmake"]);
 const isShellForm = (inst: DockerfileInstruction): boolean =>
   inst.heredocHeader !== undefined || parseExecForm(inst.args) === null;
 
+const SCRIPT_VERB_MANAGERS = new Set(["pnpm", "yarn"]);
+
+// `npm --silent run build`, and `pnpm build`, where the script is the verb.
+const runsBuildScript = (words: string[]): boolean => {
+  const command = readNodeCommand(words);
+
+  if (command === undefined) {
+    return false;
+  }
+
+  const { manager, operands, verb } = command;
+
+  if (verb === "run") {
+    return BUILD_NAME_RE.test(operands[0] ?? "");
+  }
+
+  return SCRIPT_VERB_MANAGERS.has(manager) && BUILD_NAME_RE.test(verb);
+};
+
+const BUILD_TOOL_INFO_OPTIONS = new Set(["--help", "--version", "-h", "-v"]);
+
+const runsBuildTool = ([command, ...args]: string[]): boolean =>
+  (command === "go" && args[0] === "build") ||
+  (BUILD_TOOLS.has(command) &&
+    !args.some((arg) => BUILD_TOOL_INFO_OPTIONS.has(arg)));
+
 // A build script or a build tool command, whose toolchain a single-stage
 // image would ship. `apk add make` installs the tool and builds nothing. An
 // exec-form make has never been reported, so that stays as it was.
 const runsBuild = (inst: DockerfileInstruction): boolean =>
   shellCommands(inst).some((command) => BUILD_SCRIPT_RE.test(command)) ||
   runCommandWords(inst).some(
-    ([command, verb]) =>
-      (command === "go" && verb === "build") ||
-      (BUILD_TOOLS.has(command) && isShellForm(inst))
+    (words) =>
+      runsBuildScript(words) ||
+      (runsBuildTool(words) && (words[0] === "go" || isShellForm(inst)))
   );
 
 export const useMultiStage: DockerfileRule = {

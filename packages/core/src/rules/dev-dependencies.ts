@@ -1,7 +1,7 @@
 import path from "node:path";
 
 import { collectStages } from "../parsers/build-stages";
-import { readNodeCommand } from "../parsers/node-packages";
+import { installsNodeProject, readNodeCommand } from "../parsers/node-packages";
 import type { NodeCommand } from "../parsers/node-packages";
 import { baseName, readRunScript } from "../parsers/run-commands";
 import type { RunCommand } from "../parsers/run-commands";
@@ -149,20 +149,6 @@ const omitsDev = (
   );
 };
 
-const INSTALL_VERBS = new Set(["ci", "install"]);
-
-// Options with which an install touches no node_modules of the project. `-g`
-// installs a tool instead.
-const NO_PROJECT_INSTALL_OPTIONS = new Set([
-  "--dry-run",
-  "--global",
-  "--location=global",
-  "--lockfile-only",
-  "--mode=update-lockfile",
-  "--package-lock-only",
-  "-g",
-]);
-
 // What a command does to the devDependencies of a project: an install brings
 // them in, an install without them or a prune takes them out. A positional word
 // (`npm install express`) names packages, and a bare `npm prune` only removes
@@ -173,25 +159,21 @@ const devDependencyChange = (
 ): "in" | "out" | undefined => {
   const { manager, operands, options, verb } = command;
 
-  if (options.some((option) => NO_PROJECT_INSTALL_OPTIONS.has(option))) {
-    return undefined;
-  }
-
   if (manager === "yarn" && verb === "workspaces") {
     return operands[0] === "focus" && omitsDev(command, settings)
       ? "out"
       : undefined;
   }
 
-  if (operands.length > 0) {
-    return undefined;
-  }
-
-  if (INSTALL_VERBS.has(verb)) {
+  if (installsNodeProject(command)) {
     return omitsDev(command, settings) ? "out" : "in";
   }
 
-  return verb === "prune" && omitsDev(command, settings) ? "out" : undefined;
+  return verb === "prune" &&
+    !options.includes("--dry-run") &&
+    omitsDev(command, settings)
+    ? "out"
+    : undefined;
 };
 
 const withNpmWords = (
