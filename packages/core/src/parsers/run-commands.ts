@@ -629,13 +629,19 @@ export interface RunCommand {
 export type RunEvent =
   | RunCommand
   | ShellJoint
-  /** A shell that runs one of its words, as in `bash -c "…"`. */
+  /** A shell that runs one of its words, as in `bash -c "…"`, up to that word. */
   | { kind: "shell"; words: string[] };
 
 export interface RunScript {
   commands: RunCommand[];
   events: RunEvent[];
   hasFunction: boolean;
+}
+
+interface InnerScript {
+  text: string;
+  /** The name and the options of the shell that runs it. */
+  words: string[];
 }
 
 // The script that `su` gives to a shell, as in `su app -c "npm ci"`. What stands
@@ -662,11 +668,13 @@ const suScript = (words: string[]): string | undefined => {
 };
 
 // The text that the command gives to a shell to run.
-const innerScript = (words: string[]): string | undefined => {
+const innerScript = (words: string[]): InnerScript | undefined => {
   const [program = ""] = words;
 
   if (baseName(program) === "su") {
-    return suScript(words.slice(1));
+    const text = suScript(words.slice(1));
+
+    return text === undefined ? undefined : { text, words: [program] };
   }
 
   if (!SHELL_NAME_RE.test(program)) {
@@ -674,8 +682,11 @@ const innerScript = (words: string[]): string | undefined => {
   }
 
   const { operand, runsArgument } = readShellOptions(words.slice(1));
+  const text = runsArgument ? words[operand + 1] : undefined;
 
-  return runsArgument ? words[operand + 1] : undefined;
+  return text === undefined
+    ? undefined
+    : { text, words: words.slice(0, operand + 1) };
 };
 
 const NO_WORDS: string[] = [];
@@ -750,10 +761,10 @@ const readEvents = (
       events.push(command);
 
       if (inner !== undefined) {
-        events.push({ kind: "shell", words: command.words });
+        events.push({ kind: "shell", words: inner.words });
         open.push({
           depth: 0,
-          events: onInner(inner),
+          events: onInner(inner.text),
           isInSubshell: isInSubshell || script.events.length > 1,
           next: 0,
         });
