@@ -107,7 +107,7 @@ export const resolveInterpolationDefaults = (value: string): string =>
 
 // Named volumes cannot start with a path prefix, so only path-shaped
 // sources are bind mounts.
-export const PATH_LIKE = /^(?:[/.~]|[A-Za-z]:)/u;
+const PATH_LIKE = /^(?:[/.~]|[A-Za-z]:)/u;
 
 export interface VolumeMount {
   source: string | undefined;
@@ -282,7 +282,7 @@ const ENGINE_SOCKET = /\/(?:containerd\/containerd|podman\/podman)\.sock$/u;
  * A mount of the Docker socket itself, of the directory that holds it, or of
  * the socket of another container engine.
  */
-export type DockerSocketMount = "socket" | "directory" | "engine";
+type DockerSocketMount = "socket" | "directory" | "engine";
 
 /**
  * How the entry hands the container the Docker socket: a bind mount of the

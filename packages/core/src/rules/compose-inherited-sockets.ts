@@ -20,7 +20,7 @@ export const isReadOnlyProxy = (config: ComposeMapping): boolean =>
   isSocketProxy(config) && socketProxyRisk(config) === undefined;
 
 /** A container that gets the raw socket which only a proxy may hold. */
-export interface InheritedSocket {
+interface InheritedSocket {
   path: readonly (string | number)[];
   /** The service whose mounts it takes, for `volumes_from`. */
   source?: string;

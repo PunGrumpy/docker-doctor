@@ -9,7 +9,7 @@ import type { ComposeMapping, ComposeValue } from "../types/index";
 import { resolvedComposeString } from "./compose-mounts";
 
 /** One entry of a service that hands the container raw devices of the host. */
-export interface DeviceRisk {
+interface DeviceRisk {
   /** The entry as a message quotes it. */
   entry: string;
   field: "device_cgroup_rules" | "devices";

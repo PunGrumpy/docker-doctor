@@ -11,7 +11,7 @@ import {
 } from "./package-managers";
 import type { PackageCommand } from "./package-managers";
 
-export interface PackageCache {
+interface PackageCache {
   /** Whether the command removes the cache itself, as `dnf clean all` does. */
   cleans: (command: PackageCommand) => boolean;
   /** Where the cache is. It is gone when one of them is. */
