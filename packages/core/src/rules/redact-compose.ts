@@ -342,6 +342,30 @@ const findSecretTexts = (nodes: readonly (Node | Pair)[]): FoundSecrets[] =>
     ];
   });
 
+const ESCAPED_DOLLAR = "$$";
+
+// Compose hands the text to BuildKit with `$` for each `$$`, so `$$PG` is a variable
+// there. The places are those in the text as the file writes it.
+const findInlineSecrets = (source: string): Span[] => {
+  const parts = source.split(ESCAPED_DOLLAR);
+  const places: number[] = [];
+  let start = 0;
+
+  for (const part of parts) {
+    // Behind the part stands the `$` of the next pair, or the end of the text.
+    for (let at = start; at <= start + part.length; at += 1) {
+      places.push(at);
+    }
+
+    start += part.length + ESCAPED_DOLLAR.length;
+  }
+
+  return findDockerfileSecrets(parts.join("$").split("\n")).map((place) => ({
+    end: places[place.end],
+    start: places[place.start],
+  }));
+};
+
 // A service can hold its whole Dockerfile as one text.
 const findInlineDockerfileSecrets = (
   nodes: readonly (Node | Pair)[],
@@ -352,7 +376,7 @@ const findInlineDockerfileSecrets = (
       ? [
           {
             scalar: file,
-            spans: findDockerfileSecrets((file.source ?? "").split("\n")),
+            spans: findInlineSecrets(file.source ?? ""),
           },
         ]
       : []

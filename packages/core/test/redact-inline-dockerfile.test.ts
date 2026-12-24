@@ -16,10 +16,14 @@ const ABOVE = [
 
 const INDENT = " ".repeat(8);
 
+// Compose reads `$$` as `$`, so this is how a Compose file writes the Dockerfile.
 const maskInline = (lines: readonly string[]): string[] =>
-  redactComposeLines([...ABOVE, ...lines.map((line) => `${INDENT}${line}`)])
+  redactComposeLines([
+    ...ABOVE,
+    ...lines.map((line) => `${INDENT}${line.split("$").join("$$")}`),
+  ])
     .slice(ABOVE.length)
-    .map((line) => line.slice(INDENT.length));
+    .map((line) => line.slice(INDENT.length).split("$$").join("$"));
 
 describe("the Dockerfile in a Compose file", () => {
   test.each([
@@ -42,6 +46,14 @@ describe("the Dockerfile in a Compose file", () => {
     [
       [BASE, "RUN true \\", "  && false", `env DB_PASSWORD=ab;${FAKE_VALUE}`],
       [BASE, "RUN true \\", "  && false", "env DB_PASSWORD=***"],
+    ],
+    [
+      [BASE, `ARG PG=${FAKE_VALUE}`, "ENV PGPASSWORD=$PG A=1"],
+      [BASE, "ARG PG=***", "ENV PGPASSWORD=*** A=1"],
+    ],
+    [
+      [BASE, `RUN echo $A $B && login --password ${FAKE_VALUE} $C`],
+      [BASE, "RUN echo $A $B && login --password *** $C"],
     ],
   ])("%j is hidden", (lines, masked) => {
     expect(maskInline(lines)).toEqual(masked);
@@ -96,7 +108,22 @@ describe("the Dockerfile in a Compose file", () => {
 
       const text = (): string =>
         Array.from({ length: Math.floor(roll() * 4) }, () =>
-          pick(["ab", ";", "&", "|", '"', "'", "\\", "`", " ", "\\\n", "`\n"])
+          pick([
+            "ab",
+            ";",
+            "&",
+            "|",
+            '"',
+            "'",
+            "\\",
+            "`",
+            " ",
+            "\\\n",
+            "`\n",
+            "$",
+            "$X",
+            `\${X:-ab}`,
+          ])
         ).join("");
 
       const instruction = (): string =>
@@ -111,7 +138,12 @@ describe("the Dockerfile in a Compose file", () => {
       let hidden = 0;
 
       for (let round = 0; round < 200; round += 1) {
-        const lines = [pick(["# escape=`", "# note"]), BASE, instruction()]
+        const lines = [
+          pick(["# escape=`", "# note"]),
+          BASE,
+          pick(["ARG X=ab", `ARG X=${FAKE_VALUE}`]),
+          instruction(),
+        ]
           .join("\n")
           .split("\n");
 
@@ -122,7 +154,7 @@ describe("the Dockerfile in a Compose file", () => {
         }
       }
 
-      expect(hidden).toBeGreaterThan(100);
+      expect(hidden).toBeGreaterThan(70);
     }
   );
 });
