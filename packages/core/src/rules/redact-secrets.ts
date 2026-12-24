@@ -1196,6 +1196,25 @@ const omit = (text: string, gaps: Iterable<Span>): Joined => {
   return { joined: parts.join(""), places };
 };
 
+const omitMatches = (text: string, regex: RegExp): Joined =>
+  omit(
+    text,
+    findMatches(text, regex).map(({ 0: gap, index }) => ({
+      end: index + gap.length,
+      start: index,
+    }))
+  );
+
+// The spans of a joined text at the places they had before.
+const placeSpans = (
+  spans: readonly Span[],
+  places: readonly number[]
+): Span[] =>
+  spans.map(({ end, start }) => ({
+    end: places[end - 1] + 1,
+    start: places[start],
+  }));
+
 const ESCAPED_BY_BACKTICK_RE = /`./gsu;
 
 // Reads each command of a text by itself. The quotes of `"$(curl "<url>" -o f)"`
@@ -1219,10 +1238,10 @@ const inEachCommand =
             moveSpans(inner, -start)
           );
 
-          return find(joined, escapeCharacter).map((span) => ({
-            end: start + places[span.end - 1] + 1,
-            start: start + places[span.start],
-          }));
+          return moveSpans(
+            placeSpans(find(joined, escapeCharacter), places),
+            start
+          );
         });
   };
 
@@ -1447,22 +1466,13 @@ const findAllSecrets: FindSpans = inEachCommand((text, escapeCharacter) => [
 const omitContinuations = (
   text: string,
   escapeCharacter: EscapeCharacter
-): Joined =>
-  omit(
-    text,
-    findMatches(text, LINE_CONTINUATION_RE[escapeCharacter]).map(
-      ({ 0: gap, index }) => ({ end: index + gap.length, start: index })
-    )
-  );
+): Joined => omitMatches(text, LINE_CONTINUATION_RE[escapeCharacter]);
 
 // A key, a flag or a token that a line break splits is one word here.
 const findJoinedSecrets: FindSpans = (text, escapeCharacter) => {
   const { joined, places } = omitContinuations(text, escapeCharacter);
 
-  return findAllSecrets(joined, escapeCharacter).map(({ end, start }) => ({
-    end: places[end - 1] + 1,
-    start: places[start],
-  }));
+  return placeSpans(findAllSecrets(joined, escapeCharacter), places);
 };
 
 /**
@@ -1489,6 +1499,13 @@ export const findTextSecrets = (
     ...findAllSecrets(spaced, escapeCharacter),
     ...findJoinedSecrets(text, escapeCharacter),
   ];
+};
+
+/** The secrets in a text without what `gap` matches, at their places in it. */
+export const findSecretsAcross = (text: string, gap: RegExp): Span[] => {
+  const { joined, places } = omitMatches(text, gap);
+
+  return placeSpans(findTextSecrets(joined), places);
 };
 
 // A blank that BuildKit does not take for the end of a line, as `\s` finds it.
@@ -1750,10 +1767,7 @@ const findEnvInstructionSecrets = (
     ...variables,
   ];
 
-  return moveSpans(spans, joined.indexOf(written)).map((span) => ({
-    end: places[span.end - 1] + 1,
-    start: places[span.start],
-  }));
+  return placeSpans(moveSpans(spans, joined.indexOf(written)), places);
 };
 
 /**

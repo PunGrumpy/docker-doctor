@@ -1,10 +1,11 @@
 import { splitNames } from "../parsers/ignore-comment";
 import { findRuleByName } from "../rules/index";
 import {
+  findSecretsAcross,
   findTextSecrets,
   maskSpans,
-  redactSecrets,
 } from "../rules/redact-secrets";
+import type { Span } from "../rules/redact-secrets";
 import type {
   Diagnostic,
   FileIgnores,
@@ -26,28 +27,22 @@ export interface IgnoreResult<T extends Diagnostic = Diagnostic> {
 
 const MAX_UNKNOWN_NAME_LENGTH = 80;
 
-// Controls, format characters (zero-width, bidi, tag characters) and the line
-// and paragraph separators. The warning goes to a terminal, and the name is
+// Controls and format characters (zero-width, bidi, tag characters) that are no
+// blanks, which part two names. The warning goes to a terminal, and the name is
 // whatever the comment's author typed.
-const HIDDEN_CHARS_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{E0000}-\u{E007F}]+/gu;
+const HIDDEN_CHARS_RE = /(?:(?!\s)[\p{Cc}\p{Cf}\u{E0000}-\u{E007F}])+/gu;
 
-const BLANK_RE = /\s/u;
-
-// The text without its hidden characters, so they cannot split a credential
-// that would otherwise be masked. One that is a blank parts two words, so it
-// stays as a space.
 const withoutHiddenCharacters = (text: string): string =>
-  text.replaceAll(HIDDEN_CHARS_RE, (hidden) =>
-    BLANK_RE.test(hidden) ? " " : ""
-  );
+  text.replaceAll(HIDDEN_CHARS_RE, "");
 
-// A reason without a secret stays as written, hidden characters included.
-const redactReason = (reason: string): string => {
-  const plain = withoutHiddenCharacters(reason);
-  const masked = redactSecrets(plain);
-
-  return masked === plain ? redactSecrets(reason) : masked;
-};
+// A hidden character can split the flag in front of a secret, and it can part
+// that flag from the word before it. The text is read with them and without.
+const findSecrets = (text: string): Span[] => [
+  ...findTextSecrets(text),
+  ...(withoutHiddenCharacters(text) === text
+    ? []
+    : findSecretsAcross(text, HIDDEN_CHARS_RE)),
+];
 
 const capName = (name: string): string =>
   name.length > MAX_UNKNOWN_NAME_LENGTH
@@ -58,18 +53,20 @@ const capName = (name: string): string =>
 // It is read with its commas and with blanks for them. A comma parts a flag
 // from its value here, and it can also belong to a password.
 const describeUnknownNames = (namesText: string): string => {
-  const text = withoutHiddenCharacters(namesText);
-  const spaced = text.replaceAll(",", " ");
+  const spaced = namesText.replaceAll(",", " ");
 
   const secrets = [
-    ...findTextSecrets(text),
-    ...(spaced === text ? [] : findTextSecrets(spaced)),
+    ...findSecrets(namesText),
+    ...(spaced === namesText ? [] : findSecrets(spaced)),
   ];
 
-  const shown = splitNames(maskSpans(text, secrets));
+  const shown = splitNames(maskSpans(namesText, secrets));
   const unknown = shown.filter((name) => findRuleByName(name) === undefined);
   const noun = unknown.length === 1 ? "rule" : "rules";
-  const quoted = unknown.map((name) => `"${capName(name)}"`).join(", ");
+
+  const quoted = unknown
+    .map((name) => `"${capName(withoutHiddenCharacters(name))}"`)
+    .join(", ");
 
   return `unknown ${noun} ${quoted} in an ignore comment`;
 };
@@ -197,7 +194,10 @@ export const applyIgnores = <T extends Diagnostic>(
     } else {
       suppressed.push({
         ...diagnostic,
-        reason: match.reason === null ? null : redactReason(match.reason),
+        reason:
+          match.reason === null
+            ? null
+            : maskSpans(match.reason, findSecrets(match.reason)),
       });
     }
   }
