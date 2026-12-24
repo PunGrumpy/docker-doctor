@@ -333,6 +333,10 @@ describe("redactSecrets", () => {
     { name: "GitHub", token: `ghp_${"a1".repeat(18)}` },
     { name: "GitHub fine-grained", token: `github_pat_${"a1".repeat(20)}` },
     { name: "AWS access key id", token: `AKIA${"A1".repeat(8)}` },
+    { name: "Stripe", token: `sk_live_${"a1".repeat(12)}` },
+    { name: "GitLab", token: `glpat-${"a1".repeat(10)}` },
+    { name: "Slack bot", token: `xoxb-1234567890-${"a1".repeat(12)}` },
+    { name: "Google", token: `AIza${"a1".repeat(17)}b` },
   ];
 
   test.each(providerTokens)(
