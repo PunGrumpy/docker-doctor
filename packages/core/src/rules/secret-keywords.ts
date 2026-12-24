@@ -45,9 +45,25 @@ const OTHER_SECRET_KEY_PATTERNS: readonly RegExp[] = [
   /(?:^|[_-])api_key(?:[_-]|$)/iu,
   /(?:^|[_-])apikey(?:[_-]|$)/iu,
   /(?:^|[_-])private_key(?:[_-]|$)/iu,
-  /(?:^|[_-])auth(?:[_-]|$)/iu,
   // GITHUB_PAT; the trailing separator keeps PATH and PATTERN out.
   /(?:^|[_-])pat(?:[_-]|$)/iu,
+];
+
+const AUTH_WORD = /(?:^|[_-])auth(?:[_-]|$)/iu;
+
+// These match a key in its normal form. A bare `PWD` is the working directory, and a
+// bare `TOKENS` is a count, so both need the word in front of them.
+const NORMAL_KEY_PATTERNS: readonly RegExp[] = [
+  /_(?:pwd|pw)$/iu,
+  /passphrase(?:_|$)/iu,
+  /(?:^|_)passwords$/iu,
+  /(?:^|_)api_keys$/iu,
+  /(?:^|_)(?:access|api|auth|bearer|refresh)_?tokens$/iu,
+  /(?:^|_)(?:access|api|auth|bearer|refresh)token$/iu,
+  /(?:^|_)clientsecret$/iu,
+  /apikey$/iu,
+  // The key that Laravel encrypts with.
+  /^app_key$/iu,
 ];
 
 // The last word of a key that describes a secret instead of holding it.
@@ -113,25 +129,92 @@ const PUBLIC_WORD = /(?:^|[_-])public(?:[_-]|$)/iu;
 // build check skips the word anywhere in the key.
 const VERSION_WORD = /(?:^|[_-])version(?:[_-]|$)/iu;
 
+// The last word of a key that tells how a program uses a secret or where it asks for
+// one. The mask still hides the value, since showing a secret costs more than hiding a
+// host name.
+const SETTING_WORDS = [
+  "alg",
+  "algo",
+  "arn",
+  "audience",
+  "backend",
+  "domain",
+  "endpoint",
+  "engine",
+  "format",
+  "hasher",
+  "host",
+  "hostname",
+  "interval",
+  "issuer",
+  "iterations",
+  "port",
+  "prefix",
+  "realm",
+  "region",
+  "rounds",
+  "scope",
+  "scopes",
+  "strategy",
+] as const;
+
+const SETTING_SUFFIX = new RegExp(`_(?:${SETTING_WORDS.join("|")})$`, "iu");
+
+const OAUTH_RE = /oAuth/gu;
+const CAMEL_BOUNDARY_RE = /(?<=[a-z0-9])(?=[A-Z])/gu;
+const SEPARATORS_RE = /[._-]+/gu;
+const LAST_DIGIT_RE = /(?<=[a-z])\d$/iu;
+
+// `clientSecret`, `app.client-secret` and `App__Client__Secret` as `client_secret`, and
+// `DB_PASSWORD2` without its number.
+const toNormalForm = (key: string): string =>
+  key
+    .replaceAll(OAUTH_RE, "oauth")
+    .replaceAll(CAMEL_BOUNDARY_RE, "_")
+    .replaceAll(SEPARATORS_RE, "_")
+    .replace(LAST_DIGIT_RE, "");
+
+// `MAX_ACCESS_TOKENS` is a number of tokens.
+const TOKEN_NUMBER_RE = /^(?:max|min|num)_(?:\w+_)?tokens$/iu;
+
+const holdsSecretWord = (key: string): boolean =>
+  (TOKEN_WORD.test(key) && !TOKEN_BOUND.test(key)) ||
+  OTHER_SECRET_KEY_PATTERNS.some((regex) => regex.test(key));
+
+const isDescription = (key: string): boolean =>
+  SECRET_DESCRIPTOR_SUFFIX.test(key) || PUBLIC_WORD.test(key);
+
+const isSecretAsWritten = (key: string): boolean =>
+  !isDescription(key) && (holdsSecretWord(key) || AUTH_WORD.test(key));
+
+// `auth` counts only as written. In `app.auth.mode` or `authButton` it is a topic.
+const isSecretInNormalForm = (key: string): boolean =>
+  !isDescription(key) &&
+  !TOKEN_NUMBER_RE.test(key) &&
+  (holdsSecretWord(key) ||
+    NORMAL_KEY_PATTERNS.some((regex) => regex.test(key)));
+
 /**
- * Whether a printed value under this key is masked. It ignores the version
- * allowance, because an unmasked token costs more than a masked version.
+ * Whether a printed value under this key is masked. It ignores the version allowance
+ * and the words of a setting, because an unmasked token costs more than a masked
+ * version.
  */
-export const isMaskedSecretKey = (key: string): boolean => {
-  if (SECRET_DESCRIPTOR_SUFFIX.test(key) || PUBLIC_WORD.test(key)) {
+export const isMaskedSecretKey = (key: string): boolean =>
+  isSecretAsWritten(key) || isSecretInNormalForm(toNormalForm(key));
+
+/** Whether the secrets rules report a literal value under this key. */
+export const isSecretKey = (key: string): boolean => {
+  const normal = toNormalForm(key);
+
+  if (SETTING_SUFFIX.test(normal)) {
     return false;
   }
 
-  const hasTokenWord = TOKEN_WORD.test(key) && !TOKEN_BOUND.test(key);
-
   return (
-    hasTokenWord || OTHER_SECRET_KEY_PATTERNS.some((regex) => regex.test(key))
+    (!VERSION_WORD.test(key) && isSecretAsWritten(key)) ||
+    (!VERSION_WORD.test(normal) && isSecretInNormalForm(normal))
   );
 };
-
-/** Whether the secrets rules report a literal value under this key. */
-export const isSecretKey = (key: string): boolean =>
-  !VERSION_WORD.test(key) && isMaskedSecretKey(key);
 
 const CREDENTIAL_FREE_URL = /^[a-z][a-z0-9+.-]*:\/\/[^@/\s]*(?:\/|$)/iu;
 
