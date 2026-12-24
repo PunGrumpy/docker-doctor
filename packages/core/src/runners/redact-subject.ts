@@ -1,6 +1,9 @@
 // The mask of version 0.13.0. A fingerprint is a hash of the text that this mask
 // gives, and saved baselines hold these hashes. A change here gives their findings
-// another fingerprint, so this file shares no pattern with `redact-secrets.ts`.
+// another fingerprint, so this file has patterns of its own for where a secret can
+// stand. It shares the tests for a secret name, a secret value and a provider token
+// with the mask for output, so a new name or token prefix there does change the
+// fingerprints of the lines that hold one.
 import { looksSecret, maskSpans } from "../rules/redact-secrets";
 import type { Span } from "../rules/redact-secrets";
 import {
