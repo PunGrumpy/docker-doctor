@@ -3,6 +3,7 @@ import { parseAddArgs } from "./add-args";
 import type { BuildOptions } from "./build-scope";
 import {
   BuildScope,
+  collectDeclaredNames,
   declareArgs,
   expandIn,
   readGlobalScope,
@@ -46,6 +47,7 @@ interface OpenStage extends Stage {
 }
 
 interface Build {
+  declaredNames: ReadonlySet<string>;
   globalScope: Scope;
   options: BuildOptions;
   scope: BuildScope;
@@ -73,8 +75,8 @@ const readAdd = (
 };
 
 // BuildKit gives each stage a PATH when its base image sets none.
-const createImageScope = (): BuildScope => {
-  const scope = new BuildScope();
+const createImageScope = (declaredNames: ReadonlySet<string>): BuildScope => {
+  const scope = new BuildScope(declaredNames);
 
   scope.set("PATH", { state: "set" });
 
@@ -84,7 +86,7 @@ const createImageScope = (): BuildScope => {
 const runInstruction = (
   inst: DockerfileInstruction,
   stage: OpenStage,
-  { globalScope, options, scope }: Build
+  { declaredNames, globalScope, options, scope }: Build
 ): void => {
   const { args, instruction, line } = inst;
 
@@ -104,7 +106,9 @@ const runInstruction = (
 
     // An image keeps the trigger for builds that do not see these variables.
     if (trigger?.instruction === "ADD") {
-      stage.adds.push(readAdd(trigger, createImageScope(), options));
+      stage.adds.push(
+        readAdd(trigger, createImageScope(declaredNames), options)
+      );
     }
   }
 };
@@ -230,8 +234,14 @@ export const resolveStages = (
 ): Stage[] => {
   const globalScope = readGlobalScope(instructions, options);
   const stages = splitStages(instructions, globalScope, options);
+  const declaredNames = collectDeclaredNames(instructions, options);
 
-  runStages(stages, { globalScope, options, scope: createImageScope() });
+  runStages(stages, {
+    declaredNames,
+    globalScope,
+    options,
+    scope: createImageScope(declaredNames),
+  });
 
   return stages;
 };

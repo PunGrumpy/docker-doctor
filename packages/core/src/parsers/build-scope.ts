@@ -2,6 +2,7 @@ import type { DockerfileInstruction } from "../types/index";
 import type { Scope, Variable } from "./expand-word";
 import { expandWord, toVariable } from "./expand-word";
 import { GO_SPACE_RE, trimGoSpace } from "./go-space";
+import { toTriggerInstruction } from "./onbuild-trigger";
 
 /**
  * The arguments a build passes, as with `--build-arg`. Null is one that it
@@ -71,21 +72,39 @@ const splitRawWords = (text: string, escapeCharacter: string): string[] => {
   return start === -1 ? words : [...words, text.slice(start)];
 };
 
+// The base image may set a variable that the file only uses, as the Jupyter
+// images set the one in `USER ${NB_UID}`.
+const SET_BY_BASE_IMAGE: Variable = { state: "unset" };
+
 /**
  * The variables of a build. A file can build many stages on one and each on the
  * one before, so they share a scope that goes back to where a stage began.
  */
 export class BuildScope implements Scope {
+  // Undefined for a scope that no image adds to.
+  readonly #declaredNames: ReadonlySet<string> | undefined;
   // What each change replaced.
   readonly #replaced: [name: string, variable: Variable | undefined][] = [];
   readonly #variables = new Map<string, Variable>();
 
+  /**
+   * `declaredNames` are the names that the file declares anywhere. One of them
+   * that is not in scope is a mistake, and is empty in the build.
+   */
+  constructor(declaredNames?: ReadonlySet<string>) {
+    this.#declaredNames = declaredNames;
+  }
+
   get(name: string): Variable | undefined {
-    return this.#variables.get(name);
+    const variable = this.#variables.get(name);
+
+    return variable === undefined && this.#declaredNames?.has(name) === false
+      ? SET_BY_BASE_IMAGE
+      : variable;
   }
 
   set(name: string, variable: Variable): void {
-    this.#replaced.push([name, this.get(name)]);
+    this.#replaced.push([name, this.#variables.get(name)]);
     this.#variables.set(name, variable);
   }
 
@@ -189,6 +208,30 @@ export const setEnv = (
       scope.set(name.text, toVariable(value));
     }
   }
+};
+
+/** The names of every `ARG` and `ENV` of the file, in any stage or trigger. */
+export const collectDeclaredNames = (
+  instructions: readonly DockerfileInstruction[],
+  { escapeCharacter = DEFAULT_ESCAPE }: BuildOptions
+): Set<string> => {
+  const names = new Set<string>();
+
+  for (const inst of instructions) {
+    const { args, instruction } = toTriggerInstruction(inst) ?? inst;
+
+    if (instruction === "ARG") {
+      for (const word of splitRawWords(args, escapeCharacter)) {
+        names.add(word.split("=", 1)[0]);
+      }
+    } else if (instruction === "ENV") {
+      for (const [name] of readEnvPairs(args, escapeCharacter)) {
+        names.add(name);
+      }
+    }
+  }
+
+  return names;
 };
 
 /** What a FROM line can use: the ARGs above the first one. */

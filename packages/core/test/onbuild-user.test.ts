@@ -13,7 +13,7 @@ const linesOf = (rule: string, content: string) =>
 describe("no-root-user with an ONBUILD trigger that a child stage runs", () => {
   test.each([
     ["FROM a:1 AS b\nUSER app\nONBUILD USER root\nFROM b", 3],
-    ["FROM a:1 AS b\nUSER app\nONBUILD USER $U\nFROM b", 3],
+    ["ARG U=app\nFROM a:1 AS b\nUSER app\nONBUILD USER $U\nFROM b", 4],
     ["FROM a:1 AS b\nUSER app\nARG U=0\nONBUILD USER $U\nFROM b", 4],
     ["FROM a:1 AS b\nONBUILD ARG U=root\nFROM b\nUSER $U", 4],
     ["FROM a:1 AS b\nONBUILD ENV U=root\nONBUILD USER $U\nFROM b", 3],

@@ -46,7 +46,7 @@ const SPELLINGS: [name: string, write: (source: string) => string][] = [
   ["in a chain", (source) => `ARG A=${source}\nENV B=$A\nADD $B /d/`],
   ["in a fallback", (source) => `ADD \${U:-${source}} /d/`],
   ["behind a plus", (source) => `ENV D=1\nADD \${D:+${source}} /d/`],
-  ["after an empty variable", (source) => `ADD \${X}${source} /d/`],
+  ["after an empty variable", (source) => `ARG X=\nADD \${X}${source} /d/`],
 ];
 
 // Ways to bring the variables into the stage of the ADD.
@@ -89,7 +89,6 @@ describe("no-add-remote with a variable in --checksum", () => {
   const add = "ADD --checksum=$SUM https://example.com/a /d/";
 
   test.each([
-    `FROM a:1\n${add}`,
     `FROM a:1\nARG SUM=\n${add}`,
     `FROM a:1\nENV SUM=""\n${add}`,
     `ARG SUM=sha256:abc\nFROM a:1\n${add}`,
@@ -101,6 +100,7 @@ describe("no-add-remote with a variable in --checksum", () => {
   });
 
   test.each([
+    `FROM a:1\n${add}`,
     `FROM a:1\nARG SUM\n${add}`,
     `FROM a:1\nARG SUM=sha256:abc\n${add}`,
     `FROM a:1\nENV SUM=sha256:abc\n${add}`,

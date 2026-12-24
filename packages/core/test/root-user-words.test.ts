@@ -44,7 +44,7 @@ const SPELLINGS: [name: string, write: (user: string) => string][] = [
   ["behind a prefix", (user) => `ARG U=x-${user}\nUSER \${U#x-}`],
   ["before a suffix", (user) => `ARG U=${user}-x\nUSER \${U%-*}`],
   ["in a replacement", (user) => `ARG U=x\nUSER \${U/x/${user}}`],
-  ["glued to an empty variable", (user) => `USER ${user}\${X}`],
+  ["glued to an empty variable", (user) => `ARG X=\nUSER ${user}\${X}`],
 ];
 
 const inOneStage = (user: string) => `FROM node:22\n${user}\n`;
@@ -88,8 +88,6 @@ const withGlobalArg = (user: string, arg: string) =>
 
 describe("no-root-user with a variable", () => {
   test.each([
-    ["nothing declares", `USER $APP_USER`],
-    ["nothing declares, with a group", `USER \${UID}:1000`],
     ["is empty", `ARG U=\nUSER $U`],
     ["a plus leaves empty", `ARG DEV\nUSER \${DEV:+node}`],
     ["an ONBUILD declares", `ONBUILD ARG U=node\nUSER $U`],
@@ -104,6 +102,8 @@ describe("no-root-user with a variable", () => {
     ["holds one that may", `ARG UID\nENV RUN_AS=$UID\nUSER $RUN_AS:0`],
     ["BuildKit fills in", `ARG TARGETARCH\nUSER $TARGETARCH`],
     ["BuildKit cannot read", `USER "$U`],
+    ["the base image may set", `USER $NB_USER`],
+    ["the base image may set, with a group", `USER root\nUSER \${NB_UID}:0`],
   ])("that %s is not reported", (_name, lines) => {
     expect(isReported(inOneStage(lines))).toBe(false);
   });
@@ -140,7 +140,7 @@ describe("no-root-user with a variable", () => {
 
   test("says what the user resolves to", () => {
     const [named] = check(inOneStage("ARG U=root\nUSER $U"));
-    const [empty] = check(inOneStage("USER $U"));
+    const [empty] = check(inOneStage("ENV U=\nUSER $U"));
 
     expect(named?.message).toStartWith(
       "The container runs as root, since 'USER $U' resolves to 'root' by default."
