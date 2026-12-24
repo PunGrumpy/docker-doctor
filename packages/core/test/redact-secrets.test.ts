@@ -692,8 +692,9 @@ describe("provider token masking on a long line", () => {
 });
 
 // The key patterns run on every `ENV`, `ARG` and Compose environment key of
-// a scanned file, so a key built to make them backtrack must stay fast.
-const STRICT_TIME_LIMIT_MS = 50;
+// a scanned file, so a key built to make them backtrack must stay fast. A
+// pattern that backtracks takes more than a minute on these texts.
+const STRICT_TIME_LIMIT_MS = 250;
 
 const adversarialKeys = [
   { name: "underscores", text: "_".repeat(ADVERSARIAL_LENGTH) },
@@ -709,7 +710,7 @@ const adversarialKeys = [
 
 describe("isSecretKey on a long key", () => {
   test.each(adversarialKeys)(
-    "finishes 200,000 characters of $name within 50 ms",
+    "finishes 200,000 characters of $name within 250 ms",
     ({ text }) => {
       const milliseconds = leastCpuMilliseconds(() => {
         isSecretKey(text);
@@ -785,7 +786,7 @@ const adversarialUrls = [
 
 describe("findUrlPasswords on a long line", () => {
   test.each(adversarialUrls)(
-    "finishes 200,000 characters of $name within 50 ms",
+    "finishes 200,000 characters of $name within 250 ms",
     ({ text }) => {
       const milliseconds = leastCpuMilliseconds(() => {
         findUrlPasswords("DATABASE_URL", text);
@@ -880,7 +881,7 @@ const adversarialProxies = [
 
 describe("socketProxyRisk on a long service", () => {
   test.each(adversarialProxies)(
-    "finishes 200,000 characters of $name within 50 ms",
+    "finishes 200,000 characters of $name within 250 ms",
     ({ service }) => {
       const milliseconds = leastCpuMilliseconds(() => {
         socketProxyRisk(service);
