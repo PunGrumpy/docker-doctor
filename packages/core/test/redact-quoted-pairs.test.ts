@@ -165,6 +165,12 @@ const QUOTED_TEXTS: readonly ((
     `RUN ["psql", ${quote}host=${other}db${other} password=${password}${quote}, 1]`,
   (password, quote, other) =>
     `RUN echo [${other}a${other}, 1] && psql ${quote}password=${password}${quote}`,
+  (password, quote, other) =>
+    `RUN psql ${quote}sep=${other},${other} password=${password}${quote}`,
+  (password, quote, other) =>
+    `RUN psql ${quote}host=${other}:${other};password=${password} a=b${quote}`,
+  (password, quote, other) =>
+    `RUN psql ${quote}list=[${other},${other}] password=${password}${quote}`,
 ];
 
 // All of these can be a part of a password in quotes. A `:` is left out, because

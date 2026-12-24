@@ -130,7 +130,8 @@ const BARE_VALUE_RE = /(?:[^\s;&|\\"']|\\.|["'](?!\s*[,\]]))*/suy;
 const isQuote = (character: string | undefined): boolean =>
   character === '"' || character === "'";
 
-const OPENS_ITEM_RE = /(?<=[[{,:]\s*)["']/uy;
+// The text of the item follows. The second quote of `sep=',' a=b` opens none.
+const OPENS_ITEM_RE = /(?<=[[{,:]\s*)["'](?=[^\s,;&|)\]}])/uy;
 
 // A quote in front of a comma can close an item of a list, as in
 // `["API_KEY=<value>","run"]`. It is a part of the value when the last quote of
