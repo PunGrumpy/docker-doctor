@@ -426,3 +426,34 @@ export const findProviderTokens = (text: string): SecretPlace[] =>
       isRealToken(match) ? [{ end: index + match.length, start: index }] : []
     )
   );
+
+const PRIVATE_KEY_RE =
+  /-----BEGIN (?:[A-Z]{1,12} ){0,2}PRIVATE KEY(?: BLOCK)?-----/gu;
+
+const PRIVATE_KEY_END = "-----END";
+
+// A line of the key, not the `...` of a sample.
+const KEY_TEXT_RE = /[A-Za-z\d+/]{8}/u;
+
+/** Where the text of each PEM private key starts and ends. */
+export const findPrivateKeys = (text: string): SecretPlace[] => {
+  const places: SecretPlace[] = [];
+  let readTo = 0;
+
+  for (const { 0: header, index } of findMatches(text, PRIVATE_KEY_RE)) {
+    if (index >= readTo) {
+      const start = index + header.length;
+      const footer = text.indexOf(PRIVATE_KEY_END, start);
+      const end = footer === -1 ? text.length : footer;
+      const key = text.slice(start, end);
+
+      readTo = end;
+
+      if (KEY_TEXT_RE.test(key) && DIGIT.test(key)) {
+        places.push({ end, start });
+      }
+    }
+  }
+
+  return places;
+};
