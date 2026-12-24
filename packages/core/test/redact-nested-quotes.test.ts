@@ -33,6 +33,7 @@ const COMMANDS = [
   "npm config set _authToken · && npm ci",
   "echo hi; curl -u · https://x.test",
   "curl -u· https://x.test",
+  "echo root:· | chpasswd",
 ];
 
 // Commands that take a password hash, which often starts with a `$`.

@@ -163,6 +163,14 @@ test.each([
     String.raw`RUN cd "C:\temp\"; curl.exe "https://h.example/x?token=${FAKE_VALUE}" -o a.zip; tar "a.zip"`,
     "96ea16ec4ab1a99a",
   ],
+  [`RUN echo 'root:'"$PW" | chpasswd`, "b82bbc6ba6670de3"],
+  [`RUN echo "root:""$PW" | chpasswd`, "6861c8c754b5f257"],
+  [String.raw`RUN sh -c "echo root:\"\$PW\" | chpasswd"`, "0974064732f685b8"],
+  [String.raw`RUN sh -c "echo 'root:'\"\$PW\" | chpasswd"`, "68b60f46787ca0b5"],
+  [
+    String.raw`RUN sh -c 'echo '\''root:'\''"$PW" | chpasswd'`,
+    "7c9a62cbcf96f03f",
+  ],
 ])("%s keeps its fingerprint", (instruction, fingerprint) => {
   expect(fingerprintOf(instruction)).toBe(fingerprint);
 });

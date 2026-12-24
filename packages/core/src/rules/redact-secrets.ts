@@ -15,7 +15,6 @@ import { ARRAY_START, findQuotedCommands } from "../parsers/quoted-commands";
 import {
   findCommandStringEnd,
   findShellStrings,
-  findStringEnd,
 } from "../parsers/shell-strings";
 import { findMatches } from "../text";
 import type { DockerfileInstruction } from "../types";
@@ -291,34 +290,21 @@ const PASSWORD_ARGUMENTS: readonly PasswordArgument[] = [
   },
 ];
 
-// A name that every lead and the chpasswd pipe holds. Most lines hold none,
-// and a file is masked one joined run at a time, so this keeps the scans
-// below off them.
+// A name that every lead holds. Most lines hold none, and a file is masked one
+// joined run at a time, so this keeps the scans below off them.
 const PASSWORD_COMMAND_RE =
-  /docker|sshpass|mysql|mariadb|redis-cli|requirepass|masterauth|chpasswd/u;
+  /docker|sshpass|mysql|mariadb|redis-cli|requirepass|masterauth/u;
 
 // One command holds one password, so the scan of a lead ends at the first
 // one. `sshpass -p <value> ssh -p 2222 host` keeps its port.
 const PASSWORD_ARGUMENT_WORD_LIMIT = 12;
 
 // `echo 'root:<value>' | chpasswd`, also with `printf` and through `sudo`.
-// The scan starts at the pipe and reads back to the start of the word or the
-// string before it. What a string can belong to is looked for within a fixed
-// window, so many pipes on a line cost little.
 const CHPASSWD_PIPE_RE = /\|[ \t]*(?:sudo[ \t]+)?chpasswd(?![\w-])/gu;
-const CHPASSWD_WINDOW = 1024;
 
-// A user name in front of the last string, `echo root:"two words" | chpasswd`,
-// and what the value holds between them. Both stand in one word.
-const CHPASSWD_USER_BEFORE_RE = /(?:^|["'])[^\s:"'|;&/]+:(?<value>.*)$/u;
-
-// One entry without quotes.
-const CHPASSWD_WORD_RE =
-  /^[^\s:"'|;&/]+:(?<value>[^\s"'|;&\\]+)(?<tail>(?:\\n)?)$/u;
-
-// Inside quotes a value may hold a blank or a `;`, and a line break or `\n`
-// parts one entry from the next. A user name holds no colon, and no `/`, which
-// a `sed 's/^/root:/'` has.
+// A value may hold a blank or a `;`, and a line break or `\n` parts one entry
+// from the next. A user name holds no colon, and no `/`, which a
+// `sed 's/^/root:/'` has.
 const CHPASSWD_USER_RE = /^[^\s:"'/]+$/u;
 const CHPASSWD_ENTRY_RE = /(?:(?!\\n)[^\n])+/gu;
 
@@ -809,116 +795,217 @@ const findPasswordArgument = (
   return [];
 };
 
-// The values of the `user:<value>` entries in `inner`, which starts
-// at `from` in the text.
-const findQuotedChpasswdValues = (inner: string, from: number): Span[] =>
-  findMatches(inner, CHPASSWD_ENTRY_RE).flatMap(({ 0: entry, index }) => {
-    const colon = entry.indexOf(":");
-    const start = from + index;
+const moveSpans = (spans: readonly Span[], by: number): Span[] =>
+  spans.map(({ end, start }) => ({ end: by + end, start: by + start }));
 
-    return CHPASSWD_USER_RE.test(entry.slice(0, Math.max(colon, 0)))
-      ? [{ end: start + entry.length, start: start + colon + 1 }]
+// What is left of a text without its gaps, and where each character was.
+interface Joined {
+  joined: string;
+  places: readonly number[];
+}
+
+const omit = (text: string, gaps: Iterable<Span>): Joined => {
+  const places: number[] = [];
+  const parts: string[] = [];
+  let from = 0;
+
+  const keep = (end: number) => {
+    parts.push(text.slice(from, end));
+
+    for (let index = from; index < end; index += 1) {
+      places.push(index);
+    }
+  };
+
+  for (const { end, start } of gaps) {
+    keep(start);
+    from = end;
+  }
+
+  keep(text.length);
+
+  return { joined: parts.join(""), places };
+};
+
+const omitMatches = (text: string, regex: RegExp): Joined =>
+  omit(
+    text,
+    findMatches(text, regex).map(({ 0: gap, index }) => ({
+      end: index + gap.length,
+      start: index,
+    }))
+  );
+
+// The spans of a joined text at the places they had before.
+const placeSpans = (
+  spans: readonly Span[],
+  places: readonly number[]
+): Span[] =>
+  spans.map(({ end, start }) => ({
+    end: places[end - 1] + 1,
+    start: places[start],
+  }));
+
+// The last of the strings that starts at `place` or before it.
+const findStringAt = (
+  strings: readonly Span[],
+  place: number
+): Span | undefined => {
+  let low = 0;
+  let high = strings.length;
+
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+
+    if (strings[middle].start <= place) {
+      low = middle + 1;
+    } else {
+      high = middle;
+    }
+  }
+
+  return strings[low - 1];
+};
+
+// The passwords of the `user:<value>` entries in a text.
+const findEntryPasswords = (
+  text: string,
+  isSecret: (value: string) => boolean
+): Span[] =>
+  findMatches(text, CHPASSWD_ENTRY_RE).flatMap(({ 0: entry, index }) => {
+    const colon = entry.indexOf(":");
+    const isEntry = CHPASSWD_USER_RE.test(entry.slice(0, Math.max(colon, 0)));
+
+    return isEntry && isSecret(entry.slice(colon + 1))
+      ? [{ end: index + entry.length, start: index + colon + 1 }]
       : [];
   });
 
 const BLANK_RE = /[ \t]/u;
-const NOT_A_SPACE_RE = /\S/u;
-const NOT_A_SPACE_OR_PIPE_RE = /[^\s|]/u;
+const BACKSLASH_RE = /\\/u;
+const WORD_CHARACTER_RE = /[^\s;&|]/u;
 
-// The place in front of the characters before `end` that the pattern matches,
-// not before `from`.
-const skipBack = (
-  text: string,
-  end: number,
-  character: RegExp,
-  from = 0
-): number => {
+// The place in front of the characters before `end` that the pattern matches.
+const skipBack = (text: string, end: number, character: RegExp): number => {
   let place = end;
 
-  while (place > from && character.test(text[place - 1])) {
+  while (place > 0 && character.test(text[place - 1])) {
     place -= 1;
   }
 
   return place;
 };
 
-// Where the string that ends the text can open. In a script that stands in a
-// string itself, each quote has a backslash in front of it. Elsewhere such a
-// quote is a character of the string.
-const findLastOpenings = (text: string): number[] => {
-  const close = text.length - 1;
-  const quote = text[close];
+const isEscaped = (text: string, place: number): boolean =>
+  (place - skipBack(text, place, BACKSLASH_RE)) % 2 === 1;
 
-  if (!isQuote(quote)) {
-    return [];
+// Where the string opens that the quote at `close` closes. A quote without a
+// partner is a character of its word.
+const findOpening = (text: string, close: number): number => {
+  let opening = close;
+
+  do {
+    opening = text.lastIndexOf(text[close], opening - 1);
+  } while (opening > 0 && isEscaped(text, opening));
+
+  return opening === -1 ? close : opening;
+};
+
+// Where the word that ends at `end` starts. It is read from its end, so an odd
+// quote further left changes nothing.
+const findWordStart = (text: string, end: number): number => {
+  let start = end;
+
+  while (
+    start > 0 &&
+    (WORD_CHARACTER_RE.test(text[start - 1]) || isEscaped(text, start - 1))
+  ) {
+    start -= 1;
+
+    if (isQuote(text[start]) && !isEscaped(text, start)) {
+      start = findOpening(text, start);
+    }
   }
 
-  const nearest = text.lastIndexOf(quote, close - 1);
-  const farthest = Math.max(-1, close - CHPASSWD_WINDOW);
-  let opening = nearest;
+  return start;
+};
 
-  while (opening > farthest && text[opening - 1] === "\\") {
-    opening = text.lastIndexOf(quote, opening - 1);
-  }
+// A variable, or the output of a command. In a script that stands in a string,
+// `sh -c "echo root:\"\$PW\" | chpasswd"`, its marks are part of the value.
+const MARKED_REFERENCE_RE = /^[\\"']*\$(?:\w+|\{\w+\}|\([^()]*\))[\\"']*$/u;
+
+const isWordSecret = (value: string): boolean =>
+  isMaskedSecretValue(value) && !MARKED_REFERENCE_RE.test(value);
+
+// The passwords in the word that ends at `end`, as a shell reads it. A password
+// that opens in the string of its user name ends in front of a closing quote.
+const findWordPasswords = (text: string, end: number): Span[] => {
+  const from = findWordStart(text, end);
+  const word = text.slice(from, end);
+
+  const strings = findShellStrings(word).filter(({ start }) =>
+    isQuote(word[start])
+  );
+
+  const { joined, places } = omit(
+    word,
+    strings.flatMap((string) => [
+      { end: string.start + 1, start: string.start },
+      { end: string.end, start: string.end - 1 },
+    ])
+  );
+
+  const passwords = findEntryPasswords(joined, isWordSecret).map((password) => {
+    const start = places[password.start - 1] + 1;
+    const isInString = (findStringAt(strings, start - 1)?.end ?? 0) > start;
+
+    return {
+      end: isInString
+        ? places[password.end - 1] + 1
+        : (places[password.end] ?? word.length),
+      start,
+    };
+  });
+
+  return moveSpans(passwords, from);
+};
+
+// The passwords in front of the quote at `close`. In a script that stands in a
+// string itself, a backslash stands in front of each quote, and what lies between
+// two of them can hold blanks. Where a text is read line by line, the string can
+// open in an earlier line.
+const findQuotedPasswords = (text: string, close: number): Span[] => {
+  const from = text.lastIndexOf(text[close], close - 1) + 1;
+  const accounts = text.slice(from, close);
+
+  const isOpen = isEscaped(text, close)
+    ? from > 0 && accounts.includes(":")
+    : findOpening(text, close) === close;
+
+  const end = isOpen ? skipBack(text, close, BACKSLASH_RE) : close + 1;
 
   return [
-    nearest,
-    ...(opening !== nearest &&
-    opening > farthest &&
-    findStringEnd(text, opening) === text.length
-      ? [opening]
-      : []),
-  ].filter((place) => place !== -1 && place < close - 1);
+    ...moveSpans(findEntryPasswords(accounts, isMaskedSecretValue), from),
+    ...findWordPasswords(text, end),
+  ];
 };
 
 const findChpasswdValues = (text: string): Span[] =>
   findMatches(text, CHPASSWD_PIPE_RE).flatMap(({ index: pipe }) => {
-    const entries = text.slice(0, skipBack(text, pipe, BLANK_RE));
-    const openings = findLastOpenings(entries);
+    const end = skipBack(text, pipe, BLANK_RE);
 
-    if (openings.length === 0) {
-      const word = entries.slice(
-        skipBack(entries, entries.length, NOT_A_SPACE_OR_PIPE_RE)
-      );
-
-      const { tail = "", value = "" } =
-        CHPASSWD_WORD_RE.exec(word)?.groups ?? {};
-
-      const end = entries.length - tail.length;
-
-      return [{ end, start: end - value.length }];
-    }
-
-    return openings.flatMap((end) => {
-      const word = entries.slice(
-        skipBack(
-          entries,
-          end,
-          NOT_A_SPACE_RE,
-          Math.max(0, end - CHPASSWD_WINDOW)
-        ),
-        end
-      );
-
-      const value = CHPASSWD_USER_BEFORE_RE.exec(word)?.groups?.value;
-
-      return [
-        ...findQuotedChpasswdValues(entries.slice(end + 1, -1), end + 1),
-        ...(value === undefined ? [] : [{ end, start: end - value.length }]),
-      ];
-    });
+    return isQuote(text[end - 1])
+      ? findQuotedPasswords(text, end - 1)
+      : findWordPasswords(text, end);
   });
 
 const findCommandPasswords: FindSpans = (text) =>
   PASSWORD_COMMAND_RE.test(text)
-    ? [
-        ...PASSWORD_ARGUMENTS.flatMap((argument) =>
-          findMatches(text, argument.lead).flatMap((lead) =>
-            findPasswordArgument(text, lead.index + lead[0].length, argument)
-          )
-        ),
-        ...findChpasswdValues(text),
-      ]
+    ? PASSWORD_ARGUMENTS.flatMap((argument) =>
+        findMatches(text, argument.lead).flatMap((lead) =>
+          findPasswordArgument(text, lead.index + lead[0].length, argument)
+        )
+      )
     : [];
 
 // What follows a value. A password can start with one of the characters that
@@ -1004,27 +1091,6 @@ const SHELL_FINDERS: readonly Finder[] = [
   { find: findQueries, needs: "?" },
 ];
 
-// The last of the strings that starts at `place` or before it.
-const findStringAt = (
-  strings: readonly Span[],
-  place: number
-): Span | undefined => {
-  let low = 0;
-  let high = strings.length;
-
-  while (low < high) {
-    const middle = Math.floor((low + high) / 2);
-
-    if (strings[middle].start <= place) {
-      low = middle + 1;
-    } else {
-      high = middle;
-    }
-  }
-
-  return strings[low - 1];
-};
-
 // The last line of a string can hold a setting, as in `echo "[default]\n\` above
 // `aws_secret_access_key = <value>" > ~/.aws/credentials`. The command goes on
 // behind that string.
@@ -1059,6 +1125,7 @@ const TEXT_FINDERS: readonly Finder[] = [
   { find: findValues(ENV_SPACE_FORM_RE, isSecretEnv), needs: "" },
   { find: findValues(MAPPING_LINE_RE, isSecretMapping), needs: ":" },
   { find: findProviderTokens, needs: "" },
+  { find: findChpasswdValues, needs: "chpasswd" },
   { find: findValues(JSON_PAIR_RE, isSecretJson), needs: '"' },
   { find: findValues(XML_ELEMENT_RE, isSecretEnv), needs: "</" },
   { find: findSettingsInCommand, needs: "=" },
@@ -1209,57 +1276,6 @@ const findPlainSecrets: FindSpans = (text, escapeCharacter) => {
     ...findWith(TEXT_FINDERS, rest, escapeCharacter),
   ];
 };
-
-const moveSpans = (spans: readonly Span[], by: number): Span[] =>
-  spans.map(({ end, start }) => ({ end: by + end, start: by + start }));
-
-// What is left of a text without its gaps, and where each character was.
-interface Joined {
-  joined: string;
-  places: readonly number[];
-}
-
-const omit = (text: string, gaps: Iterable<Span>): Joined => {
-  const places: number[] = [];
-  const parts: string[] = [];
-  let from = 0;
-
-  const keep = (end: number) => {
-    parts.push(text.slice(from, end));
-
-    for (let index = from; index < end; index += 1) {
-      places.push(index);
-    }
-  };
-
-  for (const { end, start } of gaps) {
-    keep(start);
-    from = end;
-  }
-
-  keep(text.length);
-
-  return { joined: parts.join(""), places };
-};
-
-const omitMatches = (text: string, regex: RegExp): Joined =>
-  omit(
-    text,
-    findMatches(text, regex).map(({ 0: gap, index }) => ({
-      end: index + gap.length,
-      start: index,
-    }))
-  );
-
-// The spans of a joined text at the places they had before.
-const placeSpans = (
-  spans: readonly Span[],
-  places: readonly number[]
-): Span[] =>
-  spans.map(({ end, start }) => ({
-    end: places[end - 1] + 1,
-    start: places[start],
-  }));
 
 const ESCAPED_BY_BACKTICK_RE = /`./gsu;
 
@@ -1874,6 +1890,7 @@ const SUBJECT_FINDERS: readonly Finder[] = [
     needs: "set",
   },
   { find: findCommandPasswords, isSecret: isMaskedSecretValue, needs: "" },
+  { find: findChpasswdValues, needs: "chpasswd" },
 ];
 
 const CLOSING_MARKS_RE = /^(?:\\*["'`])+(?:$|[,\]])/u;

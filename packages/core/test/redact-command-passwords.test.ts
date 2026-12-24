@@ -169,21 +169,28 @@ describe("redactSecretLines on a command password below a continuation", () => {
   });
 });
 
-const ACCOUNT_LISTS: readonly [string, (accounts: string[]) => string[]][] = [
+type Layout = (accounts: string[]) => string[];
+
+// The password stands as the quotes around the list need it.
+const ACCOUNT_LISTS: readonly [string, string, Layout][] = [
   [
     "single quotes",
+    FAKE,
     (accounts) => [`RUN printf '${accounts.join("\\n")}' | chpasswd`],
   ],
   [
     "double quotes",
+    FAKE,
     (accounts) => [`RUN printf "${accounts.join("\\n")}" | sudo chpasswd`],
   ],
   [
     "a script in quotes",
+    FAKE,
     (accounts) => [`RUN sh -c 'printf "${accounts.join("\\n")}" | chpasswd'`],
   ],
   [
     "a continued string",
+    FAKE,
     (accounts) => [
       'RUN echo "\\',
       ...accounts.map((account) => `${account}\\n\\`),
@@ -192,33 +199,65 @@ const ACCOUNT_LISTS: readonly [string, (accounts: string[]) => string[]][] = [
   ],
   [
     "a heredoc",
+    FAKE,
     (accounts) =>
       `RUN <<EOF\necho "${accounts.join("\n")}" | chpasswd\nEOF`.split("\n"),
+  ],
+  [
+    "single quotes that each password holds too",
+    String.raw`fake'\''value1`,
+    (accounts) => [`RUN printf '${accounts.join("\\n")}' | chpasswd`],
+  ],
+  [
+    "double quotes that each password holds too",
+    String.raw`fake\"value1`,
+    (accounts) => [`RUN printf "${accounts.join("\\n")}" | chpasswd`],
+  ],
+  [
+    "two kinds of quotes",
+    FAKE,
+    (accounts) => [
+      `RUN printf '${accounts.join("\\n")}\\n'"${accounts.join("\\n")}" | chpasswd`,
+    ],
+  ],
+  [
+    "quotes in front of a quoted variable",
+    FAKE,
+    (accounts) => [
+      `RUN printf '${accounts.join("\\n")}\\nlast:'"$LAST" | chpasswd`,
+    ],
+  ],
+  [
+    "quotes in front of a variable",
+    FAKE,
+    (accounts) => [
+      `RUN printf '${accounts.join("\\n")}\\nlast:'$LAST | chpasswd`,
+    ],
   ],
 ];
 
 describe("a long text in front of a pipe to chpasswd", () => {
   test.each(ACCOUNT_LISTS)(
     "hides each password of 200 accounts in %s",
-    (_name, layout) => {
-      const withPassword = (password: string): string[] =>
+    (_name, password, layout) => {
+      const accountsWith = (value: string): string[] =>
         layout(
-          Array.from(
-            { length: 200 },
-            (_item, index) => `user${index}:${password}`
-          )
+          Array.from({ length: 200 }, (_item, index) => `user${index}:${value}`)
         );
 
-      expect(redactSecretLines(withPassword(FAKE))).toEqual(
-        withPassword("***")
+      expect(redactSecretLines(accountsWith(password))).toEqual(
+        accountsWith("***")
       );
     }
   );
 
-  test("hides a password of 2,000 characters without quotes", () => {
+  test.each([
+    ["without quotes", ""],
+    ["with quotes at its end", '"fake value"'],
+  ])("hides a password of 2,000 characters %s", (_name, end) => {
     expect(
       redactSecretLines([
-        `RUN echo root:${"fakevalue1".repeat(200)} | chpasswd`,
+        `RUN echo root:${"fakevalue1".repeat(200)}${end} | chpasswd`,
       ])
     ).toEqual(["RUN echo root:*** | chpasswd"]);
   });
@@ -309,10 +348,30 @@ describe("the command password scan on a long line", () => {
     expect(milliseconds).toBeLessThan(1000);
   });
 
-  test(
-    "reads 20,000 accounts in a string that never closes in linear time",
-    () => {
-      const text = `printf "${"user:fake1\\n".repeat(20_000)}\\" | chpasswd`;
+  test.each([
+    [
+      "accounts in a string that never closes",
+      'printf "',
+      String.raw`user:fake1\n`,
+      String.raw`\"`,
+    ],
+    ["strings in one password", "echo root:", `'fake'"value"`, ""],
+    [
+      "escaped quotes in one password",
+      "echo root:'",
+      String.raw`fake'\''`,
+      "'",
+    ],
+    [
+      "pipes behind two strings",
+      "true",
+      String.raw`; echo 'a:b\na:'"$B" | chpasswd`,
+      "",
+    ],
+  ])(
+    "reads 20,000 %s in linear time",
+    (_name, start, unit, end) => {
+      const text = `${start}${unit.repeat(20_000)}${end} | chpasswd`;
 
       const milliseconds = cpuMilliseconds(() => {
         redactSecrets(text);
