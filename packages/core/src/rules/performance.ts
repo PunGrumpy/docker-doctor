@@ -1,8 +1,11 @@
 import { parseCopyArgs } from "../parsers/add-args";
 import { parseExecForm } from "../parsers/exec-form";
+import {
+  onlyPrints,
+  runText,
+  splitAtSeparators,
+} from "../parsers/printed-commands";
 import { runCommandWords } from "../parsers/run-commands";
-import { stripRunFlags } from "../parsers/run-flags";
-import { maskQuotedText } from "../parsers/shell-quotes";
 import { isDefaultYarnInstall } from "../parsers/yarn-args";
 import type {
   Diagnostic,
@@ -32,7 +35,6 @@ const LEADING_INSTALL_RE =
 
 const PIP_INSTALL_RE = /pip\s+install(?<pipArgs>.*)/isu;
 const NO_DEPS_FLAGS = new Set(["--no-deps", "--no-dependencies"]);
-const SHELL_SEPARATOR_RE = /&&|\|\||[;|]/gu;
 const WHITESPACE_RE = /\s+/u;
 const WHITESPACE_RUNS_RE = /\s+/gu;
 const QUOTE_RE = /["']/gu;
@@ -77,111 +79,10 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 // `.`, `..`, `./pkg`, `../pkg` and `/app`, each with optional `[extras]`.
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
-const PRINTERS = new Set(["echo", "printf"]);
-
-// A command that only prints. `printf -v` keeps its text in a variable, so the
-// first word of a `printf` has to start like a text.
-const PRINTING_RE =
-  /^\s*(?:echo(?!\S)|printf\s+(?:--\s|"[^"$-]|'[^'-]|[%A-Za-z]))/u;
-
-// What may stand beside an `echo`.
-const SILENT_RE = /^\s*(?:$|(?:\[\[?|exit|false|test|true)(?!\S))/u;
-
-// What takes a value or the output of a command into a script: a `$`, a backtick,
-// `%NAME%` in cmd.exe, `<(…)`, `>(…)`, and `=(…)` in zsh. Each shell has its own
-// ways to run a text with one.
-const EXPANSION_RE = /[$\u0060]|%[^%]+%|[<>=]\(/u;
-
-// The characters that end no command and no text in any shell. PowerShell takes
-// a curly quote for a straight one, and `^` escapes a quote in cmd.exe.
-const PLAIN = String.raw`[^\r\n"&'();<>\\^{|}\u2018-\u201e]`;
-
-const QUOTED = [
-  String.raw`"(?:[^\r\n"\\\u201c-\u201e]|\\[^\r\n"\u201c-\u201e])*"`,
-  String.raw`'(?:[^\r\n"&'\\^|\u2018-\u201e]|\\[^\r\n"&'^|\u2018-\u201e]|"[^\r\n"&'\\^|\u2018-\u201e]*")*'`,
-];
-
-// PowerShell and cmd.exe end a text at `\"`, so what stands between two of them
-// has to be plain.
-const UNQUOTED = String.raw`(?:${PLAIN}|\\${PLAIN})*`;
-const ESCAPED_QUOTES = `"(?:${UNQUOTED}\\\\"${UNQUOTED}\\\\")+${UNQUOTED}"`;
-
-// stderr or a device. The text in a file such as `/dev/shm/install.sh` may run
-// later.
-const REDIRECT = String.raw`>(?:&[12]|>?\s*/dev/(?:null|stderr|stdout|tty))(?![^\s;&|])`;
-
-// The parts of a script that every shell splits into the same commands. A pipe,
-// a bracket or a `\` outside quotes is no such part. Without brackets a command
-// ends only at the next `&&`, `||` or `;`.
-const PART_RE = new RegExp(
-  [
-    `${PLAIN}+`,
-    ...QUOTED,
-    ESCAPED_QUOTES,
-    REDIRECT,
-    String.raw`&&|\|\||;`,
-  ].join("|"),
-  "uy"
-);
-
-// On Node a text of 20 million characters overflows the stack of the pattern.
-const MAX_PRINTED_LENGTH = 10_000;
-
-const isPlainScript = (script: string): boolean => {
-  let at = 0;
-
-  while (at < script.length) {
-    PART_RE.lastIndex = at;
-
-    if (!PART_RE.test(script)) {
-      return false;
-    }
-
-    at = PART_RE.lastIndex;
-  }
-
-  return true;
-};
-
-// Whether a script does no more than print and test. `[[ _ -eq 1 ]]` and
-// `printf %n` evaluate a text, which runs nothing without an expansion.
-const onlyPrints = (script: string, commands: readonly string[]): boolean =>
-  script.length <= MAX_PRINTED_LENGTH &&
-  !EXPANSION_RE.test(script) &&
-  commands.every(
-    (command) => PRINTING_RE.test(command) || SILENT_RE.test(command)
-  ) &&
-  isPlainScript(script);
-
-// The commands of a RUN, split at `&&`, `||`, `;` and `|` outside quotes. One
-// that only prints is left out, because `echo "run npm install first"`
-// installs nothing. A heredoc keeps all, because `args` joins its lines and the
-// next command may follow an `echo` there.
-const shellCommands = ({
-  args,
-  heredocHeader,
-}: DockerfileInstruction): string[] => {
-  const script = stripRunFlags(args);
-
-  if (PRINTERS.has(parseExecForm(script)?.[0] ?? "")) {
-    return [];
-  }
-
-  const masked = maskQuotedText(script);
-  const commands: string[] = [];
-  let start = 0;
-
-  for (const match of masked.matchAll(SHELL_SEPARATOR_RE)) {
-    commands.push(script.slice(start, match.index));
-    start = match.index + match[0].length;
-  }
-
-  commands.push(script.slice(start));
-
-  return heredocHeader === undefined && onlyPrints(script, commands)
-    ? commands.filter((command) => !PRINTING_RE.test(command))
-    : commands;
-};
+// The text commands of a RUN. A heredoc keeps all, because `args` joins its lines
+// and the next command may follow an `echo` there.
+const shellCommands = (inst: DockerfileInstruction): string[] =>
+  onlyPrints(inst) ? [] : splitAtSeparators(runText(inst));
 
 const startsWithInstall = (words: string[]): boolean =>
   (words[0] === "yarn" && isDefaultYarnInstall(words.slice(1))) ||
