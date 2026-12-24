@@ -9,11 +9,7 @@ import {
   setEnv,
 } from "./build-scope";
 import type { Scope, Word } from "./expand-word";
-import {
-  collectGlobalArgDefaults,
-  parseFromArgs,
-  resolveFromVariables,
-} from "./image-ref";
+import { parseFromArgs, resolveFromVariables } from "./image-ref";
 import { toTriggerInstruction } from "./onbuild-trigger";
 
 export interface StageWord {
@@ -114,9 +110,10 @@ const runInstruction = (
 };
 
 const splitStages = (
-  instructions: readonly DockerfileInstruction[]
+  instructions: readonly DockerfileInstruction[],
+  globalScope: Scope,
+  options: BuildOptions
 ): OpenStage[] => {
-  const argDefaults = collectGlobalArgDefaults(instructions);
   const stages: OpenStage[] = [];
   const stagesByName = new Map<string, OpenStage>();
 
@@ -152,7 +149,7 @@ const splitStages = (
 
       openStage(
         inst.line,
-        resolveFromVariables(base ?? "", argDefaults),
+        resolveFromVariables(base ?? "", globalScope, options.escapeCharacter),
         name?.toLowerCase()
       );
     } else {
@@ -211,13 +208,10 @@ export const resolveStages = (
   instructions: readonly DockerfileInstruction[],
   options: BuildOptions = {}
 ): Stage[] => {
-  const stages = splitStages(instructions);
+  const globalScope = readGlobalScope(instructions, options);
+  const stages = splitStages(instructions, globalScope, options);
 
-  runStages(stages, {
-    globalScope: readGlobalScope(instructions, options),
-    options,
-    scope: createImageScope(),
-  });
+  runStages(stages, { globalScope, options, scope: createImageScope() });
 
   return stages;
 };

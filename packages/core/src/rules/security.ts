@@ -178,8 +178,9 @@ const describeBasePinIssue = (
       ? "does not specify a tag"
       : "uses the mutable 'latest' tag";
 
-  return resolved === imagePart
-    ? `Base image '${imagePart}' ${problem}.`
+  // Without a variable there are only quotes and escapes to drop.
+  return resolved === imagePart || !imagePart.includes("$")
+    ? `Base image '${resolved}' ${problem}.`
     : `Base image '${imagePart}' resolves to '${resolved}' by default, which ${problem}.`;
 };
 
@@ -241,7 +242,8 @@ export const pinImageVersion: DockerfileRule = {
   check(instructions, file, context) {
     const diagnostics: Diagnostic[] = [];
     const isEarlierStage = createStageLookup(instructions);
-    const argDefaults = collectGlobalArgDefaults(instructions);
+    const escapeCharacter = context?.directives?.escape;
+    const argDefaults = collectGlobalArgDefaults(instructions, escapeCharacter);
 
     const report = (line: number, problem: string): void => {
       diagnostics.push(
@@ -257,7 +259,7 @@ export const pinImageVersion: DockerfileRule = {
     };
 
     for (const inst of instructions) {
-      const problems = describeImageSources(inst, context?.directives?.escape);
+      const problems = describeImageSources(inst, escapeCharacter);
 
       for (const problem of problems) {
         report(inst.line, problem);
@@ -267,7 +269,11 @@ export const pinImageVersion: DockerfileRule = {
         inst.instruction === "FROM" ? parseFromArgs(inst.args).base : null;
 
       if (hasText(imagePart)) {
-        const resolved = resolveFromVariables(imagePart, argDefaults);
+        const resolved = resolveFromVariables(
+          imagePart,
+          argDefaults,
+          escapeCharacter
+        );
 
         const issue = basePinIssue(
           imagePart,
