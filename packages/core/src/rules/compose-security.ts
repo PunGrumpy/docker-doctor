@@ -175,6 +175,10 @@ const CAPABILITY_RISKS = new Map([
 const SECURITY_OPT_RISKS = new Map([
   ["apparmor:unconfined", "turns off the AppArmor profile"],
   ["label:disable", "turns off SELinux separation"],
+  [
+    "label:type:spc_t",
+    "runs it as SELinux's super privileged container type, which nothing confines",
+  ],
   ["seccomp:unconfined", "turns off the syscall filter"],
   [
     "systempaths:unconfined",
