@@ -1,0 +1,525 @@
+services:
+  web:
+    image: nginx
+=====
+version: "3.8"
+services:
+  web:
+    image: nginx:latest
+    restart: "no"
+    ports: ["8080:80", "127.0.0.1:9000:90"]
+    depends_on:
+      - db
+  db:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: <SECRET>
+    deploy:
+      resources:
+        limits: {cpus: "1", memory: 1g}
+=====
+x-common: &common
+  restart: always
+  mem_limit: 512m
+  environment: &env
+    API_TOKEN: <SECRET>
+    MODE: prod
+services:
+  a:
+    <<: *common
+    image: node:22
+  b:
+    <<: [*common, {privileged: true}]
+    image: redis
+    environment:
+      <<: *env
+      MODE: dev
+  c: *common
+=====
+services:
+  root:
+    image: alpine:3.20
+    privileged: yes
+    cap_add: [ALL, SYS_ADMIN, CAP_SYS_MODULE]
+    security_opt:
+      - seccomp:unconfined
+      - apparmor=unconfined
+      - label:disable
+    pid: host
+    ipc: "host"
+    uts: host
+    userns_mode: host
+    cgroup: host
+    network_mode: host
+=====
+services:
+  sock:
+    image: portainer/portainer-ce:2.21.0
+    use_api_socket: true
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /:/host
+      - ${HOME}/.ssh:/root/.ssh
+      - ./src:/app
+      - ..:/up
+      - type: bind
+        source: /etc
+        target: /host/etc
+        read_only: true
+      - \\.\pipe\docker_engine:\\.\pipe\docker_engine
+      - C:\Users\me:/me
+      - data:/data
+volumes:
+  data:
+    driver: local
+    driver_opts: {type: none, o: bind, device: /var/run}
+=====
+services:
+  proxy:
+    image: tecnativa/docker-socket-proxy:0.3
+    environment:
+      - POST=1
+      - CONTAINERS=1
+      - EXEC=${EXEC:-1}
+    ports:
+      - "2375:2375"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+  strict:
+    image: wollomatic/socket-proxy:1
+    command: -allowPOST=.* -allowfrom=0.0.0.0/0
+    volumes: ["/run/docker.sock:/run/docker.sock:ro"]
+=====
+services:
+  gateway:
+    image: docker/mcp-gateway
+    command:
+      - --verify-signatures=false
+      - --block-secrets=0
+      - --allow-unauthenticated
+    environment:
+      DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS: "true"
+    ports: [8811]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+=====
+services:
+  ollama:
+    image: ollama/ollama:0.5.0
+    ports:
+      - target: 11434
+        published: 11434
+        host_ip: 0.0.0.0
+  qdrant:
+    image: qdrant/qdrant:v1
+    ports: ["[::]:6333:6333"]
+    env_file: .env
+  webui:
+    image: ghcr.io/open-webui/open-webui:main
+    environment:
+      WEBUI_AUTH: false
+    network_mode: service:ollama
+=====
+models:
+  llm:
+    model: ai/gemma3
+  pinned: {model: "ai/smollm2:360M-Q4_K_M"}
+services:
+  chat:
+    build: .
+    models:
+      - llm
+      - missing
+  other:
+    image: app:1
+    models:
+      llm: {endpoint_var: URL}
+      gone:
+  provider:
+    provider:
+      type: model
+      options: {model: ai/llama3.2:latest}
+=====
+services:
+  base:
+    image: debian
+    environment: [API_TOKEN=<SECRET>]
+    ports: ["80:80"]
+  child:
+    extends:
+      service: base
+    privileged: true
+    ports: ["81:80", "80:80"]
+  other:
+    extends: {file: common.yaml, service: base}
+  loop:
+    extends: loop
+=====
+services:
+  web:
+    image: nginx:1.27
+    privileged: true
+    ports: ["80:80"]
+    volumes: ["/:/host"]
+---
+services:
+  web:
+    privileged: !reset null
+    ports: !override ["127.0.0.1:80:80"]
+    volumes: !reset []
+  db:
+    image: !override postgres:latest
+...
+=====
+services:
+  hooks:
+    image: alpine:3
+    pre_start:
+      - image: busybox
+        privileged: true
+        environment: [DB_PASSWORD=<SECRET>]
+        command: ["true"]
+    post_start:
+      - command: ./x.sh
+        user: root
+        privileged: true
+        environment:
+          - API_TOKEN=<SECRET>
+    pre_stop:
+      - command: ["y"]
+        environment: {JWT_SECRET: <SECRET>}
+=====
+# docker-doctor-ignore-file require-restart-policy, require-resource-limits -- a demo
+services:
+  # docker-doctor-ignore pin-service-image
+  web:
+    # docker-doctor-ignore docker-doctor/pin-service-image -- on purpose
+    image: nginx:latest # docker-doctor-ignore no-version-key
+    privileged: true
+    command: |
+      # docker-doctor-ignore no-privileged-service
+      echo hi
+# docker-doctor-ignore
+=====
+services:
+  web:
+    image: ${IMAGE:-nginx}:${TAG:-${OTHER:-latest}}
+    privileged: ${PRIV:-true}
+    ports: ["${PORT:-80}:80", "${IP:-0.0.0.0}:81:81"]
+    environment:
+      API_TOKEN: ${API_TOKEN:-<SECRET>}
+      JWT_SECRET: ${JWT_SECRET:?required}
+      DB_PASSWORD: $$<SECRET>
+      URL: postgres://app:<SECRET>@db/app
+      EMPTY:
+    build:
+      args:
+        API_KEY: <SECRET>
+=====
+services:
+  web:
+    image: nginx:1
+    command: >-
+      server
+      --requirepass <SECRET>
+
+      --password <SECRET>
+    environment:
+      DB_PASSWORD: |2-
+          <SECRET>
+      API_TOKEN: >
+        <SECRET>
+      JWT_SECRET: "a b\
+        c"
+=====
+services:
+  __proto__: {image: nginx}
+  constructor:
+    image: nginx
+    environment: {__proto__: x, toString: y}
+  "a.b": {image: "nginx"}
+  ? [c, d]
+  : image: nginx
+  1: {image: redis}
+  null: {image: busybox}
+=====
+services:
+  web:
+    image: nginx:1
+    ports:
+    - 80
+    - "80:80"
+    - "80:80"
+    - 80-90:80-90/udp
+    cap_add: ["ALL", 'all', CAP_ALL]
+=====
+include:
+  - other.yaml
+  - path: x.yaml
+services:
+  web:
+    image: ""
+    models: [nowhere]
+  empty:
+  build: {build: {context: ., dockerfile_inline: "FROM debian\nUSER root\n"}}
+=====
+services: {web: {image: nginx, ports: ["80:80"], environment: ["API_TOKEN=<SECRET>", "A=b"], depends_on: {db: {condition: service_started}}}, db: {image: 'mysql:latest', volumes: ['/etc:/x', "./a:/b:rw"]}}
+=====
+services:
+  job:
+    image: alpine:3
+    deploy: {mode: replicated-job}
+    restart: no
+  once:
+    image: alpine:3
+    restart: ${POLICY:-no}
+  main:
+    image: alpine:3
+    restart: on-failure:3
+    healthcheck: {test: ["CMD", "true"]}
+    depends_on:
+      once: {condition: service_completed_successfully}
+      job: {condition: service_healthy, required: false}
+  needs:
+    image: alpine:3
+    depends_on: [main]
+=====
+services:
+  first:
+    image: &img nginx:latest
+    volumes: &vols
+      - &sock /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: &home ~/.aws
+        target: /aws
+    environment: &secrets
+      - DB_PASSWORD=<SECRET>
+  second:
+    image: *img
+    volumes: *vols
+    environment: *secrets
+  third:
+    image: *img
+    volumes: [*sock, "/home:/h"]
+=====
+apiVersion: v1
+kind: List
+items: []
+=====
+name: demo
+networks:
+  shared: {external: true}
+  inner: {internal: true}
+services:
+  llm:
+    image: ollama/ollama
+    networks: [shared]
+    expose: ["11434"]
+  runner:
+    image: docker/model-runner:latest
+    networks:
+      inner: {aliases: [x]}
+    ports: ["12434:12434"]
+  secret:
+    image: app@sha256:24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b2945d1036d1dc68d
+    environment:
+      - "API_TOKEN=<SECRET>"
+      - SMTP_PASS=<SECRET>
+      - PASSWORD_FILE=/run/secrets/x
+      - AWS_ACCESS_KEY=<SECRET>
+=====
+services:
+
+  spaced :
+    image : nginx
+
+    # a note
+    ports :
+      - "80:80"   # why
+
+      -   published: "81"
+          target: 81
+  tab:	{image: redis}
+=====
+services:
+  web:
+    image: nginx:1
+    build: .
+    environment: {API_TOKEN: <SECRET>, A: 1}
+    depends_on: [db]
+    networks: [a]
+    logging: {driver: json-file}
+    command: serve
+    dns: 1.1.1.1
+    volumes: [/etc:/x, "a:/b"]
+    ports: ["80:80"]
+    cap_add: [ALL]
+---
+services:
+  web:
+    build: {context: x, args: [API_KEY=<SECRET>]}
+    environment: [A=2, B, DB_PASSWORD=<SECRET>]
+    depends_on: {db: {condition: service_healthy}, x: }
+    networks: {b: }
+    logging: {driver: syslog, options: {a: b}}
+    command: null
+    dns: [8.8.8.8]
+    volumes: [/home:/x, {type: bind, source: /, target: /b}]
+    ports: [{target: 80, published: 80}, "80:80"]
+    cap_add: [SYS_ADMIN, ALL]
+    restart: always
+=====
+services:
+  web: &web
+    image: nginx:1
+    privileged: true
+    cap_add:
+      - ALL
+      - !reset SYS_ADMIN
+    environment: !override
+      API_TOKEN: <SECRET>
+    <<: !reset {pid: host}
+---
+services:
+  web: !override
+    image: redis
+    privileged: true
+---
+services: !reset
+=====
+b: &b [*b]
+services: &s
+  web: {image: nginx, extra: *s}
+=====
+services:
+  web:
+    image: nginx:1
+    environment: !!set {API_TOKEN, "A=b"}
+    volumes: !!omap [a: /etc, b: /x]
+    labels: !!binary aGk=
+    ports: [80: 90, 0x50, 1_000, .5, 2026-01-01]
+    ? !!str privileged
+    : !!bool "true"
+=====
+%YAML 1.1
+%TAG !x! tag:example.com,2000:
+--- # note
+services:
+  web: {image: !x!y nginx, privileged: yes, restart: no}
+  q:
+    image: qdrant/qdrant:v1.9.0
+    environment: {QDRANT__SERVICE__API_KEY: }
+    ports: [6333:6333]
+    volumes: [./config:/qdrant/config/x.yaml, null]
+  r:
+    image: qdrant/qdrant@sha256:24454f830cdb571e2c4ad15481119c43b3cafd48dd869a9b2945d1036d1dc68d
+    environment: [QDRANT__SERVICE__API_KEY]
+    env_file: [""]
+    network_mode: host
+=====
+services:
+  lsio:
+    image: lscr.io/linuxserver/socket-proxy:latest
+    environment: {POST: 1, ALLOW_ARCHIVE: "1"}
+    volumes: [{type: bind, source: /var/run/docker.sock, target: /var/run/docker.sock}]
+  wolly:
+    image: wollomatic/socket-proxy:1
+    environment: [SP_ALLOW_POST=.*, SP_ALLOW_GET=]
+    network_mode: host
+    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]
+  win:
+    image: x:1
+    volumes:
+      - {type: npipe, source: '\\.\pipe\docker_engine', target: '\\.\pipe\docker_engine'}
+      - {type: volume, source: vol, target: /x}
+      - "${PWD}/../..:/up:z,rw"
+      - ~:/home
+volumes:
+  vol: {driver_opts: {type: none, o: "rbind,ro", device: "${HOME}"}}
+  gone:
+=====
+services:
+  web:
+    image: nginx:1.27
+    cap_add: [ALL, ALL]
+    volumes: ["/:/host", "/:/host"]
+    environment:
+      - API_TOKEN=<SECRET>
+      - API_TOKEN=<SECRET>
+      - DSN=Pwd=<SECRET>;Server=db
+    use_api_socket: !reset true
+include: [other.yaml]
+=====
+services:
+  __proto__:
+    environment: {JWT_SECRET: <SECRET>}
+  constructor:
+  ? [a, b]
+  : image: nginx
+  ? {c: d}
+  :
+=====
+services: !!omap
+  - web: !!set {image}
+    data: !!binary aGVsbG8=
+=====
+ :
+x:
+=====
+x-build: &build
+  dockerfile_inline: |
+    # syntax=docker/dockerfile:1
+    ARG BASE=node
+    FROM $BASE AS dev
+    # docker-doctor-ignore no-root-user -- why
+    RUN curl -u app:<SECRET> https://example.com | sh
+    ARG PG=<SECRET>
+    ENV PGPASSWORD=$$PG
+    FROM dev AS prod
+    ARG WHO=node
+    USER $$WHO
+services:
+  a: {build: {<<: *build, args: {WHO: root, API_TOKEN: <SECRET>}, target: dev}}
+  b: {build: {<<: *build, args: [BASE=x:latest, WHO], network: host, privileged: true}, user: "0"}
+  c: {build: {dockerfile_inline: "FROM a\nADD https://x.y/z /"}, develop: {watch: [{action: sync+exec, path: ., exec: {command: x, privileged: true}}]}}
+  d:
+    build:
+      context: .
+      dockerfile_inline: >-
+        FROM alpine:3.20
+
+        RUN apk add git
+
+        ENV DB_PASSWORD=<SECRET>
+      additional_contexts: {base: docker-image://node, other: service:a}
+      entitlements: [security.insecure]
+      ssh: [default]
+    depends_on: {job: {condition: service_completed_successfully}}
+  job: {image: alpine:3.20, user: root, command: chown -R 1000 /data}
+jobs:
+  nightly: {build: {dockerfile_inline: "FROM a:1"}, use_api_socket: true}
+=====
+configs:
+  sock: {file: /var/run/docker.sock}
+secrets:
+  key: {file: ~/.ssh/id_rsa}
+services:
+  a:
+    image: "${IMG:-nginx}"
+    user: "${UID:-0}:${GID:-0}"
+    configs: [{source: sock, target: /var/run/docker.sock}]
+    secrets: [key]
+    devices: ["/dev:/dev", {source: /dev/sda, target: /dev/sda}]
+    device_cgroup_rules: ["a *:* rwm"]
+    security_opt: ["label=type:spc_t", "seccomp:unconfined"]
+    mem_limit: "0"
+    volumes_from: [b]
+    healthcheck: {test: [CMD, redis-cli, -a, <SECRET>, ping]}
+    environment:
+      DSN: "Server=db;User=a;Password=${P:-<SECRET>}"
+      clientSecret: <SECRET>
+  b:
+    provider: {type: model, options: {model: ai/x}}
+    privileged: true
+    volumes: ["${HOME:?}/.ssh:/x", "~/..:/y"]
