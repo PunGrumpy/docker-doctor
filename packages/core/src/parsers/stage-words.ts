@@ -1,4 +1,5 @@
 import type { DockerfileInstruction } from "../types/index";
+import { parseAddArgs } from "./add-args";
 import type { BuildOptions } from "./build-scope";
 import {
   BuildScope,
@@ -13,14 +14,24 @@ import {
   parseFromArgs,
   resolveFromVariables,
 } from "./image-ref";
+import { toTriggerInstruction } from "./onbuild-trigger";
 
-export interface StageUser {
+export interface StageWord {
   // Null when BuildKit fails on the word.
   word: Word | null;
   written: string;
 }
 
+export interface StageAdd {
+  /** What `--checksum` holds, or undefined without the flag. */
+  checksum: Word | null | undefined;
+  line: number;
+  sources: StageWord[];
+}
+
 export interface Stage {
+  /** Each ADD, those behind an ONBUILD included. */
+  adds: StageAdd[];
   /** The base with the value of each variable that the file settles. */
   base: string;
   /** The FROM, or the last USER below it. */
@@ -29,7 +40,7 @@ export interface Stage {
   /** The stage of this file that the base names. */
   parent: Stage | undefined;
   /** The last USER of the stage and of those it builds on. */
-  user?: StageUser;
+  user?: StageWord;
 }
 
 interface OpenStage extends Stage {
@@ -44,21 +55,25 @@ interface Build {
   scope: BuildScope;
 }
 
-const runInstruction = (
-  { args, instruction, line }: DockerfileInstruction,
-  stage: OpenStage,
-  { globalScope, options, scope }: Build
-): void => {
-  if (instruction === "ARG") {
-    declareArgs(args, scope, options, globalScope);
-  } else if (instruction === "ENV") {
-    setEnv(args, scope, options);
-  } else if (instruction === "USER") {
-    const written = args.trim();
+// Leaves each variable as written, and drops the quotes around it.
+const AS_WRITTEN: Scope = { get: () => ({ state: "set" }) };
 
-    stage.line = line;
-    stage.user = { word: expandIn(written, scope, options), written };
-  }
+const readAdd = (
+  { args, heredocHeader, line }: DockerfileInstruction,
+  scope: Scope,
+  options: BuildOptions
+): StageAdd => {
+  const { checksum, sources } = parseAddArgs(heredocHeader ?? args);
+
+  return {
+    checksum:
+      checksum === undefined ? undefined : expandIn(checksum, scope, options),
+    line,
+    sources: sources.map((source) => ({
+      word: expandIn(source, scope, options),
+      written: expandIn(source, AS_WRITTEN, options)?.text ?? source,
+    })),
+  };
 };
 
 // BuildKit gives each stage a PATH when its base image sets none.
@@ -68,6 +83,34 @@ const createImageScope = (): BuildScope => {
   scope.set("PATH", { state: "set" });
 
   return scope;
+};
+
+const runInstruction = (
+  inst: DockerfileInstruction,
+  stage: OpenStage,
+  { globalScope, options, scope }: Build
+): void => {
+  const { args, instruction, line } = inst;
+
+  if (instruction === "ARG") {
+    declareArgs(args, scope, options, globalScope);
+  } else if (instruction === "ENV") {
+    setEnv(args, scope, options);
+  } else if (instruction === "USER") {
+    const written = args.trim();
+
+    stage.line = line;
+    stage.user = { word: expandIn(written, scope, options), written };
+  } else if (instruction === "ADD") {
+    stage.adds.push(readAdd(inst, scope, options));
+  } else if (instruction === "ONBUILD") {
+    const trigger = toTriggerInstruction(inst);
+
+    // The trigger runs in another build, which does not see these variables.
+    if (trigger?.instruction === "ADD") {
+      stage.adds.push(readAdd(trigger, createImageScope(), options));
+    }
+  }
 };
 
 const splitStages = (
@@ -81,6 +124,7 @@ const splitStages = (
     const parent = stagesByName.get(base.toLowerCase());
 
     const stage: OpenStage = {
+      adds: [],
       base,
       children: [],
       instructions: [],

@@ -7,11 +7,11 @@ export interface CopyArgs {
 }
 
 export interface AddArgs {
-  /** BuildKit verifies a download when ADD has a non-empty `--checksum=`. */
-  hasChecksum: boolean;
+  /** What `--checksum=` holds, or undefined without the flag. */
+  checksum: string | undefined;
   /**
-   * Every operand before the destination, as BuildKit reads it once quotes
-   * are removed. Empty when ADD has fewer than two operands.
+   * Every operand before the destination, with its quotes and variables. Empty
+   * when ADD has fewer than two operands.
    */
   sources: string[];
 }
@@ -34,13 +34,22 @@ export const parseCopyArgs = (args: string): CopyArgs => {
   };
 };
 
+const CHECKSUM_FLAG = "--checksum=";
+const BLANKS_RE = /\s+/u;
+
+/**
+ * The words of an ADD before BuildKit expands them. It splits the operands at
+ * each blank, quoted or not.
+ */
 export const parseAddArgs = (args: string): AddArgs => {
-  const { flags, operands } = parseCopyArgs(args);
+  const { words: flags, end } = scanWords(args, "flags");
+  const rest = args.slice(end).trim();
+  const operands = parseExecForm(rest) ?? rest.split(BLANKS_RE);
 
   return {
-    hasChecksum: flags.some(
-      (flag) => flag.startsWith("--checksum=") && flag !== "--checksum="
-    ),
+    checksum: flags
+      .find((flag) => flag.startsWith(CHECKSUM_FLAG))
+      ?.slice(CHECKSUM_FLAG.length),
     sources: operands.slice(0, -1),
   };
 };

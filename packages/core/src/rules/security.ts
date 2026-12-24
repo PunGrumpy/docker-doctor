@@ -1,8 +1,4 @@
-import {
-  isPinnedGitSource,
-  parseAddArgs,
-  parseCopyArgs,
-} from "../parsers/add-args";
+import { isPinnedGitSource, parseCopyArgs } from "../parsers/add-args";
 import {
   DOCKERFILE_FRONTENDS,
   parseFrontendImage,
@@ -24,15 +20,10 @@ import {
   resolveFromVariables,
   resolvesToNoReference,
 } from "../parsers/image-ref";
-import { splitShellWords } from "../parsers/shell-words";
-import type { Stage } from "../parsers/stage-words";
+import type { Stage, StageWord } from "../parsers/stage-words";
 import { resolveStages } from "../parsers/stage-words";
 import { hasText } from "../text";
-import type {
-  Diagnostic,
-  DockerfileInstruction,
-  DockerfileRule,
-} from "../types/index";
+import type { Diagnostic, DockerfileRule } from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
 import { findEnvSecrets } from "./env-secrets";
 
@@ -263,104 +254,59 @@ export const pinImageVersion: DockerfileRule = {
 // in lower case. Anything else is a path in the build context.
 const REMOTE_ADD_PREFIXES = ["http://", "https://", "git@"] as const;
 
-// An ARG declared before the first FROM reaches a stage only through an
-// `ARG NAME` without a value inside it. A stage starts with no ARGs of its
-// own, even when it builds on an earlier stage.
-const declareStageArgs = (
-  args: string,
-  globalDefaults: ReadonlyMap<string, string>,
-  stageDefaults: Map<string, string>
-): void => {
-  for (const word of splitShellWords(args)) {
-    const equalsIndex = word.indexOf("=");
-
-    if (equalsIndex > 0) {
-      stageDefaults.set(
-        word.slice(0, equalsIndex),
-        resolveFromVariables(word.slice(equalsIndex + 1), stageDefaults)
-      );
-    } else {
-      const value = globalDefaults.get(word);
-
-      if (value !== undefined) {
-        stageDefaults.set(word, value);
-      }
-    }
-  }
-};
-
 // How a finding names a remote source nothing verifies, or undefined when the
 // source is a local path or a Git source pinned to a commit.
-const describeUnverifiedSource = (
-  source: string,
-  defaults: ReadonlyMap<string, string>
-): string | undefined => {
-  const resolved = resolveFromVariables(source, defaults);
+const describeUnverifiedSource = ({
+  word,
+  written,
+}: StageWord): string | undefined => {
+  const resolved = word?.text ?? written;
 
   const isUnverified =
     REMOTE_ADD_PREFIXES.some((prefix) => resolved.startsWith(prefix)) &&
-    !isPinnedGitSource(resolved);
+    ![resolved, written].some(isPinnedGitSource);
 
   if (!isUnverified) {
     return undefined;
   }
 
-  return resolved === source
-    ? `'${source}'`
-    : `'${source}', which resolves to '${resolved}' by default,`;
+  return resolved === written
+    ? `'${written}'`
+    : `'${written}', which resolves to '${resolved}' by default,`;
 };
-
-const NO_DEFAULTS: ReadonlyMap<string, string> = new Map();
 
 export const noAddRemote: DockerfileRule = {
   category: "Security",
-  check(instructions, file) {
-    const diagnostics: Diagnostic[] = [];
-    const globalDefaults = collectGlobalArgDefaults(instructions);
-    let stageDefaults = new Map<string, string>();
-    let previous: DockerfileInstruction | undefined;
+  check(instructions, file, context) {
+    const adds = resolveStages(instructions, {
+      escapeCharacter: context?.directives?.escape,
+    }).flatMap((stage) => stage.adds);
 
-    for (const inst of instructions) {
-      // An ONBUILD trigger follows its ONBUILD line and runs in a child
-      // build, which does not see this stage's ARGs.
-      const isTrigger =
-        previous?.instruction === "ONBUILD" && previous.line === inst.line;
+    return adds.flatMap(({ checksum, line, sources }) => {
+      const hasFlag = checksum !== undefined;
 
-      previous = inst;
+      // BuildKit checks nothing when the value is empty.
+      if (hasFlag && checksum?.text !== "") {
+        return [];
+      }
 
-      if (inst.instruction === "FROM") {
-        stageDefaults = new Map();
-      } else if (inst.instruction === "ARG" && !isTrigger) {
-        declareStageArgs(inst.args, globalDefaults, stageDefaults);
-      } else if (inst.instruction === "ADD") {
-        const { hasChecksum: isVerified, sources } = parseAddArgs(
-          inst.heredocHeader ?? inst.args
-        );
+      const subject = sources
+        .map(describeUnverifiedSource)
+        .find((described) => described !== undefined);
 
-        const defaults = isTrigger ? NO_DEFAULTS : stageDefaults;
-
-        const subject = isVerified
-          ? undefined
-          : sources
-              .map((source) => describeUnverifiedSource(source, defaults))
-              .find((described) => described !== undefined);
-
-        if (subject !== undefined) {
-          diagnostics.push(
+      return subject === undefined
+        ? []
+        : [
             createDiagnostic(
               file,
               this.key,
               this.defaultSeverity,
-              `ADD instruction downloads ${subject} without --checksum, so nothing verifies its content.`,
+              `ADD instruction downloads ${subject} ${hasFlag ? "with an empty" : "without"} --checksum, so nothing verifies its content.`,
               this.help,
-              inst.line
-            )
-          );
-        }
-      }
-    }
-
-    return diagnostics;
+              line
+            ),
+          ];
+    });
   },
   defaultSeverity: "warning",
   help: "Add `--checksum=sha256:<digest>` so BuildKit verifies the download. For a Git source, the checksum is the commit SHA.",
@@ -454,7 +400,6 @@ export const noUnsafeBuildFeatures: DockerfileRule = {
 // each ONBUILD trigger, which the image stores and every child build runs.
 export const onbuildTriggerRules: ReadonlySet<DockerfileRule> = new Set([
   noSecretsInEnv,
-  noAddRemote,
   noUnsafeBuildFeatures,
 ]);
 
