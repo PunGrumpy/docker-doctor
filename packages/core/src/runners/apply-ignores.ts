@@ -19,7 +19,7 @@ export interface IgnoreFileWarning {
   message: string;
 }
 
-export interface IgnoreResult<T extends Diagnostic = Diagnostic> {
+interface IgnoreResult<T extends Diagnostic = Diagnostic> {
   diagnostics: T[];
   suppressed: (T & SuppressedDiagnostic)[];
   warnings: IgnoreFileWarning[];

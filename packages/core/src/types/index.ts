@@ -58,7 +58,7 @@ export interface IgnoreDirective {
   scope: IgnoreScope;
 }
 
-export interface IgnoreWarning {
+interface IgnoreWarning {
   line: number;
   message: string;
 }
