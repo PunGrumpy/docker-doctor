@@ -4,7 +4,7 @@ import {
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
-import type { ComposeValue } from "../types/index";
+import type { ComposeMapping, ComposeValue } from "../types/index";
 import type { VolumeMount } from "./compose-mounts";
 import { applyFoldsAndDefaults } from "./compose-mounts";
 import type { ComposeUnit } from "./compose-services";
@@ -26,26 +26,49 @@ const FILE_RESOURCES = [
   { noun: "Secret", root: "secrets", targetDir: "/run/secrets/" },
 ] as const;
 
-const grantFields = (
-  grant: ComposeValue
-): { name: string; target: string } | undefined => {
+interface FileGrant {
+  name: string;
+  noun: (typeof FILE_RESOURCES)[number]["noun"];
+  root: (typeof FILE_RESOURCES)[number]["root"];
+  /** The path in the container. */
+  target: string;
+}
+
+const fileGrant = (
+  grant: ComposeValue,
+  { noun, root, targetDir }: (typeof FILE_RESOURCES)[number]
+): FileGrant | undefined => {
   const source = isComposeMapping(grant) ? grant.source : grant;
 
   if (!isComposeString(source)) {
     return undefined;
   }
 
-  const target = composeField(grant, "target");
+  const written = composeField(grant, "target");
   const name = applyFoldsAndDefaults(source);
+
+  const target =
+    isComposeString(written) && written !== ""
+      ? applyFoldsAndDefaults(written)
+      : name;
 
   return {
     name,
-    target:
-      isComposeString(target) && target !== ""
-        ? applyFoldsAndDefaults(target)
-        : name,
+    noun,
+    root,
+    target: target.startsWith("/") ? target : targetDir + target,
   };
 };
+
+/** The configs and secrets a container is given, wherever they come from. */
+export const fileGrants = (config: ComposeMapping): FileGrant[] =>
+  FILE_RESOURCES.flatMap((resource) => {
+    const grants = config[resource.root];
+
+    return isComposeSequence(grants)
+      ? grants.flatMap((grant) => fileGrant(grant, resource) ?? [])
+      : [];
+  });
 
 /**
  * Every config and secret that a container mounts from a host path. Compose
@@ -53,47 +76,21 @@ const grantFields = (
  * `pkg/compose/create.go`, `buildContainerConfigMounts` and
  * `buildContainerSecretMounts`), whatever the path names.
  */
-export const composeFileMounts = (
-  composeContent: ComposeValue
-): FileMount[] => {
-  const containers = startedContainers(composeContent);
+export const composeFileMounts = (composeContent: ComposeValue): FileMount[] =>
+  startedContainers(composeContent).flatMap((unit) =>
+    fileGrants(unit.config).flatMap(({ name, noun, root, target }) => {
+      const resources = composeField(composeContent, root);
+      const source = composeField(composeField(resources, name), "file");
 
-  return FILE_RESOURCES.flatMap(({ noun, root, targetDir }) => {
-    const resources = composeField(composeContent, root);
-
-    return containers.flatMap((unit) => {
-      const grants = unit.config[root];
-
-      if (!isComposeSequence(grants)) {
-        return [];
-      }
-
-      return grants.flatMap((grant): FileMount[] => {
-        const fields = grantFields(grant);
-
-        const source =
-          fields && composeField(composeField(resources, fields.name), "file");
-
-        if (fields === undefined || !isComposeString(source)) {
-          return [];
-        }
-
-        const { name, target } = fields;
-
-        return [
-          {
-            mount: {
-              readOnly: true,
-              source,
-              target: target.startsWith("/") ? target : targetDir + target,
-              type: "bind",
+      return isComposeString(source)
+        ? [
+            {
+              mount: { readOnly: true, source, target, type: "bind" },
+              owner: `${noun} '${name}'`,
+              path: [root, name, "file"],
+              unit,
             },
-            owner: `${noun} '${name}'`,
-            path: [root, name, "file"],
-            unit,
-          },
-        ];
-      });
-    });
-  });
-};
+          ]
+        : [];
+    })
+  );

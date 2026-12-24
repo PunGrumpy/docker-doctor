@@ -15,6 +15,7 @@ import type {
   ComposeValue,
   Diagnostic,
 } from "../types/index";
+import { fileGrants } from "./compose-file-mounts";
 import { parseComposeImage } from "./compose-images";
 import {
   applyFoldsAndDefaults,
@@ -29,7 +30,12 @@ import { createDiagnostic } from "./create-diagnostic";
 // and the IPv4-mapped `::ffff:0.0.0.0`.
 const WILDCARD_ADDRESS = /^(?:::ffff:)?[0.:]*$/iu;
 
-const QDRANT_API_KEY = "QDRANT__SERVICE__API_KEY";
+// Qdrant asks every client for a key once it has either one.
+const QDRANT_API_KEYS = [
+  "QDRANT__SERVICE__API_KEY",
+  "QDRANT__SERVICE__READ_ONLY_API_KEY",
+];
+
 const QDRANT_CONFIG_DIR = "/qdrant/config";
 const MCP_GATEWAY_NO_AUTH_FLAG = "--allow-unauthenticated";
 const MCP_GATEWAY_REPOSITORY = "docker/mcp-gateway";
@@ -136,8 +142,9 @@ export const environmentVariables = (
   return variables;
 };
 
+// Qdrant leaves an empty key out, and `${KEY:-}` is one unless the host sets it.
 const isBlank = (value: ComposeValue | undefined): boolean =>
-  isComposeString(value) && value.trim() === "";
+  isComposeString(value) && applyFoldsAndDefaults(value).trim() === "";
 
 // A bare `KEY` or a null value passes the host value through, so it counts as set.
 const hasEnvironmentKey = (config: ComposeMapping, key: string): boolean => {
@@ -158,13 +165,11 @@ const hasEnvironmentKey = (config: ComposeMapping, key: string): boolean => {
 
     const [name, ...value] = entry.split("=");
 
-    return (
-      name === key && (value.length === 0 || value.join("=").trim() !== "")
-    );
+    return name === key && (value.length === 0 || !isBlank(value.join("=")));
   });
 };
 
-// An `env_file` can set `QDRANT__SERVICE__API_KEY`, and Compose reads it
+// An `env_file` can set the key, and Compose reads it
 // after the file list is resolved, so the rule cannot see what it holds.
 const hasEnvFile = (config: ComposeMapping): boolean => {
   const { env_file: envFile } = config;
@@ -177,24 +182,21 @@ const hasEnvFile = (config: ComposeMapping): boolean => {
 };
 
 // Qdrant reads `service.api_key` from the YAML files in its `config`
-// directory, which the official image keeps at `/qdrant/config`. A mount
-// there can carry the key.
+// directory, which the official image keeps at `/qdrant/config`. A mount, a
+// config or a secret there can carry the key.
 const mountsQdrantConfig = (config: ComposeMapping): boolean => {
   const { volumes } = config;
 
-  if (!isComposeSequence(volumes)) {
-    return false;
-  }
-
-  return volumes.some((volume) => {
-    const target = volumeMount(volume)?.target;
-
-    return (
-      target !== undefined &&
-      (target === QDRANT_CONFIG_DIR ||
-        target.startsWith(`${QDRANT_CONFIG_DIR}/`))
-    );
-  });
+  return [
+    ...(isComposeSequence(volumes)
+      ? volumes.map((volume) => volumeMount(volume)?.target)
+      : []),
+    ...fileGrants(config).map(({ target }) => target),
+  ].some(
+    (target) =>
+      target === QDRANT_CONFIG_DIR ||
+      target?.startsWith(`${QDRANT_CONFIG_DIR}/`) === true
+  );
 };
 
 /**
@@ -312,7 +314,7 @@ const UNAUTHENTICATED_SERVICES: readonly UnauthenticatedService[] = [
   },
   {
     hasAuth: (config) =>
-      hasEnvironmentKey(config, QDRANT_API_KEY) ||
+      QDRANT_API_KEYS.some((key) => hasEnvironmentKey(config, key)) ||
       hasEnvFile(config) ||
       mountsQdrantConfig(config),
     product: "Qdrant",

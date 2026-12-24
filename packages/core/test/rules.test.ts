@@ -3666,7 +3666,7 @@ describe("Compose Ports Rules", () => {
     {
       environment:
         "environment:\n      QDRANT__SERVICE__READ_ONLY_API_KEY: from-host",
-      expected: 1,
+      expected: 0,
     },
     { environment: "env_file: .env", expected: 0 },
     {
