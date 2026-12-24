@@ -246,30 +246,30 @@ const KEY_LAYOUTS: ((lines: string[]) => string[])[] = [
 
 const SEEDS = Array.from({ length: 200 }, (_item, index) => index + 1);
 
+// The mask hides a key whole when two keys of the same length look the same.
 describe("a private key of any length", () => {
   test.each(SEEDS)("is hidden in every layout, seed %i", (seed) => {
     const random = createRandom(seed);
 
-    const line = (length: number): string =>
-      Array.from({ length }, () =>
-        BASE64.charAt(Math.floor(random() * BASE64.length))
-      ).join("");
+    const lengths = [
+      ...Array.from({ length: 1 + Math.floor(random() * 4) }, () => 64),
+      4 + Math.floor(random() * 60),
+    ];
 
-    const key = [
-      ...Array.from({ length: 1 + Math.floor(random() * 4) }, () => line(64)),
-      line(4 + Math.floor(random() * 60)),
+    const createKey = (): string[] => [
+      "-----BEGIN PRIVATE KEY-----",
+      ...lengths.map((length) =>
+        Array.from({ length }, () =>
+          BASE64.charAt(Math.floor(random() * BASE64.length))
+        ).join("")
+      ),
+      "-----END PRIVATE KEY-----",
     ];
 
     for (const layout of KEY_LAYOUTS) {
-      const shown = redactSecretLines(
-        layout([
-          "-----BEGIN PRIVATE KEY-----",
-          ...key,
-          "-----END PRIVATE KEY-----",
-        ])
-      ).join("\n");
-
-      expect(key.filter((part) => shown.includes(part))).toEqual([]);
+      expect(redactSecretLines(layout(createKey()))).toEqual(
+        redactSecretLines(layout(createKey()))
+      );
     }
   });
 });
