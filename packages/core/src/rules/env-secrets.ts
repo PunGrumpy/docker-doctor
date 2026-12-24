@@ -71,11 +71,11 @@ const readVariables = (
 
 const WORD_RE = /\S+/gu;
 
-const NAME_BREAK_RE = /[?&;,"']/u;
+const NAME_BREAK_RE = /[^\w.-]/u;
 
 // The name at the end of `https://api.example.com/v1?access_token`.
 const lastName = (key: string): string =>
-  key.replaceAll(UNKNOWN, ";").split(NAME_BREAK_RE).at(-1) ?? key;
+  key.split(NAME_BREAK_RE).at(-1) ?? key;
 
 const OPENING_QUOTE_RE = /^["']/u;
 const PAIR_END_RE = /["',;&]/u;
@@ -145,6 +145,10 @@ const findSecretsOf = (key: string, value: VariableValue): FoundSecrets => {
   };
 };
 
+// `ENV DSN=Server=my db;Password=ab` without quotes sets a variable named
+// `db;Password`, and the message must not quote the end of the value in front.
+const withoutValue = (key: string): string => key.split(";").at(-1) ?? key;
+
 /** A variable that an ENV or ARG sets, as BuildKit reads it. */
 export interface EnvReading {
   /** The places of secrets that another finding stands for. */
@@ -187,6 +191,7 @@ export const readEnvSecrets = (
       names: value.names,
       secrets: secrets.map((secret) => ({
         ...secret,
+        key: withoutValue(secret.key),
         places: moved(secret.places),
       })),
       text: value.text,
