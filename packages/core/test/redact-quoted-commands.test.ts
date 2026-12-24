@@ -92,6 +92,18 @@ describe("a secret in a command that stands in double quotes", () => {
       `S="$(coproc case "$A" in b) deploy --token=***;; esac)" ls`,
     ],
     [
+      `S="$(coproc P case "$A" in b) deploy --token="${FAKE_VALUE}";; esac)" ls`,
+      `S="$(coproc P case "$A" in b) deploy --token=***;; esac)" ls`,
+    ],
+    [
+      `S="$(time -- case "$A" in b) deploy --token="${FAKE_VALUE}";; esac)" ls`,
+      `S="$(time -- case "$A" in b) deploy --token=***;; esac)" ls`,
+    ],
+    [
+      `S="$(time -p -- case "$A" in b) deploy --token="${FAKE_VALUE}";; esac)" ls`,
+      `S="$(time -p -- case "$A" in b) deploy --token=***;; esac)" ls`,
+    ],
+    [
       `S="$(if ls "a b"; then case $A in b) deploy --token="c d";; esac; fi)" ls`,
       `S="$(if ls "a b"; then case $A in b) deploy --token=***;; esac; fi)" ls`,
     ],
