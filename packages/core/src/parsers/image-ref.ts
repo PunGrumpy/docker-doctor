@@ -173,7 +173,7 @@ export const mutableRefIssue = (
   return undefined;
 };
 
-export interface FromArgs {
+interface FromArgs {
   base: string | null;
   stage: string | null;
 }

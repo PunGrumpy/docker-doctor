@@ -62,7 +62,7 @@ const matchAt = (
  * What stands for a variable: `operator` and `word` are those of
  * `${NAME<operator><word>}`, and `written` names the variable alone.
  */
-export type FillVariable = (
+type FillVariable = (
   name: string,
   operator: string,
   word: string,

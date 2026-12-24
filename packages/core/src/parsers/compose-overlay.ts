@@ -28,7 +28,7 @@ const OVERRIDE_FILE_NAMES = [
 ];
 
 /** A base file and the override Compose merges over it by default. */
-export interface ComposeOverlay {
+interface ComposeOverlay {
   base: string;
   override: string;
 }
@@ -99,7 +99,7 @@ export const pairComposeFiles = (
 };
 
 /** A file Compose runs only after a base, as `-f base -f overlay`. */
-export interface ComposeNamedOverlay {
+interface ComposeNamedOverlay {
   base: string;
   overlay: string;
 }
@@ -225,7 +225,7 @@ const identity = (entry: ComposeValue): ComposeValue => entry;
  * them, so the next merge of the chain changes them in place. A copy for each
  * of many documents would take time quadratic in their number.
  */
-export interface OwnedValues {
+interface OwnedValues {
   lists: WeakMap<readonly ComposeValue[], ComposeValue[]>;
   mappings: WeakSet<ComposeMapping>;
 }
