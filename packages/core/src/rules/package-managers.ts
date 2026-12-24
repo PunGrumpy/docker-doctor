@@ -155,9 +155,3 @@ export const readPackageCommands = (commands: string[][]): PackageCommand[] =>
 
 export const isApt = ({ manager }: PackageCommand): boolean =>
   manager === "apt" || manager === "apt-get";
-
-const APT_INSTALL_RE =
-  /(?<![\w-])(?<manager>apt(?:-get)?)(?:\s+-\S+)*\s+install(?![\w-])/u;
-
-export const aptInstallManager = (text: string): string | undefined =>
-  APT_INSTALL_RE.exec(text)?.groups?.manager;

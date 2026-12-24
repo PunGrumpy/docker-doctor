@@ -28,9 +28,9 @@ describe("apk add --no-cache matching", () => {
     expect(run("RUN pip install --no-cache x && apk add curl")).toHaveLength(1);
   });
 
-  test("accepts a line where any command is an apk add with --no-cache", () => {
-    expect(run("RUN apk add a; apk add --no-cache b")).toHaveLength(0);
-    expect(run("RUN apk add --no-cache a; apk add b")).toHaveLength(0);
+  test("reports a line where one apk add of two has no --no-cache", () => {
+    expect(run("RUN apk add a; apk add --no-cache b")).toHaveLength(1);
+    expect(run("RUN apk add --no-cache a; apk add b")).toHaveLength(1);
   });
 
   test("checks a 400,000 character line of repeated apk add in linear time", () => {

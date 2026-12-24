@@ -11,7 +11,6 @@ import {
 } from "../parsers/image-ref";
 import { runShellText, SHELL_KEYWORDS } from "../parsers/run-commands";
 import { stripRunFlags } from "../parsers/run-flags";
-import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellCommands, splitShellWords } from "../parsers/shell-words";
 import { isDefaultYarnInstall } from "../parsers/yarn-args";
 import { hasText } from "../text";
@@ -22,7 +21,13 @@ import type {
   RuleCategory,
 } from "../types/index";
 import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
-import { aptInstallManager } from "./package-managers";
+import {
+  APK_CACHE,
+  APT_CACHE,
+  DNF_CACHE,
+  findCacheLeft,
+} from "./package-cache";
+import type { PackageCommand } from "./package-managers";
 
 const IMAGE_SIZE = "Image Size" satisfies RuleCategory;
 
@@ -392,227 +397,6 @@ export const preferSlimBase: DockerfileRule = {
   message: "Prefer slim, alpine, or distroless base images",
 };
 
-const BUILDKIT_MOUNT_FLAG_RE = /--mount=(?<spec>\S+)/gu;
-
-// BuildKit accepts `target`, `dst` and `destination` as synonyms.
-const CACHE_TARGET_KEY_RE = /^(?:target|dst|destination)=/u;
-
-// A `RUN --mount=type=cache,target=<dir>` keeps <dir> in the cache mount, not
-// in the image layer — cleanup commands for that dir are unnecessary (and the
-// Docker-documented apt pattern deliberately omits them).
-const cacheMountTargets = (args: string): string[] => {
-  const targets: string[] = [];
-
-  for (const match of args.matchAll(BUILDKIT_MOUNT_FLAG_RE)) {
-    const options = (match.groups?.spec ?? "").split(",");
-
-    if (options.includes("type=cache")) {
-      for (const option of options) {
-        if (CACHE_TARGET_KEY_RE.test(option)) {
-          targets.push(option.slice(option.indexOf("=") + 1));
-        }
-      }
-    }
-  }
-
-  return targets;
-};
-
-const TRAILING_SLASHES_RE = /(?<!\/)\/+$/u;
-
-const isSameOrAbove = (path: string, dir: string): boolean => {
-  const parent = path.replace(TRAILING_SLASHES_RE, "");
-
-  return dir === parent || dir.startsWith(`${parent}/`);
-};
-
-// A recursive `rm` and its operands, which end at the next shell separator.
-// `rm -rf`, `rm -fr`, `rm -r`, `rm -Rf` and `rm --recursive --force` all
-// count.
-const RECURSIVE_RM_RE =
-  /\brm\s+(?:--?[A-Za-z][A-Za-z-]*\s+)*?(?:-[A-QS-Za-qs-z]*[rR][A-Za-z]*|--recursive)\s[^;&|]*/gu;
-
-const TRAILING_GLOB_RE = /\/\*$/u;
-
-const BRACE_LIST_RE = /^(?<head>[^{}]*)\{(?<list>[^{}]*)\}(?<tail>[^{}]*)$/u;
-
-// Longer words are left alone, so that a hostile list stays cheap.
-const MAX_BRACE_WORD_LENGTH = 256;
-
-// `/var/cache/{dnf,yum}` is two operands in bash, the /bin/sh of the images
-// that have dnf. The dash of Debian does not expand it.
-const expandBraces = (word: string): string[] => {
-  const groups =
-    word.length > MAX_BRACE_WORD_LENGTH
-      ? undefined
-      : BRACE_LIST_RE.exec(word)?.groups;
-
-  return groups === undefined
-    ? [word]
-    : groups.list
-        .split(",")
-        .map((item) => `${groups.head}${item}${groups.tail}`);
-};
-
-const keepWord = (word: string): string[] => [word];
-
-// The operands are read from one command, because the lines of a heredoc are
-// commands of their own: the `cd /` after an `rm -rf /tmp/x` removes nothing.
-const removesParent = (
-  command: string,
-  dir: string,
-  expand: (word: string) => string[]
-): boolean => {
-  const masked = maskQuotedText(command);
-  const [removal] = masked.matchAll(RECURSIVE_RM_RE);
-
-  if (removal === undefined) {
-    return false;
-  }
-
-  // The shell takes a quoted `*` or `{` literally.
-  const operands = command
-    .replaceAll(/[*{]/gu, (char, index: number) =>
-      masked[index] === char ? char : "_"
-    )
-    .slice(removal.index);
-
-  return splitShellWords(operands)
-    .flatMap(expand)
-    .some(
-      (word) =>
-        word.startsWith("/") &&
-        (word.startsWith(dir) ||
-          isSameOrAbove(word.replace(TRAILING_GLOB_RE, ""), dir))
-    );
-};
-
-// Splitting a script into commands cuts at the parentheses of `$(uname -m)`.
-const SUBSTITUTION_RE = /\$\([^()\n]*\)/gu;
-
-// `rm -rf /tmp/* <dir>/*` removes <dir> as much as `rm -rf <dir>/*` does, and
-// so does removing a directory above it, or everything in one.
-// The match runs on the text with quoted spans blanked, so
-// `echo "rm -rf <dir>"` is not a cleanup. The operands are read from the
-// original text, so `rm -rf "<dir>"/*` still is.
-const removesRecursively = (
-  script: string,
-  dir: string,
-  expand = keepWord
-): boolean =>
-  [...maskQuotedText(script).matchAll(RECURSIVE_RM_RE)].some((match) =>
-    script.slice(match.index, match.index + match[0].length).includes(dir)
-  ) ||
-  splitShellCommands(script.replace(SUBSTITUTION_RE, "$")).some((command) =>
-    removesParent(command, dir, expand)
-  );
-
-// `apk add --no-cache`, with the option as a whole word in the same command.
-// `pip install --no-cache-dir` in a later command does not count.
-// Global options may come before `add`: `apk --update add`, `apk --no-cache add`.
-const APK_ADD_RE = /\bapk\s+(?:-[^\s;&|]*\s+)*add\b/u;
-
-const NO_CACHE_OPTION_RE = /\s--no-cache(?=\s|$)/u;
-
-const APK_NO_CACHE_THEN_ADD_RE =
-  /\bapk\s+(?:-[^\s;&|]*\s+)*--no-cache(?:\s+-[^\s;&|]*)*\s+add\b/u;
-
-const COMMAND_SEPARATOR_RE = /[;&|]/u;
-
-// Each command is checked from its first `apk add`. A later one in the same
-// command sees less of the text, so it cannot find an option the first missed,
-// and a single pass keeps the check linear on a line that repeats `apk add`.
-const commandAddsWithNoCache = (command: string): boolean => {
-  const add = APK_ADD_RE.exec(command);
-
-  if (!add) {
-    return false;
-  }
-
-  return (
-    NO_CACHE_OPTION_RE.test(command.slice(add.index + add[0].length)) ||
-    APK_NO_CACHE_THEN_ADD_RE.test(command)
-  );
-};
-
-const apkAddHasNoCache = (masked: string): boolean =>
-  masked.split(COMMAND_SEPARATOR_RE).some(commandAddsWithNoCache);
-
-// apt-get keeps the package lists here. A cache mount on `/var/cache/apt`
-// alone leaves them in the layer, so Docker's apt example mounts
-// `/var/lib/apt` too.
-const APT_LISTS_DIR = "/var/lib/apt/lists";
-const APK_CACHE_DIRS = ["/var/cache/apk", "/etc/apk/cache"];
-
-const hasCacheMountFor = (args: string, cacheDirs: string[]): boolean =>
-  cacheMountTargets(args).some((target) =>
-    cacheDirs.some((dir) => target === dir || target.startsWith(`${dir}/`))
-  );
-
-// True when a cache mount sits on `dir` or on a directory above it.
-const hasCacheMountOver = (args: string, dir: string): boolean =>
-  cacheMountTargets(args).some((target) => isSameOrAbove(target, dir));
-
-// yum is dnf on current systems, and microdnf and dnf5 share its subcommands.
-// Known limitation, as for apt-get: an option value written as a separate word
-// before `install` (`--installroot /mnt`) breaks the match.
-const DNF_INSTALL_RE =
-  /(?<![\w-])(?<manager>dnf5?|microdnf|yum)(?:\s+-[^\s;&|]*)*\s+install(?![\w-])/gu;
-
-const DNF_COMMAND_RE = /(?<![\w-])(?:dnf5?|microdnf|yum)(?=\s)/u;
-const CLEAN_ALL_RE = /\sclean(?:\s+-\S+)*\s+all(?![\w-])/u;
-
-// dnf, yum, and the dnf5 of current Fedora.
-const DNF_CACHE_DIRS = [
-  "/var/cache/dnf",
-  "/var/cache/yum",
-  "/var/cache/libdnf5",
-];
-
-// Looks for `clean all` anywhere after the manager's name, so the
-// `yum --installroot /mnt clean all` of a ubi-micro build counts.
-const commandCleansDnf = (command: string): boolean => {
-  const manager = DNF_COMMAND_RE.exec(command);
-
-  return manager !== null && CLEAN_ALL_RE.test(command.slice(manager.index));
-};
-
-const BLANKED_QUOTE_RE = /"\s*"|'\s*'/gu;
-const DNF_SEPARATOR_RE = /[;&|\n]/u;
-
-// The manager behind the last install of a RUN when nothing after that install
-// removes the cache. A cleanup before it does not count, as the install fills
-// the cache again.
-const dnfLeavingCache = (inst: DockerfileInstruction): string | undefined => {
-  const script = runShellText(inst);
-
-  // A blanked quoted span is filled again, so that an option such as
-  // `--setopt='tsflags=nodocs'` stays one word.
-  const masked = maskQuotedText(script).replace(BLANKED_QUOTE_RE, (span) =>
-    "x".repeat(span.length)
-  );
-
-  const install = [...masked.matchAll(DNF_INSTALL_RE)].at(-1);
-
-  if (!install) {
-    return undefined;
-  }
-
-  const end = install.index + install[0].length;
-
-  const rest = script.slice(end);
-
-  const cleaned =
-    masked.slice(end).split(DNF_SEPARATOR_RE).some(commandCleansDnf) ||
-    DNF_CACHE_DIRS.some(
-      (dir) =>
-        removesRecursively(rest, dir, expandBraces) ||
-        hasCacheMountOver(inst.args, dir)
-    );
-
-  return cleaned ? undefined : install.groups?.manager;
-};
-
 // A fragment with no FROM has no stage to discard, so all its RUNs count.
 const shippedRuns = (
   instructions: DockerfileInstruction[]
@@ -624,65 +408,45 @@ const shippedRuns = (
     : shippedStages(stages).flatMap(({ runs }) => runs.map(({ inst }) => inst));
 };
 
+const PACKAGE_CACHES = [
+  {
+    cache: APT_CACHE,
+    describe: ({ manager, verb }: PackageCommand): string =>
+      `Running '${manager} ${verb}' without removing package lists afterwards. This keeps metadata caches inside the image layer.`,
+  },
+  {
+    cache: APK_CACHE,
+    describe: ({ verb }: PackageCommand): string =>
+      `Running 'apk ${verb}' without '--no-cache' or cleaning the apk cache. This increases layer size.`,
+  },
+  {
+    cache: DNF_CACHE,
+    describe: ({ manager, verb }: PackageCommand): string =>
+      `Running '${manager} ${verb}' without '${manager} clean all' afterwards. This keeps package metadata, and any cached packages, inside the image layer.`,
+  },
+];
+
 export const cleanPackageCache: DockerfileRule = {
   category: IMAGE_SIZE,
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
 
     for (const inst of shippedRuns(instructions)) {
-      const { args } = inst;
-      const script = runShellText(inst);
-      const maskedScript = maskQuotedText(script);
-      const apt = aptInstallManager(script);
+      for (const { cache, describe } of PACKAGE_CACHES) {
+        const left = findCacheLeft(inst, cache);
 
-      if (
-        apt !== undefined &&
-        !removesRecursively(script, APT_LISTS_DIR) &&
-        !hasCacheMountOver(args, APT_LISTS_DIR)
-      ) {
-        diagnostics.push(
-          createDiagnostic(
-            file,
-            this.key,
-            this.defaultSeverity,
-            `Running '${apt} install' without removing package lists afterwards. This keeps metadata caches inside the image layer.`,
-            this.help,
-            inst.line
-          )
-        );
-      }
-
-      if (
-        APK_ADD_RE.test(maskedScript) &&
-        !apkAddHasNoCache(maskedScript) &&
-        !removesRecursively(script, "/var/cache/apk") &&
-        !hasCacheMountFor(args, APK_CACHE_DIRS)
-      ) {
-        diagnostics.push(
-          createDiagnostic(
-            file,
-            this.key,
-            this.defaultSeverity,
-            `Running 'apk add' without '--no-cache' or cleaning the apk cache. This increases layer size.`,
-            this.help,
-            inst.line
-          )
-        );
-      }
-
-      const dnf = dnfLeavingCache(inst);
-
-      if (dnf !== undefined) {
-        diagnostics.push(
-          createDiagnostic(
-            file,
-            this.key,
-            this.defaultSeverity,
-            `Running '${dnf} install' without '${dnf} clean all' afterwards. This keeps package metadata, and any cached packages, inside the image layer.`,
-            this.help,
-            inst.line
-          )
-        );
+        if (left !== undefined) {
+          diagnostics.push(
+            createDiagnostic(
+              file,
+              this.key,
+              this.defaultSeverity,
+              describe(left),
+              this.help,
+              inst.line
+            )
+          );
+        }
       }
     }
 

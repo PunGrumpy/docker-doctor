@@ -6,7 +6,7 @@ description: >-
   apt, apk, dnf and yum caches bloat Docker images unless removed in the same RUN layer. The cleanup pattern for each package manager.
 ---
 
-Package managers keep an index and download cache after installing — tens to hundreds of megabytes that a container image will never use. And because Docker layers are append-only, deleting the cache in a _later_ instruction removes nothing: the bytes are already committed. This rule flags package installs whose `RUN` doesn't clean the cache in the same layer. A stage that the final image does not build on is not reported, because its layers are thrown away.
+Package managers keep an index and download cache after installing — tens to hundreds of megabytes that a container image will never use. And because Docker layers are append-only, deleting the cache in a _later_ instruction removes nothing: the bytes are already committed. This rule flags package installs, upgrades and index updates whose `RUN` doesn't clean the cache behind them in the same layer. A stage that the final image does not build on is not reported, because its layers are thrown away.
 
 ## What the rule catches
 
@@ -39,11 +39,13 @@ RUN apt-get update \
 
 The pattern per package manager:
 
-- With **apt-get**, append `&& rm -rf /var/lib/apt/lists/*`, or put the lists in a BuildKit cache mount (`RUN --mount=type=cache,target=/var/lib/apt …`). A cache mount on `/var/cache/apt` alone leaves the lists in the layer.
-- **apk** — use `apk add --no-cache <pkg>` (no cleanup step needed)
+- With **apt-get**, append `&& rm -rf /var/lib/apt/lists/*`, or put the lists in a BuildKit cache mount (`RUN --mount=type=cache,target=/var/lib/apt …`). A tmpfs mount works too. A cache mount on `/var/cache/apt` alone leaves the lists in the layer, and so does `apt-get clean`.
+- **apk** — use `apk add --no-cache <pkg>` (no cleanup step needed). Each `apk add` and `apk upgrade` needs its own `--no-cache`, and `apk update` is not needed in front of them
 - **dnf / yum / microdnf** — append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same. `dnf clean packages` alone leaves the metadata in the layer.
 - **pip** — use `pip install --no-cache-dir <pkg>`
 - **npm** — prefer `npm ci`, which is cache-friendly; add `&& npm cache clean --force` after plain `npm install`
+
+A cleanup counts when it stands behind the last command that fills the cache. One in front of it removes a cache that the command then writes again.
 
 ## Rule details
 
