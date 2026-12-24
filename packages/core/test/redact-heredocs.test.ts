@@ -78,6 +78,25 @@ describe("a password over two lines of a heredoc", () => {
     }
   });
 
+  test.each([
+    ["FROM alpine:3.21", "\\"],
+    ["# escape=`", "`"],
+  ])("never shows when %s stands above a lone %s", (first, mark) => {
+    for (const above of [[mark], [mark, ` ${mark} `], [mark, "# note", mark]]) {
+      for (const [opener, end] of OPENERS) {
+        for (const [written, shown] of COMMANDS) {
+          const before = [first, ...above, opener];
+
+          expect(redactSecretLines([...before, ...written, end])).toEqual([
+            ...before,
+            ...shown,
+            end,
+          ]);
+        }
+      }
+    }
+  });
+
   test("never shows in the second heredoc of a line", () => {
     expect(
       redactSecretLines([

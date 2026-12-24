@@ -2155,18 +2155,24 @@ const findLongCommandSecrets = (script: string): Span[] => {
   });
 };
 
+const LETTER_RE = /[a-z]/iu;
+
 // The lines between a heredoc's opener and the line that ends it.
 const findHeredocs = (
   lines: readonly string[],
   instructions: readonly DockerfileInstruction[]
 ): Span[] =>
-  instructions.flatMap(({ heredocHeader, heredocStart = 0, line }) => {
+  instructions.flatMap(({ heredocHeader, heredocStart = 0, line, raw }) => {
     if (heredocHeader === undefined) {
       return [];
     }
 
+    // `line` is that of the keyword, and `raw` also holds the lines above it that
+    // are an escape character alone.
+    const above = raw.split("\n").findIndex((text) => LETTER_RE.test(text));
+
     let next = line - 1;
-    let headerLines = heredocStart;
+    let headerLines = heredocStart - above;
 
     while (headerLines > 0) {
       headerLines -= isSkippedLine(lines[next], next) ? 0 : 1;
