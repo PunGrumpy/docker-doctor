@@ -6,7 +6,7 @@ description: >-
   curl | sh in a Dockerfile succeeds even when curl fails. How set -o pipefail makes Docker RUN pipelines fail loudly.
 ---
 
-A shell pipeline's exit code is the exit code of its **last** command. So `RUN curl -fsSL https://example.com/install.sh | sh` succeeds as long as `sh` exits 0 — even if `curl` got a 404 and piped it nothing. The build goes green with the tool silently not installed. This rule flags `RUN` pipelines executed without `pipefail`. It does not count a `|` that is not a pipe, such as an alternative in a `case` pattern (`x86_64|amd64)`), a bar inside arithmetic expansion (`$(( ))`) or a parameter expansion, a bar inside quotes, or an escaped `\|`.
+A shell pipeline's exit code is the exit code of its **last** command. So `RUN curl -fsSL https://example.com/install.sh | sh` succeeds as long as `sh` exits 0 — even if `curl` got a 404 and piped it nothing. The build goes green with the tool silently not installed. This rule flags `RUN` pipelines executed without `pipefail`. It reads the `RUN` as a shell does, so a pipe inside `"$(…)"` and one in the script of a `bash -c "…"` count. It does not count a `|` that is not a pipe, such as an alternative in a `case` pattern (`x86_64 | amd64)`) or in `[[ $x =~ (a|b) ]]`, the `>|` redirect, a bar inside arithmetic expansion (`$(( ))`) or a parameter expansion, a bar inside quotes, or an escaped `\|`. `set -o pipefail` counts for the pipes behind it.
 
 ## What the rule catches
 

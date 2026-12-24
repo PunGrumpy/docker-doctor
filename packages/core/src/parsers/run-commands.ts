@@ -3,10 +3,11 @@ import { findHeredocOpeners, isHeredocEnd } from "./dockerfile-parser";
 import type { HeredocOpener } from "./dockerfile-parser";
 import { parseExecForm } from "./exec-form";
 import { stripRunFlags } from "./run-flags";
+import { readShellScript } from "./shell-script";
+import type { ShellCommand, ShellEvent, ShellJoint } from "./shell-script";
 import { splitShellCommands, splitShellWords } from "./shell-words";
 
 const ENV_ASSIGNMENT_WORD_RE = /^[A-Za-z_]\w*=/u;
-const SHELL_COMMAND_FLAG_RE = /^-\w*c$/u;
 const SHELL_NAME_RE = /(?:^|\/)(?:ba|da|a|z|mk|k)?sh$/u;
 const SHORT_OPTIONS_RE = /^[-+]\w/u;
 
@@ -139,18 +140,20 @@ const skipWrapperOptions = (
   return index;
 };
 
-// The words of `command` from the one that names the command it runs.
-// Leading `NAME=value` assignments, a shell keyword such as `then` or `!`,
-// and a wrapper such as `sudo -E` or `env NAME=value` come before it.
-const commandWords = (command: string): string[] => {
-  const words = splitShellWords(command);
+// The index of the word that names the command which `words` run. Leading
+// `NAME=value` assignments and a wrapper such as `sudo -E` or `env NAME=value`
+// come before it, and so do the `keywords`, such as `then` or `!`.
+const programIndex = (
+  words: string[],
+  keywords?: ReadonlySet<string>
+): number => {
   let index = 0;
 
   while (index < words.length) {
     const word = words[index];
     const wrapper = baseName(word);
 
-    if (ENV_ASSIGNMENT_WORD_RE.test(word) || SHELL_KEYWORDS.has(word)) {
+    if (ENV_ASSIGNMENT_WORD_RE.test(word) || keywords?.has(word) === true) {
       index += 1;
     } else if (COMMAND_WRAPPERS.has(wrapper)) {
       index = skipWrapperOptions(words, index + 1, wrapper);
@@ -159,14 +162,14 @@ const commandWords = (command: string): string[] => {
     }
   }
 
-  return words.slice(index);
+  return index;
 };
 
-// Only a command that contains one of `names` is worth splitting into words.
-const namedCommands = (script: string, names: string[]): string[][] =>
-  splitShellCommands(script).flatMap((command) =>
-    names.some((name) => command.includes(name)) ? [commandWords(command)] : []
-  );
+const commandWords = (command: string): string[] => {
+  const words = splitShellWords(command);
+
+  return words.slice(programIndex(words, SHELL_KEYWORDS));
+};
 
 const COMMENT_LINE_RE = /^\s*#/u;
 const CONTINUATION_RE = /\\\r?\n/gu;
@@ -322,6 +325,8 @@ const SU_VALUE_OPTIONS = new Set([
 
 interface SuOption {
   command: boolean;
+  // The text that su gives to the shell it starts.
+  script?: string;
   shell?: string;
   // How many words the option takes, itself included.
   width: number;
@@ -337,7 +342,13 @@ const readSuCluster = (word: string, next: string | undefined): SuOption => {
     const letter = word[index];
 
     if (letter === "c") {
-      return { ...NO_SU_OPTION, command: true };
+      const attached = word.slice(index + 1);
+
+      return {
+        command: true,
+        script: attached || next,
+        width: attached === "" ? 2 : 1,
+      };
     }
 
     if (SU_VALUE_LETTERS.has(letter)) {
@@ -364,6 +375,7 @@ const readSuLong = (word: string, next: string | undefined): SuOption => {
 
   return {
     command,
+    script: command ? value : undefined,
     shell: name === "--shell" ? value : undefined,
     width: takesValue && equals === -1 ? 2 : 1,
   };
@@ -588,37 +600,198 @@ export const runShellText = (inst: DockerfileInstruction): string => {
 };
 
 /**
- * The words of the commands one RUN starts, from the word that names the
- * command. In shell form, only commands that contain one of `names` are read.
- * Exec form is its own argv, and a shell started with -c runs the script in
- * its next argument.
+ * The words of a RUN in exec form, or null when a shell reads it. BuildKit takes
+ * the flags off before it looks for the array.
  */
-export const runCommandWords = (
-  inst: DockerfileInstruction,
-  names: string[]
-): string[][] => {
-  const argv =
-    inst.heredocHeader === undefined ? parseExecForm(inst.args) : null;
+export const runExecForm = (inst: DockerfileInstruction): string[] | null =>
+  inst.heredocHeader === undefined
+    ? parseExecForm(stripRunFlags(inst.args))
+    : null;
 
-  if (argv === null) {
-    return namedCommands(stripRunFlags(runShellText(inst)), names);
+export interface RunCommand {
+  /** The `NAME=value` words in front of the command. */
+  assignments: string[];
+  /** Whether a `( )` or a `$( )` in the RUN holds the command. */
+  isInSubshell: boolean;
+  kind: "command";
+  /** The words with a `_` for each `*`, `?`, `[` and `{` in quotes. */
+  patterns: string[];
+  /** The words from the one that names the command. */
+  words: string[];
+}
+
+export type RunEvent =
+  | RunCommand
+  | ShellJoint
+  /** A shell that runs one of its words, as in `bash -c "…"`. */
+  | { kind: "shell"; words: string[] };
+
+export interface RunScript {
+  commands: RunCommand[];
+  events: RunEvent[];
+  hasFunction: boolean;
+}
+
+// The script that `su` gives to a shell, as in `su app -c "npm ci"`. What stands
+// behind a `--` are the options of that shell.
+const suScript = (words: string[]): string | undefined => {
+  let index = 0;
+  let script: string | undefined;
+
+  while (index < words.length && words[index] !== "--") {
+    const option = readSuWord(words[index], words[index + 1]);
+
+    if (option.shell !== undefined && !SHELL_NAME_RE.test(option.shell)) {
+      return undefined;
+    }
+
+    script = option.script ?? script;
+    index += option.width;
   }
 
-  const [shell, ...rest] = argv;
+  const rest = words.slice(index + 1);
+  const { operand, runsArgument } = readShellOptions(rest);
 
-  // Options such as `-o pipefail` or `-e` can come before `-c`. Only a real
-  // shell reads the next word as a script, so `useradd -c comment` stays argv.
-  if (shell !== undefined && SHELL_NAME_RE.test(shell)) {
-    const flagIndex = rest.findIndex((word) =>
-      SHELL_COMMAND_FLAG_RE.test(word)
-    );
+  return script ?? (runsArgument ? rest[operand] : undefined);
+};
 
-    const commandScript = flagIndex === -1 ? undefined : rest[flagIndex + 1];
+// The text that the command gives to a shell to run.
+const innerScript = (words: string[]): string | undefined => {
+  const [program = ""] = words;
 
-    if (commandScript !== undefined && commandScript !== "") {
-      return namedCommands(commandScript, names);
+  if (baseName(program) === "su") {
+    return suScript(words.slice(1));
+  }
+
+  if (!SHELL_NAME_RE.test(program)) {
+    return undefined;
+  }
+
+  const { operand, runsArgument } = readShellOptions(words.slice(1));
+
+  return runsArgument ? words[operand + 1] : undefined;
+};
+
+const NO_WORDS: string[] = [];
+
+const readCommand = (
+  { patterns, words }: ShellCommand,
+  isInSubshell: boolean
+): RunCommand => {
+  const start = programIndex(words);
+
+  if (start === 0) {
+    return {
+      assignments: NO_WORDS,
+      isInSubshell,
+      kind: "command",
+      patterns,
+      words,
+    };
+  }
+
+  return {
+    assignments: words
+      .slice(0, start)
+      .filter((word) => ENV_ASSIGNMENT_WORD_RE.test(word)),
+    isInSubshell,
+    kind: "command",
+    patterns: patterns.slice(start),
+    words: words.slice(start),
+  };
+};
+
+// A script that is being read. One shell can give a script to another.
+interface OpenScript {
+  depth: number;
+  events: ShellEvent[];
+  isInSubshell: boolean;
+  next: number;
+}
+
+const DEPTH_CHANGES = { background: 0, close: -1, open: 1, pipe: 0 };
+
+const readEvents = (
+  first: ShellEvent[],
+  onInner: (text: string) => ShellEvent[]
+): RunEvent[] => {
+  const events: RunEvent[] = [];
+
+  const open: OpenScript[] = [
+    { depth: 0, events: first, isInSubshell: false, next: 0 },
+  ];
+
+  for (let script = open.at(-1); script !== undefined; script = open.at(-1)) {
+    const event = script.events[script.next];
+    script.next += 1;
+
+    if (event === undefined) {
+      open.pop();
+
+      if (open.length > 0) {
+        events.push({ kind: "close" });
+      }
+    } else if (event.kind === "command") {
+      const isInSubshell = script.isInSubshell || script.depth > 0;
+      const command = readCommand(event, isInSubshell);
+      const inner = innerScript(command.words);
+      events.push(command);
+
+      if (inner !== undefined) {
+        events.push({ kind: "shell", words: command.words });
+        open.push({ depth: 0, events: onInner(inner), isInSubshell, next: 0 });
+      }
+    } else {
+      script.depth += DEPTH_CHANGES[event.kind];
+      events.push(event);
     }
   }
 
-  return [argv];
+  return events;
 };
+
+const runScripts = new WeakMap<DockerfileInstruction, RunScript>();
+
+/**
+ * What one RUN runs, in the order in which the commands end. The script of a
+ * `sh -c "…"` or a `su -c "…"` is read as well, in shell form and in exec form.
+ */
+export const readRunScript = (inst: DockerfileInstruction): RunScript => {
+  const known = runScripts.get(inst);
+
+  if (known !== undefined) {
+    return known;
+  }
+
+  let hasFunction = false;
+
+  const readText = (text: string): ShellEvent[] => {
+    const script = readShellScript(text);
+    hasFunction ||= script.hasFunction;
+
+    return script.events;
+  };
+
+  const argv = runExecForm(inst);
+
+  const events = readEvents(
+    argv === null
+      ? readText(stripRunFlags(runShellText(inst)))
+      : [{ kind: "command", patterns: argv, words: argv }],
+    readText
+  );
+
+  const script: RunScript = {
+    commands: events.filter((event) => event.kind === "command"),
+    events,
+    hasFunction,
+  };
+
+  runScripts.set(inst, script);
+
+  return script;
+};
+
+/** The words of the commands one RUN starts, each from the one that names it. */
+export const runCommandWords = (inst: DockerfileInstruction): string[][] =>
+  readRunScript(inst).commands.map(({ words }) => words);

@@ -30,8 +30,6 @@ const INSTALL_COMMANDS = [
 const LEADING_INSTALL_RE =
   /^(?:pip3 install|npm i|go mod download|bundle install)(?: |$)/u;
 
-const LEADING_INSTALLERS = ["pip3", "npm", "yarn", "go", "bundle"];
-
 const PIP_INSTALL_RE = /pip\s+install(?<pipArgs>.*)/isu;
 const NO_DEPS_FLAGS = new Set(["--no-deps", "--no-dependencies"]);
 const SHELL_SEPARATOR_RE = /&&|\|\||[;|]/gu;
@@ -277,7 +275,7 @@ const installsPipDependencies = (inst: DockerfileInstruction): boolean =>
       PIP_INSTALL_RE.test(command) &&
       !installsOnlyPipTooling(pipInstallWords(command))
   ) ||
-  runCommandWords(inst, ["pip3"])
+  runCommandWords(inst)
     .map(pip3InstallWords)
     .some((words) => words !== undefined && !installsOnlyPipTooling(words));
 
@@ -315,7 +313,7 @@ const refetchesPackages = (
       matchedInstallCommands(command).length > 0 &&
       !installsOnlyTheProject(pipInstallWords(command), dependenciesInstalled)
   ) ||
-  runCommandWords(inst, LEADING_INSTALLERS).some(
+  runCommandWords(inst).some(
     (words) =>
       startsWithInstall(words) &&
       !installsOnlyTheProject(pip3InstallWords(words), dependenciesInstalled)
@@ -331,7 +329,7 @@ const isShellForm = (inst: DockerfileInstruction): boolean =>
 // exec-form make has never been reported, so that stays as it was.
 const runsBuild = (inst: DockerfileInstruction): boolean =>
   shellCommands(inst).some((command) => BUILD_SCRIPT_RE.test(command)) ||
-  runCommandWords(inst, [...BUILD_TOOLS, "go"]).some(
+  runCommandWords(inst).some(
     ([command, verb]) =>
       (command === "go" && verb === "build") ||
       (BUILD_TOOLS.has(command) && isShellForm(inst))

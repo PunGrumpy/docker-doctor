@@ -1,0 +1,733 @@
+// Reads a shell script the way a shell does, far enough to know which commands
+// it runs and what joins them. A stack takes the place of recursion, since a
+// hostile RUN can nest thousands of `$(`.
+
+export interface ShellCommand {
+  /** The words with a `_` for each `*`, `?`, `[` and `{` that a quote protects. */
+  patterns: string[];
+  /**
+   * The words without their quotes. A variable stays as written, and `$()` stands
+   * for the output of a command, whose own commands are read apart.
+   */
+  words: string[];
+}
+
+type JointKind = "background" | "close" | "open" | "pipe";
+
+/**
+ * What stands between two commands: a `|` or `|&`, an `&` that leaves the command
+ * before it to run beside the next one, or the start or the end of a `( )`, a
+ * `$( )`, a backtick pair or a `<( )`.
+ */
+export interface ShellJoint {
+  kind: JointKind;
+}
+
+export type ShellEvent = (ShellCommand & { kind: "command" }) | ShellJoint;
+
+export interface ShellScript {
+  /** In the order in which the commands end. */
+  events: ShellEvent[];
+  /** Whether a part of the script is a function, which runs where it is called. */
+  hasFunction: boolean;
+}
+
+interface PartialWord {
+  // Whether no quote and no backslash is a part of the word.
+  isBare: boolean;
+  pattern: string;
+  text: string;
+}
+
+// What a `case` waits for: its `in`, the `)` behind a pattern, or its `;;`.
+type CasePart = "subject" | "pattern" | "body";
+
+interface CommandFrame {
+  cases: CasePart[];
+  close: "" | ")" | "`";
+  isRedirected: boolean;
+  isTest: boolean;
+  kind: "command";
+  namesFunction: boolean;
+  patterns: string[];
+  word: PartialWord | null;
+  words: string[];
+}
+
+type TextKind = "arithmetic" | "group" | "parameter" | "string";
+
+// Text inside a word, up to the character that ends it. `depth` counts the
+// brackets that are still open.
+interface TextFrame {
+  depth: number;
+  kind: TextKind;
+}
+
+interface Lexer {
+  at: number;
+  closers?: Map<number, number>;
+  readonly commands: CommandFrame[];
+  readonly events: ShellEvent[];
+  readonly frames: (CommandFrame | TextFrame)[];
+  hasFunction: boolean;
+  readonly lastApostrophe: number;
+  readonly lastCaseEnd: number;
+  readonly script: CommandFrame;
+  readonly text: string;
+}
+
+// A word after one of them is in command position. Only `case`, `[[` and
+// `function` change how the text behind them reads.
+const RESERVED_WORDS = new Set([
+  "!",
+  "do",
+  "done",
+  "elif",
+  "else",
+  "fi",
+  "if",
+  "then",
+  "until",
+  "while",
+  "{",
+  "}",
+]);
+
+// One of each, as a hostile RUN can hold a hundred thousand pipes.
+const PIPE: ShellJoint = { kind: "pipe" };
+const BACKGROUND: ShellJoint = { kind: "background" };
+const OPEN: ShellJoint = { kind: "open" };
+const CLOSE: ShellJoint = { kind: "close" };
+
+const CASE_END = "esac";
+const TEST_END = "]]";
+const PLAIN_RE = /[^\s"#$&'();<>\\`|]+/uy;
+const PLAIN_IN_STRING_RE = /[^"$\\`]+/uy;
+const PLAIN_IN_PARAMETER_RE = /[^"$'\\`}]+/uy;
+const PLAIN_IN_BRACKETS_RE = /[^"$'()\\`]+/uy;
+const CONTINUATION_RE = /\\\r?\n/uy;
+const COMMENT_RE = /[^\n]*/uy;
+const EMPTY_BRACKETS_RE = /\(\s*\)/uy;
+const REDIRECT_RE = /&>>?|<<<|<<-?|<&|<>|<|>>|>&|>\||>/uy;
+const CASE_BREAK_RE = /;;&?|;&/uy;
+const ANSI_STRING_RE = /\$'(?:[^'\\]|\\[\s\S])*'?/uy;
+const BLANK_RE = /\s/u;
+const DESCRIPTOR_RE = /^\d+$/u;
+const ARRAY_START_RE = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/u;
+const PATTERN_START_RE = /[!*+?@]$/u;
+const GLOB_CHARS_RE = /[*?[{]/gu;
+const STRING_ESCAPES = new Set(['"', "$", "`", "\\"]);
+const OUTPUT = "$()";
+
+// How much of the text the pattern takes from here on.
+const lengthAt = (lexer: Lexer, pattern: RegExp): number => {
+  pattern.lastIndex = lexer.at;
+
+  return pattern.test(lexer.text) ? pattern.lastIndex - lexer.at : 0;
+};
+
+const createCommandFrame = (close: CommandFrame["close"]): CommandFrame => ({
+  cases: [],
+  close,
+  isRedirected: false,
+  isTest: false,
+  kind: "command",
+  namesFunction: false,
+  patterns: [],
+  word: null,
+  words: [],
+});
+
+const currentCommand = (lexer: Lexer): CommandFrame =>
+  lexer.commands.at(-1) ?? lexer.script;
+
+const addText = (lexer: Lexer, text: string, isBare: boolean): void => {
+  const frame = currentCommand(lexer);
+  frame.word ??= { isBare: true, pattern: "", text: "" };
+  frame.word.text += text;
+  frame.word.pattern += isBare ? text : text.replaceAll(GLOB_CHARS_RE, "_");
+  frame.word.isBare &&= isBare;
+};
+
+// Adds the text up to `end` as it is written.
+const addWritten = (lexer: Lexer, length: number): void => {
+  addText(lexer, lexer.text.slice(lexer.at, lexer.at + length), true);
+  lexer.at += length;
+};
+
+// Whether the word is a part of a `case` and not of a command.
+const endCaseWord = (frame: CommandFrame, word: PartialWord): boolean => {
+  const part = frame.cases.at(-1);
+
+  if (part === "subject") {
+    if (word.isBare && word.text === "in") {
+      frame.cases[frame.cases.length - 1] = "pattern";
+    }
+
+    return true;
+  }
+
+  if (word.isBare && word.text === CASE_END && frame.words.length === 0) {
+    frame.cases.pop();
+
+    return true;
+  }
+
+  return part === "pattern";
+};
+
+// Whether the word is a part of the grammar in front of a command.
+const isReserved = (
+  lexer: Lexer,
+  frame: CommandFrame,
+  { isBare, text }: PartialWord
+): boolean => {
+  if (!isBare || frame.words.length > 0) {
+    return false;
+  }
+
+  if (text === "case" && lexer.at < lexer.lastCaseEnd) {
+    frame.cases.push("subject");
+
+    return true;
+  }
+
+  if (text === "function") {
+    frame.namesFunction = true;
+    lexer.hasFunction = true;
+
+    return true;
+  }
+
+  frame.isTest = text === "[[";
+
+  return RESERVED_WORDS.has(text);
+};
+
+const endWord = (lexer: Lexer): void => {
+  const frame = currentCommand(lexer);
+  const { word } = frame;
+
+  if (word === null) {
+    return;
+  }
+
+  frame.word = null;
+
+  if (frame.isRedirected) {
+    frame.isRedirected = false;
+  } else if (frame.namesFunction) {
+    frame.namesFunction = false;
+  } else if (frame.isTest) {
+    frame.isTest = !(word.isBare && word.text === TEST_END);
+  } else if (!(endCaseWord(frame, word) || isReserved(lexer, frame, word))) {
+    frame.words.push(word.text);
+    frame.patterns.push(word.pattern);
+  }
+};
+
+const endCommand = (lexer: Lexer): void => {
+  endWord(lexer);
+
+  const frame = currentCommand(lexer);
+  frame.isRedirected = false;
+  frame.isTest = false;
+
+  if (frame.words.length > 0) {
+    lexer.events.push({
+      kind: "command",
+      patterns: frame.patterns,
+      words: frame.words,
+    });
+    frame.patterns = [];
+    frame.words = [];
+  }
+};
+
+const openCommand = (lexer: Lexer, close: CommandFrame["close"]): void => {
+  const frame = createCommandFrame(close);
+  lexer.frames.push(frame);
+  lexer.commands.push(frame);
+  lexer.events.push(OPEN);
+};
+
+const closeCommand = (lexer: Lexer): void => {
+  endCommand(lexer);
+  lexer.frames.pop();
+  lexer.commands.pop();
+  lexer.events.push(CLOSE);
+};
+
+// The bracket that closes each `(`, without a look at quotes. Only this tells
+// the `((` of arithmetic from the one that opens two subshells.
+const findClosers = (text: string): Map<number, number> => {
+  const closers = new Map<number, number>();
+  const open: number[] = [];
+
+  for (let index = 0; index < text.length; index += 1) {
+    if (text[index] === "(") {
+      open.push(index);
+    } else if (text[index] === ")") {
+      const start = open.pop();
+
+      if (start !== undefined) {
+        closers.set(start, index);
+      }
+    }
+  }
+
+  return closers;
+};
+
+const isArithmetic = (lexer: Lexer, bracket: number): boolean => {
+  if (!lexer.text.startsWith("((", bracket)) {
+    return false;
+  }
+
+  lexer.closers ??= findClosers(lexer.text);
+
+  const outer = lexer.closers.get(bracket);
+  const inner = lexer.closers.get(bracket + 1);
+
+  return outer === undefined || inner === undefined || inner + 1 === outer;
+};
+
+const openText = (
+  lexer: Lexer,
+  kind: TextKind,
+  length: number,
+  depth: number
+): void => {
+  addWritten(lexer, length);
+  lexer.frames.push({ depth, kind });
+};
+
+const openOutput = (
+  lexer: Lexer,
+  close: CommandFrame["close"],
+  length: number
+): void => {
+  addText(lexer, OUTPUT, false);
+  lexer.at += length;
+  openCommand(lexer, close);
+};
+
+const readDollar = (lexer: Lexer): void => {
+  const { at, text } = lexer;
+
+  if (text.startsWith("${", at)) {
+    openText(lexer, "parameter", 2, 1);
+  } else if (isArithmetic(lexer, at + 1)) {
+    openText(lexer, "arithmetic", 3, 2);
+  } else if (text[at + 1] === "(") {
+    openOutput(lexer, ")", 2);
+  } else {
+    addWritten(lexer, 1);
+  }
+};
+
+// A backslash and the character that it protects.
+const readEscape = (lexer: Lexer, isKept: boolean): void => {
+  const continuation = lengthAt(lexer, CONTINUATION_RE);
+
+  if (continuation === 0) {
+    const next = lexer.text.charAt(lexer.at + 1);
+    addText(lexer, isKept || next === "" ? `\\${next}` : next, false);
+    lexer.at += 2;
+  } else {
+    lexer.at += continuation;
+  }
+};
+
+const readApostrophes = (lexer: Lexer): void => {
+  const end = lexer.text.indexOf("'", lexer.at + 1);
+  const stop = end === -1 ? lexer.text.length : end;
+
+  addText(lexer, lexer.text.slice(lexer.at + 1, stop), false);
+  lexer.at = stop + 1;
+};
+
+const openString = (lexer: Lexer): void => {
+  addText(lexer, "", false);
+  lexer.at += 1;
+  lexer.frames.push({ depth: 1, kind: "string" });
+};
+
+const readInString = (lexer: Lexer): void => {
+  const plain = lengthAt(lexer, PLAIN_IN_STRING_RE);
+
+  if (plain > 0) {
+    addText(lexer, lexer.text.slice(lexer.at, lexer.at + plain), false);
+    lexer.at += plain;
+
+    return;
+  }
+
+  switch (lexer.text[lexer.at]) {
+    case '"': {
+      lexer.at += 1;
+      lexer.frames.pop();
+      break;
+    }
+
+    case "$": {
+      readDollar(lexer);
+      break;
+    }
+
+    case "`": {
+      openOutput(lexer, "`", 1);
+      break;
+    }
+
+    default: {
+      readEscape(lexer, !STRING_ESCAPES.has(lexer.text.charAt(lexer.at + 1)));
+    }
+  }
+};
+
+// The text of a `${ }`, of an arithmetic `(( ))`, or of the brackets in
+// `a=(b c)` and `@(b|c)`. Nothing in it joins two commands.
+const readInText = (lexer: Lexer, frame: TextFrame): void => {
+  const isParameter = frame.kind === "parameter";
+
+  const plain = lengthAt(
+    lexer,
+    isParameter ? PLAIN_IN_PARAMETER_RE : PLAIN_IN_BRACKETS_RE
+  );
+
+  if (plain > 0) {
+    addWritten(lexer, plain);
+
+    return;
+  }
+
+  switch (lexer.text[lexer.at]) {
+    case '"': {
+      openString(lexer);
+      break;
+    }
+
+    case "$": {
+      readDollar(lexer);
+      break;
+    }
+
+    case "'": {
+      if (lexer.at < lexer.lastApostrophe) {
+        readApostrophes(lexer);
+      } else {
+        addWritten(lexer, 1);
+      }
+
+      break;
+    }
+
+    case "(": {
+      frame.depth += 1;
+      addWritten(lexer, 1);
+      break;
+    }
+
+    case "\\": {
+      readEscape(lexer, false);
+      break;
+    }
+
+    case "`": {
+      openOutput(lexer, "`", 1);
+      break;
+    }
+
+    default: {
+      addWritten(lexer, 1);
+      frame.depth -= 1;
+
+      if (frame.depth === 0) {
+        lexer.frames.pop();
+      }
+    }
+  }
+};
+
+const readRedirect = (lexer: Lexer, char: string, length: number): void => {
+  const frame = currentCommand(lexer);
+
+  if (
+    frame.word !== null &&
+    frame.word.isBare &&
+    DESCRIPTOR_RE.test(frame.word.text)
+  ) {
+    frame.word = null;
+  }
+
+  endWord(lexer);
+  lexer.at += length;
+
+  if (lexer.text[lexer.at] === "(" && char !== "&") {
+    openOutput(lexer, ")", 1);
+  } else {
+    frame.isRedirected = true;
+  }
+};
+
+// `a=(b c)` and `@(b|c)`. A `!` in front of a command turns its result around.
+const opensGroup = (start: string, wordsBefore: number): boolean =>
+  ARRAY_START_RE.test(start) ||
+  (PATTERN_START_RE.test(start) && (start !== "!" || wordsBefore > 0));
+
+const readOpenBracket = (lexer: Lexer): void => {
+  const frame = currentCommand(lexer);
+  const { word } = frame;
+
+  if (word?.isBare === true && opensGroup(word.text, frame.words.length)) {
+    openText(lexer, "group", 1, 1);
+
+    return;
+  }
+
+  const empty = lengthAt(lexer, EMPTY_BRACKETS_RE);
+  endWord(lexer);
+
+  if (empty > 0 && frame.words.length === 1) {
+    frame.patterns = [];
+    frame.words = [];
+    lexer.at += empty;
+    lexer.hasFunction = true;
+  } else if (frame.words.length === 0 && isArithmetic(lexer, lexer.at)) {
+    openText(lexer, "arithmetic", 2, 2);
+  } else {
+    endCommand(lexer);
+    lexer.at += 1;
+    openCommand(lexer, ")");
+  }
+};
+
+const readCloseBracket = (lexer: Lexer): void => {
+  const frame = currentCommand(lexer);
+  lexer.at += 1;
+
+  if (frame.close === ")" && frame.cases.at(-1) !== "body") {
+    closeCommand(lexer);
+  } else {
+    endCommand(lexer);
+  }
+};
+
+const readSemicolon = (lexer: Lexer): void => {
+  const frame = currentCommand(lexer);
+  const caseBreak = lengthAt(lexer, CASE_BREAK_RE);
+  endCommand(lexer);
+  lexer.at += caseBreak || 1;
+
+  if (caseBreak > 0 && frame.cases.at(-1) === "body") {
+    frame.cases[frame.cases.length - 1] = "pattern";
+  }
+};
+
+const readAmpersandOrBar = (lexer: Lexer, char: string): void => {
+  const next = lexer.text.charAt(lexer.at + 1);
+  endCommand(lexer);
+
+  if (next === char) {
+    lexer.at += 2;
+  } else if (char === "&") {
+    lexer.events.push(BACKGROUND);
+    lexer.at += 1;
+  } else {
+    lexer.events.push(PIPE);
+    lexer.at += next === "&" ? 2 : 1;
+  }
+};
+
+// The characters between two patterns of a `case`, up to the `)` behind the
+// last one.
+const readInPattern = (lexer: Lexer, frame: CommandFrame): void => {
+  endWord(lexer);
+
+  if (lexer.text[lexer.at] === ")") {
+    frame.cases[frame.cases.length - 1] = "body";
+  }
+
+  lexer.at += 1;
+};
+
+const readOperator = (lexer: Lexer, char: string): void => {
+  const frame = currentCommand(lexer);
+
+  // `[[ a =~ ^(b|c)$ ]]`: these are characters of a test.
+  if (frame.isTest && char !== ";" && frame.word?.text !== TEST_END) {
+    addWritten(lexer, 1);
+
+    return;
+  }
+
+  // `esac` may stand right in front of the operator that follows it.
+  if (frame.cases.at(-1) === "pattern") {
+    const isEnd = frame.word?.text === CASE_END;
+
+    if (char === "(" || (!isEnd && (char === ")" || char === "|"))) {
+      readInPattern(lexer, frame);
+
+      return;
+    }
+
+    endWord(lexer);
+  }
+
+  const redirect = lengthAt(lexer, REDIRECT_RE);
+
+  if (redirect > 0) {
+    readRedirect(lexer, char, redirect);
+
+    return;
+  }
+
+  switch (char) {
+    case "(": {
+      readOpenBracket(lexer);
+      break;
+    }
+
+    case ")": {
+      readCloseBracket(lexer);
+      break;
+    }
+
+    case ";": {
+      readSemicolon(lexer);
+      break;
+    }
+
+    default: {
+      readAmpersandOrBar(lexer, char);
+    }
+  }
+};
+
+const readBlank = (lexer: Lexer, char: string): void => {
+  const frame = currentCommand(lexer);
+  lexer.at += 1;
+
+  if (char === "\n" && !frame.isTest) {
+    endCommand(lexer);
+  } else {
+    endWord(lexer);
+  }
+};
+
+const readBacktick = (lexer: Lexer): void => {
+  if (currentCommand(lexer).close === "`") {
+    lexer.at += 1;
+    closeCommand(lexer);
+  } else {
+    openOutput(lexer, "`", 1);
+  }
+};
+
+const readHash = (lexer: Lexer): void => {
+  const frame = currentCommand(lexer);
+
+  if (frame.word === null && !frame.isTest) {
+    lexer.at += lengthAt(lexer, COMMENT_RE);
+  } else {
+    addWritten(lexer, 1);
+  }
+};
+
+const readInCommand = (lexer: Lexer): void => {
+  const plain = lengthAt(lexer, PLAIN_RE);
+
+  if (plain > 0) {
+    addWritten(lexer, plain);
+
+    return;
+  }
+
+  const char = lexer.text.charAt(lexer.at);
+
+  switch (char) {
+    case '"': {
+      openString(lexer);
+      break;
+    }
+
+    case "#": {
+      readHash(lexer);
+      break;
+    }
+
+    case "$": {
+      const ansi = lengthAt(lexer, ANSI_STRING_RE);
+
+      if (ansi === 0) {
+        readDollar(lexer);
+      } else {
+        const string = lexer.text.slice(lexer.at + 2, lexer.at + ansi);
+        addText(lexer, string.replace(/'$/u, ""), false);
+        lexer.at += ansi;
+      }
+
+      break;
+    }
+
+    case "'": {
+      readApostrophes(lexer);
+      break;
+    }
+
+    case "\\": {
+      readEscape(lexer, false);
+      break;
+    }
+
+    case "`": {
+      readBacktick(lexer);
+      break;
+    }
+
+    default: {
+      if (BLANK_RE.test(char)) {
+        readBlank(lexer, char);
+      } else {
+        readOperator(lexer, char);
+      }
+    }
+  }
+};
+
+export const readShellScript = (text: string): ShellScript => {
+  const script = createCommandFrame("");
+
+  const lexer: Lexer = {
+    at: 0,
+    commands: [script],
+    events: [],
+    frames: [script],
+    hasFunction: false,
+    lastApostrophe: text.lastIndexOf("'"),
+    lastCaseEnd: text.lastIndexOf(CASE_END),
+    script,
+    text,
+  };
+
+  while (lexer.at < text.length) {
+    const frame = lexer.frames.at(-1);
+
+    if (frame === undefined || frame.kind === "command") {
+      readInCommand(lexer);
+    } else if (frame.kind === "string") {
+      readInString(lexer);
+    } else {
+      readInText(lexer, frame);
+    }
+  }
+
+  while (lexer.commands.length > 1) {
+    closeCommand(lexer);
+  }
+
+  endCommand(lexer);
+
+  return { events: lexer.events, hasFunction: lexer.hasFunction };
+};

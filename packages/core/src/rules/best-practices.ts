@@ -6,8 +6,13 @@ import {
   parseFromArgs,
   resolveFromVariables,
 } from "../parsers/image-ref";
-import { runCommandWords, runShellText } from "../parsers/run-commands";
-import { maskQuotedText } from "../parsers/shell-quotes";
+import {
+  readRunScript,
+  runCommandWords,
+  runExecForm,
+  runShellText,
+} from "../parsers/run-commands";
+import { readShellScript } from "../parsers/shell-script";
 import { splitShellWords } from "../parsers/shell-words";
 import { hasText } from "../text";
 import type {
@@ -244,86 +249,23 @@ export const combineAptUpdateInstall: DockerfileRule = {
 };
 
 // An actual pipefail setting: the option must appear adjacent to its flag
-// (`-o pipefail`, `-euo pipefail`, repeated `-o errexit -o pipefail`, or a
-// shell invoked with `-o pipefail`). Matching the flag directly (rather than
-// a shell name) also works inside joined exec-form argv, and cannot backtrack
-// pathologically. Known limitation: the word inside quotes (e.g.
-// `echo "set -o pipefail" >> .bashrc`) still matches.
+// (`-o pipefail`, `-euo pipefail` or a repeated `-o errexit -o pipefail`).
 export const PIPEFAIL_SETTING_RE = /(?:^|\s)-[A-Za-z]*o\s+pipefail\b/u;
-
-const HAS_PIPE_RE = /(?<!\|)\|(?!\|)/u;
-
-// Shell text where a `|` is not a pipe:
-// - A backslash escapes the next character, so `s/a\|b/c/` holds no pipe.
-// - `$(( ))` and `${ }` hold arithmetic and parameter words.
-// - A `case` pattern list ends in `)` and follows `in` or a `;;` terminator,
-//   so the bar in `x86_64|amd64)` separates alternatives. `$(a|b)` has no such
-//   lead, so it still reads as a pipe.
-const ESCAPED_CHAR_RE = /\\[\s\S]/gu;
-
-const CASE_PATTERN_RE = /(?:(?<![\w-])in\s|;;&?|;&)\s*\(?[^\s()&;]+\)/gu;
-
-interface ExpansionSpan {
-  close: string;
-  depth: number;
-  open: string;
-  start: string;
-}
-
-const EXPANSION_SPANS: readonly ExpansionSpan[] = [
-  { close: ")", depth: 2, open: "(", start: "$((" },
-  { close: "}", depth: 1, open: "{", start: "${" },
-];
-
-// Replaces each balanced span with a space. An unterminated span runs to the
-// end of the text.
-const blankSpans = (text: string, span: ExpansionSpan): string => {
-  let result = "";
-  let index = 0;
-  let found = text.indexOf(span.start, index);
-
-  while (found !== -1) {
-    result += text.slice(index, found);
-    let { depth } = span;
-    index = found + span.start.length;
-
-    while (index < text.length && depth > 0) {
-      if (text[index] === span.open) {
-        depth += 1;
-      } else if (text[index] === span.close) {
-        depth -= 1;
-      }
-
-      index += 1;
-    }
-
-    result += " ";
-    found = text.indexOf(span.start, index);
-  }
-
-  return result + text.slice(index);
-};
-
-const withoutNonPipeBars = (text: string): string => {
-  let result = text.replace(ESCAPED_CHAR_RE, " ");
-
-  for (const span of EXPANSION_SPANS) {
-    result = blankSpans(result, span);
-  }
-
-  return result.replace(CASE_PATTERN_RE, " ");
-};
-
-// A single `&` that is not `&&` and not part of a redirection (`2>&1`,
-// `&>file`, `<&3`) starts a background job.
-const BACKGROUND_RE = /(?<![&<>|])&(?![&>])/u;
 
 // The shell runs each part of a pipeline and each background job in a
 // subshell, so `exec` there replaces the subshell and /bin/sh stays PID 1.
 const runsInSubshell = (args: string): boolean => {
-  const text = withoutNonPipeBars(maskQuotedText(args));
+  let depth = 0;
 
-  return HAS_PIPE_RE.test(text) || BACKGROUND_RE.test(text);
+  return readShellScript(args).events.some(({ kind }) => {
+    if (kind === "open") {
+      depth += 1;
+    } else if (kind === "close") {
+      depth -= 1;
+    }
+
+    return depth === 0 && (kind === "pipe" || kind === "background");
+  });
 };
 
 const ENV_ASSIGNMENT_RE = /^[A-Za-z_]\w*=/u;
@@ -434,13 +376,16 @@ export const useExecForm: DockerfileRule = {
   message: "Use exec form for CMD and ENTRYPOINT",
 };
 
+const isShellForm = (inst: DockerfileInstruction): boolean =>
+  runExecForm(inst) === null;
+
 const runsCd = (inst: DockerfileInstruction): boolean =>
-  runCommandWords(inst, ["cd"]).some(([command]) => command === "cd");
+  runCommandWords(inst).some(([command]) => command === "cd");
 
 // SHELL takes exec form; joined, its argv is the prefix every shell-form RUN
 // is wrapped in (e.g. /bin/bash -o pipefail -c). Any other spelling is
 // rejected by Docker, so it cannot be enabling pipefail.
-const shellDirectiveEnablesPipefail = (args: string): boolean => {
+const enablesPipefail = (args: string): boolean => {
   const argv = parseExecForm(args);
 
   return argv !== null && PIPEFAIL_SETTING_RE.test(argv.join(" "));
@@ -452,7 +397,7 @@ const EXE_SUFFIX_RE = /\.exe$/u;
 
 // cmd and PowerShell have no `pipefail`, so a pipe under them cannot be made
 // safe that way. The program is argv[0], whatever its directory or case.
-const shellDirectiveIsNonPosix = (args: string): boolean => {
+const isWindowsShell = (args: string): boolean => {
   const program = parseExecForm(args)?.[0];
 
   if (program === undefined) {
@@ -466,36 +411,54 @@ const shellDirectiveIsNonPosix = (args: string): boolean => {
   return NON_POSIX_SHELLS.has(name);
 };
 
-// True when a RUN pipes without pipefail. SHELL only applies to shell-form
-// RUN; exec-form RUN runs its own argv directly, so check the argv for
-// pipefail instead. Exec-form argv elements arrive already unquoted, so a
-// pipe inside them is a real pipe; shell-form text is masked so a `|` inside
-// a quoted argument (grep -E "foo|bar") does not read as a pipeline.
+const PIPEFAIL_SETTERS_RE = /^(?:set|shopt|(?:.*\/)?(?:ba|da|a|z|mk|k)?sh)$/u;
+
+const setsPipefail = (words: string[]): boolean =>
+  PIPEFAIL_SETTERS_RE.test(words[0] ?? "") &&
+  PIPEFAIL_SETTING_RE.test(words.join(" "));
+
+// Whether the SHELL in effect leaves nothing to report about a pipe.
+const isShellSafe = (shell: string | null): boolean =>
+  shell !== null && (enablesPipefail(shell) || isWindowsShell(shell));
+
+// `set -o | grep pipefail` asks whether the shell knows the option.
+const listsShellOptions = (words: string[]): boolean =>
+  words.join(" ") === "set -o";
+
+// Whether a RUN has a pipe where pipefail is not on yet. A `( )` or a `$( )`
+// starts with the options of the shell around it and leaves them as they are. A
+// `bash -c` starts with its own.
 const pipesWithoutPipefail = (
-  args: string,
-  shellHasPipefail: boolean,
-  shellIsNonPosix: boolean
+  inst: DockerfileInstruction,
+  shellHasPipefail: boolean
 ): boolean => {
-  const execArgv = parseExecForm(args);
+  const outer: boolean[] = [];
+  let hasPipefail = shellHasPipefail;
+  let before = false;
+  let words: string[] = [];
 
-  if (execArgv === null && shellIsNonPosix) {
-    return false;
+  for (const event of readRunScript(inst).events) {
+    if (event.kind === "command") {
+      ({ words } = event);
+      before = hasPipefail;
+      hasPipefail ||= setsPipefail(words);
+    } else if (event.kind === "shell") {
+      outer.push(before);
+      hasPipefail = setsPipefail(event.words);
+    } else if (event.kind === "open") {
+      outer.push(hasPipefail);
+    } else if (event.kind === "close") {
+      hasPipefail = outer.pop() ?? shellHasPipefail;
+    } else if (
+      event.kind === "pipe" &&
+      !hasPipefail &&
+      !listsShellOptions(words)
+    ) {
+      return true;
+    }
   }
 
-  const pipeText = withoutNonPipeBars(
-    execArgv === null ? maskQuotedText(args) : execArgv.join(" ")
-  );
-
-  if (!HAS_PIPE_RE.test(pipeText)) {
-    return false;
-  }
-
-  const pipefailConfigured =
-    execArgv === null
-      ? shellHasPipefail || PIPEFAIL_SETTING_RE.test(args)
-      : PIPEFAIL_SETTING_RE.test(execArgv.join(" "));
-
-  return !pipefailConfigured;
+  return false;
 };
 
 export const usePipefail: DockerfileRule = {
@@ -506,11 +469,7 @@ export const usePipefail: DockerfileRule = {
     for (const { inst, shell } of withShellInEffect(instructions)) {
       if (
         inst.instruction === "RUN" &&
-        pipesWithoutPipefail(
-          runShellText(inst),
-          shell !== null && shellDirectiveEnablesPipefail(shell),
-          shell !== null && shellDirectiveIsNonPosix(shell)
-        )
+        pipesWithoutPipefail(inst, isShellForm(inst) && isShellSafe(shell))
       ) {
         diagnostics.push(
           createDiagnostic(
@@ -582,12 +541,7 @@ export const avoidRunCd: DockerfileRule = {
     for (const inst of instructions) {
       // Exec-form RUN ["sh", "-c", "cd /app && make"] is intentionally not
       // flagged: this rule is about shell-form layering.
-      if (
-        inst.instruction === "RUN" &&
-        (inst.heredocHeader !== undefined ||
-          parseExecForm(inst.args) === null) &&
-        runsCd(inst)
-      ) {
+      if (inst.instruction === "RUN" && isShellForm(inst) && runsCd(inst)) {
         diagnostics.push(
           createDiagnostic(
             file,
@@ -892,7 +846,7 @@ const readUseraddOptions = (words: string[]): UseraddOptions => {
 // has none.
 const useraddWritesLoginLogs = (inst: DockerfileInstruction): boolean =>
   inst.args.includes("useradd") &&
-  runCommandWords(inst, ["useradd"]).some(([command, ...words]) => {
+  runCommandWords(inst).some(([command, ...words]) => {
     if (command === undefined || !USERADD_COMMAND_RE.test(command)) {
       return false;
     }

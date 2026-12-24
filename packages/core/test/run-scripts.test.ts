@@ -1,0 +1,202 @@
+import { describe, expect, test } from "bun:test";
+
+import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import {
+  avoidRunCd,
+  useExecForm,
+  usePipefail,
+  useraddNoLogInit,
+} from "../src/rules/best-practices";
+import type { DockerfileRule } from "../src/types/index";
+import { leastCpuMilliseconds } from "./cpu-time";
+import { createRandom } from "./random";
+
+const findings = (rule: DockerfileRule, ...lines: string[]): number =>
+  rule.check(
+    parseDockerfile(["FROM debian:12.5-slim", ...lines, ""].join("\n")),
+    "Dockerfile"
+  ).length;
+
+const BASH = 'SHELL ["/bin/bash", "-c"]';
+
+const pipeFindings = (run: string): number =>
+  findings(usePipefail, BASH, `RUN ${run}`);
+
+const WITHOUT_PIPE = [
+  '["grep", "-E", "a|b", "/etc/os-release"]',
+  `["/bin/bash", "-c", "grep -E 'a|b' /etc/os-release"]`,
+  '--mount=type=cache,target=/x ["grep", "-E", "a|b", "f"]',
+  '["powershell", "-Command", "Get-ChildItem | Out-Null"]',
+  "case $x in a | b) c ;; d | e) f ;; esac",
+  'case $x in "a"|"b") c ;; esac',
+  "case $x in (a | 'b c') d ;; esac",
+  "case $x in a) b ;;& c | d) e ;& f | g) h ;; esac",
+  'ID="$(grep -E "a|b" file)" && echo "$ID"',
+  `echo "\${x:-"a | b"}"`,
+  "echo ok >| /app/stamp",
+  "echo ok 2>| /app/stamp",
+  "[[ $x =~ ^(a|b)$ ]] && touch /ok",
+  "[[ a == b || $x =~ (a|b) ]]",
+  "shopt -s extglob && ls /etc/@(a|b)* && rm !(a|b)",
+  "names=(a 'b|c' d) && ls",
+  "touch /ok # use a | b later",
+  "(( x = 1 | 2 )); y=$(( 1 | (2 | 3) ))",
+  "echo $'it\\'s a | b'",
+  "bash -c \"grep 'a|b' file\"",
+];
+
+const WITH_PIPE = [
+  "a | b",
+  "a |& b",
+  'V="$(curl x | head -n1)"',
+  'echo "is $(a | b) and `c`"',
+  'echo "is `a | b`"',
+  `echo "\${x:-$(a | b)}"`,
+  'bash -c "curl x | sh"',
+  "/bin/sh -ec 'curl x | sh'",
+  "sudo -E bash -c 'curl x | sh'",
+  'su app -c "curl x | sh"',
+  "su -s /bin/sh --command='curl x | sh' app",
+  `sh -c "bash -c 'curl x | sh'"`,
+  '["sh", "-c", "curl x | sh"]',
+  '--mount=type=cache,target=/x ["sh", "-c", "curl x | sh"]',
+  "((a | b); c)",
+  "diff <(a | b) c",
+  "case $(a | b) in c) d ;; esac",
+  "case $x in a) b ;; esac | c",
+  "echo case x in a | b",
+  "a() { b; }; a | c",
+  "{ a; } | b",
+  "[[ -n $x ]] && a | b",
+  "echo a#b | c",
+];
+
+describe("use-pipefail reads a RUN as a shell does", () => {
+  test.each(WITHOUT_PIPE)("no pipe in: %s", (run) => {
+    expect(pipeFindings(run)).toBe(0);
+  });
+
+  test.each(WITH_PIPE)("a pipe in: %s", (run) => {
+    expect(pipeFindings(run)).toBe(1);
+  });
+
+  // The script around a command leaves the verdict on it as it is.
+  test("a script around another one changes nothing", () => {
+    const random = createRandom(20_261_225);
+
+    const pick = (texts: string[]): string =>
+      texts[Math.floor(random() * texts.length)] ?? "";
+
+    const AROUND = [
+      'V="$(SCRIPT\n)"',
+      "(SCRIPT\n)",
+      "{ SCRIPT\n}",
+      "if true; then SCRIPT\nfi",
+      'case "$v" in a | "b c") SCRIPT\n;; (d|e) true ;; esac',
+      "for f in 'a|b' c; do SCRIPT\ndone",
+      'echo "a | b"; SCRIPT\necho "c | d"',
+      "[[ $v =~ (a|b) ]] && SCRIPT\necho $((1 | 2))",
+      "f() { SCRIPT\n}",
+    ];
+
+    const wrong = Array.from({ length: 2000 }, () => {
+      const hasPipe = random() < 0.5;
+
+      const forms = (hasPipe ? WITH_PIPE : WITHOUT_PIPE).filter(
+        (form) => !/^(?:\[|--)/u.test(form) || form.startsWith("[[")
+      );
+
+      let script = pick(forms);
+
+      for (let depth = Math.floor(random() * 4); depth > 0; depth -= 1) {
+        script = pick(AROUND).split("SCRIPT").join(script);
+      }
+
+      return { hasPipe, script: `<<END\n${script}\nEND` };
+    }).filter(
+      ({ hasPipe, script }) => pipeFindings(script) !== Number(hasPipe)
+    );
+
+    expect(wrong).toEqual([]);
+  });
+
+  test.each([
+    ["set -o pipefail; a | b", 0],
+    ["set -eo pipefail && (a | b)", 0],
+    ['set -o pipefail && V="$(a | b)"', 0],
+    ["shopt -so pipefail; a | b", 0],
+    ["bash -o pipefail -c 'a | b'", 0],
+    ["sh -c 'set -o pipefail; a | b'", 0],
+    ["bash -eo pipefail <<EOF\na | b\nEOF", 0],
+    ["if set -o | grep -q pipefail; then set -o pipefail; fi; a | b", 0],
+    ["a | b && set -o pipefail", 1],
+    ["(set -o pipefail; a); b | c", 1],
+    ["set -o pipefail; bash -c 'a | b'", 1],
+    ["bash -o pipefail -c 'a'; b | c", 1],
+    ["echo 'set -o pipefail' >> /root/.bashrc && a | b", 1],
+  ])("pipefail counts only for the pipes that it reaches: %s", (run, count) => {
+    expect(pipeFindings(run)).toBe(count);
+  });
+});
+
+test.each([
+  ["CMD exec run --match 'a|b&c'", 0],
+  ['CMD exec run "$(a | b)"', 0],
+  ["CMD exec run >| /log", 0],
+  ["CMD exec run | tee /log", 1],
+  ["CMD agent & exec run", 1],
+  ["CMD exec run & wait", 1],
+])("use-exec-form knows when `exec` replaces the shell: %s", (line, count) => {
+  expect(findings(useExecForm, line)).toBe(count);
+});
+
+const useradd = "useradd -u 1000000 app";
+
+test.each([
+  `bash -c "${useradd}"`,
+  `sh -ec '${useradd}'`,
+  `su -c '${useradd}'`,
+  `["sh", "-c", "${useradd}"]`,
+  `--mount=type=cache,target=/x ["useradd", "-u", "1000000", "app"]`,
+  `case $x in a | b) ${useradd} ;; esac`,
+  `id="$(${useradd})"`,
+])("useradd-no-log-init finds the command in: %s", (run) => {
+  expect(findings(useraddNoLogInit, `RUN ${run}`)).toBe(1);
+});
+
+test("avoid-run-cd reads the script of a `bash -c`", () => {
+  expect(findings(avoidRunCd, 'RUN bash -c "cd /app && ./setup"')).toBe(1);
+  expect(findings(avoidRunCd, "RUN bash -c \"echo 'cd /app'\"")).toBe(0);
+});
+
+test.each(
+  [
+    "$(",
+    "`",
+    '`"',
+    "((",
+    "$((",
+    `\${`,
+    `\${x'`,
+    "'\"",
+    "a=(",
+    "f()",
+    "1>",
+    "$'",
+    "<(",
+    "case x in ",
+    "case x in a) ",
+    "[[ ",
+    "sh -c ",
+    "# '",
+  ].map((unit) => [unit])
+)("reads 200,000 characters of %s in linear time", (unit) => {
+  const run = unit.repeat(Math.ceil(200_000 / unit.length));
+  const instructions = parseDockerfile(`RUN ${run} esac`);
+
+  expect(
+    leastCpuMilliseconds(() => {
+      usePipefail.check([...instructions], "Dockerfile");
+    }, 1000)
+  ).toBeLessThan(1000);
+});
