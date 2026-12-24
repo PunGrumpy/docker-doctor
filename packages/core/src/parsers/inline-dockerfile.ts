@@ -94,6 +94,19 @@ export const readInlineDockerfile = (written: string): InlineDockerfile => {
   };
 };
 
+/** The same, or null for a text that BuildKit refuses. */
+export const readInlineOrNull = (text: string): InlineDockerfile | null => {
+  try {
+    return readInlineDockerfile(text);
+  } catch (error: unknown) {
+    if (error instanceof ParseError) {
+      return null;
+    }
+
+    throw error;
+  }
+};
+
 /**
  * What to add to a line of the text for its line in the Compose file. Undefined
  * when only the line of the key is known.

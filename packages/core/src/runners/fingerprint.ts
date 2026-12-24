@@ -15,7 +15,7 @@ import {
 } from "../parsers/dockerfile-parser";
 import { extensionOf, hasDockerfilePrefix } from "../parsers/dockerfile-start";
 import { parseComposeYaml } from "../parsers/go-yaml";
-import { readInlineDockerfile } from "../parsers/inline-dockerfile";
+import { readInlineOrNull } from "../parsers/inline-dockerfile";
 import { allComposeRules, findRule } from "../rules/index";
 import type {
   Diagnostic,
@@ -150,14 +150,16 @@ interface TextBlock {
 }
 
 const inlineSubjects = (written: string): SubjectAt => {
-  try {
-    return dockerfileSubjects(readInlineDockerfile(written).text, "");
-  } catch {
-    // The text is a Dockerfile only with the values of the `.env` file.
-    const lines = written.split("\n");
+  const dockerfile = readInlineOrNull(written);
 
-    return (line) => collapse(lines[line - 1] ?? "");
+  if (dockerfile !== null) {
+    return dockerfileSubjects(dockerfile.text, "");
   }
+
+  // The text is a Dockerfile only with the values of the `.env` file.
+  const lines = written.split("\n");
+
+  return (line) => collapse(lines[line - 1] ?? "");
 };
 
 // The outermost key or list item that starts on the line, as a path from the

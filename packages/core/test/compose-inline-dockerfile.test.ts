@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 
 import { parseDotEnv } from "../src/index";
 import { readComposeIgnores } from "../src/parsers/compose-ignores";
@@ -613,6 +613,26 @@ describe("the fingerprints of dockerfile_inline", () => {
     expect(prints(service(text.replace("hunter2", "hunter3")))).toEqual(
       prints(service(text))
     );
+  });
+
+  test("do not hide a bug of the parser", async () => {
+    const yaml = service(text);
+    const found = findings({ [FILE]: yaml });
+
+    const parserModule = await import("../src/parsers/dockerfile-parser");
+    const parser = spyOn(parserModule, "parseDockerfile");
+
+    try {
+      parser.mockImplementation(() => {
+        throw new TypeError("a bug");
+      });
+
+      expect(() => fingerprintDiagnostics(found, { [FILE]: yaml })).toThrow(
+        "a bug"
+      );
+    } finally {
+      parser.mockRestore();
+    }
   });
 
   test("tell the instructions and the services apart", () => {

@@ -1,7 +1,6 @@
 import type { CST, Scalar } from "yaml";
 import { isNode, isPair } from "yaml";
 
-import { ParseError } from "../errors";
 import type { ComposeText, FileIgnores, IgnoreScope } from "../types/index";
 import { findKeys, isText, placeText } from "./compose-text";
 import { readDockerfileIgnores } from "./dockerfile-ignores";
@@ -9,8 +8,7 @@ import type { YamlText } from "./go-yaml";
 import { parseComposeYaml, toYamlText } from "./go-yaml";
 import type { IgnoreComment, IgnorePlacement } from "./ignore-comment";
 import { parseIgnoreComment, recordIgnore } from "./ignore-comment";
-import type { InlineDockerfile } from "./inline-dockerfile";
-import { inlineLineShift, readInlineDockerfile } from "./inline-dockerfile";
+import { inlineLineShift, readInlineOrNull } from "./inline-dockerfile";
 import { findAliasTargets, nodesOf, resolveNode } from "./yaml-to-js";
 import { parseTokens } from "./yaml-tokens";
 
@@ -194,24 +192,12 @@ const placeComment = (
     : { kind: "scope", scope: { kind: "line", line: target } };
 };
 
-const readOrNull = (text: string): InlineDockerfile | null => {
-  try {
-    return readInlineDockerfile(text);
-  } catch (error: unknown) {
-    if (error instanceof ParseError) {
-      return null;
-    }
-
-    throw error;
-  }
-};
-
 // The ignore comments inside of one text, at their lines in the Compose file.
 const readInlineIgnores = (
   written: string,
   place: ComposeText
 ): FileIgnores => {
-  const dockerfile = readOrNull(written);
+  const dockerfile = readInlineOrNull(written);
 
   if (dockerfile === null) {
     return { directives: [], warnings: [] };
