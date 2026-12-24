@@ -4874,7 +4874,7 @@ describe("Best Practices Rules", () => {
     // shell option must not exempt a pipeline that merely mentions the word.
     {
       dockerfile: `
-      RUN set -o errexit && echo pipefail | tee log
+      RUN set -o errexit && cat pipefail | tee log
     `,
       expectedRules: ["docker-doctor/use-pipefail"],
       name: "another shell option does not exempt a bare pipefail mention",
