@@ -28,7 +28,6 @@ import {
   volumeMount,
 } from "./compose-mounts";
 import {
-  commandTokens,
   environmentVariables,
   gatewayArgs,
   isMcpGateway,
@@ -432,7 +431,9 @@ const allowsInsecureRemoteUrls = (config: ComposeMapping): boolean => {
     return true;
   }
 
-  const value = environmentVariables(config).get(INSECURE_REMOTE_URLS);
+  const value = resolvedComposeString(
+    environmentVariables(config).get(INSECURE_REMOTE_URLS)
+  );
 
   return value === "1" || value?.toLowerCase() === "true";
 };
@@ -451,10 +452,14 @@ export const noWeakenedMcpGateway: ComposeRule = {
 
       for (const { effect, flag } of GATEWAY_PROTECTIONS) {
         if (pflagBool(tokens, flag) === false) {
-          const key =
-            pflagBool(commandTokens(config.command), flag) === undefined
-              ? "entrypoint"
-              : "command";
+          const { command, entrypoint } = config;
+
+          // `entrypoint: [sh, -c]` takes the flag from `command` too.
+          const inEntrypoint =
+            pflagBool(gatewayArgs({ command }), flag) === undefined &&
+            pflagBool(gatewayArgs({ entrypoint }), flag) !== undefined;
+
+          const key = inEntrypoint ? "entrypoint" : "command";
 
           diagnostics.push(
             createDiagnostic(

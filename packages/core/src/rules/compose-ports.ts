@@ -4,6 +4,11 @@ import {
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
+import {
+  scanWords,
+  splitShellCommands,
+  splitShellWords,
+} from "../parsers/shell-words";
 import type {
   ComposeMapping,
   ComposeRule,
@@ -13,6 +18,7 @@ import type {
 import { parseComposeImage } from "./compose-images";
 import {
   applyFoldsAndDefaults,
+  applyNestedDefaults,
   resolvedComposeString,
   volumeMount,
 } from "./compose-mounts";
@@ -28,7 +34,6 @@ const QDRANT_CONFIG_DIR = "/qdrant/config";
 const MCP_GATEWAY_NO_AUTH_FLAG = "--allow-unauthenticated";
 const MCP_GATEWAY_REPOSITORY = "docker/mcp-gateway";
 const OPEN_WEBUI_AUTH = "WEBUI_AUTH";
-const WHITESPACE = /\s+/u;
 const BRACKETED_ADDRESS = /^\[(?<inner>.*)\]$/u;
 
 // Colons inside `${VAR:-default}` and `[::1]` belong to the part they sit in.
@@ -192,21 +197,49 @@ const mountsQdrantConfig = (config: ComposeMapping): boolean => {
   });
 };
 
+/**
+ * The arguments of an `entrypoint` or `command`. Compose fills in the
+ * variables first, and then splits a string into words and takes the quotes
+ * and backslashes away (compose-go `types/command.go`).
+ */
 export const commandTokens = (command: ComposeValue | undefined): string[] => {
   if (isComposeString(command)) {
-    return command.split(WHITESPACE);
+    return scanWords(applyNestedDefaults(command), "dockerfile").words;
   }
 
   return isComposeSequence(command)
-    ? command.filter((token) => isComposeString(token))
+    ? command.flatMap((token) =>
+        isComposeString(token) ? [applyNestedDefaults(token)] : []
+      )
     : [];
 };
 
-// Compose runs `entrypoint` followed by `command`.
-export const gatewayArgs = (config: ComposeMapping): string[] => [
-  ...commandTokens(config.entrypoint),
-  ...commandTokens(config.command),
-];
+const SHELL = /^(?:.*\/)?(?:ash|bash|dash|sh|zsh)$/u;
+const SHELL_COMMAND_FLAG = /^-[a-z]*c$/u;
+
+/**
+ * The words a service passes to the gateway: `entrypoint` followed by
+ * `command`. A shell that runs the next argument (`sh -c`) splits that one
+ * into words of its own.
+ */
+export const gatewayArgs = ({
+  command,
+  entrypoint,
+}: {
+  command?: ComposeValue;
+  entrypoint?: ComposeValue;
+}): string[] => {
+  const args = [...commandTokens(entrypoint), ...commandTokens(command)];
+  const [program = "", ...rest] = args;
+
+  const script = SHELL.test(program)
+    ? rest[rest.findIndex((arg) => SHELL_COMMAND_FLAG.test(arg)) + 1]
+    : undefined;
+
+  return script === undefined
+    ? args
+    : splitShellCommands(script).flatMap(splitShellWords);
+};
 
 // The values Go's strconv.ParseBool accepts.
 const PFLAG_TRUE = new Set(["1", "t", "T", "true", "TRUE", "True"]);
