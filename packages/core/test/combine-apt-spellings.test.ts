@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { combineAptUpdateInstall } from "../src/rules/best-practices";
-import { hasAptInstall, hasAptUpdate } from "../src/rules/package-managers";
+import { readPackageCommand } from "../src/rules/package-managers";
 
 const check = (run: string) =>
   combineAptUpdateInstall.check(
@@ -58,20 +58,26 @@ describe("combine-apt-update-install with the apt spelling", () => {
   });
 });
 
-describe("hasAptInstall and hasAptUpdate", () => {
-  test("match both spellings with options in between", () => {
-    expect(hasAptInstall("apt -y install gcc")).toBe(true);
-    expect(hasAptInstall("apt-get --no-install-recommends install gcc")).toBe(
-      true
-    );
-    expect(hasAptUpdate("apt update")).toBe(true);
-    expect(hasAptUpdate("apt-get -qq update")).toBe(true);
-  });
+const APT_COMMANDS: [string, string | undefined][] = [
+  ["apt -y install gcc", "apt install"],
+  ["apt-get --no-install-recommends install gcc", "apt-get install"],
+  ["/usr/bin/apt-get -qq update", "apt-get update"],
+  [
+    "$SUDO apt-get -o Dpkg::Use-Pty=0 -t bookworm install gcc",
+    "apt-get install",
+  ],
+  ["retry 3 apt update", "apt update"],
+  ["apt-cache install gcc", undefined],
+  ["my-apt update", undefined],
+  ["aptitude install gcc", undefined],
+  ["echo apt-get update", undefined],
+  ["apt-get", undefined],
+];
 
-  test("do not match other apt tools or a longer name", () => {
-    expect(hasAptInstall("apt-cache install gcc")).toBe(false);
-    expect(hasAptUpdate("apt-key update")).toBe(false);
-    expect(hasAptUpdate("my-apt update")).toBe(false);
-    expect(hasAptInstall("aptitude install gcc")).toBe(false);
+describe("the command of a package manager", () => {
+  test.each(APT_COMMANDS)("%s", (text, expected) => {
+    const read = readPackageCommand(text.split(" "));
+
+    expect(read && `${read.manager} ${read.verb}`).toBe(expected);
   });
 });

@@ -1,7 +1,8 @@
 import type { DockerfileInstruction } from "../types/index";
-import { runExecForm } from "./run-commands";
+import { readRunScript, runExecForm } from "./run-commands";
 import { stripRunFlags } from "./run-flags";
 import { maskQuotedText } from "./shell-quotes";
+import { readShellScript } from "./shell-script";
 
 const SHELL_SEPARATOR_RE = /&&|\|\||[;|]/gu;
 
@@ -118,5 +119,36 @@ export const onlyPrints = (inst: DockerfileInstruction): boolean => {
   return (
     inst.heredocHeader === undefined &&
     printsAndTests(script, splitAtSeparators(script))
+  );
+};
+
+const ASSIGNMENT_RE = /^[A-Za-z_]\w*=/u;
+const BLANK_RE = /\s/u;
+
+/**
+ * The commands that the strings of a RUN hold, as in `eval "apt-get update"`,
+ * `G="apt-get install"; $G curl` and `echo apt-get update | sh`. Something else
+ * in the RUN may run them, so no order is known.
+ */
+export const stringCommands = (inst: DockerfileInstruction): string[][] => {
+  if (onlyPrints(inst)) {
+    return [];
+  }
+
+  const texts = readRunScript(inst).commands.flatMap(
+    ({ assignments, words }) => [
+      ...assignments.map((word) => word.replace(ASSIGNMENT_RE, "")),
+      ...words,
+      ...(PRINTERS.has(words[0] ?? "") ? [words.slice(1).join(" ")] : []),
+    ]
+  );
+
+  // A text of one word cannot name a manager and what it does.
+  return texts.flatMap((text) =>
+    BLANK_RE.test(text)
+      ? readShellScript(text).events.flatMap((event) =>
+          event.kind === "command" ? [event.words] : []
+        )
+      : []
   );
 };

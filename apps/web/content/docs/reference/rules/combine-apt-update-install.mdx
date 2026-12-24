@@ -42,6 +42,8 @@ RUN apt-get update \
 
 The rule starts from the `apt-get` spelling, but it reads the other half of the pair in either spelling. An `apt-get install` that has an `apt update` in the same `RUN` is not reported, which covers the cache mount example in the Docker build cache docs. A `RUN` that uses only `apt install` or only `apt update` is not checked.
 
+The update has to stand in front of the install. An update in front of `apt-get upgrade` or `apt-get build-dep` is not reported, because they read the package index too.
+
 ## Rule details
 
 - **Rule key** — `docker-doctor/combine-apt-update-install`

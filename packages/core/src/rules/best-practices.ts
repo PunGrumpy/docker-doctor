@@ -6,11 +6,11 @@ import {
   parseFromArgs,
   resolveFromVariables,
 } from "../parsers/image-ref";
+import { stringCommands } from "../parsers/printed-commands";
 import {
   readRunScript,
   runCommandWords,
   runExecForm,
-  runShellText,
 } from "../parsers/run-commands";
 import { readShellScript } from "../parsers/shell-script";
 import { splitShellWords } from "../parsers/shell-words";
@@ -22,13 +22,8 @@ import type {
   RuleCategory,
 } from "../types/index";
 import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
-import {
-  hasAptGetInstall,
-  hasAptGetUpdate,
-  hasAptInstall,
-  hasAptUpdate,
-  hasAptUpgrade,
-} from "./package-managers";
+import { isApt, readPackageCommands } from "./package-managers";
+import type { PackageCommand } from "./package-managers";
 
 const BEST_PRACTICES = "Best Practices" satisfies RuleCategory;
 
@@ -199,44 +194,82 @@ export const requireLabels: DockerfileRule = {
   message: "Add LABEL metadata to images",
 };
 
+// The commands of apt that read the package lists which an update fetched.
+const LIST_READERS = new Set([
+  "build-dep",
+  "dist-upgrade",
+  "download",
+  "dselect-upgrade",
+  "full-upgrade",
+  "install",
+  "reinstall",
+  "satisfy",
+  "source",
+  "upgrade",
+]);
+
+const aptCommands = (commands: string[][]): PackageCommand[] =>
+  readPackageCommands(commands).filter((command) => isApt(command));
+
+type AptIssue = "install" | "update";
+
+// Which half of an update and an install in one RUN is missing. The rule is
+// about apt-get, so only an apt-get half starts a report. The other half may be
+// written as `apt`, as the build cache docs do.
+const missingAptHalf = (inst: DockerfileInstruction): AptIssue | undefined => {
+  const { hasFunction } = readRunScript(inst);
+  const run = aptCommands(runCommandWords(inst));
+  const all = [...run, ...aptCommands(stringCommands(inst))];
+
+  const uses = (verb: string): boolean =>
+    all.some(
+      (command) => command.manager === "apt-get" && command.verb === verb
+    );
+
+  // Any command that reads the lists uses the fresh ones, so the update is not
+  // left alone in the layer.
+  if (uses("update") && !all.some(({ verb }) => LIST_READERS.has(verb))) {
+    return "install";
+  }
+
+  if (!uses("install")) {
+    return undefined;
+  }
+
+  const update = run.findIndex(({ verb }) => verb === "update");
+  const install = run.findLastIndex(({ verb }) => verb === "install");
+
+  // No order is known for a command in a string or in a function.
+  const isInOrder =
+    hasFunction || update === -1 || install === -1 || update < install;
+
+  return isInOrder && all.some(({ verb }) => verb === "update")
+    ? undefined
+    : "update";
+};
+
 export const combineAptUpdateInstall: DockerfileRule = {
   category: BEST_PRACTICES,
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
 
     for (const inst of instructions) {
-      if (inst.instruction === "RUN") {
-        // The rule is about apt-get, so only an apt-get half starts a report.
-        // The other half may be written as `apt`, as the build cache docs do.
-        const script = runShellText(inst);
-        const hasUpdate = hasAptGetUpdate(script);
-        const hasInstall = hasAptGetInstall(script);
+      const missing =
+        inst.instruction === "RUN" ? missingAptHalf(inst) : undefined;
 
-        // An upgrade in the same RUN uses the fresh lists, so the update
-        // is not left alone in the layer.
-        if (hasUpdate && !hasAptInstall(script) && !hasAptUpgrade(script)) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              "RUN apt-get update used without apt-get install in the same instruction. This can cause caching issues and build failures.",
-              this.help,
-              inst.line
-            )
-          );
-        } else if (hasInstall && !hasAptUpdate(script)) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              "RUN apt-get install used without apt-get update in the same instruction. Always combine them to ensure up-to-date package installation.",
-              this.help,
-              inst.line
-            )
-          );
-        }
+      if (missing !== undefined) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            missing === "install"
+              ? "RUN apt-get update used without apt-get install in the same instruction. This can cause caching issues and build failures."
+              : "RUN apt-get install used without apt-get update in the same instruction. Always combine them to ensure up-to-date package installation.",
+            this.help,
+            inst.line
+          )
+        );
       }
     }
 

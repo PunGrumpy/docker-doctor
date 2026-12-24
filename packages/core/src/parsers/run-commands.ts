@@ -87,12 +87,15 @@ const COMMAND_WRAPPERS = new Map<string, ReadonlySet<string>>([
 // nothing.
 const COMMAND_LOOKUP_OPTION_RE = /^-[^-]*[vV]/u;
 
-const baseName = (word: string): string =>
+/** The name of a program without its directory. */
+export const baseName = (word: string): string =>
   word.slice(word.lastIndexOf("/") + 1);
 
-// How many words the option at `word` takes: itself, plus the next word when
-// the option wants a separate value.
-const optionWordCount = (
+/**
+ * How many words the option at `word` takes: itself, plus the next word when the
+ * option wants a separate value.
+ */
+export const optionWordCount = (
   word: string,
   valueOptions: ReadonlySet<string>
 ): number => {
