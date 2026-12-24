@@ -311,3 +311,34 @@ export const composeHooks = (composeContent: ComposeValue): ComposeUnit[] =>
     ),
     ...watchHooks(name, config),
   ]);
+
+// Compose hands a service with a `provider` over and creates no container for
+// it (docker/compose `pkg/compose/reconcile.go`), so what such a service sets
+// grants nothing.
+const withoutProvided = (
+  composeContent: ComposeValue,
+  units: readonly ComposeUnit[]
+): ComposeUnit[] => {
+  const provided = new Set(
+    composeServices(composeContent).flatMap(([name, config]) =>
+      isProviderService(config) ? [name] : []
+    )
+  );
+
+  return provided.size === 0
+    ? [...units]
+    : units.filter(
+        ({ path: [root, name] }) =>
+          root !== "services" || !provided.has(String(name))
+      );
+};
+
+/** The containers that Compose starts itself. */
+export const startedContainers = (
+  composeContent: ComposeValue
+): ComposeUnit[] =>
+  withoutProvided(composeContent, composeContainers(composeContent));
+
+/** The hooks that run in those containers. */
+export const startedHooks = (composeContent: ComposeValue): ComposeUnit[] =>
+  withoutProvided(composeContent, composeHooks(composeContent));

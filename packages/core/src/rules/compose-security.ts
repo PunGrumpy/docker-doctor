@@ -39,6 +39,8 @@ import {
   composeContainers,
   composeHooks,
   composeServices,
+  startedContainers,
+  startedHooks,
 } from "./compose-services";
 import { socketProxyRisk } from "./compose-socket-proxy";
 import { createDiagnostic } from "./create-diagnostic";
@@ -54,7 +56,7 @@ export const noPrivilegedService: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const { config, path, subject } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of startedContainers(composeContent)) {
       if (isComposeTrue(config.privileged)) {
         diagnostics.push(
           createDiagnostic(
@@ -90,7 +92,7 @@ export const noPrivilegedService: ComposeRule = {
       }
     }
 
-    for (const { config, path, subject } of composeHooks(composeContent)) {
+    for (const { config, path, subject } of startedHooks(composeContent)) {
       if (isComposeTrue(config.privileged)) {
         diagnostics.push(
           createDiagnostic(
@@ -129,7 +131,7 @@ export const noHostNamespaces: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const { config, path, subject } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of startedContainers(composeContent)) {
       for (const [key, value] of Object.entries(config)) {
         const effect = HOST_NAMESPACE_EFFECTS.get(key);
 
@@ -202,7 +204,7 @@ export const noWeakenedConfinement: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const { config, path, subject } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of startedContainers(composeContent)) {
       for (const { field, normalize, risks } of CONFINEMENT_SETTINGS) {
         const entries = config[field];
 
@@ -382,7 +384,7 @@ export const noDockerSocketMount: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     return [
-      ...composeContainers(composeContent).flatMap(ownSocketFindings),
+      ...startedContainers(composeContent).flatMap(ownSocketFindings),
       ...inheritedSocketFindings(composeContent),
       ...fileSocketFindings(composeContent),
     ].map(({ help, message, path }) =>
@@ -549,7 +551,7 @@ const broadVolumes = (
   const volumes = composeField(composeContent, "volumes");
   const broad = new Map<string, BroadMount>();
 
-  const mounts = composeContainers(composeContent).flatMap(({ config }) =>
+  const mounts = startedContainers(composeContent).flatMap(({ config }) =>
     containerMounts(config)
   );
 
@@ -617,7 +619,7 @@ export const noBroadBindMount: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const { config, path, subject } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of startedContainers(composeContent)) {
       const { volumes } = config;
 
       if (!isComposeSequence(volumes)) {
@@ -689,7 +691,7 @@ export const preferReadOnlyBindMount: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const { config, path, subject } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of startedContainers(composeContent)) {
       const { volumes } = config;
 
       if (!isComposeSequence(volumes)) {

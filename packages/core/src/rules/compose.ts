@@ -21,6 +21,7 @@ import {
   composeContainers,
   composeServices,
   isProviderService,
+  startedContainers,
 } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
@@ -351,7 +352,7 @@ export const pinServiceImage: ComposeRule = {
       ])
     );
 
-    for (const { config, path, subject } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of startedContainers(composeContent)) {
       const { image } = config;
 
       // With `build:` present, `image` only names the locally built

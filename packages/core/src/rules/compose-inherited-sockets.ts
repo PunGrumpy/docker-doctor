@@ -8,7 +8,7 @@ import {
   volumeMount,
 } from "./compose-mounts";
 import type { ComposeUnit } from "./compose-services";
-import { composeContainers, composeServices } from "./compose-services";
+import { startedContainers, composeServices } from "./compose-services";
 import { isSocketProxy, socketProxyRisk } from "./compose-socket-proxy";
 
 /** A proxy that may hold the raw socket, as it only passes reads on. */
@@ -155,7 +155,7 @@ export const inheritedSockets = (
     )
   );
 
-  return composeContainers(composeContent).flatMap(
+  return startedContainers(composeContent).flatMap(
     (unit): InheritedSocket[] => {
       const { config, path, subject } = unit;
 

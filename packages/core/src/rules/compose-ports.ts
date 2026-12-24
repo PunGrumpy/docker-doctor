@@ -22,7 +22,7 @@ import {
   resolvedComposeString,
   volumeMount,
 } from "./compose-mounts";
-import { composeServices } from "./compose-services";
+import { composeServices, isProviderService } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
 // Every spelling of the unspecified address: nothing, `0.0.0.0`, `::`, `::0`
@@ -335,11 +335,16 @@ const UNAUTHENTICATED_SERVICES: readonly UnauthenticatedService[] = [
   },
 ];
 
-// A service with `build:` uses `image:` only as a tag, so it names no image.
+// A service with `build:` uses `image:` only as a tag, and one with a `provider`
+// starts no container, so neither names an image that runs.
 const imageRepository = (config: ComposeMapping): string | undefined => {
   const { build, image } = config;
 
-  if (build !== undefined || !isComposeString(image)) {
+  if (
+    build !== undefined ||
+    isProviderService(config) ||
+    !isComposeString(image)
+  ) {
     return undefined;
   }
 
