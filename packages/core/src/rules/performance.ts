@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import { parseCopyArgs } from "../parsers/add-args";
 import { collectStages, shippedStages } from "../parsers/build-stages";
 import { parseExecForm } from "../parsers/exec-form";
@@ -9,6 +11,8 @@ import {
 } from "../parsers/printed-commands";
 import { runCommandWords } from "../parsers/run-commands";
 import { splitShellWords } from "../parsers/shell-words";
+import { visitWithVariables } from "../parsers/stage-variables";
+import type { StageVariables } from "../parsers/stage-variables";
 import { isDefaultYarnInstall } from "../parsers/yarn-args";
 import type {
   Diagnostic,
@@ -27,8 +31,6 @@ const BUILD_SCRIPT_RE = new RegExp(
 );
 
 const BUILD_NAME_RE = new RegExp(`^${BUILD_NAME}`, "u");
-
-const COPY_ALL_SOURCES = new Set([".", "", "*", "src"]);
 
 // Matched anywhere in a command, so `sh -c "npm ci"` counts.
 const INSTALL_COMMANDS = [
@@ -51,7 +53,6 @@ const WHITESPACE_RE = /\s+/u;
 const WHITESPACE_RUNS_RE = /\s+/gu;
 const QUOTE_RE = /["']/gu;
 const COMMAND_SUBSTITUTION_RE = /[<>$]\(|\u0060/u;
-const LEADING_DOT_SLASH_RE = /^\.\//u;
 
 // The manifests and lockfiles that the install commands read. `pnpm install` is
 // among those commands because it contains `npm install`.
@@ -203,28 +204,55 @@ const installsPipDependencies = (inst: DockerfileInstruction): boolean =>
     .map(pip3InstallWords)
     .some((words) => words !== undefined && !installsOnlyPipTooling(words));
 
-const contextSources = (inst: DockerfileInstruction): string[] => {
+// The paths that a COPY or an ADD takes out of the build context, as BuildKit
+// reads them: from the root of the context, whatever `./`, `/` or `../` stands in
+// front. The whole context is ``. A variable has the value of a plain build.
+const contextSources = (
+  inst: DockerfileInstruction,
+  variables: StageVariables
+): string[] => {
   const { flags, operands } = parseCopyArgs(inst.heredocHeader ?? inst.args);
 
   if (flags.some((flag) => flag.startsWith("--from="))) {
     return [];
   }
 
-  return operands.slice(0, -1).filter((src) => !src.startsWith("<<"));
+  return operands.slice(0, -1).flatMap((source) => {
+    const src = variables.expand(source);
+
+    return src === "" || src.startsWith("<<")
+      ? []
+      : [path.posix.join("/", src).slice(1)];
+  });
 };
+
+const isCopy = ({ instruction }: DockerfileInstruction): boolean =>
+  instruction === "COPY" || instruction === "ADD";
+
+const WHOLE_CONTEXT = new Set(["", "*"]);
 
 // A COPY or ADD of the whole build context or of `src/`. A manifest under
 // `src/` is not the source: copying it first is the order the rule asks for.
-const copiesAllSource = (inst: DockerfileInstruction): boolean =>
-  contextSources(inst).some((src) => {
-    const normalized = src.replace(LEADING_DOT_SLASH_RE, "");
+const isApplicationSource = (src: string): boolean =>
+  WHOLE_CONTEXT.has(src) ||
+  src === "src" ||
+  (src.startsWith("src/") && !isDependencyManifest(src));
 
-    return (
-      src !== "" &&
-      (COPY_ALL_SOURCES.has(normalized) ||
-        (normalized.startsWith("src/") && !isDependencyManifest(normalized)))
-    );
+// The COPYs and ADDs that take such a path out of the build context.
+const copiesOf = (
+  instructions: DockerfileInstruction[],
+  isWanted: (src: string) => boolean
+): ReadonlySet<DockerfileInstruction> => {
+  const copies = new Set<DockerfileInstruction>();
+
+  visitWithVariables(instructions, (inst, variables) => {
+    if (isCopy(inst) && contextSources(inst, variables).some(isWanted)) {
+      copies.add(inst);
+    }
   });
+
+  return copies;
+};
 
 // Whether the RUN downloads packages that the copy before it makes the build
 // fetch again.
@@ -328,6 +356,7 @@ export const orderLayers: DockerfileRule = {
   category: "Performance",
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
+    const sourceCopies = copiesOf(instructions, isApplicationSource);
     let copyAllLine = -1;
     let installedBeforeCopy = false;
 
@@ -337,10 +366,7 @@ export const orderLayers: DockerfileRule = {
         installedBeforeCopy = false;
       }
 
-      const copiesSource =
-        inst.instruction === "COPY" || inst.instruction === "ADD";
-
-      if (copiesSource && copyAllLine === -1 && copiesAllSource(inst)) {
+      if (copyAllLine === -1 && sourceCopies.has(inst)) {
         copyAllLine = inst.line;
       }
 
@@ -457,13 +483,8 @@ export const useDockerignore: DockerfileRule = {
   anchor: "file",
   category: "Performance",
   check(instructions, file, context) {
-    const hasCopyAll = instructions.some(
-      (inst) =>
-        (inst.instruction === "COPY" || inst.instruction === "ADD") &&
-        contextSources(inst).some(
-          (src) => src === "." || src === "./" || src === "*"
-        )
-    );
+    const hasCopyAll =
+      copiesOf(instructions, (src) => WHOLE_CONTEXT.has(src)).size > 0;
 
     if (
       hasCopyAll &&
