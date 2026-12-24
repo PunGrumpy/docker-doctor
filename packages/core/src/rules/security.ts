@@ -15,7 +15,7 @@ import {
   createStageLookup,
   isDistrolessNonroot,
   isDockerSandboxTemplate,
-  isDotnetChiseled,
+  isDotnetNonroot,
   isHardenedRuntimeImage,
   isNginxUnprivileged,
   isScratch,
@@ -65,7 +65,7 @@ const NONROOT_IMAGE_FAMILIES = [
   isHardenedRuntimeImage,
   isDistrolessNonroot,
   isDockerSandboxTemplate,
-  isDotnetChiseled,
+  isDotnetNonroot,
   isNginxUnprivileged,
 ] as const;
 

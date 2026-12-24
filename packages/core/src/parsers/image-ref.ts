@@ -133,21 +133,23 @@ export const isDistrolessNonroot = (imagePart: string): boolean => {
   );
 };
 
-const CHISELED_TAG_RE = /(?:^|-)chiseled(?:-|$)/u;
+const DOTNET_NONROOT_TAG_RE = /(?:^|-)(?:chiseled|distroless)(?:-|$)/u;
 
 /**
- * .NET images built on chiseled Ubuntu. Registry reads on 2026-12-15 of
- * chiseled 6.0, 8.0, 9.0 and 10.0 tags, with and without `-extra`, all found
- * user 1654.
+ * .NET images with no shell, on chiseled Ubuntu or on the distroless forms of
+ * Azure Linux and CBL-Mariner. Registry reads on 2026-12-15 of chiseled 6.0,
+ * 8.0, 9.0 and 10.0 tags, with and without `-extra`, all found user 1654. Reads
+ * on 2026-12-25 of distroless 6.0 to 10.0 tags found user 1654 on Azure Linux
+ * and user `app` on CBL-Mariner.
  */
-export const isDotnetChiseled = (imagePart: string): boolean => {
+export const isDotnetNonroot = (imagePart: string): boolean => {
   const { name, registry, tag } = parseImageRef(imagePart);
 
   return (
     registry === "mcr.microsoft.com" &&
     name.startsWith("dotnet/") &&
     tag !== undefined &&
-    CHISELED_TAG_RE.test(tag)
+    DOTNET_NONROOT_TAG_RE.test(tag)
   );
 };
 
