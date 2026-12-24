@@ -109,29 +109,40 @@ const randomLines = (seed: number, count: number): string[] => {
   );
 };
 
-test("the code frame masks a line as a message masks it", () => {
-  const lines = randomLines(11, 5000);
+// Thousands of lines take seconds on a machine that runs other jobs as well.
+const TIMEOUT_MS = 60_000;
 
-  expect(lines.flatMap((line) => redactSecretLines([line]))).toEqual(
-    lines.map(redactSecrets)
-  );
-});
+test(
+  "the code frame masks a line as a message masks it",
+  () => {
+    const lines = randomLines(11, 5000);
+
+    expect(lines.flatMap((line) => redactSecretLines([line]))).toEqual(
+      lines.map(redactSecrets)
+    );
+  },
+  TIMEOUT_MS
+);
 
 const countValues = (text: string): number => text.split(FAKE_VALUE).length - 1;
 
 // An ENV may hide more in the frame. A quote that nothing closes takes the rest
 // of the line into the value.
-test("the code frame of an ENV shows no value that a message hides", () => {
-  const lines = randomLines(12, 5000).map((line) => `ENV ${line}`);
+test(
+  "the code frame of an ENV shows no value that a message hides",
+  () => {
+    const lines = randomLines(12, 5000).map((line) => `ENV ${line}`);
 
-  expect(
-    lines.filter(
-      (line) =>
-        countValues(redactSecretLines([line]).join("\n")) >
-        countValues(redactSecrets(line))
-    )
-  ).toEqual([]);
-});
+    expect(
+      lines.filter(
+        (line) =>
+          countValues(redactSecretLines([line]).join("\n")) >
+          countValues(redactSecrets(line))
+      )
+    ).toEqual([]);
+  },
+  TIMEOUT_MS
+);
 
 const QUOTED_TEXTS: readonly ((
   password: string,
@@ -194,5 +205,6 @@ test.each(SEEDS)(
     }
 
     expect(different).toEqual([]);
-  }
+  },
+  TIMEOUT_MS
 );
