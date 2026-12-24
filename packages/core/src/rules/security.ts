@@ -38,6 +38,10 @@ import { findEnvSecrets } from "./env-secrets";
 
 const ROOT_USER_RE = /^(?:root|[+-]?0+)$/iu;
 
+// The administrator of a Windows container, whose name counts in any case and may
+// carry its domain.
+const WINDOWS_ADMIN_RE = /^(?:[^\\]+\\)?ContainerAdministrator$/iu;
+
 // USER accepts "user", "uid", "user:group" and "uid:gid". Only the user half
 // decides whether the container runs as root, so the group may be a variable
 // that nobody knows. Docker reads the uid with Go's `Atoi`, which takes `00`
@@ -51,7 +55,10 @@ const isRootUser = (word: Word | null): boolean => {
   const isSettled = isKnown(word) || (colon !== -1 && word.known > colon);
   const user = colon === -1 ? word.text : word.text.slice(0, colon);
 
-  return isSettled && (user === "" || ROOT_USER_RE.test(user));
+  return (
+    isSettled &&
+    (user === "" || ROOT_USER_RE.test(user) || WINDOWS_ADMIN_RE.test(user))
+  );
 };
 
 const NONROOT_IMAGE_FAMILIES = [
