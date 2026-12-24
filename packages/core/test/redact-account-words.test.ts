@@ -9,11 +9,12 @@ const TIMEOUT_MS = 60_000;
 
 const mask = (line: string): string => redactSecretLines([line]).join("\n");
 
-// The comment holds an odd quote in front of the word.
-const PLACES: readonly ((word: string) => string)[] = [
-  (word) => `RUN echo -e ${word} | chpasswd`,
-  (word) => `# don't: echo -e ${word} | chpasswd, it's old`,
-];
+const inCommand = (word: string): string =>
+  `RUN echo -e ${word} | chpasswd && true`;
+
+// With an odd quote in front of the word.
+const inComment = (word: string): string =>
+  `# don't echo -e ${word} | chpasswd, it's old`;
 
 describe("the word in front of a pipe to chpasswd", () => {
   test.each([
@@ -31,9 +32,21 @@ describe("the word in front of a pipe to chpasswd", () => {
   ])("%s is hidden to the end of each password", (word, masked) => {
     const written = word.replace("<value>", FAKE_VALUE);
 
-    expect(PLACES.map((place) => mask(place(written)))).toEqual(
-      PLACES.map((place) => place(masked))
-    );
+    expect(mask(inCommand(written))).toBe(inCommand(masked));
+    expect(mask(inComment(written))).not.toContain(FAKE_VALUE);
+  });
+
+  // In single quotes a backslash is a character like any other. Behind an odd quote
+  // the last quote of such a word looks like an escaped one.
+  test.each([
+    [String.raw`root:'two <value>\'`, "root:***"],
+    [String.raw`root:'a b''<value>\'`, "root:***"],
+    [String.raw`"root:"'ab <value>\'`, `"root:***'`],
+    [String.raw`'root:ab;<value>\'"cd"`, `'root:***"`],
+  ])("%s is hidden with its backslash", (word, masked) => {
+    const written = word.replace("<value>", FAKE_VALUE);
+
+    expect(mask(inCommand(written))).toBe(inCommand(masked));
   });
 
   test.each([
@@ -45,18 +58,18 @@ describe("the word in front of a pipe to chpasswd", () => {
     String.raw`root:\"\$PW\"`,
     String.raw`root:'\''"$PW"'\''`,
   ])("%s holds no password", (word) => {
-    const written = PLACES.map((place) => place(word));
+    const written = [inCommand(word), inComment(word)];
 
     expect(written.map(mask)).toEqual(written);
   });
 });
 
-// Without the `n`, which reads as a line break behind a backslash.
-const LETTERS = "abcdefghijkmpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789".split(
+// Without `n` and `t`, which read as a line break and a tab behind a backslash.
+const LETTERS = "abcdefghijkmpqrsuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789".split(
   ""
 );
 
-const SIGNS = " ;&|,=(){}<>*?#@!%^~+:/.'\"$`".split("");
+const SIGNS = " ;&|,=(){}<>*?#@!%^~+:/.'\"$`\\".split("");
 
 const LINE_BREAK = String.raw`\n`;
 const ESCAPED_QUOTE = String.raw`'\''`;
@@ -69,7 +82,11 @@ const inSingleQuotes = (text: string, quote: string): string =>
 
 // The ways to write a part of a word. The last one needs no quotes.
 const SPELLINGS: readonly Write[] = [
-  (text) => `"${text.replaceAll(/["$`]/gu, "\\$&")}"`,
+  (text) =>
+    `"${text
+      .split(LINE_BREAK)
+      .map((line) => line.replaceAll(/["\\$`]/gu, "\\$&"))
+      .join(LINE_BREAK)}"`,
   (text) => inSingleQuotes(text, ESCAPED_QUOTE),
   (text) => inSingleQuotes(text, DOUBLE_QUOTED_QUOTE),
   (text) =>

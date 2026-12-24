@@ -921,6 +921,9 @@ const skipBack = (text: string, end: number, character: RegExp): number => {
 const isEscaped = (text: string, place: number): boolean =>
   (place - skipBack(text, place, BACKSLASH_RE)) % 2 === 1;
 
+const isPlainQuote = (text: string, place: number): boolean =>
+  isQuote(text[place]) && !isEscaped(text, place);
+
 // Where the string opens that the quote at `close` closes. A quote without a
 // partner is a character of its word.
 const findOpening = (text: string, close: number): number => {
@@ -933,9 +936,35 @@ const findOpening = (text: string, close: number): number => {
   return opening === -1 ? close : opening;
 };
 
-// Where the word that ends at `end` starts. It is read from its end, so an odd
-// quote further left changes nothing.
-const findWordStart = (text: string, end: number): number => {
+// Where the word that ends at `end` starts, given the strings of the text. Inside
+// of a string or behind an odd quote no word ends.
+const findWordStart = (
+  text: string,
+  strings: readonly Span[],
+  end: number
+): number => {
+  let start = end;
+  let string = findStringAt(strings, start - 1);
+  const last = string?.end ?? 0;
+
+  if (last > end || (last < end && isPlainQuote(text, end - 1))) {
+    return end;
+  }
+
+  while (
+    start > 0 &&
+    (string?.end === start || WORD_CHARACTER_RE.test(text[start - 1]))
+  ) {
+    start = string?.end === start ? string.start : start - 1;
+    string = findStringAt(strings, start - 1);
+  }
+
+  return start;
+};
+
+// The same for a word that is read from its end, so an odd quote further left
+// changes nothing.
+const findWordStartBackwards = (text: string, end: number): number => {
   let start = end;
 
   while (
@@ -944,7 +973,7 @@ const findWordStart = (text: string, end: number): number => {
   ) {
     start -= 1;
 
-    if (isQuote(text[start]) && !isEscaped(text, start)) {
+    if (isPlainQuote(text, start)) {
       start = findOpening(text, start);
     }
   }
@@ -959,10 +988,12 @@ const MARKED_REFERENCE_RE = /^[\\"']*\$(?:\w+|\{\w+\}|\([^()]*\))[\\"']*$/u;
 const isWordSecret = (value: string): boolean =>
   isMaskedSecretValue(value) && !MARKED_REFERENCE_RE.test(value);
 
-// The passwords in the word that ends at `end`, as a shell reads it. A password
-// that opens in the string of its user name ends in front of a closing quote.
-const findWordPasswords = (text: string, end: number): Span[] => {
-  const from = findWordStart(text, end);
+// The passwords in a word, as a shell reads it. A password that opens in the string
+// of its user name ends in front of a closing quote.
+const findWordPasswords = (
+  text: string,
+  { end, start: from }: Span
+): Span[] => {
   const word = text.slice(from, end);
 
   const strings = findShellStrings(word).filter(({ start }) =>
@@ -1008,18 +1039,35 @@ const findQuotedPasswords = (text: string, close: number): Span[] => {
 
   return [
     ...moveSpans(findEntryPasswords(accounts, isMaskedSecretValue), from),
-    ...findWordPasswords(text, end),
+    ...findWordPasswords(text, {
+      end,
+      start: findWordStartBackwards(text, end),
+    }),
   ];
 };
 
-const findChpasswdValues = (text: string): Span[] =>
-  findMatches(text, CHPASSWD_PIPE_RE).flatMap(({ index: pipe }) => {
+// The word in front of the pipe is read both ways. Only from the left, the last
+// quote of `root:'<value>\'` closes a string.
+const findChpasswdValues = (text: string): Span[] => {
+  const strings = findShellStrings(text);
+
+  return findMatches(text, CHPASSWD_PIPE_RE).flatMap(({ index: pipe }) => {
     const end = skipBack(text, pipe, BLANK_RE);
 
-    return isQuote(text[end - 1])
-      ? findQuotedPasswords(text, end - 1)
-      : findWordPasswords(text, end);
+    return [
+      ...findWordPasswords(text, {
+        end,
+        start: findWordStart(text, strings, end),
+      }),
+      ...(isQuote(text[end - 1])
+        ? findQuotedPasswords(text, end - 1)
+        : findWordPasswords(text, {
+            end,
+            start: findWordStartBackwards(text, end),
+          })),
+    ];
   });
+};
 
 const findCommandPasswords: FindSpans = (text) =>
   PASSWORD_COMMAND_RE.test(text)
