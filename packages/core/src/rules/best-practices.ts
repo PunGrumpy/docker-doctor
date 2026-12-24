@@ -16,7 +16,7 @@ import type {
   DockerfileRule,
   RuleCategory,
 } from "../types/index";
-import { createDiagnostic } from "./create-diagnostic";
+import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
 import {
   hasAptGetInstall,
   hasAptGetUpdate,
@@ -123,11 +123,15 @@ export const preferCopyOverAdd: DockerfileRule = {
     for (const inst of instructions) {
       if (inst.instruction === "ADD" && isPlainCopy(inst)) {
         diagnostics.push(
-          createDiagnostic(
+          createCommandDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
-            `ADD instruction used for regular files: '${inst.heredocHeader ?? inst.args}'. COPY is simpler and less prone to magic side effects.`,
+            {
+              after: ". COPY is simpler and less prone to magic side effects.",
+              before: "ADD instruction used for regular files:",
+              command: inst.heredocHeader ?? inst.args,
+            },
             this.help,
             inst.line
           )
