@@ -4,7 +4,12 @@ import type { HeredocOpener } from "./dockerfile-parser";
 import { parseExecForm } from "./exec-form";
 import { stripRunFlags } from "./run-flags";
 import { readShellScript } from "./shell-script";
-import type { ShellCommand, ShellEvent, ShellJoint } from "./shell-script";
+import type {
+  RunsStdin,
+  ShellCommand,
+  ShellEvent,
+  ShellJoint,
+} from "./shell-script";
 import { splitShellCommands, splitShellWords } from "./shell-words";
 
 const ENV_ASSIGNMENT_WORD_RE = /^[A-Za-z_]\w*=/u;
@@ -572,7 +577,10 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   // An apostrophe in a comment would read as an open quote.
   const script = body.filter((line) => !COMMENT_LINE_RE.test(line));
 
-  return [...(wholeCommand ? [] : [header]), ...script]
+  // The shell reader would take the body for the one of an earlier opener.
+  const command = headerWords(header, openers, 0, header.length);
+
+  return [...(wholeCommand ? [] : [command]), ...script]
     .join("\n")
     .replace(CONTINUATION_RE, " ");
 };
@@ -629,13 +637,19 @@ export interface RunCommand {
 export type RunEvent =
   | RunCommand
   | ShellJoint
-  /** A shell that runs one of its words, as in `bash -c "…"`. */
+  /** A shell that runs one of its words, as in `bash -c "…"`, up to that word. */
   | { kind: "shell"; words: string[] };
 
 export interface RunScript {
   commands: RunCommand[];
   events: RunEvent[];
   hasFunction: boolean;
+}
+
+interface InnerScript {
+  text: string;
+  /** The name and the options of the shell that runs it. */
+  words: string[];
 }
 
 // The script that `su` gives to a shell, as in `su app -c "npm ci"`. What stands
@@ -662,11 +676,13 @@ const suScript = (words: string[]): string | undefined => {
 };
 
 // The text that the command gives to a shell to run.
-const innerScript = (words: string[]): string | undefined => {
+const innerScript = (words: string[]): InnerScript | undefined => {
   const [program = ""] = words;
 
   if (baseName(program) === "su") {
-    return suScript(words.slice(1));
+    const text = suScript(words.slice(1));
+
+    return text === undefined ? undefined : { text, words: [program] };
   }
 
   if (!SHELL_NAME_RE.test(program)) {
@@ -674,8 +690,20 @@ const innerScript = (words: string[]): string | undefined => {
   }
 
   const { operand, runsArgument } = readShellOptions(words.slice(1));
+  const text = runsArgument ? words[operand + 1] : undefined;
 
-  return runsArgument ? words[operand + 1] : undefined;
+  return text === undefined
+    ? undefined
+    : { text, words: words.slice(0, operand + 1) };
+};
+
+// Whether the command runs its stdin, as in `sudo bash -e <<EOF`.
+const runsStdin: RunsStdin = (words) => {
+  const [program = "", ...args] = words.slice(programIndex(words));
+
+  return baseName(program) === "su"
+    ? suReadsStdin(args)
+    : SHELL_NAME_RE.test(program) && !readShellOptions(args).runsArgument;
 };
 
 const NO_WORDS: string[] = [];
@@ -750,10 +778,10 @@ const readEvents = (
       events.push(command);
 
       if (inner !== undefined) {
-        events.push({ kind: "shell", words: command.words });
+        events.push({ kind: "shell", words: inner.words });
         open.push({
           depth: 0,
-          events: onInner(inner),
+          events: onInner(inner.text),
           isInSubshell: isInSubshell || script.events.length > 1,
           next: 0,
         });
@@ -783,7 +811,7 @@ export const readRunScript = (inst: DockerfileInstruction): RunScript => {
   let hasFunction = false;
 
   const readText = (text: string): ShellEvent[] => {
-    const script = readShellScript(text);
+    const script = readShellScript(text, runsStdin);
     hasFunction ||= script.hasFunction;
 
     return script.events;

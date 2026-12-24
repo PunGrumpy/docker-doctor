@@ -145,12 +145,66 @@ describe("use-pipefail reads a RUN as a shell does", () => {
     ["bash -eo pipefail <<EOF\na | b\nEOF", 0],
     ["if set -o | grep -q pipefail; then set -o pipefail; fi; a | b", 0],
     ["a | b && set -o pipefail", 1],
+    ["bash -c 'a | b; set -o pipefail; c'", 1],
+    ["bash -c 'a | b; echo use -o pipefail'", 1],
+    ['["bash", "-c", "a | b && set -o pipefail"]', 1],
+    ["su app -c 'a | b; set -o pipefail'", 1],
+    ['["bash", "-o", "pipefail", "-c", "a | b"]', 0],
     ["(set -o pipefail; a); b | c", 1],
     ["set -o pipefail; bash -c 'a | b'", 1],
     ["bash -o pipefail -c 'a'; b | c", 1],
     ["echo 'set -o pipefail' >> /root/.bashrc && a | b", 1],
   ])("pipefail counts only for the pipes that it reaches: %s", (run, count) => {
     expect(pipeFindings(run)).toBe(count);
+  });
+});
+
+const inScript = (...lines: string[]): string =>
+  ["<<END", ...lines, "END"].join("\n");
+
+describe("a heredoc inside of a script", () => {
+  test.each(
+    [
+      ["cat > /x <<'IN'", "a | b", "IN"],
+      ["cat <<-IN > /x", "\ta | b", "\tIN"],
+      ['cat <<"A B" <<C', "a | b", "A B", "a | b", "C"],
+      ["x=$(cat <<IN", "a | b", "IN", ")"],
+      ["cat <<IN && ls", "don't", "a | b", "IN"],
+      ["sudo tee /bin/sh <<IN", "a | b", "IN"],
+      ["cat <<IN", "a | b"],
+    ].map((lines) => [lines])
+  )("is a text: %j", (lines) => {
+    expect(pipeFindings(inScript(...lines))).toBe(0);
+  });
+
+  test.each(
+    [
+      ["cat > /x <<'IN'", "don't", "IN", "a | b"],
+      ["cat <<IN", "\tIN", "IN", "a | b"],
+      ["cat <<IN\r", "x\r", "IN\r", "a | b\r"],
+      ["cat <<< IN", "a | b"],
+      ["bash -e <<IN", "a | b", "IN"],
+      ["sudo -u app sh <<IN", "a | b", "IN"],
+      ["su app <<IN", "a | b", "IN"],
+      ["cat | bash <<A", "a | b", "A"],
+    ].map((lines) => [lines])
+  )("hides nothing else: %j", (lines) => {
+    expect(pipeFindings(inScript(...lines))).toBe(1);
+  });
+
+  test("hides nothing of the script that a shell reads behind another one", () => {
+    expect(pipeFindings("cat <<A > /x && bash <<B\ntext\nA\na | b\nB")).toBe(1);
+  });
+
+  test("is read in linear time", () => {
+    const run = "cat <<A <<B\nx\n".repeat(20_000);
+    const instructions = parseDockerfile(`RUN <<END\n${run}END\n`);
+
+    expect(
+      leastCpuMilliseconds(() => {
+        usePipefail.check([...instructions], "Dockerfile");
+      }, 1000)
+    ).toBeLessThan(1000);
   });
 });
 
@@ -214,10 +268,14 @@ test.each(
     "[[ ",
     "sh -c ",
     "# '",
+    "@(a)",
+    "a=(b)",
+    "[[ (",
+    "$'\\n'",
   ].map((unit) => [unit])
 )("reads 200,000 characters of %s in linear time", (unit) => {
   const run = unit.repeat(Math.ceil(200_000 / unit.length));
-  const instructions = parseDockerfile(`RUN ${run} esac`);
+  const instructions = parseDockerfile(`RUN ls ${run} esac`);
 
   expect(
     leastCpuMilliseconds(() => {

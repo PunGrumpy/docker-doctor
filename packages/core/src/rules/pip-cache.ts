@@ -1,8 +1,9 @@
 import { baseName, readRunScript } from "../parsers/run-commands";
+import type { RunCommand } from "../parsers/run-commands";
 import { visitWithVariables } from "../parsers/stage-variables";
 import type { StageVariables } from "../parsers/stage-variables";
 import type { DockerfileInstruction } from "../types/index";
-import { unshippedTargets } from "./package-cache";
+import { findRemoves, isSameOrAbove, unshippedTargets } from "./package-cache";
 
 const PIP_RE = /^pip(?:3(?:\.\d+)?)?$/u;
 const PYTHON_RE = /^python(?:3(?:\.\d+)?)?$/u;
@@ -35,11 +36,33 @@ const fillsCache = (words: string[]): boolean =>
 const purgesCache = ([noun, verb]: string[]): boolean =>
   noun === "cache" && verb === "purge";
 
+const CACHE_DIR = "/root/.cache/pip";
 const CACHE_PATH_RE = /(?:^|\/)(?:\.cache|pip)(?:\/|\*|$)/u;
+const HOME_RE = /^(?:~|\$HOME|\$\{HOME\}|\/home\/[^/]+)(?=\/|$)/u;
 
-const removesCache = (words: string[]): boolean =>
-  baseName(words[0] ?? "") === "rm" &&
-  words.some((word) => CACHE_PATH_RE.test(word));
+// `rm -rf ~/.cache` and `find /root/.cache -mindepth 1 -delete`. With `knowsPath`,
+// the name may come from the output of a `pip cache dir` in front of it.
+const removesCache = (
+  { patterns, words }: RunCommand,
+  knowsPath: boolean
+): boolean => {
+  const program = baseName(words[0] ?? "");
+
+  if (program === "find") {
+    return findRemoves(
+      patterns.slice(1).map((word) => word.replace(HOME_RE, "/root")),
+      [CACHE_DIR]
+    );
+  }
+
+  return (
+    program === "rm" &&
+    (knowsPath || words.some((word) => CACHE_PATH_RE.test(word)))
+  );
+};
+
+const printsPath = ([noun, verb]: string[]): boolean =>
+  noun === "cache" && verb === "dir";
 
 // With one of these, pip keeps no cache or keeps it in a place that only the
 // author knows.
@@ -59,7 +82,9 @@ const leavesCache = (
 ): boolean => {
   if (
     CACHE_VARIABLES.some((name) => variables.get(name) !== undefined) ||
-    unshippedTargets(inst).some((target) => CACHE_PATH_RE.test(target))
+    unshippedTargets(inst, variables.expand).some(
+      (target) => CACHE_PATH_RE.test(target) || isSameOrAbove(target, CACHE_DIR)
+    )
   ) {
     return false;
   }
@@ -67,9 +92,13 @@ const leavesCache = (
   const { commands, hasFunction } = readRunScript(inst);
   let isFilled = false;
   let isCleaned = false;
+  let knowsPath = false;
 
-  for (const { assignments, words } of commands) {
+  for (const command of commands) {
+    const { assignments, words } = command;
     const pip = pipWords(words);
+
+    knowsPath ||= pip !== undefined && printsPath(pip);
 
     if (words[0] === "export" && setsCacheVariable(words)) {
       return false;
@@ -77,7 +106,7 @@ const leavesCache = (
 
     if (pip !== undefined && fillsCache(pip)) {
       isFilled ||= !setsCacheVariable(assignments);
-    } else if (removesCache(words) || (pip && purgesCache(pip))) {
+    } else if (removesCache(command, knowsPath) || (pip && purgesCache(pip))) {
       isFilled = false;
       isCleaned = true;
     }
