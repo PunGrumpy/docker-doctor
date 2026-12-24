@@ -1,29 +1,18 @@
+import type { ScoreBucketLabel } from "@docker-doctor/core/scoring";
+
 import { getScoreData, parseScoreQuery } from "@/lib/score";
 
 const LABEL = "Docker Doctor";
 
-const getScoreColor = (score: number): string => {
-  const { label } = getScoreData(score);
-
-  switch (label) {
-    case "Excellent": {
-      return "#4c1";
-    }
-
-    case "Good": {
-      return "#dfb317";
-    }
-
-    case "Needs Work": {
-      return "#fe7d37";
-    }
-
-    default: {
-      // Critical
-      return "#e05d44";
-    }
-  }
+const BADGE_COLORS: Record<ScoreBucketLabel, string> = {
+  Critical: "#e05d44",
+  Excellent: "#4c1",
+  Good: "#dfb317",
+  "Needs Work": "#fe7d37",
 };
+
+const getScoreColor = (score: number): string =>
+  BADGE_COLORS[getScoreData(score).label];
 
 const renderBadge = (req: Request): Response => {
   const { searchParams } = new URL(req.url);

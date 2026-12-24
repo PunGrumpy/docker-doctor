@@ -44,6 +44,40 @@ export default defineConfig({
       },
     },
     {
+      files: ["packages/core/src/scoring.ts"],
+      rules: {
+        "no-restricted-imports": [
+          "error",
+          {
+            patterns: [
+              {
+                group: ["node:*"],
+                message:
+                  "@docker-doctor/core/scoring is imported by browser bundles; keep Node built-ins out of packages/core/src/scoring.ts.",
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
+      files: ["apps/web/components/**/*.{ts,tsx}", "apps/web/lib/score.ts"],
+      rules: {
+        "no-restricted-imports": [
+          "error",
+          {
+            paths: [
+              {
+                message:
+                  "Import browser-safe helpers from @docker-doctor/core/scoring instead of the @docker-doctor/core barrel, which pulls in node:fs/promises.",
+                name: "@docker-doctor/core",
+              },
+            ],
+          },
+        ],
+      },
+    },
+    {
       files: ["apps/web/components/shell/skip-link.tsx"],
       // The skip link is shown on focus, which the rule cannot see.
       rules: { "github/a11y-no-visually-hidden-interactive-element": "off" },
