@@ -151,6 +151,18 @@ test.each([
     `RUN sh -c "S=\\\`deploy --token='${FAKE_VALUE}'\\\` && ls"`,
     "29969d2fdaed9c7d",
   ],
+  [
+    `RUN echo "don't change 'https://h.example/x?sig=${FAKE_VALUE}' because the vendor's API needs it"`,
+    "cd0da2804a8f6dd8",
+  ],
+  [
+    `RUN echo "don't run 'deploy --token ${FAKE_VALUE}' now, it's old" && ls`,
+    "a7a95add7a5e6771",
+  ],
+  [
+    String.raw`RUN cd "C:\temp\"; curl.exe "https://h.example/x?token=${FAKE_VALUE}" -o a.zip; tar "a.zip"`,
+    "96ea16ec4ab1a99a",
+  ],
 ])("%s keeps its fingerprint", (instruction, fingerprint) => {
   expect(fingerprintOf(instruction)).toBe(fingerprint);
 });

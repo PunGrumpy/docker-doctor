@@ -56,6 +56,15 @@ describe("a secret in a comment with an apostrophe", () => {
       "RUN curl -u*** https://h.test",
     ],
     [`RUN mysql -p's ${FAKE_VALUE}' db`, "RUN mysql -p*** db"],
+    [`RUN mysql -p'two ${FAKE_VALUE}'s db`, "RUN mysql -p*** db"],
+    [
+      `DB_PASSWORD='two ${FAKE_VALUE}'s value is old`,
+      "DB_PASSWORD=*** value is old",
+    ],
+    [
+      `RUN login --password pass's ${FAKE_VALUE}' go`,
+      "RUN login --password *** go",
+    ],
   ])("is masked up to its last quote in %s", (comment, shown) => {
     expect(shownFor(comment)).toEqual([DIRECTIVE + shown, shown]);
   });
@@ -75,6 +84,8 @@ const SPELLINGS: readonly ((text: string) => string)[] = [
   (text) => `'${text}'`,
   (text) => `"${text}"`,
   (text) => `me''${text}'`,
+  (text) => `pass'${text}'`,
+  (text) => `'${text}'s`,
 ];
 
 const PIECES = [

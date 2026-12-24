@@ -1090,9 +1090,33 @@ const VARIABLES_RE = /(?:"?\$(?:\w+|\{\w+\})"?)*/uy;
 // How far past its end a value is read to judge it. A word can hold many.
 const JUDGED_LENGTH = 1000;
 
+const OPENING_QUOTE_RE =
+  /(?<![^\s=([{,:;&|<>`"'])(?:"(?<!"")|'(?<!''))(?=\S)/uy;
+
+const CLOSING_QUOTE_RE = /["'](?![^\s;&|()<>[\]{},.:?!$"'`])/uy;
+
+// An apostrophe in `don't` or the end of `"C:\temp\"` makes the quotes behind it
+// pair up the wrong way round. The words beside a quote tell what it is as well:
+// one that starts a word opens a string, and the next of its kind closes that
+// string when a word ends there.
+const closesString = (
+  text: string,
+  { start: quote }: Span,
+  valueStart: number
+): boolean => {
+  if (quote === valueStart || readAt(CLOSING_QUOTE_RE, text, quote) === "") {
+    return false;
+  }
+
+  const opening = text.lastIndexOf(text[quote], valueStart - 1);
+
+  return opening !== -1 && readAt(OPENING_QUOTE_RE, text, opening) !== "";
+};
+
 // The string that a value touches or cuts with its end. A value that starts in
 // a string has none, because it ends where that string does.
 const findStringAtEnd = (
+  text: string,
   strings: readonly Span[],
   { end, start }: Span
 ): Span | undefined => {
@@ -1101,7 +1125,9 @@ const findStringAtEnd = (
   const isInString = around !== undefined && around.end > start;
   const isAtEnd = last !== undefined && last.start >= start && last.end >= end;
 
-  return isAtEnd && !isInString ? last : undefined;
+  return isAtEnd && !isInString && !closesString(text, last, start)
+    ? last
+    : undefined;
 };
 
 // A word of several parts that a shell fills in, with nothing but marks around
@@ -1131,7 +1157,7 @@ const findCommandSecrets: FindSpans = (text, escapeCharacter) => {
 
     const { end, start } = value;
     const isFound = isSecret(text.slice(start, end));
-    const string = findStringAtEnd(strings, value);
+    const string = findStringAtEnd(command, strings, value);
 
     // The values of one word share its end.
     if (
@@ -1900,15 +1926,6 @@ const SKIPPED_LINE_RE = /^\p{White_Space}*(?:#[^\n]*)?$/u;
 const isSkippedLine = (line: string, index: number): boolean =>
   SKIPPED_LINE_RE.test(index === 0 ? stripLeadingBom(line) : line);
 
-// The front of `don't`, `it's` or `they'll`. The quote in `-p's 3cret'` and the
-// one in `--token=a's 3cret'` open a string.
-const CONTRACTION_RE =
-  /(?<![\p{L}\p{N}_.=:$-])\p{L}[\p{L}\p{N}_.-]*'(?=(?:[dmst]|ll|re|ve)(?![\p{L}\p{N}_']))/giu;
-
-/** The text of a comment at the same places. The mark in `don't` opens no string. */
-export const withoutApostrophes = (comment: string): string =>
-  comment.replaceAll(CONTRACTION_RE, (front) => `${front.slice(0, -1)}_`);
-
 const INDENT_RE = /^[ \t]*/u;
 
 // `|-`, `>2` or `| # note`. Split at the first blank instead of stripping
@@ -2110,12 +2127,7 @@ const findLineSecrets = (
   escapeCharacter: EscapeCharacter
 ): Span[] =>
   findJoinedRuns(lines, instructions, escapeCharacter).flatMap((run) => {
-    const runLines = run.map((index) =>
-      isSkippedLine(lines[index], index)
-        ? withoutApostrophes(lines[index])
-        : lines[index]
-    );
-
+    const runLines = run.map((index) => lines[index]);
     const isInstruction = instructions.has(run[0]);
 
     return moveToFile(

@@ -4,7 +4,6 @@ import {
   findSecretsAcross,
   findTextSecrets,
   maskSpans,
-  withoutApostrophes,
 } from "../rules/redact-secrets";
 import type { Span } from "../rules/redact-secrets";
 import type {
@@ -38,16 +37,12 @@ const withoutHiddenCharacters = (text: string): string =>
 
 // A hidden character can split the flag in front of a secret, and it can part
 // that flag from the word before it. The text is read with them and without.
-const findSecrets = (comment: string): Span[] => {
-  const text = withoutApostrophes(comment);
-
-  return [
-    ...findTextSecrets(text),
-    ...(withoutHiddenCharacters(text) === text
-      ? []
-      : findSecretsAcross(text, HIDDEN_CHARS_RE)),
-  ];
-};
+const findSecrets = (text: string): Span[] => [
+  ...findTextSecrets(text),
+  ...(withoutHiddenCharacters(text) === text
+    ? []
+    : findSecretsAcross(text, HIDDEN_CHARS_RE)),
+];
 
 const capName = (name: string): string =>
   name.length > MAX_UNKNOWN_NAME_LENGTH
