@@ -16,7 +16,8 @@ import type {
   Diagnostic,
 } from "../types/index";
 import { applyFoldsAndDefaults } from "./compose-mounts";
-import { composeServices } from "./compose-services";
+import { composeContainers, composeServices } from "./compose-services";
+import type { ComposeUnit } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
 const MODEL_VARIABLE = /\$\{?[A-Za-z_]/u;
@@ -66,7 +67,7 @@ export const undefinedModelReference: ComposeRule = {
     const defined = new Set(Object.keys(topLevelModels(project)));
 
     const flag = (
-      serviceName: string,
+      { path, subject }: ComposeUnit,
       modelName: string,
       pathTail: string | number
     ) => {
@@ -75,27 +76,27 @@ export const undefinedModelReference: ComposeRule = {
           file,
           this.key,
           this.defaultSeverity,
-          `Service '${serviceName}' references model '${modelName}', which is not declared in the top-level models section. Compose cannot resolve it.`,
+          `${subject} references model '${modelName}', which is not declared in the top-level models section. Compose cannot resolve it.`,
           this.help,
-          context?.locate?.(["services", serviceName, "models", pathTail]) ??
-            context?.locate?.(["services", serviceName])
+          context?.locate?.([...path, "models", pathTail]) ??
+            context?.locate?.(path)
         )
       );
     };
 
-    for (const [name, config] of composeServices(composeContent)) {
-      const { models } = config;
+    for (const unit of composeContainers(composeContent)) {
+      const { models } = unit.config;
 
       if (isComposeSequence(models)) {
         for (const [index, entry] of models.entries()) {
           if (isComposeString(entry) && isMissingModelName(entry, defined)) {
-            flag(name, entry, index);
+            flag(unit, entry, index);
           }
         }
       } else if (isComposeMapping(models)) {
         for (const modelName of Object.keys(models)) {
           if (!defined.has(modelName)) {
-            flag(name, modelName, modelName);
+            flag(unit, modelName, modelName);
           }
         }
       }

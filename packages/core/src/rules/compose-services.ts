@@ -32,14 +32,23 @@ const extendedName = (config: ComposeMapping): string | undefined => {
   return undefined;
 };
 
+/**
+ * The sections whose entries are containers. A job holds the same settings as
+ * a service, but runs to completion on a trigger, so it has no `restart` and
+ * no `deploy` (compose-go `types/jobs.go`). An entry can extend another one of
+ * its own section.
+ */
+export const CONTAINER_ROOTS = ["services", "jobs"] as const;
+
+export type ContainerRoot = (typeof CONTAINER_ROOTS)[number];
+
 // A null body (`web:` with nothing under it) is an empty config. Scalar and
 // array bodies are invalid Compose and are dropped.
 const writtenServices = (
-  composeContent: ComposeValue
+  composeContent: ComposeValue,
+  root: ContainerRoot
 ): Map<string, ComposeMapping> => {
-  const services = isComposeMapping(composeContent)
-    ? composeContent.services
-    : undefined;
+  const services = composeField(composeContent, root);
 
   const written = new Map<string, ComposeMapping>();
 
@@ -107,8 +116,10 @@ const parentsIn = (written: ReadonlyMap<string, ComposeMapping>): ParentOf => {
  * that loops is invalid Compose, so each service that leads into the loop is
  * judged as written and has no parent.
  */
-export const extendsParents = (composeContent: ComposeValue): ParentOf =>
-  parentsIn(writtenServices(composeContent));
+export const extendsParents = (
+  composeContent: ComposeValue,
+  root: ContainerRoot
+): ParentOf => parentsIn(writtenServices(composeContent, root));
 
 // The settings a service writes itself, without the `extends` that Compose
 // drops once it has merged the parent in.
@@ -125,11 +136,13 @@ const ownSettings = (config: ComposeMapping): ComposeMapping =>
  * compose and are dropped. A `services:` written as a YAML sequence is
  * invalid Compose and yields no services. A service that extends another
  * service of the document is returned merged over it, as Compose runs it.
+ * The entries of `jobs` are read the same way.
  */
 export const composeServices = (
-  composeContent: ComposeValue
+  composeContent: ComposeValue,
+  root: ContainerRoot = "services"
 ): [string, ComposeMapping][] => {
-  const written = writtenServices(composeContent);
+  const written = writtenServices(composeContent, root);
   const parentOf = parentsIn(written);
   const merged = new Map<string, ComposeMapping>();
 
@@ -174,21 +187,29 @@ const detachParent = (config: ComposeMapping): ComposeMapping => {
 };
 
 /**
- * The document with every service merged over the one it extends, ready to be
- * merged with another file without its services extending that file's.
+ * The document with every service and job merged over the one it extends, ready
+ * to be merged with another file without its services extending that file's.
  */
-export const resolveExtends = (composeContent: ComposeValue): ComposeValue =>
-  isComposeMapping(composeContent) && isComposeMapping(composeContent.services)
-    ? {
-        ...composeContent,
-        services: Object.fromEntries(
-          composeServices(composeContent).map(([name, config]) => [
-            name,
-            detachParent(config),
-          ])
-        ),
-      }
-    : composeContent;
+export const resolveExtends = (composeContent: ComposeValue): ComposeValue => {
+  if (!isComposeMapping(composeContent)) {
+    return composeContent;
+  }
+
+  const resolved = { ...composeContent };
+
+  for (const root of CONTAINER_ROOTS) {
+    if (isComposeMapping(composeContent[root])) {
+      resolved[root] = Object.fromEntries(
+        composeServices(composeContent, root).map(([name, config]) => [
+          name,
+          detachParent(config),
+        ])
+      );
+    }
+  }
+
+  return resolved;
+};
 
 /** A part of a Compose document whose settings the security rules judge. */
 export interface ComposeUnit {
@@ -197,7 +218,15 @@ export interface ComposeUnit {
   label: string;
   /** Where it is in the document with `extends` resolved. */
   path: readonly (string | number)[];
+  /** How a message that starts with it names it. */
+  subject: string;
 }
+
+const serviceUnit = (
+  config: ComposeMapping,
+  label: string,
+  path: ComposeUnit["path"]
+): ComposeUnit => ({ config, label, path, subject: `Service ${label}` });
 
 const listedUnits = (
   name: string,
@@ -211,11 +240,12 @@ const listedUnits = (
     ? entries.flatMap((entry, index) =>
         isComposeMapping(entry)
           ? [
-              {
-                config: entry,
-                label: `'${name}' ${key} ${noun} ${index + 1}`,
-                path: ["services", name, key, index],
-              },
+              serviceUnit(entry, `'${name}' ${key} ${noun} ${index + 1}`, [
+                "services",
+                name,
+                key,
+                index,
+              ]),
             ]
           : []
       )
@@ -223,17 +253,24 @@ const listedUnits = (
 };
 
 /**
- * Every container a document describes: each service and each `pre_start`
- * step, which runs in a container of its own. A step holds only what it sets
+ * Every container a document describes: each service, each job and each
+ * `pre_start` step, which runs in a container of its own. A step holds only what it sets
  * itself. What it takes from the service is judged on the service.
  */
 export const composeContainers = (
   composeContent: ComposeValue
-): ComposeUnit[] =>
-  composeServices(composeContent).flatMap(([name, config]) => [
-    { config, label: `'${name}'`, path: ["services", name] },
+): ComposeUnit[] => [
+  ...composeServices(composeContent).flatMap(([name, config]) => [
+    serviceUnit(config, `'${name}'`, ["services", name]),
     ...listedUnits(name, config, "pre_start", "step"),
-  ]);
+  ]),
+  ...composeServices(composeContent, "jobs").map(([name, config]) => ({
+    config,
+    label: `'${name}'`,
+    path: ["jobs", name],
+    subject: `Job '${name}'`,
+  })),
+];
 
 // `docker compose watch` runs the `exec` of a `sync+exec` trigger as it runs a
 // hook (docker/compose `internal/devwatch/watch.go`).
@@ -247,11 +284,14 @@ const watchHooks = (name: string, config: ComposeMapping): ComposeUnit[] => {
         return composeField(trigger, "action") === "sync+exec" &&
           isComposeMapping(exec)
           ? [
-              {
-                config: exec,
-                label: `'${name}' watch exec ${index + 1}`,
-                path: ["services", name, "develop", "watch", index, "exec"],
-              },
+              serviceUnit(exec, `'${name}' watch exec ${index + 1}`, [
+                "services",
+                name,
+                "develop",
+                "watch",
+                index,
+                "exec",
+              ]),
             ]
           : [];
       })

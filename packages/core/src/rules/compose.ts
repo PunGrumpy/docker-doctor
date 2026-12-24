@@ -125,7 +125,7 @@ export const requireResourceLimits: ComposeRule = {
 const oneShotServices = (project: ComposeValue): Set<string> => {
   const oneShot = new Set<string>();
 
-  for (const [, config] of composeServices(project)) {
+  for (const { config } of composeContainers(project)) {
     const { depends_on: dependsOn } = config;
 
     if (!isComposeMapping(dependsOn)) {
@@ -263,7 +263,7 @@ export const useDependsOnCondition: ComposeRule = {
     const services = new Map(composeServices(project));
     const diagnostics: Diagnostic[] = [];
 
-    for (const [name, config] of composeServices(composeContent)) {
+    for (const { config, path, subject } of composeContainers(composeContent)) {
       if (
         isComposeSequence(config.depends_on) &&
         namesOrdinaryService(config.depends_on, services)
@@ -278,10 +278,10 @@ export const useDependsOnCondition: ComposeRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `Service '${name}' uses shorthand depends_on list. This only checks if containers are started, not if they are ready/healthy.`,
+            `${subject} uses shorthand depends_on list. This only checks if containers are started, not if they are ready/healthy.`,
             missing.length > 0 ? withoutHealthcheckHelp(missing) : this.help,
-            context?.locate?.(["services", name, "depends_on"]) ??
-              context?.locate?.(["services", name])
+            context?.locate?.([...path, "depends_on"]) ??
+              context?.locate?.(path)
           )
         );
       }
@@ -310,7 +310,7 @@ const pullPolicy = ({ pull_policy: policy }: ComposeMapping): string =>
 const builtImages = (project: ComposeValue): Set<string> => {
   const built = new Set<string>();
 
-  for (const [, config] of composeServices(project)) {
+  for (const { config } of composeContainers(project)) {
     if (
       config.build !== undefined &&
       config.build !== null &&
@@ -343,9 +343,15 @@ export const pinServiceImage: ComposeRule = {
     const diagnostics: Diagnostic[] = [];
     const project = context?.project ?? composeContent;
     const built = builtImages(project);
-    const merged = new Map(composeServices(project));
 
-    for (const { config, label, path } of composeContainers(composeContent)) {
+    const merged = new Map(
+      composeContainers(project).map((unit) => [
+        unit.path.join("/"),
+        unit.config,
+      ])
+    );
+
+    for (const { config, path, subject } of composeContainers(composeContent)) {
       const { image } = config;
 
       // With `build:` present, `image` only names the locally built
@@ -354,14 +360,14 @@ export const pinServiceImage: ComposeRule = {
         continue;
       }
 
-      const [, service, ...step] = path;
+      const [root, name, ...step] = path;
 
       // A step takes the service's policy unless it sets one. The other file
       // of a pair can set the service's.
       const policyHolder =
         step.length > 0 && isComposeString(config.pull_policy)
           ? config
-          : (merged.get(String(service)) ?? config);
+          : (merged.get(`${root}/${name}`) ?? config);
 
       const resolved = applyFoldsAndDefaults(image);
       const ref = parseImageRef(resolved);
@@ -381,8 +387,8 @@ export const pinServiceImage: ComposeRule = {
 
         const detail =
           resolved === image
-            ? `Service ${label} image '${image}' ${problem}.`
-            : `Service ${label} image '${image}' resolves to '${resolved}' by default, which ${problem}.`;
+            ? `${subject} image '${image}' ${problem}.`
+            : `${subject} image '${image}' resolves to '${resolved}' by default, which ${problem}.`;
 
         diagnostics.push(
           createDiagnostic(

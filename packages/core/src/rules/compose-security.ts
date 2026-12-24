@@ -54,14 +54,14 @@ export const noPrivilegedService: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const { config, label, path } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of composeContainers(composeContent)) {
       if (isComposeTrue(config.privileged)) {
         diagnostics.push(
           createDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
-            `Service ${label} runs in privileged mode. A privileged container has full access to the host's devices and kernel, so compromising this service compromises the host.`,
+            `${subject} runs in privileged mode. A privileged container has full access to the host's devices and kernel, so compromising this service compromises the host.`,
             this.help,
             context?.locate?.([...path, "privileged"])
           )
@@ -81,7 +81,7 @@ export const noPrivilegedService: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `Service ${label} adds every Linux capability with cap_add '${entry.trim()}'. That grants the kernel powers of privileged mode, so compromising this service compromises the host.`,
+              `${subject} adds every Linux capability with cap_add '${entry.trim()}'. That grants the kernel powers of privileged mode, so compromising this service compromises the host.`,
               this.help,
               context?.locate?.([...path, "cap_add", index])
             )
@@ -90,14 +90,14 @@ export const noPrivilegedService: ComposeRule = {
       }
     }
 
-    for (const { config, label, path } of composeHooks(composeContent)) {
+    for (const { config, path, subject } of composeHooks(composeContent)) {
       if (isComposeTrue(config.privileged)) {
         diagnostics.push(
           createDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
-            `Service ${label} runs its command in privileged mode. That gives the command every Linux capability, so compromising it compromises the host.`,
+            `${subject} runs its command in privileged mode. That gives the command every Linux capability, so compromising it compromises the host.`,
             this.help,
             context?.locate?.([...path, "privileged"])
           )
@@ -129,7 +129,7 @@ export const noHostNamespaces: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const { config, label, path } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of composeContainers(composeContent)) {
       for (const [key, value] of Object.entries(config)) {
         const effect = HOST_NAMESPACE_EFFECTS.get(key);
 
@@ -142,7 +142,7 @@ export const noHostNamespaces: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `Service ${label} sets '${key}: host', so ${effect}`,
+              `${subject} sets '${key}: host', so ${effect}`,
               this.help,
               context?.locate?.([...path, key])
             )
@@ -202,7 +202,7 @@ export const noWeakenedConfinement: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const { config, label, path } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of composeContainers(composeContent)) {
       for (const { field, normalize, risks } of CONFINEMENT_SETTINGS) {
         const entries = config[field];
 
@@ -223,7 +223,7 @@ export const noWeakenedConfinement: ComposeRule = {
                 file,
                 this.key,
                 this.defaultSeverity,
-                `Service ${label} sets ${field} '${entry.trim()}', which ${risk}.`,
+                `${subject} sets ${field} '${entry.trim()}', which ${risk}.`,
                 this.help,
                 context?.locate?.([...path, field, index])
               )
@@ -238,7 +238,7 @@ export const noWeakenedConfinement: ComposeRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `Service ${label} sets ${field} '${entry}', which ${risk}.`,
+            `${subject} sets ${field} '${entry}', which ${risk}.`,
             this.help,
             context?.locate?.([...path, field, index])
           )
@@ -263,7 +263,7 @@ const mountPlace = ({ target }: VolumeMount): string =>
   hasText(target) ? ` at '${target}'` : "";
 
 const socketMountMessage = (
-  label: string,
+  subject: string,
   mount: VolumeMount,
   proxyRisk: string | undefined
 ): string => {
@@ -271,16 +271,16 @@ const socketMountMessage = (
   const kind = dockerSocketMount(mount);
 
   if (kind === "engine") {
-    return `Service ${label} bind-mounts '${mount.source}'${place}, the socket of a container engine. Anything running in this container can start containers through it, with every file that the engine can reach.`;
+    return `${subject} bind-mounts '${mount.source}'${place}, the socket of a container engine. Anything running in this container can start containers through it, with every file that the engine can reach.`;
   }
 
   if (kind === "directory") {
-    return `Service ${label} bind-mounts '${mount.source}'${place}, which contains the Docker socket. A read-only mount still lets the container connect to it, so anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
+    return `${subject} bind-mounts '${mount.source}'${place}, which contains the Docker socket. A read-only mount still lets the container connect to it, so anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
   }
 
   return proxyRisk === undefined
-    ? `Service ${label} bind-mounts the Docker socket${place}. Anything running in this container can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`
-    : `Service ${label} bind-mounts the Docker socket${place}, and its socket proxy ${proxyRisk}. The exemption for read-only socket proxies does not apply.`;
+    ? `${subject} bind-mounts the Docker socket${place}. Anything running in this container can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`
+    : `${subject} bind-mounts the Docker socket${place}, and its socket proxy ${proxyRisk}. The exemption for read-only socket proxies does not apply.`;
 };
 
 interface SocketFinding {
@@ -291,8 +291,8 @@ interface SocketFinding {
 
 const ownSocketFindings = ({
   config,
-  label,
   path,
+  subject,
 }: ComposeUnit): SocketFinding[] => {
   const help = isMcpGateway(config) ? MCP_GATEWAY_SOCKET_HELP : undefined;
   const findings: SocketFinding[] = [];
@@ -300,7 +300,7 @@ const ownSocketFindings = ({
   if (isComposeTrue(config.use_api_socket)) {
     findings.push({
       help,
-      message: `Service ${label} sets use_api_socket. Compose mounts the Docker socket into this container and copies your registry credentials into it, so anything running there can control the Docker daemon and push or pull as you.`,
+      message: `${subject} sets use_api_socket. Compose mounts the Docker socket into this container and copies your registry credentials into it, so anything running there can control the Docker daemon and push or pull as you.`,
       path: [...path, "use_api_socket"],
     });
   }
@@ -321,7 +321,7 @@ const ownSocketFindings = ({
     if (kind && !(kind !== "directory" && proxyExempt)) {
       findings.push({
         help,
-        message: socketMountMessage(label, mount, proxyRisk),
+        message: socketMountMessage(subject, mount, proxyRisk),
         path: [...path, "volumes", index],
       });
     }
@@ -333,14 +333,14 @@ const ownSocketFindings = ({
 const inheritedSocketFindings = (
   composeContent: ComposeValue
 ): SocketFinding[] =>
-  inheritedSockets(composeContent).map(({ label, path, source }) => {
+  inheritedSockets(composeContent).map(({ path, source, subject }) => {
     const origin =
       source === undefined
         ? "gets every mount of its service"
         : `takes the mounts of service '${source}' with volumes_from`;
 
     return {
-      message: `Service ${label} ${origin}, so it holds the raw Docker socket that only the socket proxy may have. Anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`,
+      message: `${subject} ${origin}, so it holds the raw Docker socket that only the socket proxy may have. Anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`,
       path,
     };
   });
@@ -617,7 +617,7 @@ export const noBroadBindMount: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const { config, label, path } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of composeContainers(composeContent)) {
       const { volumes } = config;
 
       if (!isComposeSequence(volumes)) {
@@ -641,7 +641,7 @@ export const noBroadBindMount: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `Service ${label} bind-mounts '${broad.source}', ${broad.reason}. Everything under it is readable by the container${mountPlace(mount)}, and a writable mount is the foothold for VM-escape bugs.`,
+              `${subject} bind-mounts '${broad.source}', ${broad.reason}. Everything under it is readable by the container${mountPlace(mount)}, and a writable mount is the foothold for VM-escape bugs.`,
               this.help,
               context?.locate?.([...path, "volumes", index])
             )
@@ -689,7 +689,7 @@ export const preferReadOnlyBindMount: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const { config, label, path } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of composeContainers(composeContent)) {
       const { volumes } = config;
 
       if (!isComposeSequence(volumes)) {
@@ -711,7 +711,7 @@ export const preferReadOnlyBindMount: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `Service ${label} bind-mounts host path '${source}' read-write${mountPlace(mount)}. A writable host mount lets the container change files outside the project, and is the foothold for VM-escape bugs.`,
+              `${subject} bind-mounts host path '${source}' read-write${mountPlace(mount)}. A writable host mount lets the container change files outside the project, and is the foothold for VM-escape bugs.`,
               this.help,
               context?.locate?.([...path, "volumes", index])
             )

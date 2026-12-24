@@ -31,11 +31,12 @@ import {
 } from "../rules/compose-security";
 import {
   composeServices,
+  CONTAINER_ROOTS,
   extendsParents,
   isProviderService,
   resolveExtends,
 } from "../rules/compose-services";
-import type { ParentOf } from "../rules/compose-services";
+import type { ContainerRoot, ParentOf } from "../rules/compose-services";
 import { allComposeRules } from "../rules/index";
 import type {
   ComposeLocator,
@@ -239,18 +240,15 @@ const memoByPath = <Value>(
   };
 };
 
-// A setting a service inherits through `extends` is written on a service it
-// extends. This maps the setting's path on the merged service to its path on
-// the service of `document` that writes it. What one finding looks up is kept
-// for the next, or thousands of services would take time quadratic in their
-// number.
-const writtenPaths = (
-  document: ComposeValue
+// The written paths of the entries of one section.
+const writtenPathsIn = (
+  document: ComposeValue,
+  root: ContainerRoot
 ): ((path: LocatorPath) => LocatorPath) => {
-  const parentOf = extendsParents(document);
+  const parentOf = extendsParents(document, root);
 
   const writtenBy = (service: string, keys: ComposePath) =>
-    settingAt(document, ["services", service, ...keys]);
+    settingAt(document, [root, service, ...keys]);
 
   const writers = memoByPath((keys) =>
     inheritedLookup<string>(parentOf, (service, inherited) => {
@@ -263,7 +261,7 @@ const writtenPaths = (
   const lists = memoByPath((keys) =>
     inheritedLookup<ListEntry<string>[]>(parentOf, (service, inherited) =>
       mergeListed(inherited, entriesFrom(writtenBy(service, keys), service), [
-        "services",
+        root,
         service,
         ...keys,
       ])
@@ -271,9 +269,9 @@ const writtenPaths = (
   );
 
   return (path) => {
-    const [root, name, ...setting] = path;
+    const [, name, ...setting] = path;
 
-    if (root !== "services" || name === undefined || setting.length === 0) {
+    if (name === undefined || setting.length === 0) {
       return path;
     }
 
@@ -285,7 +283,7 @@ const writtenPaths = (
     );
 
     if (listEnd === -1) {
-      return ["services", writers(keys)(service) ?? name, ...setting];
+      return [root, writers(keys)(service) ?? name, ...setting];
     }
 
     const entry = lists(keys)(service)?.[Number(setting[listEnd])];
@@ -293,13 +291,29 @@ const writtenPaths = (
     return entry === undefined
       ? path
       : [
-          "services",
+          root,
           entry.from,
           ...keys,
           entry.position,
           ...setting.slice(listEnd + 1),
         ];
   };
+};
+
+// A setting a service inherits through `extends` is written on a service it
+// extends. This maps the setting's path on the merged service to its path on
+// the service of `document` that writes it. What one finding looks up is kept
+// for the next, or thousands of services would take time quadratic in their
+// number.
+const writtenPaths = (
+  document: ComposeValue
+): ((path: LocatorPath) => LocatorPath) => {
+  const pathsByRoot = new Map<
+    string | number,
+    (path: LocatorPath) => LocatorPath
+  >(CONTAINER_ROOTS.map((root) => [root, writtenPathsIn(document, root)]));
+
+  return (path) => pathsByRoot.get(path[0] ?? "")?.(path) ?? path;
 };
 
 const locateWriters = (
@@ -857,6 +871,18 @@ const sharesResource = (base: ComposeValue, overlay: ComposeValue): boolean =>
 
 const extendsBase = (base: ComposeSource, overlay: ComposeSource): boolean => {
   if (sharesResource(base.compose.document, overlay.compose.document)) {
+    return true;
+  }
+
+  const jobs = new Set(
+    composeServices(base.compose.document, "jobs").map(([name]) => name)
+  );
+
+  if (
+    composeServices(overlay.compose.document, "jobs").some(([name]) =>
+      jobs.has(name)
+    )
+  ) {
     return true;
   }
 

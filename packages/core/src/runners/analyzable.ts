@@ -4,7 +4,7 @@ import {
   isComposeString,
 } from "../parsers/compose-value";
 import { topLevelModels } from "../rules/compose-models";
-import { composeServices } from "../rules/compose-services";
+import { composeContainers } from "../rules/compose-services";
 import type { ComposeValue, DockerfileInstruction } from "../types/index";
 
 // The score averages the penalty over the files the rules could check. A
@@ -32,7 +32,7 @@ const bindsHostPath = (composeContent: ComposeValue): boolean =>
     )
   );
 
-// The Compose rules read `services`, the top-level `models`, the host paths of
+// The Compose rules read `services`, `jobs`, the top-level `models`, the host paths of
 // `volumes`, `configs` and `secrets`, and the `version` key. A document with
 // none of them, or one that is not a mapping, gives them nothing to check.
 export const isAnalyzableCompose = (composeContent: ComposeValue): boolean => {
@@ -41,7 +41,7 @@ export const isAnalyzableCompose = (composeContent: ComposeValue): boolean => {
   }
 
   return (
-    composeServices(composeContent).length > 0 ||
+    composeContainers(composeContent).length > 0 ||
     Object.keys(topLevelModels(composeContent)).length > 0 ||
     bindsHostPath(composeContent) ||
     "version" in composeContent

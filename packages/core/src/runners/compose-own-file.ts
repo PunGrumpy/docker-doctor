@@ -6,6 +6,7 @@ import {
   isComposeString,
 } from "../parsers/compose-value";
 import { applyFoldsAndDefaults } from "../rules/compose-mounts";
+import { CONTAINER_ROOTS } from "../rules/compose-services";
 import type { ComposeValue } from "../types/index";
 
 const { posix } = nodePath;
@@ -59,9 +60,7 @@ export const extendOwnFile = (
 
   const resolved = { ...document };
 
-  // The two sections whose entries extend one another (compose-go
-  // `loader/extends.go`).
-  for (const root of ["services", "jobs"]) {
+  for (const root of CONTAINER_ROOTS) {
     const section = document[root];
 
     if (isComposeMapping(section)) {

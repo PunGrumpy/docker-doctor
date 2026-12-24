@@ -17,11 +17,11 @@ export const isReadOnlyProxy = (config: ComposeMapping): boolean =>
 
 /** A container that gets the raw socket which only a proxy may hold. */
 export interface InheritedSocket {
-  /** How a message names the container after the word "service". */
-  label: string;
   path: readonly (string | number)[];
   /** The service whose mounts it takes, for `volumes_from`. */
   source?: string;
+  /** How a message that starts with the container names it. */
+  subject: string;
 }
 
 const isSocketMount = (mount: VolumeMount): boolean => {
@@ -38,7 +38,10 @@ const mountsSocket = ({ volumes }: ComposeMapping): boolean =>
     return mount !== undefined && isSocketMount(mount);
   });
 
-const isService = ({ path }: ComposeUnit): boolean => path.length === 2;
+const isStep = ({ path }: ComposeUnit): boolean => path.length > 2;
+
+const isService = (unit: ComposeUnit): boolean =>
+  unit.path[0] === "services" && !isStep(unit);
 
 const serviceName = ({ path }: ComposeUnit): string => String(path[1]);
 
@@ -154,7 +157,7 @@ export const inheritedSockets = (
 
   return composeContainers(composeContent).flatMap(
     (unit): InheritedSocket[] => {
-      const { config, label, path } = unit;
+      const { config, path, subject } = unit;
 
       if (isReadOnlyProxy(config)) {
         return [];
@@ -169,18 +172,18 @@ export const inheritedSockets = (
       if (index !== -1) {
         return [
           {
-            label,
             path: [...path, "volumes_from", index],
             source: sources[index],
+            subject,
           },
         ];
       }
 
       // A step with no image runs the image of the proxy.
-      return !isService(unit) &&
+      return isStep(unit) &&
         proxies.has(serviceName(unit)) &&
         isComposeString(config.image)
-        ? [{ label, path }]
+        ? [{ path, subject }]
         : [];
     }
   );
