@@ -17,6 +17,7 @@ import type {
   Diagnostic,
 } from "../types/index";
 import { fileGrants } from "./compose-file-mounts";
+import type { ComposeImage } from "./compose-images";
 import { parseComposeImage } from "./compose-images";
 import {
   applyFoldsAndDefaults,
@@ -366,14 +367,14 @@ interface UnauthenticatedService {
   /** Whether a client needs a login, or none can reach the server. */
   isClosed: (config: ComposeMapping) => boolean;
   product: string;
-  repository: string;
+  repositories: readonly string[];
 }
 
 const UNAUTHENTICATED_SERVICES: readonly UnauthenticatedService[] = [
   {
     isClosed: ollamaOnLoopback,
     product: "Ollama",
-    repository: "ollama/ollama",
+    repositories: ["ollama/ollama"],
   },
   {
     isClosed: (config) =>
@@ -381,28 +382,29 @@ const UNAUTHENTICATED_SERVICES: readonly UnauthenticatedService[] = [
       hasEnvFile(config) ||
       mountsQdrantConfig(config),
     product: "Qdrant",
-    repository: "qdrant/qdrant",
+    repositories: ["qdrant/qdrant"],
   },
   {
     isClosed: (config) => !allowsUnauthenticated(config),
     product: "MCP gateway",
-    repository: MCP_GATEWAY_REPOSITORY,
+    repositories: [MCP_GATEWAY_REPOSITORY],
   },
   {
     isClosed: () => false,
     product: "Docker Model Runner",
-    repository: "docker/model-runner",
+    repositories: ["docker/model-runner"],
   },
   {
     isClosed: (config) => !openWebuiAuthOff(config),
     product: "Open WebUI",
-    repository: "open-webui/open-webui",
+    // The project's names on ghcr.io and on Docker Hub.
+    repositories: ["open-webui/open-webui", "openwebui/open-webui"],
   },
 ];
 
 // A service with `build:` uses `image:` only as a tag, and one with a `provider`
 // starts no container, so neither names an image that runs.
-const imageRepository = (config: ComposeMapping): string | undefined => {
+const runImage = (config: ComposeMapping): ComposeImage | undefined => {
   const { build, image } = config;
 
   if (
@@ -413,21 +415,30 @@ const imageRepository = (config: ComposeMapping): string | undefined => {
     return undefined;
   }
 
-  return parseComposeImage(image)?.repository;
+  return parseComposeImage(image);
 };
 
-export const isMcpGateway = (config: ComposeMapping): boolean =>
-  imageRepository(config) === MCP_GATEWAY_REPOSITORY;
+// A private registry keeps a copy under a path of its own, such as
+// `registry.example.com/docker-hub/ollama/ollama`.
+const isImageOf = (image: ComposeImage, repository: string): boolean =>
+  image.repository === repository ||
+  (image.registry !== undefined && image.repository.endsWith(`/${repository}`));
+
+export const isMcpGateway = (config: ComposeMapping): boolean => {
+  const image = runImage(config);
+
+  return image !== undefined && isImageOf(image, MCP_GATEWAY_REPOSITORY);
+};
 
 const exposedProduct = (config: ComposeMapping): string | undefined => {
-  const repository = imageRepository(config);
+  const image = runImage(config);
 
-  if (repository === undefined) {
+  if (image === undefined) {
     return undefined;
   }
 
-  const row = UNAUTHENTICATED_SERVICES.find(
-    (service) => service.repository === repository
+  const row = UNAUTHENTICATED_SERVICES.find(({ repositories }) =>
+    repositories.some((repository) => isImageOf(image, repository))
   );
 
   return row && !row.isClosed(config) ? row.product : undefined;

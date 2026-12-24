@@ -12,7 +12,7 @@ The Docker MCP gateway sits between an MCP client and the MCP servers it runs. `
 - **`--block-secrets`** scans tool-call arguments and text responses for secret-like values before and after each tool call.
 - **Remote URL checks** require remote MCP URLs and other untrusted fetches to be public HTTPS, and reject loopback, private, link-local and cloud metadata addresses. `DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS` set to `1` or `true`, in any case, turns them off.
 
-The gateway reads its flags with Go's pflag, so the rule reads them the same way. `--block-secrets=false`, `=0`, `=f` and `=False` all turn the flag off, and the last occurrence of a flag wins. `--block-secrets false` with a space does not turn it off. pflag treats `false` as an argument, and `gateway run` refuses to start. The rule reads a flag as Compose passes it, with the default of a variable filled in and the quotes of a command string taken away, and it reads the script of `sh -c`. The rule matches the image name and skips a service with `build:`, since its `image:` value is only a tag.
+The gateway reads its flags with Go's pflag, so the rule reads them the same way. `--block-secrets=false`, `=0`, `=f` and `=False` all turn the flag off, and the last occurrence of a flag wins. `--block-secrets false` with a space does not turn it off. pflag treats `false` as an argument, and `gateway run` refuses to start. The rule reads a flag as Compose passes it, with the default of a variable filled in and the quotes of a command string taken away, and it reads the script of `sh -c`. The rule matches the image name, also when a private registry keeps the image under a path of its own. It skips a service with `build:`, since its `image:` value is only a tag.
 
 ## What the rule catches
 
