@@ -74,13 +74,6 @@ export interface ProjectInfo {
   dockerignores?: string[];
 }
 
-export interface DiagnoseResult {
-  score: number;
-  label: string;
-  diagnostics: Diagnostic[];
-  project: ProjectInfo;
-}
-
 export type RuleCategory =
   | "Security"
   | "Performance"
