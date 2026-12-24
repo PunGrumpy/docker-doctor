@@ -1,14 +1,7 @@
 import { createHash } from "node:crypto";
 
 import type { ParsedNode } from "yaml";
-import {
-  isAlias,
-  isMap,
-  isScalar,
-  isSeq,
-  LineCounter,
-  parseAllDocuments,
-} from "yaml";
+import { isAlias, isMap, isScalar, isSeq } from "yaml";
 
 import {
   getEscapeCharacter,
@@ -18,6 +11,7 @@ import {
   parseDockerfile,
   textBeforeEscape,
 } from "../parsers/dockerfile-parser";
+import { parseComposeYaml } from "../parsers/go-yaml";
 import { allComposeRules, findRule } from "../rules/index";
 import { looksSecret } from "../rules/redact-secrets";
 import type {
@@ -72,6 +66,9 @@ const canonicalText = (node: ParsedNode | null): string => {
 
 const itemName = (item: ParsedNode): string =>
   isScalar(item) ? String(item.value) : canonicalText(item);
+
+const keyName = (key: ParsedNode): string =>
+  isScalar(key) || isAlias(key) ? itemName(key) : "";
 
 // The instruction as its lines spell it, with a blank for each line break. The
 // parser joins a word that goes on in the next line, and it leaves a `--` out.
@@ -136,15 +133,7 @@ const pathName = (step: PathStep): string => {
 // or source text, so an item inserted above it, a comment inside it or a
 // reordered key leaves its name alone.
 const composeSubjects = (content: string): SubjectAt => {
-  const lineCounter = new LineCounter();
-
-  // The scan has read the file already, so its keys need no second check.
-  const docs = parseAllDocuments(content, {
-    lineCounter,
-    merge: true,
-    uniqueKeys: false,
-  });
-
+  const { documents, lineCounter } = parseComposeYaml(content);
   const steps = new Map<number, PathStep>();
 
   const record = (node: ParsedNode, step: PathStep): void => {
@@ -158,8 +147,7 @@ const composeSubjects = (content: string): SubjectAt => {
   const walk = (node: ParsedNode | null, parent?: PathStep): void => {
     if (isMap(node)) {
       for (const pair of node.items) {
-        const key = isScalar(pair.key) ? String(pair.key.value) : "";
-        const step = { name: () => key, parent };
+        const step = { name: () => keyName(pair.key), parent };
 
         record(pair.key, step);
         walk(pair.value, step);
@@ -174,7 +162,7 @@ const composeSubjects = (content: string): SubjectAt => {
     }
   };
 
-  for (const doc of "empty" in docs ? [] : docs) {
+  for (const doc of documents) {
     walk(doc.contents);
   }
 

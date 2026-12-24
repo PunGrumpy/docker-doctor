@@ -1,7 +1,7 @@
 import type { Node, Pair } from "yaml";
 import { isAlias, isPair, isScalar, isSeq, Scalar } from "yaml";
 
-import { parseDocuments } from "../parsers/compose-parser";
+import { parseComposeYaml } from "../parsers/go-yaml";
 import type { AliasTargets } from "../parsers/yaml-to-js";
 import { findAliasTargets, nodesOf, resolveNode } from "../parsers/yaml-to-js";
 import type { Span } from "./redact-secrets";
@@ -334,8 +334,10 @@ const findInlineDockerfileSecrets = (
       : []
   );
 
-const findYamlSecrets = (text: string): Span[] => {
-  const documents = parseDocuments(text);
+const findYamlSecrets = (content: string): Span[] => {
+  const { documents, text } = parseComposeYaml(content);
+  // The text has no byte order mark, so its offsets fall behind the file's.
+  const shift = content.length - text.length;
   const nodes = documents.flatMap((doc) => [...nodesOf(doc)]);
 
   const targets = new Map(
@@ -361,7 +363,10 @@ const findYamlSecrets = (text: string): Span[] => {
   }
 
   return [...secrets].flatMap(([scalar, spans]) =>
-    placeSecrets(text, scalar, spans)
+    placeSecrets(text, scalar, spans).map(({ end, start }) => ({
+      end: end + shift,
+      start: start + shift,
+    }))
   );
 };
 

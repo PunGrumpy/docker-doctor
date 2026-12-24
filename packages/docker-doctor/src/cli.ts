@@ -20,6 +20,7 @@ import type {
 } from "@docker-doctor/core";
 import {
   discoverProject,
+  dropRepeats,
   parseDockerfile,
   parseDockerfileDirectives,
   createComposeLocator,
@@ -709,7 +710,7 @@ const readDotEnv = async (
   }
 
   try {
-    return parseDotEnv(await readScannedFile(realRootDir, fullPath));
+    return parseDotEnv(await readScannedFile(realRootDir, fullPath), file);
   } catch (error: unknown) {
     // A file system error quotes the absolute path, which tells the reader
     // nothing about the repository and shows the host's layout.
@@ -1412,7 +1413,7 @@ program
         // Fingerprinted before the ignore comments split the list, so an
         // ignore on one of two identical findings renumbers neither.
         const { diagnostics, suppressed, warnings } = applyIgnores(
-          fingerprintDiagnostics(engine.diagnostics, fileContents),
+          dropRepeats(fingerprintDiagnostics(engine.diagnostics, fileContents)),
           engine.ignores
         );
 

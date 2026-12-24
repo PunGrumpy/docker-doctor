@@ -27,6 +27,8 @@ export { runDockerfileRules } from "./runners/dockerfile-runner";
 
 export { fingerprintDiagnostics } from "./runners/fingerprint";
 
+export { dropRepeats } from "./runners/drop-repeats";
+
 export {
   type ComposeSource,
   runComposeFiles,

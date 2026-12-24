@@ -109,37 +109,16 @@ export const isMergeKey = (key: unknown): key is Scalar => {
   return isPlain && value === MERGE_KEY;
 };
 
-// A scalar's value in the core schema with Compose's two tags, a `Date` or
-// bytes from the timestamp and binary tags yaml always knows, or the symbol of
-// a `<<` key.
-type YamlScalar =
-  | string
-  | number
-  | boolean
-  | bigint
-  | symbol
-  | null
-  | Date
-  | Uint8Array;
+// A scalar's value in the core schema with the parser's tags, a `Date` from
+// the timestamp tag yaml always knows, or the symbol of a `<<` key.
+type YamlScalar = string | number | boolean | bigint | symbol | null | Date;
 
-export type YamlValue =
-  | YamlScalar
-  | YamlValue[]
-  | YamlObject
-  | Set<YamlScalar>
-  | Map<YamlScalar, YamlValue>;
+export type YamlValue = YamlScalar | YamlValue[] | YamlObject;
 
 export interface YamlObject {
   [name: string]: YamlValue;
   [name: symbol]: YamlValue;
 }
-
-// yaml builds a mapping with this tag as a `Set` of its keys, and a sequence
-// with the other as a `Map`. A document whose tag does not resolve has errors,
-// which the parser refuses before it builds.
-const SET_TAG = "tag:yaml.org,2002:set";
-const ORDERED_MAP_TAG = "tag:yaml.org,2002:omap";
-const PAIRS_TAG = "tag:yaml.org,2002:pairs";
 
 const SCALAR_TYPES = new Set([
   "string",
@@ -151,25 +130,7 @@ const SCALAR_TYPES = new Set([
 
 // Every value yaml resolves a scalar to with the parser's options.
 const isYamlScalar = (value: unknown): value is YamlScalar =>
-  value === null ||
-  SCALAR_TYPES.has(typeof value) ||
-  value instanceof Date ||
-  value instanceof Uint8Array;
-
-const isIterable = (value: YamlScalar): value is string | Uint8Array =>
-  typeof value === "string" || value instanceof Uint8Array;
-
-// The [key, value] pair a destructuring loop takes from a merged set's
-// member. A member of one character leaves the value undefined, as in yaml.
-const memberEntry = (member: YamlScalar): [YamlScalar, YamlScalar] => {
-  if (!isIterable(member)) {
-    throw new TypeError("A merged set holds a member that is not iterable");
-  }
-
-  const [key, value] = member;
-
-  return [key, value];
-};
+  value === null || SCALAR_TYPES.has(typeof value) || value instanceof Date;
 
 const isSymbol = (value: YamlScalar): value is symbol =>
   typeof value === "symbol";
@@ -197,19 +158,16 @@ const scalarValue = ({ value }: Scalar): YamlScalar => {
   return value;
 };
 
-const nodeOrNull = (pair: Pair, side: "key" | "value"): Node | null => {
+export const nodeOrNull = (pair: Pair, side: "key" | "value"): Node | null => {
   const node = pair[side];
 
   return isNode(node) ? node : null;
 };
 
 // yaml names a property after the key's value, or after the alias when that
-// stands for a `Date` or bytes.
-const propertyName = (key: Node | null, value: YamlScalar): string => {
-  const isObject = value instanceof Date || value instanceof Uint8Array;
-
-  return isAlias(key) && isObject ? `*${key.source}` : String(value);
-};
+// stands for a `Date`.
+const propertyName = (key: Node | null, value: YamlScalar): string =>
+  isAlias(key) && value instanceof Date ? `*${key.source}` : String(value);
 
 class YamlBuilder {
   // One value per container, registered before it is filled, so an alias
@@ -244,13 +202,7 @@ class YamlBuilder {
     }
 
     if (isSeq(node)) {
-      return node.tag === ORDERED_MAP_TAG
-        ? this.#buildOrderedMap(node)
-        : this.#buildSeq(node);
-    }
-
-    if (node.tag === SET_TAG) {
-      return this.#buildSet(node);
+      return this.#buildSeq(node);
     }
 
     const map: YamlObject = {};
@@ -278,89 +230,16 @@ class YamlBuilder {
     return target;
   }
 
-  // yaml takes each item of an `!!omap` or `!!pairs` list for a pair, so a
-  // list, an empty mapping or null becomes a key without a value. Compose
-  // reads the list as written and has no key to refuse there, so this leaves
-  // such an item out.
-  #itemsOf({ items, tag }: YAMLSeq): unknown[] {
-    if (tag !== ORDERED_MAP_TAG && tag !== PAIRS_TAG) {
-      return items;
-    }
-
-    return items.filter((item) => {
-      if (!isPair(item) || item.value !== null) {
-        return true;
-      }
-
-      const key = resolveNode(item.key, this.#targets);
-
-      return !(isCollection(key) || (isScalar(key) && key.value === null));
-    });
-  }
-
   #buildSeq(node: YAMLSeq): YamlValue[] {
     const seq: YamlValue[] = [];
 
     this.#built.set(node, seq);
 
-    // yaml reads a pair in a flow sequence, as in `[a: 1]`, as a mapping.
-    // Only the pairs tag keeps an item as a pair, and yaml builds it as a
-    // mapping of its own.
-    for (const item of this.#itemsOf(node)) {
-      if (isPair(item)) {
-        const map: YamlObject = {};
-
-        this.#addPair(map, item);
-        seq.push(map);
-      } else {
-        seq.push(this.build(isNode(item) ? item : null));
-      }
+    for (const item of node.items) {
+      seq.push(this.build(isNode(item) ? item : null));
     }
 
     return seq;
-  }
-
-  // yaml's reading of an ordered map. It merges nothing, so `<<` stays a
-  // symbol key.
-  #buildOrderedMap(node: YAMLSeq): Map<YamlScalar, YamlValue> {
-    const map = new Map<YamlScalar, YamlValue>();
-
-    this.#built.set(node, map);
-
-    for (const item of this.#itemsOf(node)) {
-      if (isPair(item)) {
-        const key = this.#buildKey(nodeOrNull(item, "key"));
-        const value = this.build(nodeOrNull(item, "value"));
-
-        if (map.has(key)) {
-          throw new Error("Ordered maps must not include duplicate keys");
-        }
-
-        map.set(key, value);
-      }
-    }
-
-    return map;
-  }
-
-  // yaml builds a set as it builds a mapping, into a `Set` that takes only
-  // the keys.
-  #buildSet(node: YAMLMap): Set<YamlScalar> {
-    const built = this.#built.get(node);
-
-    if (built instanceof Set) {
-      return built;
-    }
-
-    const set = new Set<YamlScalar>();
-
-    this.#built.set(node, set);
-
-    for (const pair of node.items) {
-      this.#addPair(set, pair);
-    }
-
-    return set;
   }
 
   // yaml names a property after a key of any kind. Compose refuses a key that
@@ -393,7 +272,7 @@ class YamlBuilder {
     return isScalar(node) ? scalarValue(node) : null;
   }
 
-  #addPair(map: YamlObject | Set<YamlScalar>, pair: Pair) {
+  #addPair(map: YamlObject, pair: Pair) {
     if (isMergeKey(pair.key)) {
       this.#mergeInto(map, nodeOrNull(pair, "value"));
 
@@ -402,12 +281,6 @@ class YamlBuilder {
 
     const key = nodeOrNull(pair, "key");
     const value = this.#buildKey(key);
-
-    if (map instanceof Set) {
-      map.add(value);
-
-      return;
-    }
 
     setProperty(
       map,
@@ -418,10 +291,7 @@ class YamlBuilder {
 
   // The YAML 1.1 merge rule as yaml applies it: each source adds the keys the
   // map does not hold yet, earlier sources first.
-  #mergeInto(
-    map: YamlObject | Map<YamlScalar, YamlValue> | Set<YamlScalar>,
-    value: Node | null
-  ) {
+  #mergeInto(map: YamlObject | Map<YamlScalar, YamlValue>, value: Node | null) {
     const source = resolveNode(value, this.#targets);
     const sources = isSeq(source) ? source.items : [source];
 
@@ -437,8 +307,6 @@ class YamlBuilder {
           if (!map.has(key)) {
             map.set(key, entry);
           }
-        } else if (map instanceof Set) {
-          map.add(key);
         } else if (!Object.hasOwn(map, toPropertyKey(key))) {
           setProperty(map, toPropertyKey(key), entry);
         }
@@ -447,14 +315,11 @@ class YamlBuilder {
   }
 
   // yaml reads a merged mapping into a `Map` keyed by each key's value, and
-  // copies those keys, not the property names the mapping has on its own. It
-  // reads a merged set as a `Set`, and its loop over the entries takes each
-  // member apart as a [key, value] pair.
-  #mergedEntries(mapping: YAMLMap): Iterable<[YamlScalar, YamlValue]> {
-    if (mapping.tag === SET_TAG) {
-      return [...this.#buildSet(mapping)].map(memberEntry);
-    }
-
+  // copies those keys, not the property names the mapping has on its own. An
+  // alias or a `!!binary` key can repeat a key. yaml and go-yaml v4 then take the
+  // last one, also in a mapping that is not merged. go-yaml v3 takes the first one
+  // here, so the file has two meanings.
+  #mergedEntries(mapping: YAMLMap): Map<YamlScalar, YamlValue> {
     const known = this.#merged.get(mapping);
 
     if (known !== undefined) {
@@ -462,12 +327,24 @@ class YamlBuilder {
     }
 
     const entries = new Map<YamlScalar, YamlValue>();
+    const own = new Set<YamlScalar>();
 
     for (const pair of mapping.items) {
       if (isMergeKey(pair.key)) {
         this.#mergeInto(entries, nodeOrNull(pair, "value"));
       } else {
-        const key = this.#keyValue(nodeOrNull(pair, "key"));
+        const node = nodeOrNull(pair, "key");
+        const key = this.#keyValue(node);
+
+        if (own.has(key)) {
+          throw nodeError(
+            node,
+            "DUPLICATE_KEY",
+            "Versions of Compose differ in the value they take for a key that a merged mapping sets twice"
+          );
+        }
+
+        own.add(key);
 
         // Compose leaves an entry with a null key out of a merge.
         if (key !== null) {
