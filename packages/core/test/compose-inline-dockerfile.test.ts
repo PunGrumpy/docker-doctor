@@ -342,6 +342,14 @@ describe("the build around dockerfile_inline", () => {
 
 const ROOT_TEXT = "FROM alpine:3.21\nUSER root";
 
+const onOneLine = (...written: string[]): string =>
+  `services: {${written
+    .map(
+      (text, index) =>
+        `s${index}: {build: {dockerfile_inline: ${JSON.stringify(text)}}}`
+    )
+    .join(", ")}}\n`;
+
 describe("a dockerfile_inline that several services build", () => {
   test.each([
     [
@@ -408,6 +416,20 @@ services:
     ],
   ])("has one finding through %s", (_, yaml, line) => {
     expect(only(JUDGED, yaml)).toEqual([`no-root-user:${line}`]);
+  });
+
+  test("has its own findings when another text stands on its line", () => {
+    const texts = [
+      "FROM alpine:3.20\nUSER app\n",
+      "FROM ubuntu\nUSER root\nADD http://x.example/a.sh /a\n",
+      "FROM debian\nUSER 0\n",
+    ];
+
+    const alone = texts.flatMap((text) => scan(onOneLine(text)));
+
+    expect(scan(onOneLine(...texts))).toEqual(alone.toSorted());
+    expect(scan(onOneLine(...texts.toReversed()))).toEqual(alone.toSorted());
+    expect(alone).toContain("no-add-remote:1");
   });
 
   test("has one for each copy of the text", () => {
