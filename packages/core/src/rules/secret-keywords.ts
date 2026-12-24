@@ -260,7 +260,7 @@ const RANDOM_RUN = /[A-Za-z0-9]{16}/u;
 // A random token this long has a digit and an unbroken run of characters.
 // `ghp_xxxxxxxxxxxxxxxxxxxxxxxxxxxx` has no digit, `sk-learn-random-forest-v1`
 // has no long run, and AWS documents its sample key id with an `EXAMPLE` suffix.
-const isRealToken = (match: string): boolean =>
+export const isRealToken = (match: string): boolean =>
   DIGIT.test(match) && RANDOM_RUN.test(match) && !match.endsWith("EXAMPLE");
 
 /** Where each provider token starts and ends in the text. */

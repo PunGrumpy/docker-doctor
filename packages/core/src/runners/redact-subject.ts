@@ -1,15 +1,12 @@
 // The mask of version 0.13.0. A fingerprint is a hash of the text that this mask
 // gives, and saved baselines hold these hashes. A change here gives their findings
 // another fingerprint, so this file has patterns of its own for where a secret can
-// stand. It shares the tests for a secret name, a secret value and a provider token
-// with the mask for output, so a new name or token prefix there does change the
+// stand and for the tokens of a provider. It shares the tests for a secret name and a
+// secret value with the mask for output, so a new name there does change the
 // fingerprints of the lines that hold one.
 import { looksSecret, maskSpans } from "../rules/redact-secrets";
 import type { Span } from "../rules/redact-secrets";
-import {
-  findProviderTokens,
-  isMaskedSecretValue,
-} from "../rules/secret-keywords";
+import { isMaskedSecretValue, isRealToken } from "../rules/secret-keywords";
 import { findMatches } from "../text";
 
 const REDACTED = "***";
@@ -199,6 +196,28 @@ const findEnvValues = (text: string): Span[] =>
       : [];
   });
 
+const PROVIDER_TOKEN_RES = [
+  /(?<![A-Za-z0-9])sk-[\w-]{20,}/gu,
+  /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{20,}/gu,
+  /(?<![A-Za-z0-9])gh[pousr]_[A-Za-z0-9]{20,}/gu,
+  /(?<![A-Za-z0-9])github_pat_\w{20,}/gu,
+  /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/gu,
+  /(?<![A-Za-z0-9])A(?:KI|SI)A[0-9A-Z]{16}(?![0-9A-Z])/gu,
+];
+
+// One kind after the other, because a token can start inside of another one.
+const maskTokens = (text: string): string => {
+  let masked = text;
+
+  for (const regex of PROVIDER_TOKEN_RES) {
+    masked = masked.replaceAll(regex, (token) =>
+      isRealToken(token) ? REDACTED : token
+    );
+  }
+
+  return masked;
+};
+
 const maskJoined = (text: string, find: (joined: string) => Span[]): string =>
   maskSpans(
     text,
@@ -221,10 +240,10 @@ export const redactSubject = (text: string): string => {
     findEnvValues
   );
 
-  const masked = maskSpans(
-    joinedMasked,
-    findEnvValues(joinedMasked)
-  ).replaceAll(MAPPING_LINE_RE, maskMapping);
-
-  return maskSpans(masked, findProviderTokens(masked));
+  return maskTokens(
+    maskSpans(joinedMasked, findEnvValues(joinedMasked)).replaceAll(
+      MAPPING_LINE_RE,
+      maskMapping
+    )
+  );
 };

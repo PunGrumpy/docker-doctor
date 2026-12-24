@@ -181,6 +181,13 @@ test.each([
   expect(fingerprintOf(instruction)).toBe(fingerprint);
 });
 
+// The pieces of provider tokens, which can start inside of each other.
+const TOKEN_PIECES = [
+  ["sk-", "hf_", "ghp_", "gho_", "github_pat_", "npm_", "AKIA", "ASIA"],
+  ["aB3dE6gH9", "0123456789", "ABCDEFGH12", "EXAMPLE", "x", "_", "-", " ", "/"],
+  ["aB3dE6gH9".repeat(4), "A1B2".repeat(4), "a1".repeat(18)],
+].flat();
+
 // What the mask of 0.13.0 looks for, and what can stand around it.
 const PIECES = [
   " =:;&|,\"'`$()[]{}#-/@?%.é\u00A0\t".split(""),
@@ -235,6 +242,16 @@ test.each([
     expect(digestOf(fingerprints)).toBe(digest);
   }
 );
+
+test("5,000 random runs of provider tokens keep their fingerprints", () => {
+  const random = createRandom(1);
+
+  const fingerprints = Array.from({ length: 5000 }, () =>
+    fingerprintOf(`RUN echo ${createText(random, TOKEN_PIECES)}.`)
+  );
+
+  expect(digestOf(fingerprints)).toBe("09c976eed8c4b26c");
+});
 
 test("5,000 random items of a Compose list keep their fingerprints", () => {
   const random = createRandom(1);
