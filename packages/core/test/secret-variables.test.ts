@@ -60,6 +60,10 @@ describe("the literal text beside the variables of a value", () => {
     ["DATABASE_URL", `postgres://\${U}:\${X}${SECRET}@db/app`],
     ["DB_PASSWORD", `pa$sword${SECRET}`],
     ["DB_PASSWORD", `{${SECRET}`],
+    ["DB_PASSWORD", `${SECRET}-\${X}`],
+    ["DB_PASSWORD", `${SECRET} \${X}`],
+    ["DB_PASSWORD", `\${X}: ${SECRET} b`],
+    ["AUTH_HEADER", `Bearer ${SECRET}.\${X}`],
   ];
 
   test.each(REPORTED)("is reported in %s=%s", (key, value) => {
@@ -71,6 +75,8 @@ describe("the literal text beside the variables of a value", () => {
     ["AUTH_HEADER", `Bearer \${API_TOKEN}`],
     ["BASIC_AUTH", `admin:\${PW}`],
     ["API_TOKEN", `acme_\${TOKEN}`],
+    ["API_TOKEN", `acme_production1_\${TOKEN}`],
+    ["AUTH_CREDENTIALS", `\${DIR}/ServiceAccount1.json`],
     ["API_TOKEN", `\${ID} \${TOKEN}`],
     ["DB_PASSWORD", `\${X:-}`],
     ["DB_PASSWORD", `\${X:?set it in .env}`],

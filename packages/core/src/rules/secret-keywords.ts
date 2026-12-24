@@ -341,6 +341,12 @@ const isWord = (text: string): boolean =>
 // In front of a variable, `Bearer `, `admin:` and `acme_` say what follows.
 const LABEL_RE = /[\s:=_.,;/@|-]$/u;
 
+const LABEL_WORD_RE = /[^\s:=_.,;/@|-]{8,}/gu;
+
+// `Hunter2Zq9Xw-` is a part of the secret all the same.
+const holdsRandomWord = (part: string): boolean =>
+  part.match(LABEL_WORD_RE)?.some(isMixed) ?? false;
+
 // What makes an address or a path of the variable in front of it.
 const ADDRESS_RE = /^(?:[/?#@.]|:\/\/|:\d{1,5}(?:[/?#\s]|$))/u;
 
@@ -349,7 +355,11 @@ const isPartSecret = (part: string, index: number, count: number): boolean => {
   const isLabel = index < count - 1 && LABEL_RE.test(part);
   const isAddress = index > 0 && ADDRESS_RE.test(part);
 
-  return !(isLabel || isAddress) && isWord(part.trim());
+  if (isAddress) {
+    return false;
+  }
+
+  return holdsRandomWord(part) || (!isLabel && isWord(part.trim()));
 };
 
 /** Whether a value has text of its own once its variables are taken out. */
