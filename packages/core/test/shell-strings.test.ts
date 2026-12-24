@@ -65,7 +65,47 @@ describe("findShellStrings", () => {
   });
 
   test.each([
+    ["strings", (text: string) => findShellStrings(text)],
+    [
+      "strings of a command",
+      (text: string) => findShellStrings(text, findCommandStringEnd),
+    ],
+  ])("pairs up no quote of a comment with one behind it, %s", (_name, read) => {
+    const find = (text: string, from: number): string[] =>
+      read(text).map(({ end, start }) => `${from + start} ${from + end}`);
+
+    const front = "a 'b' # ";
+    const comments = TEXTS.filter(({ length }) => length <= 4);
+
+    const wrong = comments
+      .flatMap((comment) => [
+        [`${comment}\n`, '"a b"'],
+        [`${comment}\n`, "'"],
+      ])
+      .filter(
+        ([comment, next]) =>
+          find(front + comment + next, 0).join(",") !==
+          [
+            ...find(front, 0),
+            ...find(comment, front.length),
+            ...find(next, front.length + comment.length),
+          ].join(",")
+      );
+
+    expect(wrong).toEqual([]);
+  });
+
+  test("reads a `#` inside a word as a character of it", () => {
+    expect(
+      show("a#'b\nc' # 'd\ne'", findShellStrings("a#'b\nc' # 'd\ne'"))
+    ).toBe("2 'b\nc'");
+  });
+
+  test.each([
     ["a string that never closes", '"', String.raw`\"!`],
+    ["comments with an odd quote", "", `# don't\n# "\n`],
+    ["one comment of many words", "", "# ' # "],
+    ["comments that an apostrophe joins", "", `# 'a'\\''b\n`],
     ["strings that an apostrophe joins", "'", String.raw`'\''a`],
     ["backslashes", "", "\\"],
     ["quotes of both kinds", "", `"'`],

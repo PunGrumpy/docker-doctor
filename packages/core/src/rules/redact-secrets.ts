@@ -551,14 +551,20 @@ const findUserinfo = (text: string): Span[] =>
     return { end, start: end - (match.groups?.userinfo.length ?? 0) };
   });
 
-const findQueries: FindSpans = (text) =>
-  findMatches(text, URL_RE).flatMap(({ 0: url, index }) => {
-    const query = url.indexOf("?") + 1;
+// A URL holds no blank, so one between two quotes of a kind ends there. In
+// `don't use 'https://<url>' yet`, the second quote only seems to open a string.
+const findQueries =
+  (isInQuotes: boolean): FindSpans =>
+  (text) =>
+    findMatches(text, URL_RE).flatMap(({ 0: url, index }) => {
+      const query = url.indexOf("?") + 1;
+      const end = index + url.length;
+      const isQuoted = isQuote(text[end]) && text[end] === text[index - 1];
 
-    return query === 0 || query === url.length
-      ? []
-      : [{ end: index + url.length, start: index + query }];
-  });
+      return query === 0 || query === url.length || isQuoted !== isInQuotes
+        ? []
+        : [{ end, start: index + query }];
+    });
 
 // For a pattern that ends where a shell value starts. A value in quotes can
 // hold a command with flags of its own. Any other value is read once, as in
@@ -646,7 +652,8 @@ const withoutPairs = (
 // The finders of values that can hold pairs and that end at a quote. Such a pair
 // is hidden with them, and a value of its own would take the quote along.
 const PAIR_HOLDERS: readonly FindSpans[] = [
-  findQueries,
+  findQueries(true),
+  findQueries(false),
   findValues(ATTACHED_USER_RE, ({ value = "" }) => isUserCredential(value)),
   findValues(HEADER_RE, isSecretHeader),
   findValues(ESCAPED_HEADER_RE, isSecretHeader),
@@ -1103,7 +1110,7 @@ const COMMAND_FINDERS: readonly Finder[] = [
 
 const SHELL_FINDERS: readonly Finder[] = [
   ...COMMAND_FINDERS,
-  { find: findQueries, needs: "?" },
+  { find: findQueries(false), needs: "?" },
 ];
 
 // The last line of a string can hold a setting, as in `echo "[default]\n\` above
@@ -1133,6 +1140,7 @@ const findSettingsInCommand: FindSpans = (text) => {
 };
 
 const TEXT_FINDERS: readonly Finder[] = [
+  { find: findQueries(true), needs: "?" },
   { find: findValues(DOUBLE_QUOTED_VARIABLE_RE, isSecretEnv), needs: '"' },
   { find: findValues(SINGLE_QUOTED_VARIABLE_RE, isSecretEnv), needs: "'" },
   { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
@@ -1172,33 +1180,9 @@ const VARIABLES_RE = /(?:"?\$(?:\w+|\{\w+\})"?)*/uy;
 // How far past its end a value is read to judge it. A word can hold many.
 const JUDGED_LENGTH = 1000;
 
-const OPENING_QUOTE_RE =
-  /(?<![^\s=([{,:;&|<>`"'])(?:"(?<!"")|'(?<!''))(?=\S)/uy;
-
-const CLOSING_QUOTE_RE = /["'](?![^\s;&|()<>[\]{},.:?!$"'`])/uy;
-
-// An apostrophe in `don't` or the end of `"C:\temp\"` makes the quotes behind it
-// pair up the wrong way round. The words beside a quote tell what it is as well:
-// one that starts a word opens a string, and the next of its kind closes that
-// string when a word ends there.
-const closesString = (
-  text: string,
-  { start: quote }: Span,
-  valueStart: number
-): boolean => {
-  if (quote === valueStart || readAt(CLOSING_QUOTE_RE, text, quote) === "") {
-    return false;
-  }
-
-  const opening = text.lastIndexOf(text[quote], valueStart - 1);
-
-  return opening !== -1 && readAt(OPENING_QUOTE_RE, text, opening) !== "";
-};
-
 // The string that a value touches or cuts with its end. A value that starts in
 // a string has none, because it ends where that string does.
 const findStringAtEnd = (
-  text: string,
   strings: readonly Span[],
   { end, start }: Span
 ): Span | undefined => {
@@ -1207,9 +1191,7 @@ const findStringAtEnd = (
   const isInString = around !== undefined && around.end > start;
   const isAtEnd = last !== undefined && last.start >= start && last.end >= end;
 
-  return isAtEnd && !isInString && !closesString(text, last, start)
-    ? last
-    : undefined;
+  return isAtEnd && !isInString ? last : undefined;
 };
 
 // A word of several parts that a shell fills in, with nothing but marks around
@@ -1239,7 +1221,7 @@ const findCommandSecrets: FindSpans = (text, escapeCharacter) => {
 
     const { end, start } = value;
     const isFound = isSecret(text.slice(start, end));
-    const string = findStringAtEnd(command, strings, value);
+    const string = findStringAtEnd(strings, value);
 
     // The values of one word share its end.
     if (

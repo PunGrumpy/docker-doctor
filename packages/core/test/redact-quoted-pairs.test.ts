@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 
-import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+import {
+  redactCommand,
+  redactSecretLines,
+  redactSecrets,
+} from "../src/rules/redact-secrets";
 import { createRandom } from "./random";
 
 const FAKE_VALUE = "Fk3v4lu3Zq9Xw7";
@@ -118,7 +122,9 @@ test(
     const lines = randomLines(11, 5000);
 
     expect(lines.flatMap((line) => redactSecretLines([line]))).toEqual(
-      lines.map(redactSecrets)
+      lines.map((line) =>
+        line.startsWith("RUN ") ? redactCommand(line) : redactSecrets(line)
+      )
     );
   },
   TIMEOUT_MS

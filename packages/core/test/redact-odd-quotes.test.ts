@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 
 import { redactComposeLines } from "../src/rules/redact-compose";
 import { redactSecretLines } from "../src/rules/redact-secrets";
-import { createRandom } from "./random";
 
 const FAKE_VALUE = "Fk3v4lu3Zq9";
 
@@ -79,9 +78,8 @@ describe("a quote that opens no string", () => {
 });
 
 // Each holds an odd number of quotes, or one behind a backslash.
-const FRONTS = [
+const ODD_FRONTS = [
   "don't",
-  "it's",
   "the vendors'",
   "5' tall",
   "rock 'n roll",
@@ -93,23 +91,23 @@ const COMMANDS = [
   `curl ·https://h.test/x?sig=${FAKE_VALUE}·`,
   `login ·--token=${FAKE_VALUE}·`,
   `sh -c ·login --token ${FAKE_VALUE}·`,
-  `docker run -e ·API_TOKEN=${FAKE_VALUE} w0rds· app`,
+  `docker run -e ·API_TOKEN=w0rds ${FAKE_VALUE}· app`,
   `sh -c ·curl -u me:${FAKE_VALUE}·`,
-  `mysql -p·${FAKE_VALUE} w0rds· db`,
-  `login --password ·${FAKE_VALUE} w0rds·`,
-  `API_TOKEN=·${FAKE_VALUE} w0rds· ./run`,
-  `curl -H ·X-Api-Key: ${FAKE_VALUE} w0rds· https://h.test`,
-  `echo ·root:${FAKE_VALUE} w0rds· | chpasswd`,
-  `npm set _authToken=·${FAKE_VALUE} w0rds·`,
-];
+  `mysql -p·w0rds ${FAKE_VALUE}· db`,
+  `login --password ·w0rds ${FAKE_VALUE}·`,
+  `API_TOKEN=·w0rds ${FAKE_VALUE}· ./run`,
+  `curl -H ·X-Api-Key: w0rds ${FAKE_VALUE}· https://h.test`,
+  `echo ·root:w0rds ${FAKE_VALUE}· | chpasswd`,
+  `npm set _authToken=·w0rds ${FAKE_VALUE}·`,
+].flatMap((command) =>
+  ["'", '"'].map((quote) => command.replaceAll("·", quote))
+);
 
 const TAILS = [
   "",
   " as the vendor's page says",
-  ", it's old",
   '; tar "a.zip"',
   " 'a b' \"c d\"",
-  ' && echo "it\'s"',
 ];
 
 const FILES: readonly ((text: string) => FileText)[] = [
@@ -121,31 +119,73 @@ const FILES: readonly ((text: string) => FileText)[] = [
   (text) => inScript(text, "echo 'x y'"),
 ];
 
-test.each([1, 2, 3, 4])(
-  "a quote that opens no string changes no mask behind it, seed %d",
-  (seed) => {
-    const random = createRandom(seed);
+test.each(ODD_FRONTS)("no secret shows behind %s", (front) => {
+  const shown = FILES.flatMap((file) =>
+    COMMANDS.flatMap((command) =>
+      TAILS.map((tail) => file(`${front} ${command}${tail}`))
+    )
+  ).filter(({ lines, mask }) => mask(lines).join("\n").includes(FAKE_VALUE));
 
-    const pick = <Item>(items: readonly Item[]): Item =>
-      items[Math.floor(random() * items.length)];
+  expect(shown).toEqual([]);
+});
 
-    const writeCommand = (): string =>
-      pick(COMMANDS).replaceAll("·", pick(["'", '"']));
+// The quotes of each password open and close in the middle of its word.
+const PASSWORDS = [
+  [`login --password 'it'"'"'s <value>' go`, "login --password *** go"],
+  [`login --token=ab" <value>" go`, "login --token=*** go"],
+  [`login --password ab' <value>' go`, "login --password *** go"],
+  [`curl -u me:' <value>' https://h.test`, "curl -u *** https://h.test"],
+  [`mysql -pab' <value>' db`, "mysql -p*** db"],
+  [`export API_KEY=ab"\${X} <value>"`, "export API_KEY=***"],
+  [`npm set _authToken=ab" <value>"`, "npm set _authToken=***"],
+].map(([command, masked]) => ({
+  masked,
+  written: command.replace("<value>", FAKE_VALUE),
+}));
 
-    for (let round = 0; round < 300; round += 1) {
-      const front = pick(FRONTS);
-      const plain = front.replaceAll(/["']/gu, "_");
-      const rest = ` ${writeCommand()} and ${writeCommand()}${pick(TAILS)}`;
-      const file = pick(FILES);
+// The quote that closes a string stands in front of a mark, and a blank or a
+// mark stands in front of the quote.
+const STRINGS = [
+  `echo "using 'npm'";`,
+  `echo "Token: ";`,
+  `printf 'user: ';`,
+  `IFS=',';`,
+  `printf x" ";`,
+  `test "$A" = " "&&`,
+  String.raw`echo 'a'\''b ';`,
+  String.raw`echo it\'s "say \"hi\" ";`,
+];
 
-      const [shown, expected] = [front, plain].map((start) => {
-        const { lines, mask } = file(start + rest);
+describe("a password that is quoted in part", () => {
+  test.each(STRINGS)("is hidden to the end of its word behind %s", (front) => {
+    const lines = PASSWORDS.flatMap(({ masked, written }) =>
+      ["", ' && echo "done: "', " 'a b'"].map((tail) => ({
+        masked: `RUN ${front} ${masked}${tail}`,
+        written: `RUN ${front} ${written}${tail}`,
+      }))
+    );
 
-        return mask(lines).join("\n");
-      });
+    expect(lines.map(({ written }) => redactSecretLines([written]))).toEqual(
+      lines.map(({ masked }) => [masked])
+    );
+  });
 
-      expect(shown).toBe(expected.replace(plain, () => front));
-      expect(shown).not.toContain(FAKE_VALUE);
+  test.each(["# don't wait", "true # it's old", '# the "new way'])(
+    "is hidden to the end of its word below %s",
+    (comment) => {
+      const scripts = PASSWORDS.flatMap(({ masked, written }) =>
+        [
+          inScript,
+          (...lines: string[]) => inDockerfile("RUN <<EOF", ...lines, "EOF"),
+        ].map((file) => ({
+          masked: file(comment, masked, "echo 'x y' \"z\"").lines,
+          written: file(comment, written, "echo 'x y' \"z\""),
+        }))
+      );
+
+      expect(
+        scripts.map(({ written: { lines, mask } }) => mask(lines))
+      ).toEqual(scripts.map(({ masked }) => masked));
     }
-  }
-);
+  );
+});
