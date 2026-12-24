@@ -382,3 +382,12 @@ test("reads 20,000 such quotes in linear time", () => {
 
   expect(cpuNow() - start).toBeLessThan(5000);
 }, 60_000);
+
+// go-yaml 4.0.0 reads each of them. A tab in front of a key stays an error.
+test.each(["x-a:\n\t", "x-a:\n \t ", "x-a:\n  - b:\n\t"])(
+  "%j reads the same as with a newline at the end",
+  (yaml) => {
+    expect(parseCompose(yaml, FILE)).toEqual(parseCompose(`${yaml}\n`, FILE));
+    expect(() => parseCompose(`${yaml}b: 1`, FILE)).toThrow(ParseError);
+  }
+);
