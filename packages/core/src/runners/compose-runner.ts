@@ -742,11 +742,46 @@ const locateOwnValues =
       : locateNearest(locate, source.path);
   };
 
+// The images the project pulls because the override takes away the `build` that
+// made them. Neither file shows one on its own: the base builds the image, and
+// the override does not name it. The tag that removes the build stands for it.
+const unbuiltImages = (
+  project: ComposeValue,
+  base: ComposeSource,
+  override: ComposeSource
+): RuleInput => {
+  const removed = removedByOverride(
+    [["build"]],
+    base.compose.document,
+    override.compose.replacedPaths
+  );
+
+  const named = composeField(override.compose.document, "services");
+
+  const services = composeServices(project).flatMap(
+    ([name, { build, image, pull_policy: policy = null }]) =>
+      removed.has(name) &&
+      build === undefined &&
+      composeField(composeField(named, name), "image") === undefined
+        ? [[name, { image, pull_policy: policy }] as const]
+        : []
+  );
+
+  const locate = locateRemovals(override.locate, removed);
+
+  return {
+    content: { services: Object.fromEntries(services) },
+    locate: locate && ((path) => locate(path.slice(0, 2))),
+    project,
+  };
+};
+
 const inputsFor =
   (
     source: ComposeSource,
     project: ComposeValue,
-    merged: ReadonlyMap<ComposeRule, RuleInput>
+    merged: ReadonlyMap<ComposeRule, RuleInput>,
+    unbuilt?: RuleInput
   ): InputFor =>
   (rule) => {
     const input = merged.get(rule);
@@ -755,9 +790,15 @@ const inputsFor =
       return [input];
     }
 
-    return PROJECT_LOOKUP_RULES.has(rule)
-      ? [{ ...ownInput(source), project }]
-      : documentInputs(source);
+    if (!PROJECT_LOOKUP_RULES.has(rule)) {
+      return documentInputs(source);
+    }
+
+    const own = { ...ownInput(source), project };
+
+    return rule === pinServiceImage && unbuilt !== undefined
+      ? [own, unbuilt]
+      : [own];
   };
 
 const mapDocuments = (
@@ -848,7 +889,12 @@ const pairInputs = (
 
   return [
     inputsFor(base, project, baseInputs),
-    inputsFor(override, project, overrideInputs),
+    inputsFor(
+      override,
+      project,
+      overrideInputs,
+      unbuiltImages(project, base, override)
+    ),
   ];
 };
 
