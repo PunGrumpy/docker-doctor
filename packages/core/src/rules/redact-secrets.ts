@@ -380,10 +380,12 @@ const SINGLE_QUOTED_VARIABLE_RE =
 // `key = value` lines such as `~/.aws/credentials`.
 const JSON_PAIR_RE = /"(?<key>[\w.-]+)"\s*:\s*"(?<value>(?:[^"\\]|\\.)+)/gsu;
 
-// The quote of an attribute tells an element from the files that a command reads
-// and writes, as in `cmd <token A=b >file`.
-const XML_ELEMENT_RE =
-  /<(?<key>[\w.-]+)(?:\s[^<>=]*=\s*\\?["'][^<>]*)?>(?<value>[^<]+)/gu;
+// The closing tag tells an element from the files that a command reads and
+// writes, as in `cmd <token >file </dev/null`. In a `sed` script it is written
+// as `<\/token>`.
+const CDATA = String.raw`<!\[CDATA\[(?:(?!\]\]>|<!\[)[\s\S])*\]\]>`;
+const XML_ELEMENT = String.raw`<(?<name>(?:[\w.-]+:)?(?<key>[\w.-]+))(?:\s[^<>]*)?>(?<value>\s*${CDATA}\s*|[^<]+)(?=<\\*/\k<name>\s*>)`;
+const XML_ELEMENT_RE = new RegExp(XML_ELEMENT, "gu");
 
 // The value of a setting is the rest of its line or of its string. Among the
 // words of a command it is one word, as in `echo token = <value>; exit`.
@@ -481,8 +483,25 @@ const withoutComment = (value: string): string => {
 const isSecretMapping = ({ key = "", sep = "", value = "" }: Groups): boolean =>
   isSecretField(key, sep) && isLiteralCredential(withoutComment(value));
 
+// A string in single quotes ends for a variable and goes on behind it, as in
+// `'{"auth":"'"$AUTH"'"}'`. A value there can be the quote alone.
+const VARIABLE = String.raw`\$(?:\w+|\{\w+\}|\([^()]*\))|\x60[^\x60]*\x60`;
+
+const VARIABLE_BETWEEN_STRINGS_RE = new RegExp(
+  String.raw`^(?:[\\"']*["'])?(?:(?:${VARIABLE})[\\"']*)?$`,
+  "u"
+);
+
+const isFileSecret = (value: string): boolean =>
+  isMaskedSecretValue(value) && !VARIABLE_BETWEEN_STRINGS_RE.test(value);
+
 const isSecretSetting = ({ key = "", value = "" }: Groups): boolean =>
-  looksSecret(key) && isMaskedSecretValue(withoutComment(value).trimEnd());
+  looksSecret(key) && isFileSecret(withoutComment(value).trimEnd());
+
+const CDATA_MARKS_RE = /^\s*<!\[CDATA\[|\]\]>\s*$/gu;
+
+const isSecretElement = ({ key = "", value = "" }: Groups): boolean =>
+  looksSecret(key) && isFileSecret(value.replaceAll(CDATA_MARKS_RE, "").trim());
 
 const isSecretEnv = ({ key = "", value = "" }: Groups): boolean =>
   looksSecret(key) && isMaskedSecretValue(value.trimEnd());
@@ -494,10 +513,11 @@ const isSecretName = ({ flag = "", key = flag }: Groups): boolean =>
 const DOCKER_TOKEN_RE = /^(?:identity|registry)token$/u;
 
 const isSecretJson = ({ key = "", value = "" }: Groups): boolean =>
-  (looksSecret(key) || DOCKER_TOKEN_RE.test(key)) && isMaskedSecretValue(value);
+  (looksSecret(key) || DOCKER_TOKEN_RE.test(key)) && isFileSecret(value);
 
-const isLiteralValue = ({ value = "" }: Groups): boolean =>
-  isMaskedSecretValue(value);
+// The value of `password = '"$PW"'` is no `=`.
+const isNetrcSecret = ({ value = "" }: Groups): boolean =>
+  value !== "=" && isFileSecret(value);
 
 // A checksum has letters of one case.
 const isKeyLine = (word: string): boolean =>
@@ -1122,11 +1142,11 @@ const TEXT_FINDERS: readonly Finder[] = [
   { find: findProviderTokens, needs: "" },
   { find: findChpasswdValues, needs: "chpasswd" },
   { find: findValues(JSON_PAIR_RE, isSecretJson), needs: '"' },
-  { find: findValues(XML_ELEMENT_RE, isSecretEnv), needs: "</" },
+  { find: findValues(XML_ELEMENT_RE, isSecretElement), needs: "<" },
   { find: findSettingsInCommand, needs: "=" },
   { find: findValues(QUOTED_SETTING_RE, isSecretSetting), needs: "=" },
-  { find: findValues(NETRC_RE, isLiteralValue), needs: "password" },
-  { find: findValues(NETRC_LINE_RE, isLiteralValue), needs: "password" },
+  { find: findValues(NETRC_RE, isNetrcSecret), needs: "password" },
+  { find: findValues(NETRC_LINE_RE, isNetrcSecret), needs: "password" },
   { find: findValues(PRIVATE_KEY_RE, holdsKeyLine), needs: "PRIVATE KEY" },
 ];
 
@@ -2073,7 +2093,8 @@ const findLineSecrets = (
   });
 
 // Where a command of a script ends: a line break outside its strings and
-// comments that no backslash covers. A private key is one text as well.
+// comments that no backslash covers. A private key is one text as well, and so is
+// an element of an XML file.
 const COMMAND_END_RE = new RegExp(
   [
     String.raw`\\.`,
@@ -2081,6 +2102,7 @@ const COMMAND_END_RE = new RegExp(
     String.raw`"(?:[^"\\]|\\.)*"`,
     String.raw`(?<![^\s;&|()])#[^\n]*`,
     "-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?:(?!-----END).)*",
+    XML_ELEMENT,
     String.raw`(?<end>\n)`,
   ].join("|"),
   "gsu"

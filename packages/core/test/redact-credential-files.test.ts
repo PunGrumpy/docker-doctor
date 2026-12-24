@@ -14,6 +14,9 @@ const COMMANDS = [
   `RUN echo "<id>x</id><password><value></password>" > ~/.m2/settings.xml`,
   `RUN echo '<server><password type="plain" ><value></password></server>' > s.xml`,
   String.raw`RUN echo "<password type=\"plain\"><value></password>" > s.xml`,
+  "RUN echo '<password type=plain><value></password>' > s.xml",
+  "RUN echo '<wsse:Password><value></wsse:Password>' > s.xml",
+  String.raw`RUN sed -i 's/<password\/>/<password><value><\/password>/' s.xml`,
   String.raw`RUN printf '[default]\nregion = x\naws_secret_access_key = <value>\n' > ~/.aws/credentials`,
   `RUN echo 'username = me' && echo 'password = <value>' >> ~/.pypirc`,
   "RUN echo machine git.test login me password <value> > ~/.netrc",
@@ -201,7 +204,38 @@ describe("a credential file that a Dockerfile writes", () => {
   });
 
   test.each([
+    [
+      ["<password>", `  ${VALUE}`, "</password>"],
+      ["<password>***", "", "</password>"],
+    ],
+    [
+      ["<note>it's here</note>", "<password>", VALUE, "</password>"],
+      ["<note>it's here</note>", "<password>***", "", "</password>"],
+    ],
+    [
+      [`<password><![CDATA[${VALUE}]]></password>`, "<id>x</id>"],
+      ["<password>***</password>", "<id>x</id>"],
+    ],
+    [
+      ["<password>", `<![CDATA[${VALUE}`, "]]>", "</password>"],
+      ["<password>***", "", "", "</password>"],
+    ],
+  ])("hides the text of an element in %j", (lines, shown) => {
+    expect(
+      redactSecretLines(["COPY <<EOF /settings.xml", ...lines, "EOF"])
+    ).toEqual(["COPY <<EOF /settings.xml", ...shown, "EOF"]);
+  });
+
+  test.each([
     `RUN echo '{"auth":"$AUTH","password":"\${PW}"}' > config.json`,
+    `RUN echo '{"auth":"'"$AUTH"'","password":"'$(cat pw)'"}' > config.json`,
+    `RUN echo "{\\"password\\":\\"\`cat pw\`\\"}" > config.json`,
+    `RUN echo '<password>'"$PW"'</password>' > settings.xml`,
+    `RUN echo '<password><![CDATA['"\${PW}"']]></password>' > settings.xml`,
+    String.raw`RUN printf '[client]\npassword = '"$PW"'\nuser = me\n' > ~/.my.cnf`,
+    `RUN cat <token && [ "$A" = "b" ] && ls >ordinary.txt </dev/null`,
+    "RUN cat <token>ordinary.txt </dev/null",
+    `RUN ./run <token PORT="80" >ordinary.txt && cat </dev/null`,
     `RUN echo '{"tokens": "10", "user": "me"}' > config.json`,
     "RUN echo '<password></password><id>x</id>' > settings.xml",
     "RUN cat <token -n >ordinary.txt </dev/null",
@@ -276,11 +310,80 @@ describe("a private key of any length", () => {
   });
 });
 
+const pick = <Item>(items: readonly Item[], random: () => number): Item =>
+  items[Math.floor(random() * items.length)];
+
+const FILE_LAYOUTS: ((file: string) => string[])[] = [
+  (file) => ["COPY <<EOF /settings.xml", ...file.split("\n"), "EOF"],
+  (file) => [
+    "RUN <<EOF",
+    "cat > settings.xml <<END",
+    ...file.split("\n"),
+    "END",
+    "EOF",
+  ],
+  (file) => [
+    `RUN printf '${file.replaceAll("'", "").replaceAll("\n", "\\n")}' > s.xml`,
+  ],
+  (file) => [
+    `RUN printf "${file.replaceAll('"', '\\"').replaceAll("\n", "\\n")}" > s.xml`,
+  ],
+];
+
+describe("the text of a secret element in an XML file", () => {
+  test.each(SEEDS)("is hidden in every layout, seed %i", (seed) => {
+    const random = createRandom(seed);
+    const name = pick(["password", "apiToken", "wsse:Password"], random);
+
+    const attribute = pick(
+      ["", " type=plain", ' type="plain"', " plain", "\n  id='a'"],
+      random
+    );
+
+    const [open, close] = pick(
+      [
+        ["", ""],
+        ["<![CDATA[", "]]>"],
+      ],
+      random
+    );
+
+    const gap = pick(["", " ", "\n", "\n    "], random);
+
+    const above = pick(
+      ["", "<id>x</id>\n", "<note>it's here</note>\n", "<!-- a > b -->\n"],
+      random
+    );
+
+    const length = Math.floor(random() * 40);
+
+    const createFile = (): string => {
+      const value = Array.from({ length }, () =>
+        pick("abcdefXYZ0123456789;&|()#=, ".split(""), random)
+      ).join("");
+
+      return `${above}<${name}${attribute}>${gap}${open}v${value}${close}${gap}</${name}>\n<id>y</id>`;
+    };
+
+    for (const layout of FILE_LAYOUTS) {
+      expect(redactSecretLines(layout(createFile()))).toEqual(
+        redactSecretLines(layout(createFile()))
+      );
+    }
+  });
+});
+
 describe("the scan for credential files on a long line", () => {
   test.each([
     '"a" ',
     '"a":"',
     "<a>",
+    "<a ",
+    "<a:",
+    "<a>  ",
+    "<a><![CDATA[",
+    "<a><![CDATA[<a>]]>",
+    "<a>b<",
     "a  ",
     "a = ",
     "a = '",
@@ -300,6 +403,19 @@ describe("the scan for credential files on a long line", () => {
 
     expect(milliseconds).toBeLessThan(2000);
   });
+
+  test.each(["<a>\n", "<a><![CDATA[\n"])(
+    "reads %j 10,000 times in a heredoc in linear time",
+    (unit) => {
+      const lines = unit.repeat(10_000).split("\n");
+
+      const milliseconds = cpuMilliseconds(() => {
+        redactSecretLines(["COPY <<EOF /settings.xml", ...lines, "EOF"]);
+      });
+
+      expect(milliseconds).toBeLessThan(2000);
+    }
+  );
 
   test("reads a key header that never ends in linear time", () => {
     const header = `-----BEGIN ${"PRIVATE KEY ".repeat(20_000)}`;
