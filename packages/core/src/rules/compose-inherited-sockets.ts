@@ -1,6 +1,7 @@
 import { isComposeSequence, isComposeString } from "../parsers/compose-value";
 import type { ComposeMapping, ComposeValue } from "../types/index";
 import { composeFileMounts } from "./compose-file-mounts";
+import type { VolumeMount } from "./compose-mounts";
 import {
   dockerSocketMount,
   resolvedComposeString,
@@ -23,12 +24,18 @@ export interface InheritedSocket {
   source?: string;
 }
 
+const isSocketMount = (mount: VolumeMount): boolean => {
+  const kind = dockerSocketMount(mount);
+
+  return kind === "socket" || kind === "engine";
+};
+
 const mountsSocket = ({ volumes }: ComposeMapping): boolean =>
   isComposeSequence(volumes) &&
   volumes.some((volume) => {
     const mount = volumeMount(volume);
 
-    return mount !== undefined && dockerSocketMount(mount) === "socket";
+    return mount !== undefined && isSocketMount(mount);
   });
 
 const isService = ({ path }: ComposeUnit): boolean => path.length === 2;
@@ -40,9 +47,7 @@ const serviceName = ({ path }: ComposeUnit): string => String(path[1]);
 const socketProxies = (composeContent: ComposeValue): Set<string> => {
   const withFile = new Set(
     composeFileMounts(composeContent).flatMap(({ mount, unit }) =>
-      isService(unit) && dockerSocketMount(mount) === "socket"
-        ? [serviceName(unit)]
-        : []
+      isService(unit) && isSocketMount(mount) ? [serviceName(unit)] : []
     )
   );
 

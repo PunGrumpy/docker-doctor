@@ -266,8 +266,13 @@ const socketMountMessage = (
   proxyRisk: string | undefined
 ): string => {
   const place = mountPlace(mount);
+  const kind = dockerSocketMount(mount);
 
-  if (dockerSocketMount(mount) === "directory") {
+  if (kind === "engine") {
+    return `Service ${label} bind-mounts '${mount.source}'${place}, the socket of a container engine. Anything running in this container can start containers through it, with every file that the engine can reach.`;
+  }
+
+  if (kind === "directory") {
     return `Service ${label} bind-mounts '${mount.source}'${place}, which contains the Docker socket. A read-only mount still lets the container connect to it, so anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
   }
 
@@ -311,7 +316,7 @@ const ownSocketFindings = ({
     const mount = volumeMount(volume);
     const kind = mount && dockerSocketMount(mount);
 
-    if (kind && !(kind === "socket" && proxyExempt)) {
+    if (kind && !(kind !== "directory" && proxyExempt)) {
       findings.push({
         help,
         message: socketMountMessage(label, mount, proxyRisk),
@@ -338,6 +343,12 @@ const inheritedSocketFindings = (
     };
   });
 
+const SOCKET_NAMES = {
+  directory: "the directory of the Docker socket",
+  engine: "the socket of a container engine",
+  socket: "the Docker socket",
+} as const;
+
 // The configs and secrets that hand a container the Docker socket, each once,
 // however many containers use them.
 const fileSocketFindings = (composeContent: ComposeValue): SocketFinding[] => {
@@ -351,18 +362,13 @@ const fileSocketFindings = (composeContent: ComposeValue): SocketFinding[] => {
     if (
       kind === undefined ||
       findings.has(owner) ||
-      (kind === "socket" && isReadOnlyProxy(unit.config))
+      (kind !== "directory" && isReadOnlyProxy(unit.config))
     ) {
       continue;
     }
 
-    const socket =
-      kind === "directory"
-        ? `'${mount.source}', which contains the Docker socket,`
-        : "the Docker socket";
-
     findings.set(owner, {
-      message: `${owner} bind-mounts ${socket} into each container that uses it. The mount is read-only, but a container can still connect to the socket and control the Docker daemon: start privileged containers, read every volume, and escape to the host.`,
+      message: `${owner} bind-mounts ${SOCKET_NAMES[kind]} into each container that uses it. The mount is read-only, but a container can still connect to the socket and control the engine: start privileged containers, read every volume, and escape to the host.`,
       path,
     });
   }
