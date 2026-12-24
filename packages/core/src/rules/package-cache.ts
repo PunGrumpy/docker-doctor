@@ -294,6 +294,9 @@ export const APT_CACHE: PackageCache = {
 
 const APK_FILLING_VERBS = new Set(["add", "fix", "update", "upgrade"]);
 
+// Without the network, apk fetches no index and no package that it could keep.
+const APK_CACHELESS_OPTIONS = ["--no-cache", "--no-network"];
+
 export const APK_CACHE: PackageCache = {
   cleans: () => false,
   dirs: ["/var/cache/apk", "/etc/apk/cache"],
@@ -301,7 +304,7 @@ export const APK_CACHE: PackageCache = {
   fills: ({ manager, verb, words }) =>
     manager === "apk" &&
     APK_FILLING_VERBS.has(verb) &&
-    !words.includes("--no-cache"),
+    !APK_CACHELESS_OPTIONS.some((option) => words.includes(option)),
   isFlat: true,
   mainVerb: "add",
   readsStrings: false,

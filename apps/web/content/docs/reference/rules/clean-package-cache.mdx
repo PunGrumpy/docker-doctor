@@ -40,7 +40,7 @@ RUN apt-get update \
 The pattern per package manager:
 
 - With **apt-get**, append `&& rm -rf /var/lib/apt/lists/*`, or put the lists in a BuildKit cache mount (`RUN --mount=type=cache,target=/var/lib/apt …`). A tmpfs mount works too. A cache mount on `/var/cache/apt` alone leaves the lists in the layer, and so does `apt-get clean`.
-- **apk** — use `apk add --no-cache <pkg>` (no cleanup step needed). Each `apk add` and `apk upgrade` needs its own `--no-cache`, and `apk update` is not needed in front of them
+- **apk** — use `apk add --no-cache <pkg>` (no cleanup step needed). Each `apk add` and `apk upgrade` needs its own `--no-cache`, and `apk update` is not needed in front of them. `apk add --no-network` downloads nothing, so it is not reported
 - **dnf / yum / microdnf** — append `&& dnf clean all`. `yum clean all` and `microdnf clean all` do the same. `dnf clean packages` alone leaves the metadata in the layer.
 - **pip** — use `pip install --no-cache-dir <pkg>`, or set `ENV PIP_NO_CACHE_DIR=1`. A cache mount on `/root/.cache/pip` keeps the cache out of the layer too
 - **npm** — prefer `npm ci`, which is cache-friendly; add `&& npm cache clean --force` after plain `npm install`
