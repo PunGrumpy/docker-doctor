@@ -45,6 +45,7 @@ interface OpenPart {
 interface ReadingOptions {
   /** Whether the word of `${NAME:+word}` stays when NAME is not known. */
   keepsAlternatives?: boolean;
+  /** The value of a variable that the file sets. */
   lookup?: Lookup;
 }
 
@@ -468,10 +469,8 @@ const createDockerfileDialect = (escapeCharacter: string): Dialect => {
   };
 };
 
-export interface DockerfileContext {
+export interface DockerfileContext extends ReadingOptions {
   escapeCharacter: string;
-  /** The value of a variable that the file sets above. */
-  lookup?: Lookup;
 }
 
 /**
@@ -480,6 +479,6 @@ export interface DockerfileContext {
  */
 export const readDockerfileValue = (
   text: string,
-  { escapeCharacter, lookup }: DockerfileContext
+  { escapeCharacter, ...options }: DockerfileContext
 ): VariableValue =>
-  readValue(text, createDockerfileDialect(escapeCharacter), { lookup });
+  readValue(text, createDockerfileDialect(escapeCharacter), options);

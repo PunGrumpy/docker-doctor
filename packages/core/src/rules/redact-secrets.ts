@@ -16,6 +16,7 @@ import {
   findCommandStringEnd,
   findShellStrings,
 } from "../parsers/shell-strings";
+import { readDockerfileValue } from "../parsers/variable-value";
 import { findMatches } from "../text";
 import type { DockerfileInstruction } from "../types";
 import type { EnvFacts } from "./env-scopes";
@@ -23,6 +24,7 @@ import { readEnvFacts } from "./env-scopes";
 import { readEnvSecrets } from "./env-secrets";
 import {
   findProviderTokens,
+  hasLiteralText,
   isMaskedSecretKey,
   isMaskedSecretValue,
   URL_USERINFO_RE,
@@ -1855,10 +1857,19 @@ const findVariableSecrets = (line: EnvLine): Span[] => {
   const { args, escapeCharacter, facts, instruction } = line;
   const variables = findVariables(instruction, args, escapeCharacter);
 
+  // The rule leaves out a literal that it takes for a label or an unused word. It may
+  // still be a secret, so it is not shown.
+  const holdsText = (text: string): boolean =>
+    isMaskedSecretValue(text) ||
+    hasLiteralText(
+      readDockerfileValue(text, { escapeCharacter, keepsAlternatives: true })
+        .text
+    );
+
   const named = variables.filter(
     ({ end, key, start }) =>
       facts?.leaked.has(key) === true ||
-      (looksSecret(key) && isMaskedSecretValue(args.slice(start, end)))
+      (looksSecret(key) && holdsText(args.slice(start, end)))
   );
 
   return [
