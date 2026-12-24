@@ -391,7 +391,9 @@ const SINGLE_QUOTED_VARIABLE_RE =
 // such as `~/.docker/config.json`, XML such as Maven's `settings.xml`, and
 // `key = value` lines such as `~/.aws/credentials`.
 const JSON_PAIR_RE = /"(?<key>[\w.-]+)"\s*:\s*"(?<value>(?:[^"\\]|\\.)+)/gsu;
-const XML_ELEMENT_RE = /<(?<key>[\w.-]+)>(?<value>[^<]+)/gu;
+
+const XML_ELEMENT_RE =
+  /<(?<key>[\w.-]+)(?:\s[^<>=]*=[^<>]*)?>(?<value>[^<]+)/gu;
 
 // The value of a setting is the rest of its line or of its string. Among the
 // words of a command it is one word, as in `echo token = <value>; exit`.
