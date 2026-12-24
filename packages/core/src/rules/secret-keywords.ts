@@ -444,9 +444,10 @@ export const findUrlPasswords = (key: string, value: string): SecretPlace[] =>
       );
 
 // Provider token prefixes: OpenAI-style `sk-`, Hugging Face `hf_`, GitHub
-// `ghp_` and `github_pat_`, npm access tokens (`npm_`), and AWS long-term
-// (`AKIA`) and temporary (`ASIA`) access key ids. The boundary keeps a longer
-// word that merely ends in a prefix, such as `task-`, out.
+// `ghp_` and `github_pat_`, npm access tokens (`npm_`), AWS long-term (`AKIA`) and
+// temporary (`ASIA`) access key ids, live Stripe keys, GitLab `glpat-`, Slack `xoxb-`
+// and Google `AIza`. The boundary keeps a longer word that merely ends in a prefix,
+// such as `task-`, out.
 const PROVIDER_TOKEN_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9])sk-[\w-]{20,}/gu,
   /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{20,}/gu,
@@ -454,6 +455,10 @@ const PROVIDER_TOKEN_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9])github_pat_\w{20,}/gu,
   /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/gu,
   /(?<![A-Za-z0-9])A(?:KI|SI)A[0-9A-Z]{16}(?![0-9A-Z])/gu,
+  /(?<![A-Za-z0-9])[rs]k_live_[A-Za-z0-9]{20,}/gu,
+  /(?<![A-Za-z0-9])glpat-[\w-]{20,}/gu,
+  /(?<![A-Za-z0-9])xox[abeprs]-[A-Za-z0-9-]{20,}/gu,
+  /(?<![A-Za-z0-9])AIza[\w-]{35}(?![\w-])/gu,
 ];
 
 const DIGIT = /\d/u;
