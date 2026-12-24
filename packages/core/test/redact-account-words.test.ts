@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { redactSecretLines, redactSubject } from "../src/rules/redact-secrets";
+import { redactSecretLines } from "../src/rules/redact-secrets";
 import { createRandom } from "./random";
 
 const FAKE_VALUE = "Fk3v4lu3Zq9";
@@ -48,7 +48,6 @@ describe("the word in front of a pipe to chpasswd", () => {
     const written = PLACES.map((place) => place(word));
 
     expect(written.map(mask)).toEqual(written);
-    expect(written.map((line) => redactSubject(line))).toEqual(written);
   });
 });
 

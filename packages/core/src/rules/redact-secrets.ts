@@ -632,25 +632,22 @@ const PAIR_HOLDERS: readonly FindSpans[] = [
   findValues(ESCAPED_HEADER_RE, isSecretHeader),
 ];
 
-const findAssignments =
-  (form: AssignmentForm): FindSpans =>
-  (text, escapeCharacter) => {
-    const held = PAIR_HOLDERS.flatMap((find) => find(text, escapeCharacter));
-    const rest = hideSpans(text, held);
+const findAssignments: FindSpans = (text, escapeCharacter) => {
+  const held = PAIR_HOLDERS.flatMap((find) => find(text, escapeCharacter));
+  const rest = hideSpans(text, held);
 
-    return findAssignedValues(withoutPairs(rest, escapeCharacter), form);
-  };
+  return findAssignedValues(
+    withoutPairs(rest, escapeCharacter),
+    SHELL_ASSIGNMENT
+  );
+};
 
 const isConfigSetKey = (word: string): boolean =>
   !(word.startsWith("-") || word.includes("=")) && looksSecret(word);
 
 // Each lead reads a bounded number of words, and a quoted word ends at the
 // next quote of its kind, so the whole pass stays linear in the text.
-const findConfigSetValue = (
-  text: string,
-  from: number,
-  readValue: ReadValue
-): Span[] => {
+const findConfigSetValue = (text: string, from: number): Span[] => {
   const spans: Span[] = [];
   let afterKey = false;
 
@@ -666,7 +663,7 @@ const findConfigSetValue = (
     if (afterKey && !word.startsWith("-")) {
       const wordEnd = CONFIG_SET_WORD_RE.lastIndex;
       const start = wordEnd - word.length;
-      const end = start + readValue(text, start).length;
+      const end = start + readShellValue(text, start).length;
 
       spans.push({ end: Math.max(end, wordEnd), start });
     }
@@ -677,12 +674,10 @@ const findConfigSetValue = (
   return spans;
 };
 
-const findConfigSetValues =
-  (readValue: ReadValue): FindSpans =>
-  (text) =>
-    findMatches(text, CONFIG_SET_LEAD_RE).flatMap((lead) =>
-      findConfigSetValue(text, lead.index + lead[0].length, readValue)
-    );
+const findConfigSetValues: FindSpans = (text) =>
+  findMatches(text, CONFIG_SET_LEAD_RE).flatMap((lead) =>
+    findConfigSetValue(text, lead.index + lead[0].length)
+  );
 
 const isAttachedTo = (flag: string | undefined, word: string): boolean =>
   flag !== undefined && word.startsWith(flag) && word.length > flag.length;
@@ -1062,7 +1057,7 @@ const COMMAND_FINDERS: readonly Finder[] = [
     needs: "-u",
   },
   {
-    find: findAssignments(SHELL_ASSIGNMENT),
+    find: findAssignments,
     isSecret: holdsShellSecret,
     needs: "=",
   },
@@ -1079,7 +1074,7 @@ const COMMAND_FINDERS: readonly Finder[] = [
     needs: "=",
   },
   {
-    find: findConfigSetValues(readShellValue),
+    find: findConfigSetValues,
     isSecret: isMaskedSecretValue,
     needs: "set",
   },
@@ -1842,90 +1837,6 @@ const findEnvInstructionSecrets = (
  */
 export const redactSecrets = (text: string): string =>
   maskSpans(text, findTextSecrets(text));
-
-// How 0.13.0 reads a value: to the next blank, or to the end of its quotes.
-const PLAIN_VALUE_RE = /"[^"]*"|'[^']*'|[^\s;&|]+/uy;
-const FLAG_VALUE_RE = /[^\s;&|]+/uy;
-
-const SUBJECT_ASSIGNMENT: AssignmentForm = {
-  key: /(?<![^\s=;&|'"`])(?<key>[^\s=;&|'"`]+)=/gu,
-  quoted: PLAIN_VALUE_RE,
-  readValue: (text, start) => readAt(PLAIN_VALUE_RE, text, start),
-};
-
-// The finders of 0.13.0 in their order.
-const SUBJECT_FINDERS: readonly Finder[] = [
-  { find: findUserinfo, needs: "://" },
-  { find: findQueries, needs: "?" },
-  {
-    find: findShellValues(
-      USER_FLAG_RE,
-      undefined,
-      SUBJECT_ASSIGNMENT.readValue
-    ),
-    isSecret: isUserCredential,
-    needs: "-",
-  },
-  {
-    find: findValues(ATTACHED_USER_RE),
-    isSecret: isUserCredential,
-    needs: "-u",
-  },
-  { find: findValues(HEADER_RE, isSecretHeader), needs: ":" },
-  {
-    find: (text) => findAssignedValues(text, SUBJECT_ASSIGNMENT),
-    isSecret: isMaskedSecretValue,
-    needs: "=",
-  },
-  {
-    find: findShellValues(SPACED_FLAG_RE, isSecretName, (text, start) =>
-      readAt(FLAG_VALUE_RE, text, start)
-    ),
-    isSecret: isMaskedSecretValue,
-    needs: "-",
-  },
-  {
-    find: findConfigSetValues(SUBJECT_ASSIGNMENT.readValue),
-    isSecret: isMaskedSecretValue,
-    needs: "set",
-  },
-  { find: findCommandPasswords, isSecret: isMaskedSecretValue, needs: "" },
-  { find: findChpasswdValues, needs: "chpasswd" },
-];
-
-const CLOSING_MARKS_RE = /^(?:\\*["'`])+(?:$|[,\]])/u;
-
-/**
- * Masks the text that a fingerprint is made from. Up to version 0.13, a value
- * went on to the next blank, so the mask hid the last quote of
- * `"--token=<value>"`, the end of `["TOKEN=<value>","A=b"]` and the bracket of
- * `$(login --token "<value>")` as well. A value in quotes ended with them, so
- * the mask left the last mark of `sh -c "sh -c \"login --token='<value>'\""`. It
- * still does here, or a saved baseline would not know the finding any more.
- */
-export const redactSubject = (text: string): string => {
-  let rest = text;
-
-  const spans = SUBJECT_FINDERS.flatMap((finder) => {
-    const found = findWith([finder], rest, "\\");
-
-    rest = hideSpans(rest, found);
-
-    return found;
-  });
-
-  const ends = new Map(spans.map(({ end, start }) => [start, end]));
-
-  const found = findTextSecrets(text).map(({ end, start }) => {
-    const until = ends.get(start) ?? end;
-
-    return CLOSING_MARKS_RE.test(text.slice(until, end))
-      ? { end: until, start }
-      : { end, start };
-  });
-
-  return maskSpans(text, [...found, ...spans]);
-};
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper

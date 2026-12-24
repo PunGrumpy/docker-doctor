@@ -19,12 +19,13 @@ import {
   textBeforeEscape,
 } from "../parsers/dockerfile-parser";
 import { allComposeRules, findRule } from "../rules/index";
-import { looksSecret, redactSubject } from "../rules/redact-secrets";
+import { looksSecret } from "../rules/redact-secrets";
 import type {
   Diagnostic,
   DockerfileInstruction,
   FingerprintedDiagnostic,
 } from "../types/index";
+import { redactSubject } from "./redact-subject";
 
 // 64 bits. A collision needs billions of findings in one project.
 const FINGERPRINT_LENGTH = 16;

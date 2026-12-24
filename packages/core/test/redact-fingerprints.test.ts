@@ -1,26 +1,28 @@
 import { expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 
 import { fingerprintDiagnostics } from "../src/runners/fingerprint";
+import { createRandom } from "./random";
 
 const FAKE_VALUE = "Fk3v4lu3Zq9Xw7";
 
-const fingerprintOf = (instruction: string): string | undefined =>
+const fingerprintAt = (
+  place: { file: string; line: number; rule: string },
+  content: string
+): string | undefined =>
   fingerprintDiagnostics(
-    [
-      {
-        file: "Dockerfile",
-        help: "",
-        line: 2,
-        message: "",
-        rule: "docker-doctor/avoid-run-cd",
-        severity: "info",
-      },
-    ],
-    { Dockerfile: `FROM alpine:3.21\n${instruction}\n` }
+    [{ ...place, help: "", message: "", severity: "info" }],
+    { [place.file]: content }
   ).at(0)?.fingerprint;
 
-// Version 0.13.0 gives these fingerprints. It hides each of the secrets, and the
-// text behind some of them too, so the baselines it saved hold these.
+const fingerprintOf = (instruction: string): string | undefined =>
+  fingerprintAt(
+    { file: "Dockerfile", line: 2, rule: "docker-doctor/avoid-run-cd" },
+    `FROM alpine:3.21\n${instruction}\n`
+  );
+
+// Version 0.13.0 gives these fingerprints, so the baselines it saved hold them. Its mask
+// hides the text behind some of the secrets too, and it leaves some secrets visible.
 test.each([
   [
     `RUN curl "https://h.example/x?token=${FAKE_VALUE}" -o x`,
@@ -77,7 +79,7 @@ test.each([
     `RUN S="$(curl "https://h.example/x?token=${FAKE_VALUE}" -o x)" && ls`,
     "32dbed9b7b9c564d",
   ],
-  [`RUN S="$(echo "root:${FAKE_VALUE}" | chpasswd)" && ls`, "b9796a3d0caeb25d"],
+  [`RUN S="$(echo "root:${FAKE_VALUE}" | chpasswd)" && ls`, "da78fd36920e9557"],
   [
     `RUN echo "a $(curl "https://h.example/x?token=${FAKE_VALUE}" -o x) b" "c d"`,
     "6e1856f7760f8e5c",
@@ -96,7 +98,7 @@ test.each([
   ],
   [
     String.raw`RUN sh -c "S=$(echo \"root:'${FAKE_VALUE}'\" | chpasswd)"`,
-    "29a66765c537db36",
+    "8a5bbaa6377777cd",
   ],
   [
     String.raw`CMD ["sh","-c","sh -c \"curl -u 'me:${FAKE_VALUE}'\""]`,
@@ -165,6 +167,10 @@ test.each([
   ],
   [`RUN echo 'root:'"$PW" | chpasswd`, "b82bbc6ba6670de3"],
   [`RUN echo "root:""$PW" | chpasswd`, "6861c8c754b5f257"],
+  [
+    `RUN npm config set _authToken a "npm config set _authToken ${FAKE_VALUE}"/x`,
+    "eea4b106d158839b",
+  ],
   [String.raw`RUN sh -c "echo root:\"\$PW\" | chpasswd"`, "0974064732f685b8"],
   [String.raw`RUN sh -c "echo 'root:'\"\$PW\" | chpasswd"`, "68b60f46787ca0b5"],
   [
@@ -173,4 +179,75 @@ test.each([
   ],
 ])("%s keeps its fingerprint", (instruction, fingerprint) => {
   expect(fingerprintOf(instruction)).toBe(fingerprint);
+});
+
+// What the mask of 0.13.0 looks for, and what can stand around it.
+const PIECES = [
+  " =:;&|,\"'`$()[]{}#-/@?%.é\u00A0\t".split(""),
+  ["  ", "a", "me", "abc", "=", "-- ", " #", "true", "0", "a=b", "1000:1000"],
+  ["token", "password", "API_KEY", "PATH", "x=y ", "/run/secrets/x", "$PW"],
+  ["--token", "--token ", "--api-key=", "foo--token ", "--a--token ", "-u "],
+  ["-u", "--user ", "--user=", "-u=", "--proxy-user ", "me:", "-password "],
+  ["Authorization: ", "Cookie: ", "X-Api-Key: ", "Bearer ", "password: "],
+  ["npm set ", "npm config set ", "aws configure set ", "//h/:_authToken "],
+  ["https://", "h.test/x?", "https://me:pw@h.test/", "?token=", "&a=b", "://"],
+  ["docker login -p ", "mysql -p", "echo root:", " | chpasswd", "sh -c "],
+  ["$(cat f)", `\${PW:-dev}`, FAKE_VALUE, `ghp_${"aB3dE6gH9".repeat(4)}`],
+  ['-u "1:2" ', '"Authorization:a"', "npm set a b c d e f token ", "token -- "],
+].flat();
+
+// The item of a Compose list can hold these, an instruction cannot.
+const LINES = [
+  ["\n", "\r\n", "\n  ", "\u2028", "\\\n", "\\ \n", "\\\r\n", "\nENV "],
+  ["\npassword: ", "\n- token: ", "\n  api-key: ", "\nonbuild env "],
+  ["\\\\\n", 'token="a\nb"', "-u 'me:a\r\nb'", "\ntoken: $PW #\u2028a"],
+].flat();
+
+const createText = (random: () => number, pieces: readonly string[]): string =>
+  Array.from(
+    { length: 1 + Math.floor(random() * 14) },
+    () => pieces[Math.floor(random() * pieces.length)]
+  ).join("");
+
+const digestOf = (fingerprints: readonly (string | undefined)[]): string =>
+  createHash("sha256")
+    .update(fingerprints.join(","))
+    .digest("hex")
+    .slice(0, 16);
+
+// The digests are those of version 0.13.0.
+test.each([
+  ["RUN", "98d76018874f3f40"],
+  ["ENV", "c2f429f3a9f6856b"],
+  ["ONBUILD ENV", "6cd0a32730fc9edd"],
+  ["LABEL", "31f0cd23adba4bdc"],
+  ["CMD", "f493be410d9ed2c7"],
+  ["#", "f2c1fe54de41e095"],
+])(
+  "5,000 random texts behind %s keep their fingerprints",
+  (keyword, digest) => {
+    const random = createRandom(1);
+
+    const fingerprints = Array.from({ length: 5000 }, () =>
+      fingerprintOf(`${keyword} ${createText(random, PIECES)}.`)
+    );
+
+    expect(digestOf(fingerprints)).toBe(digest);
+  }
+);
+
+test("5,000 random items of a Compose list keep their fingerprints", () => {
+  const random = createRandom(1);
+  const pieces = [PIECES, LINES, LINES, LINES].flat();
+
+  const fingerprints = Array.from({ length: 5000 }, () => {
+    const item = JSON.stringify(createText(random, pieces));
+
+    return fingerprintAt(
+      { file: "a.yaml", line: 4, rule: "docker-doctor/no-broad-bind-mount" },
+      `services:\n  app:\n    volumes:\n      - ${item}\n`
+    );
+  });
+
+  expect(digestOf(fingerprints)).toBe("37aa25d81dc560ca");
 });

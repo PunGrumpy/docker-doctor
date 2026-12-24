@@ -1,11 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactComposeLines } from "../src/rules/redact-compose";
-import {
-  redactSecretLines,
-  redactSecrets,
-  redactSubject,
-} from "../src/rules/redact-secrets";
+import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+import { redactSubject } from "../src/runners/redact-subject";
 import { createRandom } from "./random";
 
 // A letter of one UTF-16 unit and a letter of two. The mask reads both alike, so
