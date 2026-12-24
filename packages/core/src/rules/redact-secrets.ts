@@ -1414,7 +1414,9 @@ const PRINTED_ESCAPES = new Map([
   [String.raw`\t`, "\\\t"],
 ]);
 
-const ESCAPES_IN_DOUBLE_QUOTES_RE = /\\["$\\`nt]/gu;
+// An escaped `$` starts a command or a variable of the script that the string
+// holds. In front of a word it stays, because `\$ecret` can be the password.
+const ESCAPES_IN_DOUBLE_QUOTES_RE = /\\(?:["\\`nt]|\$(?=[({]))/gu;
 const ESCAPES_IN_SINGLE_QUOTES_RE = /\\(?=[nt])[nt]|'(?:\\'|"'")'/gu;
 
 // A string can hold a command with quotes of its own, as in

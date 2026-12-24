@@ -35,10 +35,23 @@ const COMMANDS = [
   "curl -u· https://x.test",
 ];
 
+// Commands that take a password hash, which often starts with a `$`.
+const HASH_COMMANDS = [
+  "echo root:· | chpasswd -e",
+  "docker login -p · registry.test",
+  "PGPASSWORD=· psql -h db",
+  "npm config set _authToken · && npm ci",
+  "./run --token=· --port 80",
+];
+
+// The outer shell hands on every character of the command as it is.
+const inScript = (command: string): string =>
+  `sh -c "${command.replaceAll(/["\\$`]/gu, "\\$&")}"`;
+
 // The ways to put a command into another, each with quotes around it.
 const WRAPPERS: readonly ((command: string) => string)[] = [
   (command) => `sh -c ${inDoubleQuotes(command)}`,
-  (command) => `sh -c "${command.replaceAll(/["\\$`]/gu, "\\$&")}"`,
+  inScript,
   (command) => `sh -c ${inSingleQuotes(command, ESCAPED_QUOTE)}`,
   (command) => `sh -c ${inSingleQuotes(command, DOUBLE_QUOTED_QUOTE)}`,
   (command) => `sh -c ${inDoubleQuotes(command)} && echo "a b"`,
@@ -87,6 +100,27 @@ describe("a password in any quotes, in part or as a whole", () => {
         line,
         seed,
         shown: lineWith("***"),
+      });
+    }
+  });
+
+  test("never shows behind an escaped dollar sign", () => {
+    for (let seed = 1; seed <= 500; seed += 1) {
+      const roll = createRandom(seed);
+
+      const letters = Array.from(
+        { length: 12 },
+        () => CHARACTERS[Math.floor(roll() * CHARACTERS.length)]
+      );
+
+      const spell = SPELLINGS[seed % 2];
+      const password = spell(`$a${letters.join("")}`);
+      const command = HASH_COMMANDS[seed % HASH_COMMANDS.length];
+      const line = inScript(command.replace("·", () => password));
+
+      expect({ line, shown: redactSecrets(line) }).toEqual({
+        line,
+        shown: inScript(command.replace("·", "***")),
       });
     }
   });

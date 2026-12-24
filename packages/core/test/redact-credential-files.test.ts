@@ -31,6 +31,20 @@ describe("a credential file that a Dockerfile writes", () => {
     ]);
   });
 
+  // The shell writes `\$` in double quotes as a `$` that starts no variable.
+  test.each([
+    String.raw`RUN echo "{\"password\": \"<value>\"}" > /app/config.json`,
+    String.raw`RUN printf "[client]\npassword = <value>\n" > ~/.my.cnf`,
+    String.raw`RUN printf "user: me\npassword: <value>\n" > /app/config.yml`,
+    String.raw`RUN printf "machine git.test\nlogin me\npassword <value>\n" > ~/.netrc`,
+  ])("hides a password hash in %s", (command) => {
+    const hash = String.raw`\$2y\$10\$${VALUE}`;
+
+    expect(redactSecretLines([command.replace("<value>", () => hash)])).toEqual(
+      [command.replace("<value>", "***")]
+    );
+  });
+
   test("hides a private key with its line breaks", () => {
     const [begin, end] = ["BEGIN", "END"].map(
       (edge) => `-----${edge} RSA PRIVATE KEY-----`
