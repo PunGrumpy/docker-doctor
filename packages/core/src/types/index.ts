@@ -11,6 +11,8 @@ export interface DockerfileInstruction {
 
 export interface DockerfileDirectives {
   syntax?: { value: string; line: number };
+  // Set when it is not the backslash.
+  escape?: string;
 }
 
 export type DiagnosticSeverity = "error" | "warning" | "info";

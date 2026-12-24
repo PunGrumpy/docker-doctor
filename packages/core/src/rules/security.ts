@@ -7,6 +7,8 @@ import {
   DOCKERFILE_FRONTENDS,
   parseFrontendImage,
 } from "../parsers/dockerfile-directives";
+import type { Word } from "../parsers/expand-word";
+import { isKnown } from "../parsers/expand-word";
 import {
   collectGlobalArgDefaults,
   createStageLookup,
@@ -23,6 +25,8 @@ import {
   resolvesToNoReference,
 } from "../parsers/image-ref";
 import { splitShellWords } from "../parsers/shell-words";
+import type { Stage } from "../parsers/stage-words";
+import { resolveStages } from "../parsers/stage-words";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -32,12 +36,22 @@ import type {
 import { createDiagnostic } from "./create-diagnostic";
 import { findEnvSecrets } from "./env-secrets";
 
-// USER accepts "user", "uid", "user:group" and "uid:gid". Only the user half
-// decides whether the container runs as root; the group half is irrelevant.
-const isRootUser = (value: string): boolean => {
-  const [user] = value.split(":");
+const ROOT_USER_RE = /^(?:root|[+-]?0+)$/iu;
 
-  return user === "root" || user === "0";
+// USER accepts "user", "uid", "user:group" and "uid:gid". Only the user half
+// decides whether the container runs as root, so the group may be a variable
+// that nobody knows. Docker reads the uid with Go's `Atoi`, which takes `00`
+// and `+0` for 0, and runs an empty user as root.
+const isRootUser = (word: Word | null): boolean => {
+  if (word === null) {
+    return false;
+  }
+
+  const colon = word.text.indexOf(":");
+  const isSettled = isKnown(word) || (colon !== -1 && word.known > colon);
+  const user = colon === -1 ? word.text : word.text.slice(0, colon);
+
+  return isSettled && (user === "" || ROOT_USER_RE.test(user));
 };
 
 const NONROOT_IMAGE_FAMILIES = [
@@ -51,60 +65,56 @@ const NONROOT_IMAGE_FAMILIES = [
 const defaultsToNonroot = (image: string): boolean =>
   NONROOT_IMAGE_FAMILIES.some((isFamily) => isFamily(image));
 
+const imageBelow = (stage: Stage): string => {
+  let lowest = stage;
+
+  while (lowest.parent !== undefined) {
+    lowest = lowest.parent;
+  }
+
+  return lowest.base;
+};
+
+const runsAsRoot = (stage: Stage): boolean =>
+  stage.user === undefined
+    ? !defaultsToNonroot(imageBelow(stage))
+    : isRootUser(stage.user.word);
+
+// Why a USER that does not say root is root.
+const describeUser = ({ user }: Stage): string => {
+  if (user === undefined || user.word?.text === user.written) {
+    return "";
+  }
+
+  const resolved = hasText(user.word?.text)
+    ? `'${user.word.text}'`
+    : "no user, which is root,";
+
+  return `, since 'USER ${user.written}' resolves to ${resolved} by default`;
+};
+
 export const noRootUser: DockerfileRule = {
   anchor: "file",
   category: "Security",
-  check(instructions, file) {
-    // A stage built FROM a previous stage inherits that stage's image
-    // config, USER included; a fresh base image resets it to root.
-    const stageUser = new Map<string, string>();
-    const argDefaults = collectGlobalArgDefaults(instructions);
-    let currentStage: string | null = null;
-    let lastUser = "root";
-    let lastUserLine = instructions[0]?.line ?? 1;
+  check(instructions, file, context) {
+    const stage = resolveStages(instructions, {
+      escapeCharacter: context?.directives?.escape,
+    }).at(-1);
 
-    for (const inst of instructions) {
-      if (inst.instruction === "FROM") {
-        const { base, stage } = parseFromArgs(inst.args);
-        const resolved = resolveFromVariables(base ?? "", argDefaults);
-
-        // "nonroot" is a sentinel that isRootUser treats as safe until a USER
-        // overrides it.
-        const baseDefaultUser = defaultsToNonroot(resolved)
-          ? "nonroot"
-          : "root";
-
-        lastUser = stageUser.get(resolved.toLowerCase()) ?? baseDefaultUser;
-        lastUserLine = inst.line;
-        currentStage = stage?.toLowerCase() ?? null;
-
-        if (hasText(currentStage)) {
-          stageUser.set(currentStage, lastUser);
-        }
-      } else if (inst.instruction === "USER") {
-        lastUser = inst.args.trim().toLowerCase();
-        lastUserLine = inst.line;
-
-        if (hasText(currentStage)) {
-          stageUser.set(currentStage, lastUser);
-        }
-      }
+    if (stage === undefined || !runsAsRoot(stage)) {
+      return [];
     }
 
-    if (isRootUser(lastUser)) {
-      return [
-        createDiagnostic(
-          file,
-          this.key,
-          this.defaultSeverity,
-          "The container runs as root. Running as root allows potential container breakout vulnerabilities.",
-          this.help,
-          lastUserLine
-        ),
-      ];
-    }
-
-    return [];
+    return [
+      createDiagnostic(
+        file,
+        this.key,
+        this.defaultSeverity,
+        `The container runs as root${describeUser(stage)}. Running as root allows potential container breakout vulnerabilities.`,
+        this.help,
+        stage.line
+      ),
+    ];
   },
   defaultSeverity: "warning",
   help: "Add a non-root user (e.g., `USER node` or `USER 1000`) to improve security.",

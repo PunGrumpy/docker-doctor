@@ -270,7 +270,7 @@ export const resolveFromVariables = (
  * to a later ARG stays as written and nothing can loop.
  */
 export const collectGlobalArgDefaults = (
-  instructions: DockerfileInstruction[]
+  instructions: readonly DockerfileInstruction[]
 ): Map<string, string> => {
   const defaults = new Map<string, string>();
 
