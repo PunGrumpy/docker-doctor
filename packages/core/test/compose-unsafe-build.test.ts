@@ -49,6 +49,10 @@ describe("no-unsafe-build-features in the build of a service", () => {
     build("args: { BUILDKIT_SYNTAX: ghcr.io/docker/dockerfile:1 }"),
     build('args: ["BUILDKIT_SYNTAX= acme/frontend:1 cmdline"]'),
     build("args: [BUILDKIT_SYNTAX=acme/frontend:1]"),
+    build("entitlements: [network.host, security.insecure]"),
+    build(`entitlements: ["\${GRANT:-security.insecure}"]`),
+    build("privileged: true"),
+    build('privileged: "yes"'),
   ])("reports %p", (yaml) => {
     expect(places({ [FILE]: yaml })).toEqual([`${FILE}:5`]);
   });
@@ -70,8 +74,22 @@ describe("no-unsafe-build-features in the build of a service", () => {
     arg(`"acme/frontend:\${TAG}"`),
     build("args: [BUILDKIT_SYNTAX]"),
     build("args: { OTHER: acme/frontend:1 }"),
+    build("entitlements: [device]"),
+    build("entitlements:"),
+    build("entitlements: [security.insecure.not]"),
+    build("privileged: false"),
   ])("does not report %p", (yaml) => {
     expect(places({ [FILE]: yaml })).toEqual([]);
+  });
+
+  test("reports two ways to grant the same thing once", () => {
+    expect(
+      places({
+        [FILE]: build(
+          "privileged: true\n      entitlements: [security.insecure]"
+        ),
+      })
+    ).toEqual([`${FILE}:6`]);
   });
 
   test("reads the .env file", () => {

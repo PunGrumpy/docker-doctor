@@ -3,9 +3,10 @@ import {
   frontendArgument,
   settledText,
 } from "../parsers/compose-build";
-import { composeField } from "../parsers/compose-value";
+import { composeField, isComposeSequence } from "../parsers/compose-value";
 import { hasText } from "../text";
-import type { ComposeRule, Diagnostic } from "../types/index";
+import type { ComposeRule, ComposeValue, Diagnostic } from "../types/index";
+import { isComposeTrue } from "./compose-mounts";
 import type { ComposeUnit } from "./compose-services";
 import { startedContainers } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
@@ -13,8 +14,41 @@ import { isTrustedFrontend, noUnsafeBuildFeatures } from "./security";
 
 interface UnsafeSetting {
   message: string;
-  path: string[];
+  path: (string | number)[];
 }
+
+const INSECURE = "security.insecure";
+
+// Compose passes both settings to Bake as `--allow security.insecure`.
+const insecureGrants = (
+  build: ComposeValue | undefined,
+  subject: string
+): UnsafeSetting[] => {
+  const entitlements = composeField(build, "entitlements");
+  const effect = `a RUN step with --security=insecure runs without a sandbox.`;
+
+  const at = isComposeSequence(entitlements)
+    ? entitlements.findIndex((entry) => settledText(entry) === INSECURE)
+    : -1;
+
+  if (at !== -1) {
+    return [
+      {
+        message: `${subject} grants its build the entitlement '${INSECURE}', so ${effect}`,
+        path: ["build", "entitlements", at],
+      },
+    ];
+  }
+
+  return isComposeTrue(composeField(build, "privileged"))
+    ? [
+        {
+          message: `${subject} builds with 'privileged: true', so ${effect}`,
+          path: ["build", "privileged"],
+        },
+      ]
+    : [];
+};
 
 const unsafeSettings = ({
   config: { build },
@@ -37,7 +71,7 @@ const unsafeSettings = ({
     });
   }
 
-  return settings;
+  return [...settings, ...insecureGrants(build, subject)];
 };
 
 /**
@@ -54,7 +88,7 @@ export const noUnsafeComposeBuild: ComposeRule = {
     return startedContainers(composeContent).flatMap((unit) =>
       unsafeSettings(unit).flatMap(({ message, path }): Diagnostic[] => {
         const line = context?.locate?.([...unit.path, ...path]);
-        const place = `${path.at(-1)} ${line}`;
+        const place = `${path.join(".")} ${line}`;
 
         if (line !== undefined && reported.has(place)) {
           return [];

@@ -10,7 +10,7 @@ A `# syntax=` line at the top of a Dockerfile names a container image. BuildKit 
 
 The rule also reports `RUN --security=insecure` and `RUN --network=host`. Both flags remove isolation from one build step. The rule reads only the flags that come right after `RUN`, so `RUN docker run --network=host app` passes.
 
-A Compose file can ask for the same two things for the build of a service. The rule reports `build.network: host`, which gives every `RUN` step the network of the host, and a `BUILDKIT_SYNTAX` under `build.args` that selects a frontend outside the official set. Each finding points at its line in the Compose file.
+A Compose file can ask for the same things for the build of a service. The rule reports `build.network: host`, which gives every `RUN` step the network of the host. It reports `build.privileged: true` and `security.insecure` under `build.entitlements`, which both let a `RUN --security=insecure` run without a question to the user. And it reports a `BUILDKIT_SYNTAX` under `build.args` that selects a frontend outside the official set. Each finding points at its line in the Compose file.
 
 ## What the rule catches
 
