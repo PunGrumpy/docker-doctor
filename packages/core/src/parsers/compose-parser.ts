@@ -13,7 +13,12 @@ import {
 import { ParseError } from "../errors";
 import type { ComposeLocator, ComposeValue } from "../types/index";
 import type { MergeRule } from "./compose-overlay";
-import { mergeEntries, mergeRuleAt, overlayCompose } from "./compose-overlay";
+import {
+  mergeEntries,
+  mergeRuleAt,
+  newOwnedValues,
+  overlayCompose,
+} from "./compose-overlay";
 import { isComposeMapping, isComposeValue } from "./compose-value";
 import type { YamlText } from "./go-yaml";
 import { isBinary, parseComposeYaml } from "./go-yaml";
@@ -545,11 +550,10 @@ export const readComposeFile = (
   content: string,
   filepath: string
 ): ComposeFile => {
-  let loaded: ComposeFile = {
-    document: null,
-    documents: [],
-    replacedPaths: [],
-  };
+  const documents: ComposeValue[] = [];
+  const replacedPaths: ComposePath[] = [];
+  const owned = newOwnedValues();
+  let document: ComposeValue = null;
 
   const {
     documents: docs,
@@ -598,14 +602,15 @@ export const readComposeFile = (
       });
     }
 
-    loaded = {
-      document: overlayCompose(loaded, next),
-      documents: [...loaded.documents, next.document],
-      replacedPaths: [...loaded.replacedPaths, ...next.replacedPaths],
-    };
+    document = overlayCompose({ document }, next, owned);
+    documents.push(next.document);
+
+    for (const path of next.replacedPaths) {
+      replacedPaths.push(path);
+    }
   }
 
-  return loaded;
+  return { document, documents, replacedPaths };
 };
 
 export const parseCompose = (content: string, filepath: string): ComposeValue =>

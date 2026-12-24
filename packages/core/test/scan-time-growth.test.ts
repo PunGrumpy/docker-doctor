@@ -1,7 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
-import { createComposeLocator } from "../src/parsers/compose-parser";
+import { overlayCompose } from "../src/parsers/compose-overlay";
+import {
+  createComposeLocator,
+  readComposeFile,
+} from "../src/parsers/compose-parser";
 import { leastCpuMilliseconds } from "./cpu-time";
+
+const COMPOSE = "compose.yaml";
+const OVERRIDE = "compose.override.yaml";
 
 // Each input is read at a size and at four times that size. Linear work takes
 // about 4 times as long, quadratic work about 16 times.
@@ -77,6 +84,44 @@ const INPUTS: [name: string, size: number, prepare: Prepare][] = [
           "environment",
           `K${index}`,
         ]);
+      };
+    },
+  ],
+  [
+    "the merge of an override that resets a setting of many services",
+    500,
+    (size) => {
+      const services = (config: string): string =>
+        [
+          "services:\n",
+          repeat(size, (index) => `  s${index}: ${config}\n`),
+        ].join("");
+
+      const base = readComposeFile(services("{mem_limit: 1g}"), COMPOSE);
+
+      const override = readComposeFile(
+        services("{mem_limit: !reset null}"),
+        OVERRIDE
+      );
+
+      return () => {
+        overlayCompose(base, override);
+      };
+    },
+  ],
+  [
+    "the merge of many documents over many services",
+    500,
+    (size) => {
+      const services = repeat(size * 4, (index) => `  s${index}: {}\n`);
+
+      const documents = repeat(
+        size,
+        (index) => `---\nservices: {web: {dns: [d${index}]}}\n`
+      );
+
+      return () => {
+        readComposeFile(`services:\n${services}${documents}`, COMPOSE);
       };
     },
   ],
