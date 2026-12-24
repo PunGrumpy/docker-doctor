@@ -1,6 +1,7 @@
 import {
   composeField,
   isComposeMapping,
+  isComposeNumber,
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
@@ -47,6 +48,28 @@ export const noVersionKey: ComposeRule = {
   message: "Remove the `version` key from the Compose file",
 };
 
+// The number in front of a unit, as in `512m`.
+const AMOUNT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)/u;
+
+// Compose drops a limit of zero from the project, and the Engine applies one
+// only above zero (moby `daemon/daemon_unix.go`, `getMemoryResources` and
+// `getCPUResources`), so `mem_limit: "0"` and `cpu_quota: -1` limit nothing. A
+// variable with no default is set where the project runs, so it counts.
+const setsLimit = (value: ComposeValue | undefined): boolean => {
+  if (isComposeNumber(value)) {
+    return value > 0;
+  }
+
+  if (!isComposeString(value)) {
+    return Boolean(value);
+  }
+
+  const resolved = applyFoldsAndDefaults(value).trim();
+  const amount = AMOUNT.exec(resolved)?.[0];
+
+  return amount === undefined ? value.trim() !== "" : Number(amount) > 0;
+};
+
 export const requireResourceLimits: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -65,14 +88,14 @@ export const requireResourceLimits: ComposeRule = {
       const hasDeployLimits = [
         composeField(limits, "cpus"),
         composeField(limits, "memory"),
-      ].some(Boolean);
+      ].some(setsLimit);
 
       // Pre-`deploy` spelling of the same limits, still in the spec.
       const hasServiceLevelLimits = [
         config.mem_limit,
         config.cpus,
         config.cpu_quota,
-      ].some(Boolean);
+      ].some(setsLimit);
 
       if (!(hasDeployLimits || hasServiceLevelLimits)) {
         diagnostics.push(
