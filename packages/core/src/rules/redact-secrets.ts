@@ -1580,6 +1580,27 @@ export const findTextSecrets = (
   ];
 };
 
+const QUOTE_RE = /["']/u;
+
+// A shell reads a string that nothing closes to the end of the command, so the
+// secrets of an instruction are also those of its text with the missing quote.
+const findInstructionSecrets: FindSpans = (text, escapeCharacter) => {
+  const secrets = findTextSecrets(text, escapeCharacter);
+  const open = QUOTE_RE.exec(hideSpans(text, findShellStrings(text)));
+
+  return open === null
+    ? secrets
+    : [
+        ...secrets,
+        ...findTextSecrets(text + open[0], escapeCharacter).flatMap(
+          ({ end, start }) =>
+            start < text.length
+              ? [{ end: Math.min(end, text.length), start }]
+              : []
+        ),
+      ];
+};
+
 /** The secrets in a text without what `gap` matches, at their places in it. */
 export const findSecretsAcross = (text: string, gap: RegExp): Span[] => {
   const { joined, places } = omitMatches(text, gap);
@@ -1858,6 +1879,10 @@ const findEnvInstructionSecrets = (
 export const redactSecrets = (text: string): string =>
   maskSpans(text, findTextSecrets(text));
 
+/** The same for the command of an instruction. */
+export const redactCommand = (command: string): string =>
+  maskSpans(command, findInstructionSecrets(command, "\\"));
+
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper
 // than the key.
@@ -1961,9 +1986,10 @@ const findRunSecrets = (
   escapeCharacter: EscapeCharacter
 ): Span[] => {
   const text = lines.join("\n");
+  const find = isInstruction ? findInstructionSecrets : findTextSecrets;
 
   return [
-    ...findTextSecrets(text, escapeCharacter),
+    ...find(text, escapeCharacter),
     ...findEnvInstructionSecrets(text, isInstruction, escapeCharacter),
   ];
 };

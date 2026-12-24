@@ -99,3 +99,58 @@ describe("a command that a message quotes", () => {
     ]);
   });
 });
+
+// Each `·` is a quote that nothing closes, and the password stands at the end.
+const OPEN_COMMANDS = [
+  ["login --password ·", "login --password ***"],
+  ["login --password=·", "login --password=***"],
+  ["docker login -u me -p ·", "docker login -u me -p ***"],
+  ["sshpass -p ·", "sshpass -p ***"],
+  ["mysql -p·", "mysql -p***"],
+  ["curl -u ·me:", "curl -u ***"],
+  ["API_TOKEN=·", "API_TOKEN=***"],
+  ["npm config set _authToken ·", "npm config set _authToken ***"],
+  ["docker run -e ·API_TOKEN=", "docker run -e ·API_TOKEN=***"],
+  ["echo ·password = ", "echo ·password = ***"],
+];
+
+describe("a string that a command never closes", () => {
+  test.each(OPEN_COMMANDS)("hides the rest of %s", (command, shown) => {
+    const random = createRandom(7);
+
+    const characters = CHARACTERS.filter(
+      (character) => !`"'\\$`.includes(character)
+    );
+
+    for (let round = 0; round < 100; round += 1) {
+      const quote = round % 2 === 0 ? "'" : '"';
+
+      const password = Array.from(
+        { length: 12 },
+        () => characters[Math.floor(random() * characters.length)]
+      ).join("");
+
+      const [written, masked] = [`${command}a${password}`, shown].map((text) =>
+        `npm install && ${text}`.replace("·", quote)
+      );
+
+      const lines = ["FROM node:22", "COPY . .", `RUN ${written}`];
+
+      expect([
+        redactSecretLines(lines).at(-1),
+        ...messagesOf(lines, "order-layers"),
+      ]).toEqual([
+        `RUN ${masked}`,
+        `Running package installation command '${masked}' after copying application files (at line 2). This invalidates the cache on any code changes.`,
+      ]);
+    }
+  });
+
+  test.each([
+    "RUN echo it's && login --password $PW && echo ordinary",
+    `RUN echo it's && login --password "$PW" && echo ordinary`,
+    "RUN echo 'x --password=",
+  ])("hides nothing in %s", (line) => {
+    expect(redactSecretLines([line])).toEqual([line]);
+  });
+});

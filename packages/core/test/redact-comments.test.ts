@@ -55,6 +55,7 @@ describe("a secret in a comment with an apostrophe", () => {
       `RUN curl -u'me:${FAKE_VALUE} x' https://h.test`,
       "RUN curl -u*** https://h.test",
     ],
+    [`RUN login --token=me''two${FAKE_VALUE}' go`, "RUN login --token=*** go"],
     [`RUN mysql -p's ${FAKE_VALUE}' db`, "RUN mysql -p*** db"],
     [`RUN mysql -p'two ${FAKE_VALUE}'s db`, "RUN mysql -p*** db"],
     [
@@ -83,7 +84,6 @@ const COMMANDS = [
 const SPELLINGS: readonly ((text: string) => string)[] = [
   (text) => `'${text}'`,
   (text) => `"${text}"`,
-  (text) => `me''${text}'`,
   (text) => `pass'${text}'`,
   (text) => `'${text}'s`,
 ];
