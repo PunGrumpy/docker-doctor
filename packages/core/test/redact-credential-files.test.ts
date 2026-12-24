@@ -4,29 +4,29 @@ import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
 import { cpuMilliseconds } from "./cpu-time";
 import { createRandom } from "./random";
 
-// Each `·` is where the credential goes. It is as long as a line of a private key.
+// Each `<value>` is where the credential goes. It is as long as a line of a private key.
 const VALUE = "FakeKey1".repeat(8);
 
 const COMMANDS = [
-  `RUN echo '{"auths":{"ghcr.io":{"auth":"·"}}}' > ~/.docker/config.json`,
-  String.raw`RUN echo "{\"identitytoken\": \"·\"}" > ~/.docker/config.json`,
-  `RUN echo '{"user": "me", "password" : "·"}' > /app/config.json`,
-  `RUN echo "<id>x</id><password>·</password>" > ~/.m2/settings.xml`,
-  String.raw`RUN printf '[default]\nregion = x\naws_secret_access_key = ·\n' > ~/.aws/credentials`,
-  `RUN echo 'username = me' && echo 'password = ·' >> ~/.pypirc`,
-  "RUN echo machine git.test login me password · > ~/.netrc",
-  String.raw`RUN printf "user: me\npassword: ·\n" > /app/config.yml`,
-  String.raw`RUN printf "machine git.test\nlogin me\npassword ·\n" > ~/.netrc`,
-  "RUN echo '-----BEGIN RSA PRIVATE KEY-----·-----END RSA PRIVATE KEY-----'",
-  'RUN if [ -n "$A" ]; then echo token = ·; else echo hello; fi',
-  "RUN echo password = · | tee -a app.conf && echo done",
-  `RUN python3 -c "import os; token = ·; print(token, 1)"`,
+  `RUN echo '{"auths":{"ghcr.io":{"auth":"<value>"}}}' > ~/.docker/config.json`,
+  String.raw`RUN echo "{\"identitytoken\": \"<value>\"}" > ~/.docker/config.json`,
+  `RUN echo '{"user": "me", "password" : "<value>"}' > /app/config.json`,
+  `RUN echo "<id>x</id><password><value></password>" > ~/.m2/settings.xml`,
+  String.raw`RUN printf '[default]\nregion = x\naws_secret_access_key = <value>\n' > ~/.aws/credentials`,
+  `RUN echo 'username = me' && echo 'password = <value>' >> ~/.pypirc`,
+  "RUN echo machine git.test login me password <value> > ~/.netrc",
+  String.raw`RUN printf "user: me\npassword: <value>\n" > /app/config.yml`,
+  String.raw`RUN printf "machine git.test\nlogin me\npassword <value>\n" > ~/.netrc`,
+  "RUN echo '-----BEGIN RSA PRIVATE KEY-----<value>-----END RSA PRIVATE KEY-----'",
+  'RUN if [ -n "$A" ]; then echo token = <value>; else echo hello; fi',
+  "RUN echo password = <value> | tee -a app.conf && echo done",
+  `RUN python3 -c "import os; token = <value>; print(token, 1)"`,
 ];
 
 describe("a credential file that a Dockerfile writes", () => {
   test.each(COMMANDS)("hides the credential in %s", (command) => {
-    expect(redactSecretLines([command.replace("·", VALUE)])).toEqual([
-      command.replace("·", "***"),
+    expect(redactSecretLines([command.replace("<value>", VALUE)])).toEqual([
+      command.replace("<value>", "***"),
     ]);
   });
 
@@ -55,20 +55,20 @@ describe("a credential file that a Dockerfile writes", () => {
   test.each([
     [
       `RUN echo "[default]\\n\\`,
-      `aws_secret_access_key = ·" > ~/.aws/credentials && chmod 600 ~/.aws/credentials`,
+      `aws_secret_access_key = <value>" > ~/.aws/credentials && chmod 600 ~/.aws/credentials`,
     ],
     [
       `RUN printf '[client]\\n\\`,
-      String.raw`password = ·\n' > ~/.my.cnf && apt-get install -y curl`,
+      String.raw`password = <value>\n' > ~/.my.cnf && apt-get install -y curl`,
     ],
     [
       `RUN mysql -e "UPDATE user SET \\`,
-      `  password = ·" && service mysql stop`,
+      `  password = <value>" && service mysql stop`,
     ],
   ])("shows the command behind the setting that ends %s", (first, last) => {
-    expect(redactSecretLines([first, last.replace("·", VALUE)])).toEqual([
+    expect(redactSecretLines([first, last.replace("<value>", VALUE)])).toEqual([
       first,
-      last.replace(/·(?:\\n)?/u, "***"),
+      last.replace(/<value>(?:\\n)?/u, "***"),
     ]);
   });
 
