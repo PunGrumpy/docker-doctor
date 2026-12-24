@@ -301,8 +301,9 @@ const PASSWORD_COMMAND_RE =
 const PASSWORD_ARGUMENT_WORD_LIMIT = 12;
 
 // `echo 'root:<value>' | chpasswd`, also with `printf` and through `sudo`.
-// The scan starts at the pipe and reads back to the start of the string or the
-// word before it, within a fixed window, so many pipes on a line cost little.
+// The scan starts at the pipe and reads back to the start of the word or the
+// string before it. What a string can belong to is looked for within a fixed
+// window, so many pipes on a line cost little.
 const CHPASSWD_PIPE_RE = /\|[ \t]*(?:sudo[ \t]+)?chpasswd(?![\w-])/gu;
 const CHPASSWD_WINDOW = 1024;
 
@@ -819,12 +820,19 @@ const findQuotedChpasswdValues = (inner: string, from: number): Span[] =>
 
 const BLANK_RE = /[ \t]/u;
 const NOT_A_SPACE_RE = /\S/u;
+const NOT_A_SPACE_OR_PIPE_RE = /[^\s|]/u;
 
-// The place in front of the characters before `end` that the pattern matches.
-const skipBack = (text: string, end: number, character: RegExp): number => {
+// The place in front of the characters before `end` that the pattern matches,
+// not before `from`.
+const skipBack = (
+  text: string,
+  end: number,
+  character: RegExp,
+  from = 0
+): number => {
   let place = end;
 
-  while (place > 0 && character.test(text[place - 1])) {
+  while (place > from && character.test(text[place - 1])) {
     place -= 1;
   }
 
@@ -843,15 +851,18 @@ const findLastOpenings = (text: string): number[] => {
   }
 
   const nearest = text.lastIndexOf(quote, close - 1);
+  const farthest = Math.max(-1, close - CHPASSWD_WINDOW);
   let opening = nearest;
 
-  while (text[opening - 1] === "\\") {
+  while (opening > farthest && text[opening - 1] === "\\") {
     opening = text.lastIndexOf(quote, opening - 1);
   }
 
   return [
     nearest,
-    ...(opening !== nearest && findStringEnd(text, opening) === text.length
+    ...(opening !== nearest &&
+    opening > farthest &&
+    findStringEnd(text, opening) === text.length
       ? [opening]
       : []),
   ].filter((place) => place !== -1 && place < close - 1);
@@ -859,35 +870,37 @@ const findLastOpenings = (text: string): number[] => {
 
 const findChpasswdValues = (text: string): Span[] =>
   findMatches(text, CHPASSWD_PIPE_RE).flatMap(({ index: pipe }) => {
-    const from = Math.max(0, pipe - CHPASSWD_WINDOW);
-    const entries = text.slice(from, skipBack(text, pipe, BLANK_RE));
+    const entries = text.slice(0, skipBack(text, pipe, BLANK_RE));
     const openings = findLastOpenings(entries);
 
     if (openings.length === 0) {
       const word = entries.slice(
-        skipBack(entries, entries.length, NOT_A_SPACE_RE)
+        skipBack(entries, entries.length, NOT_A_SPACE_OR_PIPE_RE)
       );
 
       const { tail = "", value = "" } =
         CHPASSWD_WORD_RE.exec(word)?.groups ?? {};
 
-      const end = from + entries.length - tail.length;
+      const end = entries.length - tail.length;
 
       return [{ end, start: end - value.length }];
     }
 
-    return openings.flatMap((opening) => {
-      const end = from + opening;
-
+    return openings.flatMap((end) => {
       const word = entries.slice(
-        skipBack(entries, opening, NOT_A_SPACE_RE),
-        opening
+        skipBack(
+          entries,
+          end,
+          NOT_A_SPACE_RE,
+          Math.max(0, end - CHPASSWD_WINDOW)
+        ),
+        end
       );
 
       const value = CHPASSWD_USER_BEFORE_RE.exec(word)?.groups?.value;
 
       return [
-        ...findQuotedChpasswdValues(entries.slice(opening + 1, -1), end + 1),
+        ...findQuotedChpasswdValues(entries.slice(end + 1, -1), end + 1),
         ...(value === undefined ? [] : [{ end, start: end - value.length }]),
       ];
     });
@@ -1148,7 +1161,9 @@ const findCommandSecrets: FindSpans = (text, escapeCharacter) => {
     return isSecret === undefined
       ? spans
       : spans.filter(
-          ({ end, start }) => !JOINED_REFERENCES_RE.test(text.slice(start, end))
+          ({ end, start }) =>
+            end - start > JUDGED_LENGTH ||
+            !JOINED_REFERENCES_RE.test(text.slice(start, end))
         );
   });
 };

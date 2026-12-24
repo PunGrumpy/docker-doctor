@@ -9,6 +9,8 @@ import { cpuMilliseconds } from "./cpu-time";
 // which the secret-key patterns cannot see.
 const FAKE = "fakevaluefakevalue1";
 
+const TIMEOUT_MS = 60_000;
+
 describe("redactSecrets on a password a command takes as an argument", () => {
   test.each([
     [
@@ -167,6 +169,61 @@ describe("redactSecretLines on a command password below a continuation", () => {
   });
 });
 
+const ACCOUNT_LISTS: readonly [string, (accounts: string[]) => string[]][] = [
+  [
+    "single quotes",
+    (accounts) => [`RUN printf '${accounts.join("\\n")}' | chpasswd`],
+  ],
+  [
+    "double quotes",
+    (accounts) => [`RUN printf "${accounts.join("\\n")}" | sudo chpasswd`],
+  ],
+  [
+    "a script in quotes",
+    (accounts) => [`RUN sh -c 'printf "${accounts.join("\\n")}" | chpasswd'`],
+  ],
+  [
+    "a continued string",
+    (accounts) => [
+      'RUN echo "\\',
+      ...accounts.map((account) => `${account}\\n\\`),
+      '" | chpasswd',
+    ],
+  ],
+  [
+    "a heredoc",
+    (accounts) =>
+      `RUN <<EOF\necho "${accounts.join("\n")}" | chpasswd\nEOF`.split("\n"),
+  ],
+];
+
+describe("a long text in front of a pipe to chpasswd", () => {
+  test.each(ACCOUNT_LISTS)(
+    "hides each password of 200 accounts in %s",
+    (_name, layout) => {
+      const withPassword = (password: string): string[] =>
+        layout(
+          Array.from(
+            { length: 200 },
+            (_item, index) => `user${index}:${password}`
+          )
+        );
+
+      expect(redactSecretLines(withPassword(FAKE))).toEqual(
+        withPassword("***")
+      );
+    }
+  );
+
+  test("hides a password of 2,000 characters without quotes", () => {
+    expect(
+      redactSecretLines([
+        `RUN echo root:${"fakevalue1".repeat(200)} | chpasswd`,
+      ])
+    ).toEqual(["RUN echo root:*** | chpasswd"]);
+  });
+});
+
 // A seeded generator, so a failure names the seed that reproduces it.
 const random = (seed: number) => {
   let state = seed;
@@ -251,4 +308,18 @@ describe("the command password scan on a long line", () => {
 
     expect(milliseconds).toBeLessThan(1000);
   });
+
+  test(
+    "reads 20,000 accounts in a string that never closes in linear time",
+    () => {
+      const text = `printf "${"user:fake1\\n".repeat(20_000)}\\" | chpasswd`;
+
+      const milliseconds = cpuMilliseconds(() => {
+        redactSecrets(text);
+      });
+
+      expect(milliseconds).toBeLessThan(3000);
+    },
+    TIMEOUT_MS
+  );
 });
