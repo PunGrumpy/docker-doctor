@@ -2,6 +2,7 @@ import type { VariableValue } from "../parsers/variable-value";
 import { findConnectionSecrets } from "./connection-secrets";
 import type { SecretPlace } from "./secret-keywords";
 import {
+  findPrivateKeys,
   findProviderTokens,
   findUrlPasswords,
   isLiteralSecret,
@@ -22,9 +23,11 @@ export const findDirectSecrets = (
     return [{ end: length, start: 0 }];
   }
 
-  return [...findProviderTokens(text), ...findUrlPasswords(key, text)].map(
-    value.locate
-  );
+  return [
+    ...findProviderTokens(text),
+    ...findUrlPasswords(key, text),
+    ...findPrivateKeys(text),
+  ].map(value.locate);
 };
 
 /** The secrets that the value names itself, as in `Server=db;Password=...`. */
