@@ -572,8 +572,8 @@ const findUserinfo = (text: string): Span[] =>
     return { end, start: end - (match.groups?.userinfo.length ?? 0) };
   });
 
-// A URL holds no blank, so one between two quotes of a kind ends there. In
-// `don't use 'https://<url>' yet`, the second quote only seems to open a string.
+// A URL between two quotes of a kind counts as a string of its own, also when the
+// first of them closes a string, as in `don't use 'https://<url>' yet`.
 const findQueries =
   (isInQuotes: boolean): FindSpans =>
   (text) =>
