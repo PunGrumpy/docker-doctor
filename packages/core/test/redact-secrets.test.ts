@@ -4,7 +4,7 @@ import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { socketProxyRisk } from "../src/rules/compose-socket-proxy";
 import { allRules } from "../src/rules/index";
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
-import { holdsUrlPassword, isSecretKey } from "../src/rules/secret-keywords";
+import { findUrlPasswords, isSecretKey } from "../src/rules/secret-keywords";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import { cpuMilliseconds, leastCpuMilliseconds } from "./cpu-time";
 
@@ -779,12 +779,12 @@ const adversarialUrls = [
   },
 ];
 
-describe("holdsUrlPassword on a long line", () => {
+describe("findUrlPasswords on a long line", () => {
   test.each(adversarialUrls)(
     "finishes 200,000 characters of $name within 50 ms",
     ({ text }) => {
       const milliseconds = leastCpuMilliseconds(() => {
-        holdsUrlPassword("DATABASE_URL", text);
+        findUrlPasswords("DATABASE_URL", text);
       });
 
       expect(milliseconds).toBeLessThan(STRICT_TIME_LIMIT_MS);

@@ -54,10 +54,7 @@ import {
   minimizeLayers,
   useDockerignore,
 } from "../src/rules/performance";
-import {
-  containsProviderToken,
-  isSecretKey,
-} from "../src/rules/secret-keywords";
+import { findProviderTokens, isSecretKey } from "../src/rules/secret-keywords";
 import {
   noRootUser,
   pinImageVersion,
@@ -141,7 +138,7 @@ const urlPasswordCases = [
   },
   { reported: false, value: `postgres://app:\${DB_PW}@db/app` },
   { reported: false, value: "postgres://app:$DB_PW@db/app" },
-  { reported: false, value: `postgres://app:\${DB_PW:-FAKEpw}@db/app` },
+  { reported: true, value: `postgres://app:\${DB_PW:-FAKEpw}@db/app` },
   { reported: false, value: "postgres://app:#{pw}@db/app" },
   { reported: false, value: "postgres://app:{{pw}}@db/app" },
   { reported: false, value: "postgres://app:%s@db/app" },
@@ -1106,7 +1103,7 @@ describe("secret key words and value shapes", () => {
   ];
 
   test.each(providerTokens)("$name token has a secret shape", ({ value }) => {
-    expect(containsProviderToken(value)).toBe(true);
+    expect(findProviderTokens(value)).toHaveLength(1);
   });
 
   const notTokens = [
@@ -1133,7 +1130,7 @@ describe("secret key words and value shapes", () => {
   ];
 
   test.each(notTokens)("%p does not have a secret shape", (value) => {
-    expect(containsProviderToken(value)).toBe(false);
+    expect(findProviderTokens(value)).toHaveLength(0);
   });
 
   test("a 200,000 character run finishes quickly", () => {
@@ -1143,7 +1140,7 @@ describe("secret key words and value shapes", () => {
         "sk-".repeat(70_000),
         `sk-${"a1".repeat(9)}-`.repeat(10_000),
       ]) {
-        containsProviderToken(text);
+        findProviderTokens(text);
       }
     });
 

@@ -34,7 +34,7 @@ import type {
   DockerfileRule,
 } from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
-import { findEnvSecrets } from "./env-secrets";
+import { readEnvFacts } from "./env-scopes";
 
 const ROOT_USER_RE = /^(?:root|[+-]?0+)$/iu;
 
@@ -133,10 +133,11 @@ export const noSecretsInEnv: DockerfileRule = {
   category: "Security",
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
+    const facts = readEnvFacts(instructions);
 
     for (const inst of instructions) {
       if (inst.instruction === "ENV" || inst.instruction === "ARG") {
-        for (const { key } of findEnvSecrets(inst.instruction, inst.args)) {
+        for (const { key } of facts.get(inst.line)?.secrets ?? []) {
           diagnostics.push(
             createDiagnostic(
               file,

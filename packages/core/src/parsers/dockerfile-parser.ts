@@ -4,6 +4,7 @@ import { splitBuilderFlags } from "./builder-flags";
 import { splitBuildKitWords } from "./buildkit-words";
 import type { BuildKitWord } from "./buildkit-words";
 import {
+  DEFAULT_ESCAPE,
   DOCKERFILE_FRONTENDS,
   getEscapeCharacter,
   parseDockerfileDirectives,
@@ -157,6 +158,10 @@ const closeInstruction = (state: ParserState): void => {
       line: state.startLine,
       raw: state.rawAccumulator.join("\n"),
     };
+
+    if (state.escapeCharacter !== DEFAULT_ESCAPE) {
+      instruction.escapeCharacter = state.escapeCharacter;
+    }
 
     if (state.heredocHeader !== null) {
       instruction.heredocHeader = state.heredocHeader;

@@ -5,10 +5,14 @@ import {
   parseCompose,
 } from "../src/parsers/compose-parser";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { readDockerfileValue } from "../src/parsers/variable-value";
 import { noPlaintextSecrets } from "../src/rules/compose-security";
 import { redactSecrets } from "../src/rules/redact-secrets";
-import { isLiteralSecretValue } from "../src/rules/secret-keywords";
+import { isLiteralSecret } from "../src/rules/secret-keywords";
 import { noSecretsInEnv } from "../src/rules/security";
+
+const isLiteralSecretValue = (value: string): boolean =>
+  isLiteralSecret(readDockerfileValue(value, { escapeCharacter: "\\" }).text);
 
 const checkCompose = (source: string) =>
   noPlaintextSecrets.check(parseCompose(source, "compose.yml"), "compose.yml", {
