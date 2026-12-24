@@ -44,7 +44,7 @@ const TEXT_MARKS: Marks = {
 const CASE_END = "esac";
 
 // A word `case` where no command can start is an argument.
-const CASE = String.raw`case(?=\s)(?<=(?:[\n;&|(){}!\x60]|\b(?:if|then|elif|else|while|until|do)\s)\s*case)`;
+const CASE = String.raw`case(?=\s)(?<=(?:[\n;&|(){}!\x60]|\b(?:if|then|elif|else|while|until|do|coproc|time(?:\s+-p)?)\s)\s*case)`;
 
 // The bracket behind a pattern of a `case` closes nothing, and neither does one
 // in `${NAME%)}`. Without an `esac` behind it, `case` is an ordinary word.
