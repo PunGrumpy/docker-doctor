@@ -5,11 +5,15 @@ import {
   createComposeLocator,
   readComposeFile,
 } from "../src/parsers/compose-parser";
+import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { noSecretsInEnv } from "../src/rules/security";
 import { runComposeFiles } from "../src/runners/compose-runner";
+import { fingerprintDiagnostics } from "../src/runners/fingerprint";
 import { leastCpuMilliseconds } from "./cpu-time";
 
 const COMPOSE = "compose.yaml";
 const OVERRIDE = "compose.override.yaml";
+const DOCKERFILE = "Dockerfile";
 
 // Each input is read at a size and at four times that size. Linear work takes
 // about 4 times as long, quadratic work about 16 times.
@@ -196,6 +200,25 @@ const INPUTS: [name: string, size: number, prepare: Prepare][] = [
 
       return () => {
         scan({ [COMPOSE]: base, [OVERRIDE]: override });
+      };
+    },
+  ],
+  [
+    "the fingerprints of many secrets in one instruction",
+    300,
+    (size) => {
+      const pairs = repeat(size, (index) => ` DB_PASSWORD_${index}=a${index}`);
+      const content = `FROM debian:12.1\nENV${pairs}\n`;
+
+      const findings = noSecretsInEnv.check(
+        parseDockerfile(content, DOCKERFILE),
+        DOCKERFILE
+      );
+
+      expect(findings).toHaveLength(size);
+
+      return () => {
+        fingerprintDiagnostics(findings, { [DOCKERFILE]: content });
       };
     },
   ],
