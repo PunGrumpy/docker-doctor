@@ -9,6 +9,7 @@ import {
 } from "../parsers/image-ref";
 import { stringCommands } from "../parsers/printed-commands";
 import {
+  baseName,
   readRunScript,
   runCommandWords,
   runExecForm,
@@ -494,6 +495,13 @@ const isShellSafe = (shell: string | null): boolean =>
 const listsShellOptions = (words: string[]): boolean =>
   words.join(" ") === "set -o";
 
+// Nothing is lost when one of these stands in front of a pipe, as in
+// `echo "$SUM  app.tgz" | sha256sum -c -`, because they do not fail.
+const PRINTERS = new Set(["echo", "printf"]);
+
+const isPrinter = ([program = ""]: string[]): boolean =>
+  PRINTERS.has(baseName(program));
+
 // Whether a RUN has a pipe where pipefail is not on yet. A `( )` or a `$( )`
 // starts with the options of the shell around it and leaves them as they are. A
 // `bash -c` starts with its own.
@@ -504,6 +512,7 @@ const pipesWithoutPipefail = (
   const outer: boolean[] = [];
   let hasPipefail = shellHasPipefail;
   let before = false;
+  // Of the command right in front. None behind a `)`.
   let words: string[] = [];
 
   for (const event of readRunScript(inst).events) {
@@ -512,16 +521,19 @@ const pipesWithoutPipefail = (
       before = hasPipefail;
       hasPipefail ||= setsPipefail(words);
     } else if (event.kind === "shell") {
+      words = [];
       outer.push(before);
       hasPipefail = setsPipefail(event.words);
     } else if (event.kind === "open") {
       outer.push(hasPipefail);
     } else if (event.kind === "close") {
+      words = [];
       hasPipefail = outer.pop() ?? shellHasPipefail;
     } else if (
       event.kind === "pipe" &&
       !hasPipefail &&
-      !listsShellOptions(words)
+      !listsShellOptions(words) &&
+      !isPrinter(words)
     ) {
       return true;
     }
