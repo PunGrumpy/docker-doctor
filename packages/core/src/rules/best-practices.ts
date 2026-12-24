@@ -232,6 +232,15 @@ const LIST_READERS = new Set([
 const aptCommands = (commands: string[][]): PackageCommand[] =>
   readPackageCommands(commands).filter((command) => isApt(command));
 
+// `apt-get install --update`, or `-yU`, fetches the lists before it installs.
+const APT_UPDATE_OPTION_RE = /^(?:--update|-[A-TV-Za-z]*U[A-Za-z]*)$/u;
+
+const updatesFirst = ({ words }: PackageCommand): boolean =>
+  words.some((word) => APT_UPDATE_OPTION_RE.test(word));
+
+const isAptUpdate = (command: PackageCommand): boolean =>
+  command.verb === "update" || updatesFirst(command);
+
 type AptIssue = "install" | "update";
 
 // Which half of an update and an install in one RUN is missing. The rule is
@@ -242,31 +251,33 @@ const missingAptHalf = (inst: DockerfileInstruction): AptIssue | undefined => {
   const run = aptCommands(runCommandWords(inst));
   const all = [...run, ...aptCommands(stringCommands(inst))];
 
-  const uses = (verb: string): boolean =>
-    all.some(
-      (command) => command.manager === "apt-get" && command.verb === verb
-    );
+  const aptGet = all.filter(({ manager }) => manager === "apt-get");
 
   // Any command that reads the lists uses the fresh ones, so the update is not
   // left alone in the layer.
-  if (uses("update") && !all.some(({ verb }) => LIST_READERS.has(verb))) {
+  if (
+    aptGet.some(({ verb }) => verb === "update") &&
+    !all.some(({ verb }) => LIST_READERS.has(verb))
+  ) {
     return "install";
   }
 
-  if (!uses("install")) {
+  if (
+    !aptGet.some(
+      (command) => command.verb === "install" && !updatesFirst(command)
+    )
+  ) {
     return undefined;
   }
 
-  const update = run.findIndex(({ verb }) => verb === "update");
+  const update = run.findIndex(isAptUpdate);
   const install = run.findLastIndex(({ verb }) => verb === "install");
 
   // No order is known for a command in a string or in a function.
   const isInOrder =
     hasFunction || update === -1 || install === -1 || update < install;
 
-  return isInOrder && all.some(({ verb }) => verb === "update")
-    ? undefined
-    : "update";
+  return isInOrder && all.some(isAptUpdate) ? undefined : "update";
 };
 
 export const combineAptUpdateInstall: DockerfileRule = {
