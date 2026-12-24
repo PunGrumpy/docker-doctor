@@ -44,6 +44,9 @@ export interface ShellScript {
 interface PartialWord {
   // Whether no quote and no backslash is a part of the word.
   isBare: boolean;
+  // The last character. To look it up in a word that grows piece by piece would
+  // copy the whole word each time.
+  last: string;
   pattern: string;
   text: string;
 }
@@ -130,11 +133,12 @@ const COMMENT_RE = /[^\n]*/uy;
 const EMPTY_BRACKETS_RE = /\(\s*\)/uy;
 const REDIRECT_RE = /&>>?|<<<|<<-?|<&|<>|<|>>|>&|>\||>/uy;
 const CASE_BREAK_RE = /;;&?|;&/uy;
-const ANSI_STRING_RE = /\$'(?:[^'\\]|\\[\s\S])*'?/uy;
+const ANSI_STRING_START = "$'";
+const ANSI_STRING_STOP_RE = /['\\]/gu;
 const BLANK_RE = /\s/u;
 const DESCRIPTOR_RE = /^\d+$/u;
 const ARRAY_START_RE = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/u;
-const PATTERN_START_RE = /[!*+?@]$/u;
+const PATTERN_STARTS = new Set(["!", "*", "+", "?", "@"]);
 const GLOB_CHARS_RE = /[*?[{]/gu;
 const STRING_ESCAPES = new Set(['"', "$", "`", "\\"]);
 const OUTPUT = "$()";
@@ -163,7 +167,8 @@ const currentCommand = (lexer: Lexer): CommandFrame =>
 
 const addText = (lexer: Lexer, text: string, isBare: boolean): void => {
   const frame = currentCommand(lexer);
-  frame.word ??= { isBare: true, pattern: "", text: "" };
+  frame.word ??= { isBare: true, last: "", pattern: "", text: "" };
+  frame.word.last = text.at(-1) ?? frame.word.last;
   frame.word.text += text;
   frame.word.pattern += isBare ? text : text.replaceAll(GLOB_CHARS_RE, "_");
   frame.word.isBare &&= isBare;
@@ -506,15 +511,24 @@ const readRedirect = (lexer: Lexer, char: string, length: number): void => {
 };
 
 // `a=(b c)` and `@(b|c)`. A `!` in front of a command turns its result around.
-const opensGroup = (start: string, wordsBefore: number): boolean =>
-  ARRAY_START_RE.test(start) ||
-  (PATTERN_START_RE.test(start) && (start !== "!" || wordsBefore > 0));
+const opensGroup = (
+  { last, text }: PartialWord,
+  wordsBefore: number
+): boolean => {
+  if (last === "=") {
+    return ARRAY_START_RE.test(text);
+  }
+
+  const isNegation = last === "!" && text.length === 1 && wordsBefore === 0;
+
+  return PATTERN_STARTS.has(last) && !isNegation;
+};
 
 const readOpenBracket = (lexer: Lexer): void => {
   const frame = currentCommand(lexer);
   const { word } = frame;
 
-  if (word?.isBare === true && opensGroup(word.text, frame.words.length)) {
+  if (word?.isBare === true && opensGroup(word, frame.words.length)) {
     openText(lexer, "group", 1, 1);
 
     return;
@@ -670,6 +684,22 @@ const readHash = (lexer: Lexer): void => {
   }
 };
 
+// A `$'…'`, in which a backslash protects an apostrophe. A pattern for all of it
+// overflows the stack of Node.js on a long one.
+const readAnsiString = (lexer: Lexer): void => {
+  const { text } = lexer;
+  const start = lexer.at + ANSI_STRING_START.length;
+  let end = start;
+
+  while (end < text.length && text[end] !== "'") {
+    ANSI_STRING_STOP_RE.lastIndex = text[end] === "\\" ? end + 2 : end;
+    end = ANSI_STRING_STOP_RE.exec(text)?.index ?? text.length;
+  }
+
+  addText(lexer, text.slice(start, end), false);
+  lexer.at = end + 1;
+};
+
 const readInCommand = (lexer: Lexer): void => {
   const plain = lengthAt(lexer, PLAIN_RE);
 
@@ -693,14 +723,10 @@ const readInCommand = (lexer: Lexer): void => {
     }
 
     case "$": {
-      const ansi = lengthAt(lexer, ANSI_STRING_RE);
-
-      if (ansi === 0) {
-        readDollar(lexer);
+      if (lexer.text.startsWith(ANSI_STRING_START, lexer.at)) {
+        readAnsiString(lexer);
       } else {
-        const string = lexer.text.slice(lexer.at + 2, lexer.at + ansi);
-        addText(lexer, string.replace(/'$/u, ""), false);
-        lexer.at += ansi;
+        readDollar(lexer);
       }
 
       break;

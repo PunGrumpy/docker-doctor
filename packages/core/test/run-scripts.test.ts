@@ -219,10 +219,14 @@ test.each(
     "[[ ",
     "sh -c ",
     "# '",
+    "@(a)",
+    "a=(b)",
+    "[[ (",
+    "$'\\n'",
   ].map((unit) => [unit])
 )("reads 200,000 characters of %s in linear time", (unit) => {
   const run = unit.repeat(Math.ceil(200_000 / unit.length));
-  const instructions = parseDockerfile(`RUN ${run} esac`);
+  const instructions = parseDockerfile(`RUN ls ${run} esac`);
 
   expect(
     leastCpuMilliseconds(() => {
