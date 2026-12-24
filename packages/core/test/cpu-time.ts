@@ -12,6 +12,16 @@ export const cpuMilliseconds = (work: () => void): number => {
   return (system + user) / 1000;
 };
 
-/** The least of three runs. The first one also compiles the patterns. */
-export const leastCpuMilliseconds = (work: () => void): number =>
-  Math.min(...Array.from({ length: 3 }, () => cpuMilliseconds(work)));
+/**
+ * The least of three runs. The first one also compiles the patterns. A run below
+ * `enough` is the last.
+ */
+export const leastCpuMilliseconds = (work: () => void, enough = 0): number => {
+  let least = cpuMilliseconds(work);
+
+  for (let run = 2; run <= 3 && least >= enough; run += 1) {
+    least = Math.min(least, cpuMilliseconds(work));
+  }
+
+  return least;
+};

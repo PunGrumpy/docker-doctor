@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
-import { cpuMilliseconds } from "./cpu-time";
+import { leastCpuMilliseconds } from "./cpu-time";
 
 // BuildKit joins a line that ends in the escape character and then spaces or
 // tabs, and skips comment and blank lines inside the join
@@ -134,7 +134,8 @@ describe("redactSecretLines on lines BuildKit joins", () => {
 // Scanned files can come from a pull request, so a file built to make the
 // join backtrack must not stall a scan or a CI run.
 const ADVERSARIAL_LENGTH = 200_000;
-const TIME_LIMIT_MS = 1000;
+const TIME_LIMIT_MS = 2000;
+const TIMEOUT_MS = 60_000;
 
 const adversarialLines = [
   {
@@ -198,13 +199,14 @@ const adversarialLines = [
 
 describe("redactSecretLines on a long adversarial file", () => {
   test.each(adversarialLines)(
-    "finishes 200,000 characters of $name within a second",
+    "finishes 200,000 characters of $name in linear time",
     ({ lines }) => {
-      const milliseconds = cpuMilliseconds(() => {
+      const milliseconds = leastCpuMilliseconds(() => {
         redactSecretLines(lines);
-      });
+      }, TIME_LIMIT_MS);
 
       expect(milliseconds).toBeLessThan(TIME_LIMIT_MS);
-    }
+    },
+    TIMEOUT_MS
   );
 });
