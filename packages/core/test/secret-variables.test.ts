@@ -142,6 +142,24 @@ describe("a value that a line above sets", () => {
     expect(checkDockerfile(`${text}\n`)).toEqual([]);
   });
 
+  test.each([
+    [`ENV SEED=\nARG SEED=${SECRET}`, 1],
+    [`ENV SEED=${SECRET}\nARG SEED=`, 0],
+    [`ARG SEED=${SECRET}\nENV SEED=`, 0],
+    [`ENV SEED=${SECRET}\nARG SEED`, 1],
+    [`ARG SEED=${SECRET}\nARG SEED`, 1],
+  ])("comes from the last line that sets it: %j", (lines, count) => {
+    const text = inStage(`${lines}\nENV DB_PASSWORD=$SEED`);
+
+    expect(checkDockerfile(text)).toHaveLength(count);
+  });
+
+  test("comes from the ARG above the first FROM that a later ARG names", () => {
+    const text = `ARG SEED=${SECRET}\n${inStage("ENV SEED=\nARG SEED\nENV DB_PASSWORD=$SEED")}`;
+
+    expect(checkDockerfile(text)).toHaveLength(1);
+  });
+
   test("has one finding when its own line is reported", () => {
     const text = inStage(
       `ARG DB_PASSWORD=${SECRET}\nENV DB_PASSWORD=$DB_PASSWORD\nENV URL=postgres://app:$DB_PASSWORD@db/app`

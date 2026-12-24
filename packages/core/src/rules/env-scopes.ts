@@ -8,7 +8,6 @@ import { readEnvSecrets } from "./env-secrets";
 
 // A variable that an ENV or ARG sets.
 interface Declaration {
-  isEnv: boolean;
   key: string;
   line: number;
   /** The variables that its value refers to. */
@@ -36,7 +35,7 @@ const MAX_INHERITED = 200;
 
 interface Scopes {
   /** Sets a variable from the next line on, or forgets it without a declaration. */
-  declare: (key: string, isEnv: boolean, declaration?: Declaration) => void;
+  declare: (key: string, declaration?: Declaration) => void;
   /** Takes over an ARG from above the first FROM. */
   inherit: (key: string) => void;
   lookup: (name: string) => Declaration | undefined;
@@ -49,12 +48,9 @@ const createScopes = (): Scopes => {
   let scope = globals;
 
   return {
-    declare: (key, isEnv, declaration) => {
-      // An ENV wins over an ARG of the same name.
-      if (!isEnv && scope.get(key)?.isEnv === true) {
-        return;
-      }
-
+    // In the lines below it an ARG replaces an ENV of the same name (BuildKit's
+    // `dispatchArg`), although the container gets the value of the ENV.
+    declare: (key, declaration) => {
       if (declaration === undefined) {
         scope.delete(key);
       } else {
@@ -64,7 +60,7 @@ const createScopes = (): Scopes => {
     inherit: (key) => {
       const inherited = globals.get(key);
 
-      if (inherited !== undefined && !scope.has(key)) {
+      if (inherited !== undefined) {
         scope.set(key, inherited);
       }
     },
@@ -142,7 +138,6 @@ export const readEnvFacts = (
     escapeCharacter: string
   ): (() => void)[] => {
     const values = new Map<string, string>();
-    const isEnv = instruction === "ENV";
 
     const lookup = (name: string): string | undefined => {
       const text = scopes.lookup(name)?.text;
@@ -174,11 +169,7 @@ export const readEnvFacts = (
       }
 
       return () => {
-        scopes.declare(
-          key,
-          isEnv,
-          isKnown ? { isEnv, key, line, sources, text } : undefined
-        );
+        scopes.declare(key, isKnown ? { key, line, sources, text } : undefined);
       };
     });
   };
