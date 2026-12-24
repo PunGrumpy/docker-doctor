@@ -368,6 +368,15 @@ const builtImages = (project: ComposeValue): Set<string> => {
   return built;
 };
 
+/** Tells the images that a service of the project builds. */
+export const builtImageTest = (
+  project: ComposeValue
+): ((image: string) => boolean) => {
+  const built = builtImages(project);
+
+  return (image) => built.has(imageKey(image));
+};
+
 const runsLocalImage = (
   config: ComposeMapping,
   resolvedImage: string,

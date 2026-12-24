@@ -44,6 +44,8 @@ An environment file such as `compose.prod.yaml` is judged merged over the base, 
 
 A Dockerfile written inside a Compose file, under `build.dockerfile_inline`, is judged by every Dockerfile rule. The rules see it as Compose builds it, with the `args`, the `target` and the `user` of its service. When BuildKit would refuse the text, docker-doctor refuses the Compose file.
 
+A Dockerfile that a service of a scanned Compose file builds is judged twice: by its own defaults, and with the `args` and the `target` of that service. A root user, an unpinned base image or a remote `ADD` that only such a build brings is reported at its line in the Dockerfile, and the message names the service. Neither the target nor an argument is guessed when only your environment knows it.
+
 docker-doctor doesn't scan files with other names, such as `Containerfile` or `Dockerfile-prod`. When no file matches, it says so instead of printing a score.
 
 ## Read the output

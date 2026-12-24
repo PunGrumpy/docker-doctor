@@ -6,7 +6,11 @@ import {
   frontendArgument,
   settledText,
 } from "../parsers/compose-build";
-import { composeField } from "../parsers/compose-value";
+import {
+  composeField,
+  isComposeMapping,
+  isComposeString,
+} from "../parsers/compose-value";
 import { parseFromArgs } from "../parsers/image-ref";
 import type { InlineDockerfile } from "../parsers/inline-dockerfile";
 import {
@@ -14,19 +18,22 @@ import {
   inlineTextOf,
   readInlineDockerfile,
 } from "../parsers/inline-dockerfile";
+import { builtImageTest, oneShotTest } from "../rules/compose";
 import type { ComposeUnit } from "../rules/compose-services";
 import { startedContainers } from "../rules/compose-services";
 import { readServiceUser } from "../rules/compose-user";
-import { allDockerfileRules } from "../rules/index";
+import { allDockerfileRules, findRule } from "../rules/index";
 import { looksSecret, redactSecrets } from "../rules/redact-secrets";
-import { noRootUser } from "../rules/security";
+import { noAddRemote, noRootUser, pinImageVersion } from "../rules/security";
 import type {
   ComposeLocator,
   ComposeText,
   ComposeValue,
   Diagnostic,
   DockerfileBuild,
+  DockerfileDirectives,
   DockerfileInstruction,
+  DockerfileRule,
 } from "../types/index";
 import type { RuleSettings } from "./dockerfile-runner";
 import { checkDockerfile } from "./dockerfile-runner";
@@ -44,9 +51,23 @@ export interface BuildsInput {
   locate?: ComposeLocator;
 }
 
+/** A project as Compose merges it, and the file that answers for it. */
+export interface BuildProject {
+  content: ComposeValue;
+  file: string;
+}
+
+/** A Dockerfile as the scan read it. */
+export interface ScannedDockerfile {
+  directives?: DockerfileDirectives;
+  instructions: DockerfileInstruction[];
+}
+
 export interface BuildSettings extends RuleSettings {
   /** Every file of the scan. Without them, no missing file is reported. */
   projectFiles?: string[];
+  /** The Dockerfiles of the scan by path, for the services that build them. */
+  dockerfiles?: ReadonlyMap<string, ScannedDockerfile>;
 }
 
 // A message can quote the value of an argument, so a secret counts as unknown.
@@ -107,18 +128,24 @@ const upToTarget = (
 const describeContainer = ({ path }: ComposeUnit): string =>
   `${path[0] === "jobs" ? "job" : "service"} '${path[1]}'`;
 
-// An argument that the Dockerfile does not declare changes nothing.
+// An argument that the Dockerfile does not declare changes nothing. One that
+// names an image of the same project counts as unknown, because that image has
+// no tag to pin, and its own Dockerfile says which user it has.
 const readBuild = (
   unit: ComposeUnit,
-  declared: ReadonlySet<string>
+  declared: ReadonlySet<string>,
+  isBuiltImage: (image: string) => boolean
 ): DockerfileBuild => {
   const { build } = unit.config;
 
   return {
     args: new Map(
-      [...buildArguments(build)].flatMap(([name, value]) =>
-        declared.has(name) ? [[name, readArgument(name, value)] as const] : []
-      )
+      [...buildArguments(build)].flatMap(([name, value]) => {
+        const text = readArgument(name, value);
+        const known = text !== null && isBuiltImage(text) ? null : text;
+
+        return declared.has(name) ? [[name, known] as const] : [];
+      })
     ),
     service: describeContainer(unit),
     target: settledText(composeField(build, "target")) ?? undefined,
@@ -130,18 +157,24 @@ const readBuild = (
 const setsOtherUser = ({ config }: ComposeUnit): boolean =>
   readServiceUser(config)?.isRoot === false;
 
-// Where the image build looks for a `.dockerignore`. Undefined for a context
-// that is no directory of the scan.
-const inlineDockerfilePath = (
-  { config: { build } }: ComposeUnit,
-  file: string
-): string | undefined => {
-  const context = composeField(build, "context") ?? ".";
-  const directory = settledText(context);
+const OUTSIDE_RE = /:|^(?:[/~]|github\.com\/)/u;
 
-  return directory === null || /:|^[/~]/u.test(directory)
+// The path of a Dockerfile that a service builds, from the root of the scan.
+// Undefined for a context that is no directory of the scan.
+const dockerfilePathOf = (
+  { config: { build } }: ComposeUnit,
+  file: string,
+  name: string
+): string | undefined => {
+  const directory = settledText(
+    isComposeString(build) ? build : (composeField(build, "context") ?? ".")
+  );
+
+  return directory === null ||
+    OUTSIDE_RE.test(directory) ||
+    OUTSIDE_RE.test(name)
     ? undefined
-    : posix.join(posix.dirname(file), directory, "Dockerfile");
+    : posix.join(posix.dirname(file), directory, name);
 };
 
 // Services can share one text and each pass other arguments. Past this many
@@ -183,9 +216,11 @@ const isNewBuild = (
   return true;
 };
 
-const placeOf = ({ line, rule }: Diagnostic): string => `${rule} ${line}`;
+// A rule that judges the file as a whole has one finding for it.
+const placeOf = ({ line, rule }: Diagnostic): string =>
+  findRule(rule)?.anchor === "file" ? rule : `${rule} ${line}`;
 
-// Leaves out what an earlier build of the same text said about the same line.
+// Leaves out what an earlier build of the same text said about the same place.
 const withoutFound = (
   diagnostics: readonly Diagnostic[],
   judged: JudgedText
@@ -268,6 +303,7 @@ export const checkInlineDockerfiles = (
   onWarning?: (message: string) => void
 ): Diagnostic[] => {
   const readText = createReader(file, onWarning);
+  const isBuiltImage = builtImageTest(content);
 
   return startedContainers(content).flatMap((unit) => {
     const written =
@@ -292,9 +328,9 @@ export const checkInlineDockerfiles = (
         ? directives.syntax
         : undefined;
 
-    const build = readBuild(unit, declared);
+    const build = readBuild(unit, declared, isBuiltImage);
     const runsAsOther = setsOtherUser(unit);
-    const dockerfilePath = inlineDockerfilePath(unit, file);
+    const dockerfilePath = dockerfilePathOf(unit, file, "Dockerfile");
     const placeKey = String(place?.line ?? path.join("/"));
     const judged = dockerfile.judged.get(placeKey) ?? newJudgedText();
 
@@ -343,4 +379,173 @@ export const checkInlineDockerfiles = (
       placeDiagnostic(diag, file, place, shift)
     );
   });
+};
+
+// The rules that read the arguments or the target of a build. The others say
+// the same about every build of a file.
+const BUILD_RULES: readonly DockerfileRule[] = [
+  pinImageVersion,
+  noRootUser,
+  noAddRemote,
+];
+
+const OTHER_USER_RULES = BUILD_RULES.filter((rule) => rule !== noRootUser);
+
+// The path of the file that the `build` of a service names. Undefined when it
+// writes its own text or nobody knows the name.
+const scannedPath = (unit: ComposeUnit, file: string): string | undefined => {
+  const { build } = unit.config;
+
+  if (
+    unit.path.length !== 2 ||
+    !(isComposeString(build) || isComposeMapping(build)) ||
+    inlineTextOf(unit.config) !== undefined
+  ) {
+    return undefined;
+  }
+
+  const name = settledText(composeField(build, "dockerfile") ?? "Dockerfile");
+
+  return name === null ? undefined : dockerfilePathOf(unit, file, name);
+};
+
+// The finding stays with the Dockerfile, so its message has to say which build
+// brings the problem.
+const nameBuild = (
+  diag: Diagnostic,
+  { service, target }: DockerfileBuild
+): Diagnostic => {
+  const targetNote =
+    target === undefined ? "" : `, whose target is '${target}'`;
+
+  return diag.message.includes(service)
+    ? diag
+    : {
+        ...diag,
+        message: `${diag.message} This is the build of ${service}${targetNote}.`,
+      };
+};
+
+const lengthOf = (instructions: readonly DockerfileInstruction[]): number =>
+  instructions.reduce((sum, { args }) => sum + args.length + 1, 0);
+
+interface ScannedBuild {
+  dockerfile: ScannedDockerfile;
+  file: string;
+  isBuiltImage: (image: string) => boolean;
+  judgesUser: boolean;
+  path: string;
+  unit: ComposeUnit;
+}
+
+// A job that ends may run as root, as `noRootServiceUser` says, so it brings no
+// such finding to a Dockerfile that is fine by itself.
+const scannedBuilds = (
+  projects: readonly BuildProject[],
+  dockerfiles: ReadonlyMap<string, ScannedDockerfile>
+): ScannedBuild[] =>
+  projects.flatMap(({ content, file }) => {
+    const isBuiltImage = builtImageTest(content);
+    const isOneShot = oneShotTest(content);
+
+    return startedContainers(content).flatMap((unit) => {
+      const path = scannedPath(unit, file) ?? "";
+      const dockerfile = dockerfiles.get(path);
+      const [root, name] = unit.path;
+
+      const judgesUser =
+        root === "services" &&
+        !setsOtherUser(unit) &&
+        !isOneShot(String(name), unit.config);
+
+      return dockerfile === undefined
+        ? []
+        : [{ dockerfile, file, isBuiltImage, judgesUser, path, unit }];
+    });
+  });
+
+// What one Dockerfile of the scan does wrong in the builds judged so far. Many
+// services can build it, so it is read once.
+interface BuiltDockerfile extends ScannedDockerfile {
+  declared: ReadonlySet<string>;
+  findings: Diagnostic[];
+  judged: JudgedText;
+  length: number;
+}
+
+// Starts with the findings that the Dockerfile has when no build passes it
+// anything, because those are reported already.
+const openDockerfile = (
+  { directives, instructions }: ScannedDockerfile,
+  file: string,
+  settings: RuleSettings
+): BuiltDockerfile => {
+  const judged = newJudgedText();
+
+  withoutFound(
+    checkDockerfile({ directives, file, instructions }, settings, BUILD_RULES),
+    judged
+  );
+
+  return {
+    declared: declaredArguments(instructions),
+    directives,
+    findings: [],
+    instructions,
+    judged,
+    length: lengthOf(instructions),
+  };
+};
+
+/**
+ * Judges the Dockerfiles of the scan once more, each with the arguments and the
+ * target of the services that build it. A finding that a Dockerfile has without
+ * them is left out.
+ */
+export const checkBuiltDockerfiles = (
+  projects: readonly BuildProject[],
+  { dockerfiles = new Map(), ...settings }: BuildSettings
+): Map<string, Diagnostic[]> => {
+  const opened = new Map<string, BuiltDockerfile>();
+
+  for (const scanned of scannedBuilds(projects, dockerfiles)) {
+    const { dockerfile, file, isBuiltImage, judgesUser, path, unit } = scanned;
+
+    const built =
+      opened.get(path) ?? openDockerfile(dockerfile, path, settings);
+
+    opened.set(path, built);
+
+    const { service, ...read } = readBuild(unit, built.declared, isBuiltImage);
+    const build = { ...read, service: `${service} of ${file}` };
+
+    const buildKey = JSON.stringify([
+      build.target,
+      [...build.args],
+      judgesUser,
+    ]);
+
+    if (!isNewBuild(built.judged, buildKey, built.length)) {
+      continue;
+    }
+
+    const diagnostics = checkDockerfile(
+      {
+        build,
+        directives: built.directives,
+        file: path,
+        instructions: upToTarget(built.instructions, build.target),
+      },
+      settings,
+      judgesUser ? BUILD_RULES : OTHER_USER_RULES
+    );
+
+    for (const diag of withoutFound(diagnostics, built.judged)) {
+      built.findings.push(nameBuild(diag, build));
+    }
+  }
+
+  return new Map(
+    [...opened].map(([path, { findings }]) => [path, findings] as const)
+  );
 };

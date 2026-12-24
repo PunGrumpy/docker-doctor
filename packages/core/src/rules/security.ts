@@ -115,13 +115,24 @@ const describeUser = ({ user }: Stage, build: string): string => {
   return `, since 'USER ${user.written}' resolves to ${resolved} ${build}`;
 };
 
+// A build can pass an argument that nobody knows, and then the user of the base
+// image that it names is not known either.
+const hasUnknownBase = (stage: Stage, context: RuleContext): boolean =>
+  stage.user === undefined &&
+  imageBelow(stage).includes("$") &&
+  [...(context?.build?.args.values() ?? [])].includes(null);
+
 export const noRootUser: DockerfileRule = {
   anchor: "file",
   category: "Security",
   check(instructions, file, context) {
     const stage = resolveStages(instructions, buildOptions(context)).at(-1);
 
-    if (stage === undefined || !runsAsRoot(stage)) {
+    if (
+      stage === undefined ||
+      !runsAsRoot(stage) ||
+      hasUnknownBase(stage, context)
+    ) {
       return [];
     }
 

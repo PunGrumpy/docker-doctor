@@ -29,13 +29,25 @@ const ATTEMPTS = 3;
 const repeat = (count: number, line: (index: number) => string): string =>
   Array.from({ length: count }, (_, index) => line(index)).join("");
 
-const scan = (files: Record<string, string>): void => {
+const scan = (files: Record<string, string>, dockerfile?: string): void => {
+  const dockerfiles = new Map(
+    dockerfile === undefined
+      ? []
+      : [
+          [
+            DOCKERFILE,
+            { instructions: parseDockerfile(dockerfile, DOCKERFILE) },
+          ],
+        ]
+  );
+
   runComposeFiles(
     Object.entries(files).map(([file, content]) => ({
       compose: readComposeFile(content, file),
       file,
       locate: createComposeLocator(content),
-    }))
+    })),
+    { dockerfiles }
   );
 };
 
@@ -244,6 +256,26 @@ const INPUTS: [name: string, size: number, prepare: Prepare][] = [
       return () => {
         readComposeIgnores(yaml);
         scan({ [COMPOSE]: yaml });
+      };
+    },
+  ],
+  [
+    "a Dockerfile that each service builds with other arguments",
+    250,
+    (size) => {
+      const labels = repeat(size * 40, (index) => `LABEL l${index}=x\n`);
+
+      const services = repeat(
+        size,
+        (index) =>
+          `  s${index}: { build: { context: ., args: { U: u${index} } } }\n`
+      );
+
+      return () => {
+        scan(
+          { [COMPOSE]: `services:\n${services}` },
+          `FROM alpine:3.20\nARG U\n${labels}USER $U\n`
+        );
       };
     },
   ],

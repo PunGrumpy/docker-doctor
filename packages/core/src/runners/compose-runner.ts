@@ -49,8 +49,16 @@ import type {
   RuleSeverity,
 } from "../types/index";
 import { isAnalyzableCompose } from "./analyzable";
-import type { BuildSettings, BuildsInput } from "./compose-builds";
-import { checkInlineDockerfiles, ELSEWHERE } from "./compose-builds";
+import type {
+  BuildProject,
+  BuildSettings,
+  BuildsInput,
+} from "./compose-builds";
+import {
+  checkBuiltDockerfiles,
+  checkInlineDockerfiles,
+  ELSEWHERE,
+} from "./compose-builds";
 import { withDotEnv } from "./compose-dotenv";
 import { extendOwnFile } from "./compose-own-file";
 import type { RuleSettings } from "./dockerfile-runner";
@@ -1033,7 +1041,9 @@ const pairedInputs = (
  * judged together by the rules that report a missing setting or a risky
  * value, so those rules see the service Compose runs. A `compose.<env>.yaml`
  * that extends the base's services is judged merged over the base. A file
- * whose content is not analyzable gets no findings.
+ * whose content is not analyzable gets no findings. With the Dockerfiles of the
+ * scan in the settings, the result also holds, under the path of each, what it
+ * does wrong only with the arguments or the target of a service that builds it.
  */
 export const runComposeFiles = (
   sources: readonly ComposeSource[],
@@ -1060,9 +1070,14 @@ export const runComposeFiles = (
   );
 
   const results = new Map<string, Diagnostic[]>();
+  const projects: BuildProject[] = [];
 
   for (const { source, written } of reads) {
     const { builds, inputFor } = paired.get(source.file) ?? ownInputs(source);
+
+    if (isAnalyzableCompose(source.compose.document)) {
+      projects.push({ content: builds.content, file: source.file });
+    }
 
     results.set(
       source.file,
@@ -1080,6 +1095,10 @@ export const runComposeFiles = (
           ]
         : []
     );
+  }
+
+  for (const [file, found] of checkBuiltDockerfiles(projects, settings)) {
+    results.set(file, found);
   }
 
   return results;
