@@ -4611,8 +4611,9 @@ describe("Image Size Rules", () => {
   // The usual way to copy the build argument into the environment.
   const ENV_FROM_ARG = `ENV NODE_ENV=\${NODE_ENV}`;
 
-  // ARG scope follows the Dockerfile reference. RUN sees an ARG of its own
-  // stage or of a stage it is built FROM, and an ENV of the same name wins.
+  // RUN sees an ARG of its own stage or of a stage it is built FROM. Of an ARG
+  // and an ENV with the same name the lower one wins, as `dispatchArg` in
+  // BuildKit's convert.go sets the environment too.
   // An ARG before the first FROM only gives the default to an
   // `ARG NODE_ENV` inside a stage.
   const nodeEnvArgCases = [
@@ -4652,6 +4653,11 @@ describe("Image Size Rules", () => {
     {
       dockerfile:
         "FROM node:22-alpine\nENV NODE_ENV=development\nARG NODE_ENV=production\nRUN npm ci",
+      expected: 0,
+    },
+    {
+      dockerfile:
+        "FROM node:22-alpine\nENV NODE_ENV=production\nARG NODE_ENV=development\nRUN npm ci",
       expected: 1,
     },
     {

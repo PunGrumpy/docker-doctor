@@ -712,7 +712,13 @@ interface OpenScript {
   next: number;
 }
 
-const DEPTH_CHANGES = { background: 0, close: -1, open: 1, pipe: 0 };
+const depthChange = ({ kind }: ShellJoint): number => {
+  if (kind === "open") {
+    return 1;
+  }
+
+  return kind === "close" ? -1 : 0;
+};
 
 const readEvents = (
   first: ShellEvent[],
@@ -745,7 +751,7 @@ const readEvents = (
         open.push({ depth: 0, events: onInner(inner), isInSubshell, next: 0 });
       }
     } else {
-      script.depth += DEPTH_CHANGES[event.kind];
+      script.depth += depthChange(event);
       events.push(event);
     }
   }

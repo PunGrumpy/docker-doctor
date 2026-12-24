@@ -58,6 +58,8 @@ The rule doesn't report an install that runs under `ENV NODE_ENV=production`, be
 
 npm has its own switch for the same job. `--omit=dev` has the environment form `NPM_CONFIG_OMIT=dev`, and the deprecated `--production` flag has `NPM_CONFIG_PRODUCTION=true`. The rule honours both for `npm`, as `ENV` lines, as assignments before the command (`NPM_CONFIG_OMIT=dev npm ci`), and as an `export` earlier in the same `RUN`. `export NODE_ENV=production && npm ci` counts the same way. A plain `NODE_ENV=production;` assignment does not, because the shell does not pass it on to `npm`. Flags on the `npm` command line outrank the environment variables and `NODE_ENV`. `--include=dev`, `--production=false` and an `--omit` list without `dev` put the `devDependencies` back, so the rule still reports that install.
 
+An install is also not reported when the same `RUN` takes the `devDependencies` out again in the same directory: with `npm prune --omit=dev`, with a second install that omits them, or with `rm -rf node_modules`. `npm config set omit dev` counts for the installs behind it, in later `RUN` instructions too.
+
 ## Rule details
 
 - **Rule key** — `docker-doctor/avoid-dev-dependencies`

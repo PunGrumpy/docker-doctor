@@ -12,12 +12,21 @@ export interface ShellCommand {
   words: string[];
 }
 
-type JointKind = "background" | "close" | "open" | "pipe";
+type JointKind =
+  | "background"
+  | "branch"
+  | "branch-end"
+  | "branch-start"
+  | "close"
+  | "open"
+  | "pipe";
 
 /**
  * What stands between two commands: a `|` or `|&`, an `&` that leaves the command
  * before it to run beside the next one, or the start or the end of a `( )`, a
- * `$( )`, a backtick pair or a `<( )`.
+ * `$( )`, a backtick pair or a `<( )`. An `if` or a `case` starts its branches,
+ * an `elif`, an `else` or a `;;` starts the next one, and a `fi` or an `esac`
+ * ends them.
  */
 export interface ShellJoint {
   kind: JointKind;
@@ -99,6 +108,17 @@ const BACKGROUND: ShellJoint = { kind: "background" };
 const OPEN: ShellJoint = { kind: "open" };
 const CLOSE: ShellJoint = { kind: "close" };
 
+const BRANCH_START: ShellJoint = { kind: "branch-start" };
+const BRANCH: ShellJoint = { kind: "branch" };
+const BRANCH_END: ShellJoint = { kind: "branch-end" };
+
+const BRANCH_JOINTS = new Map([
+  ["elif", BRANCH],
+  ["else", BRANCH],
+  ["fi", BRANCH_END],
+  ["if", BRANCH_START],
+]);
+
 const CASE_END = "esac";
 const TEST_END = "]]";
 const PLAIN_RE = /[^\s"#$&'();<>\\`|]+/uy;
@@ -156,7 +176,11 @@ const addWritten = (lexer: Lexer, length: number): void => {
 };
 
 // Whether the word is a part of a `case` and not of a command.
-const endCaseWord = (frame: CommandFrame, word: PartialWord): boolean => {
+const endCaseWord = (
+  { events }: Lexer,
+  frame: CommandFrame,
+  word: PartialWord
+): boolean => {
   const part = frame.cases.at(-1);
 
   if (part === "subject") {
@@ -169,6 +193,7 @@ const endCaseWord = (frame: CommandFrame, word: PartialWord): boolean => {
 
   if (word.isBare && word.text === CASE_END && frame.words.length === 0) {
     frame.cases.pop();
+    events.push(BRANCH_END);
 
     return true;
   }
@@ -188,6 +213,7 @@ const isReserved = (
 
   if (text === "case" && lexer.at < lexer.lastCaseEnd) {
     frame.cases.push("subject");
+    lexer.events.push(BRANCH_START);
 
     return true;
   }
@@ -200,6 +226,12 @@ const isReserved = (
   }
 
   frame.isTest = text === "[[";
+
+  const joint = BRANCH_JOINTS.get(text);
+
+  if (joint !== undefined) {
+    lexer.events.push(joint);
+  }
 
   return RESERVED_WORDS.has(text);
 };
@@ -220,7 +252,9 @@ const endWord = (lexer: Lexer): void => {
     frame.namesFunction = false;
   } else if (frame.isTest) {
     frame.isTest = !(word.isBare && word.text === TEST_END);
-  } else if (!(endCaseWord(frame, word) || isReserved(lexer, frame, word))) {
+  } else if (
+    !(endCaseWord(lexer, frame, word) || isReserved(lexer, frame, word))
+  ) {
     frame.words.push(word.text);
     frame.patterns.push(word.pattern);
   }
@@ -522,6 +556,7 @@ const readSemicolon = (lexer: Lexer): void => {
 
   if (caseBreak > 0 && frame.cases.at(-1) === "body") {
     frame.cases[frame.cases.length - 1] = "pattern";
+    lexer.events.push(BRANCH);
   }
 };
 
