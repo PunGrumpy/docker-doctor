@@ -1,15 +1,20 @@
 /**
- * The processor time that a piece of work takes. The clock on the wall also
- * counts what the other jobs of a busy machine take.
+ * The processor time that this process has taken so far, in milliseconds. The
+ * clock on the wall also counts what the other jobs of a busy machine take.
  */
+export const cpuNow = (): number => {
+  const { system, user } = process.cpuUsage();
+
+  return (system + user) / 1000;
+};
+
+/** The processor time that a piece of work takes. */
 export const cpuMilliseconds = (work: () => void): number => {
-  const before = process.cpuUsage();
+  const start = cpuNow();
 
   work();
 
-  const { system, user } = process.cpuUsage(before);
-
-  return (system + user) / 1000;
+  return cpuNow() - start;
 };
 
 /**

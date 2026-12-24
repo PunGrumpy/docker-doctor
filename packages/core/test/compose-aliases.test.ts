@@ -8,6 +8,7 @@ import {
 } from "../src/parsers/compose-parser";
 import { applyIgnores } from "../src/runners/apply-ignores";
 import { runComposeRules } from "../src/runners/compose-runner";
+import { cpuNow } from "./cpu-time";
 
 // Service `s<i>` defines `environment: &e<i>` and `x-more` uses each anchor
 // once, so the file holds `count` distinct aliases.
@@ -163,12 +164,12 @@ describe("Compose aliases", () => {
     ["nine levels of nine aliases", 9, 9],
     ["an expansion past the largest number", 1100, 2],
   ])("a chain of anchors with %s is refused quickly", (_name, depth, width) => {
-    const start = performance.now();
+    const start = cpuNow();
 
     expect(() =>
       readComposeFile(anchorChain(depth, width), "compose.yaml")
     ).toThrow(ParseError);
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(cpuNow() - start).toBeLessThan(1000);
   });
 
   // compose-go puts the mapping in place of `<<: *common` before go-yaml
@@ -327,10 +328,10 @@ describe("Compose aliases", () => {
   // 5 to 10 times slower than a laptop.
   test("a file with a thousand distinct aliases parses in linear time", () => {
     const content = distinctAliases(1000);
-    const start = performance.now();
+    const start = cpuNow();
     const { document } = readComposeFile(content, "compose.yaml");
 
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(cpuNow() - start).toBeLessThan(1000);
     expect(document).toMatchObject({
       "x-more": { m0: { A: "1" }, m999: { A: "1" } },
     });
@@ -338,14 +339,14 @@ describe("Compose aliases", () => {
 
   test("the locator follows a thousand distinct aliases in linear time", () => {
     const content = distinctAliases(1000);
-    const start = performance.now();
+    const start = cpuNow();
     const locate = createComposeLocator(content);
 
     const lines = Array.from({ length: 1000 }, (_, index) =>
       locate(["x-more", `m${index}`, "A"])
     );
 
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(cpuNow() - start).toBeLessThan(1000);
     expect(lines[0]).toBe(5);
     expect(lines[999]).toBe(4001);
   });

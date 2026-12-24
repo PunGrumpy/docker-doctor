@@ -26,8 +26,6 @@ test(
     try {
       fs.writeFileSync(path.join(root, "Dockerfile"), DOCKERFILE);
 
-      const start = performance.now();
-
       const proc = Bun.spawn(["node", CLI, root, "--json"], {
         stderr: "ignore",
         stdout: "pipe",
@@ -35,7 +33,12 @@ test(
 
       const report = await new Response(proc.stdout).text();
 
-      expect(performance.now() - start).toBeLessThan(LIMIT_MS);
+      await proc.exited;
+
+      // The clock on the wall also counts the other jobs of the machine.
+      const { cpuTime } = proc.resourceUsage() ?? {};
+
+      expect(Number(cpuTime?.total) / 1000).toBeLessThan(LIMIT_MS);
       expect(JSON.parse(report)).toMatchObject({
         analyzedFiles: 1,
         failures: [],

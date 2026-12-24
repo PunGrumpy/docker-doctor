@@ -4,6 +4,7 @@ import { readComposeIgnores } from "../src/parsers/compose-ignores";
 import { readDockerfileIgnores } from "../src/parsers/dockerfile-ignores";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { parseIgnoreComment } from "../src/parsers/ignore-comment";
+import { cpuNow, leastCpuMilliseconds } from "./cpu-time";
 
 const TIME_LIMIT_MS = 50;
 
@@ -82,9 +83,11 @@ describe("ignore comment syntax", () => {
     ];
 
     for (const input of inputs) {
-      const start = performance.now();
-      parseIgnoreComment(input);
-      expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+      const elapsed = leastCpuMilliseconds(() => {
+        parseIgnoreComment(input);
+      }, TIME_LIMIT_MS);
+
+      expect(elapsed).toBeLessThan(TIME_LIMIT_MS);
     }
   });
 });
@@ -473,22 +476,22 @@ describe("Compose ignore comments", () => {
 
   test("a file with many stacked comments is read in linear time", () => {
     const content = `services:\n  a:\n${"    # docker-doctor-ignore x\n".repeat(7000)}    image: x\n`;
-    const start = performance.now();
+    const start = cpuNow();
     const { directives } = readComposeIgnores(content);
 
     expect(directives).toHaveLength(7000);
-    expect(performance.now() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
+    expect(cpuNow() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
   });
 });
 
 describe("hostile Dockerfiles", () => {
   test("many stacked comments are read in linear time", () => {
     const content = `FROM node\n${"# docker-doctor-ignore x\n".repeat(8000)}CMD x\n`;
-    const start = performance.now();
+    const start = cpuNow();
     const { directives } = readDockerfile(content);
 
     expect(directives).toHaveLength(8000);
-    expect(performance.now() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
+    expect(cpuNow() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
   });
 
   test("many unterminated continuations are read in linear time", () => {
@@ -497,8 +500,8 @@ describe("hostile Dockerfiles", () => {
       (_, index) => `junk${index} \\\nRUN a`
     ).join("\n");
 
-    const start = performance.now();
+    const start = cpuNow();
     readDockerfile(content, "Dockerfile.md");
-    expect(performance.now() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
+    expect(cpuNow() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
   });
 });

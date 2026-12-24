@@ -7,6 +7,7 @@ import {
 import { runComposeRules } from "../src/runners/compose-runner";
 import { fingerprintDiagnostics } from "../src/runners/fingerprint";
 import type { ComposeMapping, Diagnostic } from "../src/types/index";
+import { cpuNow } from "./cpu-time";
 
 const COMPOSE = "compose.yaml";
 
@@ -82,14 +83,14 @@ describe("scan time on a hostile Compose file", () => {
     () => {
       const depth = 1000;
       const content = nested(depth);
-      const start = performance.now();
+      const start = cpuNow();
 
       const fingerprinted = fingerprintDiagnostics(
         [findingOn(3), findingOn(depth + 4)],
         { [COMPOSE]: content }
       );
 
-      expect(performance.now() - start).toBeLessThan(NESTED_LIMIT_MS);
+      expect(cpuNow() - start).toBeLessThan(NESTED_LIMIT_MS);
       expect(new Set(fingerprinted.map((d) => d.fingerprint)).size).toBe(2);
     },
     TIMEOUT_MS
@@ -100,11 +101,11 @@ describe("scan time on a hostile Compose file", () => {
     () => {
       const count = 40_000;
       const content = largeEnvironment(count);
-      const start = performance.now();
+      const start = cpuNow();
 
       const { document } = readComposeFile(content, COMPOSE);
 
-      expect(performance.now() - start).toBeLessThan(LARGE_MAPPING_LIMIT_MS);
+      expect(cpuNow() - start).toBeLessThan(LARGE_MAPPING_LIMIT_MS);
       expect(document).toMatchObject({
         services: { web: { environment: { K39999: "v" } } },
       });
@@ -117,13 +118,13 @@ describe("scan time on a hostile Compose file", () => {
     () => {
       const count = 40_000;
       const locate = createComposeLocator(manyServices(count));
-      const start = performance.now();
+      const start = cpuNow();
 
       const lines = Array.from({ length: count }, (_, index) =>
         locate(["services", `s${index}`, "image"])
       );
 
-      expect(performance.now() - start).toBeLessThan(LARGE_MAPPING_LIMIT_MS);
+      expect(cpuNow() - start).toBeLessThan(LARGE_MAPPING_LIMIT_MS);
       expect(lines.at(-1)).toBe(2 * count + 1);
     },
     TIMEOUT_MS
@@ -137,7 +138,7 @@ describe("scan time on a hostile Compose file", () => {
     () => {
       const count = 8000;
       const document = dependentServices(count);
-      const start = performance.now();
+      const start = cpuNow();
 
       const diagnostics = runComposeRules(
         document,
@@ -147,7 +148,7 @@ describe("scan time on a hostile Compose file", () => {
         () => 1
       );
 
-      expect(performance.now() - start).toBeLessThan(SERVICES_LIMIT_MS);
+      expect(cpuNow() - start).toBeLessThan(SERVICES_LIMIT_MS);
       expect(diagnostics).toHaveLength(4 * count);
     },
     TIMEOUT_MS

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+import { cpuNow } from "./cpu-time";
 
 const OPENERS = 40_000;
 
@@ -28,7 +29,7 @@ describe("scan time on a RUN with many heredocs", () => {
     "reads the script after %s repeated 40,000 times quickly",
     (opener) => {
       const content = hostile(opener);
-      const start = performance.now();
+      const start = cpuNow();
 
       const rules = runDockerfileRules(
         parseDockerfile(content),
@@ -36,7 +37,7 @@ describe("scan time on a RUN with many heredocs", () => {
         []
       ).map(({ line, rule }) => `${line} ${rule}`);
 
-      const elapsed = performance.now() - start;
+      const elapsed = cpuNow() - start;
 
       expect(rules).toContain("2 docker-doctor/clean-package-cache");
       expect(elapsed).toBeLessThan(LIMIT_MS);
@@ -60,7 +61,7 @@ describe("scan time on a RUN with many descriptor heredocs", () => {
         "USER app",
       ].join("\n");
 
-      const start = performance.now();
+      const start = cpuNow();
 
       const rules = runDockerfileRules(
         parseDockerfile(content),
@@ -68,7 +69,7 @@ describe("scan time on a RUN with many descriptor heredocs", () => {
         []
       ).map(({ rule }) => rule);
 
-      const elapsed = performance.now() - start;
+      const elapsed = cpuNow() - start;
 
       expect(rules).not.toContain("docker-doctor/clean-package-cache");
       expect(elapsed).toBeLessThan(LIMIT_MS);

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { orderLayers } from "../src/rules/performance";
+import { cpuNow } from "./cpu-time";
 
 const report = (...lines: string[]) =>
   orderLayers.check(
@@ -99,7 +100,7 @@ describe("order-layers: install commands after COPY . .", () => {
       )
     );
 
-    const start = performance.now();
+    const start = cpuNow();
 
     for (const instructions of lines) {
       orderLayers.check(instructions, "Dockerfile");
@@ -107,7 +108,7 @@ describe("order-layers: install commands after COPY . .", () => {
 
     // A quadratic scan takes many seconds. The bound is loose because CI
     // runners are several times slower than a developer machine.
-    expect(performance.now() - start).toBeLessThan(2000);
+    expect(cpuNow() - start).toBeLessThan(2000);
   });
 });
 

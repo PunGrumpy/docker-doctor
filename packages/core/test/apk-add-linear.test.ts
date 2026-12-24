@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/index";
 import { cleanPackageCache } from "../src/rules/image-size";
+import { cpuNow } from "./cpu-time";
 
 const run = (line: string) =>
   cleanPackageCache.check(
@@ -35,9 +36,9 @@ describe("apk add --no-cache matching", () => {
   test("checks a 400,000 character line of repeated apk add in linear time", () => {
     const line = `RUN ${"apk add ".repeat(50_000)}`;
 
-    const start = performance.now();
+    const start = cpuNow();
     const diagnostics = run(line);
-    const elapsed = performance.now() - start;
+    const elapsed = cpuNow() - start;
 
     expect(diagnostics).toHaveLength(1);
     // The quadratic version took 8 s. The bound is loose because CI
@@ -48,9 +49,9 @@ describe("apk add --no-cache matching", () => {
   test("checks a 400,000 character line of repeated apk options in linear time", () => {
     const line = `RUN apk ${"--x ".repeat(50_000)}${"apk --y ".repeat(25_000)}add`;
 
-    const start = performance.now();
+    const start = cpuNow();
     const diagnostics = run(line);
-    const elapsed = performance.now() - start;
+    const elapsed = cpuNow() - start;
 
     expect(diagnostics).toHaveLength(1);
     expect(elapsed).toBeLessThan(1000);
