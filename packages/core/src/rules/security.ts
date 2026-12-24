@@ -1,4 +1,8 @@
-import { isPinnedGitSource, parseCopyArgs } from "../parsers/add-args";
+import {
+  isPinnedGitSource,
+  isRemoteSource,
+  parseCopyArgs,
+} from "../parsers/add-args";
 import { splitBuilderFlags } from "../parsers/builder-flags";
 import {
   DOCKERFILE_FRONTENDS,
@@ -297,10 +301,6 @@ export const pinImageVersion: DockerfileRule = {
     "Pin images in FROM, COPY --from and RUN --mount to a specific tag or digest",
 };
 
-// Docker reads a source as remote only when it begins with one of these,
-// in lower case. Anything else is a path in the build context.
-const REMOTE_ADD_PREFIXES = ["http://", "https://", "git@"] as const;
-
 // How a finding names a remote source nothing verifies, or undefined when the
 // source is a local path or a Git source pinned to a commit.
 const describeUnverifiedSource = ({
@@ -310,8 +310,7 @@ const describeUnverifiedSource = ({
   const resolved = word?.text ?? written;
 
   const isUnverified =
-    REMOTE_ADD_PREFIXES.some((prefix) => resolved.startsWith(prefix)) &&
-    ![resolved, written].some(isPinnedGitSource);
+    isRemoteSource(resolved) && ![resolved, written].some(isPinnedGitSource);
 
   if (!isUnverified) {
     return undefined;
