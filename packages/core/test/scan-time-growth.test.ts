@@ -1,0 +1,96 @@
+import { describe, expect, test } from "bun:test";
+
+import { createComposeLocator } from "../src/parsers/compose-parser";
+import { leastCpuMilliseconds } from "./cpu-time";
+
+// Each input is read at a size and at four times that size. Linear work takes
+// about 4 times as long, quadratic work about 16 times.
+const GROWTH = 4;
+const LIMIT = 8;
+const TIMEOUT_MS = 120_000;
+
+const repeat = (count: number, line: (index: number) => string): string =>
+  Array.from({ length: count }, (_, index) => line(index)).join("");
+
+const locateEach = (
+  content: string,
+  count: number,
+  path: (index: number) => (string | number)[]
+): void => {
+  const locate = createComposeLocator(content);
+
+  for (let index = 0; index < count; index += 1) {
+    expect(locate(path(index))).toBeDefined();
+  }
+};
+
+// Prepares an input of a size, and returns the work whose time counts.
+type Prepare = (size: number) => () => void;
+
+const INPUTS: [name: string, size: number, prepare: Prepare][] = [
+  [
+    "the lines of findings in many documents",
+    250,
+    (size) => {
+      const documents = repeat(
+        size,
+        (index) => `services:\n  s${index}:\n    image: a\n---\n`
+      );
+
+      return () => {
+        locateEach(`${documents}x-a: 1\n`, size, (index) => [
+          "services",
+          `s${index}`,
+          "image",
+        ]);
+      };
+    },
+  ],
+  [
+    "the lines of the items of a long list",
+    1000,
+    (size) => {
+      const items = repeat(size, (index) => `      - /a${index}:/b${index}\n`);
+      const content = `services:\n  web:\n    volumes:\n${items}`;
+
+      return () => {
+        locateEach(content, size, (index) => [
+          "services",
+          "web",
+          "volumes",
+          index,
+        ]);
+      };
+    },
+  ],
+  [
+    "the lines of the keys of a long list",
+    500,
+    (size) => {
+      const items = repeat(size, (index) => `      - K${index}=v\n`);
+      const content = `services:\n  web:\n    environment:\n${items}`;
+
+      return () => {
+        locateEach(content, size, (index) => [
+          "services",
+          "web",
+          "environment",
+          `K${index}`,
+        ]);
+      };
+    },
+  ],
+];
+
+describe("the time a scan takes grows with the length of the input", () => {
+  test.each(INPUTS)(
+    "%s",
+    (_name, size, prepare) => {
+      const short = leastCpuMilliseconds(prepare(size));
+      const long = leastCpuMilliseconds(prepare(size * GROWTH));
+
+      expect(long / short).toBeLessThan(LIMIT);
+    },
+    TIMEOUT_MS
+  );
+});
