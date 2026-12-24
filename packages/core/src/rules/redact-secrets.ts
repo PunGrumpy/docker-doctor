@@ -1205,7 +1205,9 @@ const inEachCommand =
   (text, escapeCharacter) => {
     const commands = findQuotedCommands(
       escapeCharacter === "`"
-        ? text.replaceAll(ESCAPED_BY_BACKTICK_RE, "__")
+        ? text.replaceAll(ESCAPED_BY_BACKTICK_RE, (escaped) =>
+            "_".repeat(escaped.length)
+          )
         : text
     );
 
