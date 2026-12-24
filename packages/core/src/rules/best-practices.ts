@@ -22,7 +22,11 @@ import type {
   RuleCategory,
 } from "../types/index";
 import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
-import { isApt, readPackageCommands } from "./package-managers";
+import {
+  isApt,
+  packageOptionWidth,
+  readPackageCommands,
+} from "./package-managers";
 import type { PackageCommand } from "./package-managers";
 
 const BEST_PRACTICES = "Best Practices" satisfies RuleCategory;
@@ -596,13 +600,11 @@ export const avoidRunCd: DockerfileRule = {
   message: "Avoid changing directories with cd in RUN",
 };
 
-// The subcommand is optional, so that a name and its options are read past at
-// once. A line that repeats the name inside its options would otherwise be
-// read to its end from each of them.
-const PACKAGE_LIST_STARTS = [
-  /(?<![\w-])(?:apt-get|yum|dnf)(?:\s+-[^\s;&|]+)*(?<subcommand>\s+install\b)?/gu,
-  /(?<![\w-])apk(?:\s+-[^\s;&|]+)*(?<subcommand>\s+add\b)?/gu,
-];
+const PACKAGE_MANAGER_RE =
+  /(?<![\w-])(?:apk|apt(?:-get)?|dnf5?|microdnf|yum)(?!\S)/gu;
+
+// Every other manager of the pattern installs with `install`.
+const APK_INSTALL_VERB = "add";
 
 const SHELL_SEPARATOR_RE = /[;|]|&&/u;
 
@@ -630,58 +632,30 @@ const UNCONTINUED_NEWLINE_RE = /\r\n(?<!\\[ \t]*\r\n)|\n(?<!\\[ \t]*\n)/u;
 // A backslash at the end of a shell comment does not continue it.
 const COMMENT_LINE_RE = /^[ \t]*#.*$/gmu;
 
-// Options whose value is the next word, as listed in apt-get(8), apk(8) and
-// apk-add(8). `apk add --virtual .build-deps gcc` names a group, not a
-// package.
-const APT_GET_VALUE_OPTIONS = new Set([
-  "-a",
-  "--host-architecture",
-  "-c",
-  "--config-file",
-  "-o",
-  "--option",
-  "-P",
-  "--build-profiles",
-  "-t",
-  "--target-release",
-  "--default-release",
-  "--with-source",
-]);
+// `$PHP` in `$PHP-cli`, or the whole of `$PACKAGES`.
+const LEADING_EXPANSION_RE = /^\$(?:\w+|\{[^}]*\})/u;
 
-const APK_VALUE_OPTIONS = new Set([
-  "--arch",
-  "--cache-dir",
-  "--cache-max-age",
-  "--keys-dir",
-  "-p",
-  "--root",
-  "--repositories-file",
-  "-X",
-  "--repository",
-  "--repository-config",
-  "--timeout",
-  "-t",
-  "--virtual",
-]);
+const SUBSTITUTION_START_RE = /\$\(|\u0060/u;
+const SUBSTITUTION_EDGE_RE = /\$\(|[()\u0060]/gu;
 
-const NO_VALUE_OPTIONS = new Set<string>();
+// How many substitutions are open behind a word, as in `$(cat list.txt)`. The
+// names that one prints are not known.
+const openSubstitutions = (word: string, open: number): number => {
+  let depth = open;
 
-const valueOptionsFor = (command: string): Set<string> => {
-  if (command.startsWith("apt-get")) {
-    return APT_GET_VALUE_OPTIONS;
+  for (const [edge] of word.matchAll(SUBSTITUTION_EDGE_RE)) {
+    const isClosing = edge === ")" || (edge === "`" && depth > 0);
+
+    depth = Math.max(0, depth + (isClosing ? -1 : 1));
   }
 
-  if (command.startsWith("apk")) {
-    return APK_VALUE_OPTIONS;
-  }
-
-  return NO_VALUE_OPTIONS;
+  return depth;
 };
 
 interface PackageList {
   names: string[];
   spansLines: boolean;
-  /** Where the list ends, counted from the install verb. */
+  /** Where the list ends, counted from the name of the manager. */
   end: number;
 }
 
@@ -690,25 +664,38 @@ const LIST_END_RES = [SHELL_SEPARATOR_RE, REDIRECT_RE, TEMPLATE_TAG_RE];
 // The words after the install verb up to the next shell separator or template
 // tag, minus options, their values and continuation backslashes. Everything
 // past that point is not part of the list, or is not known.
-const readPackageList = (verb: string, rest: string): PackageList => {
+const readPackageList = (manager: string, rest: string): PackageList => {
+  const installVerb = manager === "apk" ? APK_INSTALL_VERB : "install";
   const names: string[] = [];
-  const valueOptions = valueOptionsFor(verb);
   let firstIndex = 0;
   let lastIndex = 0;
   let end = rest.length;
-  let isOptionValue = false;
+  let optionValues = 0;
+  let depth = 0;
+  let isInstall = false;
 
   for (const { 0: word, index } of rest.matchAll(WORD_RE)) {
-    if (LIST_END_RES.some((regex) => regex.test(word))) {
+    const wasOpen = depth > 0;
+    const isOption = optionValues === 0 && word.startsWith("-");
+    const isVerb = !isInstall && !isOption && optionValues === 0;
+
+    if (
+      (isVerb && word !== installVerb) ||
+      (!wasOpen && LIST_END_RES.some((regex) => regex.test(word)))
+    ) {
       end = index;
       break;
     }
 
-    if (isOptionValue) {
-      isOptionValue = false;
-    } else if (word.startsWith("-")) {
-      isOptionValue = valueOptions.has(word);
-    } else {
+    depth = openSubstitutions(word, depth);
+
+    if (optionValues > 0) {
+      optionValues -= 1;
+    } else if (isOption) {
+      optionValues = packageOptionWidth(manager, word) - 1;
+    } else if (isVerb) {
+      isInstall = true;
+    } else if (!wasOpen && !SUBSTITUTION_START_RE.test(word)) {
       if (names.length === 0) {
         firstIndex = index;
       }
@@ -732,10 +719,20 @@ const readPackageList = (verb: string, rest: string): PackageList => {
 
 // The default comparator orders by code unit, so the verdict does not depend
 // on the machine's locale.
+//
+// `$PACKAGES` has no known place among the names, but `$PHP-cli` stands before
+// `$PHP-fpm`.
 const isSorted = (names: string[]): boolean => {
-  const sorted = names.toSorted();
+  const lastNames = new Map<string, string>();
 
-  return names.every((name, index) => name === sorted[index]);
+  return names.every((name) => {
+    const prefix = LEADING_EXPANSION_RE.exec(name)?.[0] ?? "";
+    const last = lastNames.get(prefix);
+
+    lastNames.set(prefix, name);
+
+    return last === undefined || last <= name;
+  });
 };
 
 const hasUnsortedMultilineList = (raw: string): boolean => {
@@ -746,18 +743,12 @@ const hasUnsortedMultilineList = (raw: string): boolean => {
   for (const command of commands) {
     let listEnd = 0;
 
-    const starts = PACKAGE_LIST_STARTS.flatMap((pattern) =>
-      [...command.matchAll(pattern)].filter(
-        ({ groups }) => groups?.subcommand !== undefined
-      )
-    ).toSorted((a, b) => a.index - b.index);
-
-    for (const { 0: verb, index } of starts) {
-      // An install verb among the words of a list is read once, which keeps
-      // the scan linear.
+    for (const { 0: name, index } of command.matchAll(PACKAGE_MANAGER_RE)) {
+      // A manager among the words of a list is read once, which keeps the scan
+      // linear.
       if (index >= listEnd) {
-        const start = index + verb.length;
-        const list = readPackageList(verb, command.slice(start));
+        const start = index + name.length;
+        const list = readPackageList(name, command.slice(start));
 
         if (list.spansLines && !isSorted(list.names)) {
           return true;

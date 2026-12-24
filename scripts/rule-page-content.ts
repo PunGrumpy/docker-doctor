@@ -707,6 +707,8 @@ export const rulePageContent: RulePages = {
     },
     intro:
       "A long unsorted package list in a `RUN apt-get install` or `apk add` turns every change into a hunt: is `libpq-dev` already in here? Did two branches both append `git` at the end? This rule suggests keeping multi-line package lists sorted alphabetically.",
+    notes:
+      "The rule reads the lists of `apt`, `apt-get`, `apk`, `dnf`, `yum` and `microdnf`. Versions, options and their values are not compared, and neither are names it cannot know, such as `$EXTRA_PACKAGES` or `$(cat packages.txt)`.",
     why: "Sorted lists make duplicates impossible to miss, merge conflicts rarer (two branches appending to the same last line is the classic conflict), and reviews instant — a one-line diff in a sorted list is exactly the package that changed. It's the same reason import statements get sorted. Zero runtime effect, purely a maintainability win, and `docker-doctor` only asks for it once the list spans multiple lines.",
   },
 

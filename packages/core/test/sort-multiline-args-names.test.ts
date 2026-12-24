@@ -202,3 +202,39 @@ test("sort-multiline-args reads a 200,000 character list in linear time", () => 
   expect(reported).toBe(false);
   expect(elapsed).toBeLessThan(1000);
 });
+
+describe("sort-multiline-args reads the install command of each manager", () => {
+  const MANAGERS = [
+    "apt install -y",
+    "apt-get install -t bookworm-backports -y",
+    "apt-get -o Acquire::Retries=3 install",
+    "apk --no-cache add --virtual .z-deps",
+    "apk add -t .z-deps",
+    "dnf install -y --enablerepo powertools",
+    "dnf5 --setopt install_weak_deps=False install",
+    "microdnf install -y",
+    "yum install -y --disablerepo zzz",
+  ];
+
+  test.each(MANAGERS)("%s", (command) => {
+    expect(reports([`RUN ${command} \\`, "  curl \\", "  git"])).toBe(false);
+    expect(reports([`RUN ${command} \\`, "  git \\", "  curl"])).toBe(true);
+  });
+
+  test.each(["$PACKAGES", `\${PACKAGES}`, "$(cat list.txt)", "`cat a | b`"])(
+    "and does not know the names of %s",
+    (names) => {
+      expect(
+        reports([`${APT} \\`, "  curl \\", "  git \\", `  ${names}`])
+      ).toBe(false);
+      expect(
+        reports([`${APT} \\`, `  ${names} \\`, "  git \\", "  curl"])
+      ).toBe(true);
+    }
+  );
+
+  test("but compares the names that share a variable", () => {
+    expect(reports([`${APT} \\`, "  $PHP-fpm \\", "  $PHP-cli"])).toBe(true);
+    expect(reports([`${APT} \\`, "  $PHP-cli \\", "  $PHP-fpm"])).toBe(false);
+  });
+});
