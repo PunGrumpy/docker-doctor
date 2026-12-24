@@ -253,6 +253,10 @@ describe("a credential file that a Dockerfile writes", () => {
       ["<password>***</password>"],
     ],
     [
+      [`<password><!-- new --><![CDATA[<!--${VALUE}-->]]></password>`],
+      ["<password>***</password>"],
+    ],
+    [
       [`<server><!-- <password>${VALUE}</password> --></server>`],
       ["<server><!-- <password>***</password> --></server>"],
     ],
@@ -398,6 +402,7 @@ describe("the text of a secret element in an XML file", () => {
         ["", ""],
         ["<![CDATA[", "]]>"],
         ["<![CDATA[a]]]]><![CDATA[>", "]]>b"],
+        ["<![CDATA[<!--", "-->]]>"],
         ["<!-- old -->", ""],
         ["", "<!-- a > b --><!-- c -->"],
       ],

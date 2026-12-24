@@ -385,7 +385,8 @@ const JSON_PAIR_RE = /"(?<key>[\w.-]+)"\s*:\s*"(?<value>(?:[^"\\]|\\.)+)/gsu;
 // as `<\/token>`. The text can stand beside a comment or in CDATA sections. A few
 // of them at most, because a tag inside of one reads those behind it.
 const XML_COMMENT = String.raw`<!--(?:(?!-->|<!--)[\s\S])*-->`;
-const CDATA = String.raw`<!\[CDATA\[(?:(?!\]\]>|<!\[CDATA\[)[\s\S])*\]\]>`;
+const CDATA_TEXT = String.raw`(?:(?!\]\]>|<!\[CDATA\[)[\s\S])*`;
+const CDATA = String.raw`<!\[CDATA\[${CDATA_TEXT}\]\]>`;
 const XML_TEXT = String.raw`[^<]*(?:(?:${XML_COMMENT}|${CDATA})[^<]*){0,4}`;
 const XML_TAG = String.raw`<(?<name>(?:[\w.-]+:)?(?<key>[\w.-]+))(?:\s[^<>]*)?>`;
 const XML_VALUE = String.raw`(?<value>${XML_TEXT})(?=<\\*/\k<name>\s*>)`;
@@ -505,13 +506,15 @@ const isFileSecret = (value: string): boolean =>
 const isSecretSetting = ({ key = "", value = "" }: Groups): boolean =>
   looksSecret(key) && isFileSecret(withoutComment(value).trimEnd());
 
+// What looks like a comment inside a CDATA section is text.
 const XML_MARKS_RE = new RegExp(
-  String.raw`${XML_COMMENT}|<!\[CDATA\[|\]\]>`,
+  String.raw`${XML_COMMENT}|<!\[CDATA\[(?<text>${CDATA_TEXT})\]\]>`,
   "gu"
 );
 
 const isSecretElement = ({ key = "", value = "" }: Groups): boolean =>
-  looksSecret(key) && isFileSecret(value.replaceAll(XML_MARKS_RE, "").trim());
+  looksSecret(key) &&
+  isFileSecret(value.replaceAll(XML_MARKS_RE, "$<text>").trim());
 
 const isSecretEnv = ({ key = "", value = "" }: Groups): boolean =>
   looksSecret(key) && isMaskedSecretValue(value.trimEnd());
