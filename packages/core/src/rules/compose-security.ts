@@ -12,6 +12,7 @@ import type {
   ComposeValue,
   Diagnostic,
 } from "../types/index";
+import { deviceRisks, normalizeCapability } from "./compose-devices";
 import { composeFileMounts } from "./compose-file-mounts";
 import { inheritedSockets, isReadOnlyProxy } from "./compose-inherited-sockets";
 import type { HostPathScope, VolumeMount } from "./compose-mounts";
@@ -47,17 +48,6 @@ import {
   isLiteralComposeSecretValue,
   isSecretKey,
 } from "./secret-keywords";
-
-const CAP_PREFIX = /^CAP_/u;
-
-// Compose passes `cap_add` to Docker, which reads names in any case and
-// with or without the `CAP_` prefix. An entry that still depends on a
-// variable is unknown and normalizes to "", which names no capability.
-const normalizeCapability = (entry: string): string =>
-  (resolvedComposeString(entry) ?? "")
-    .trim()
-    .toUpperCase()
-    .replace(CAP_PREFIX, "");
 
 export const noPrivilegedService: ComposeRule = {
   category: "Compose",
@@ -241,12 +231,25 @@ export const noWeakenedConfinement: ComposeRule = {
           }
         }
       }
+
+      for (const { entry, field, index, risk } of deviceRisks(config)) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `Service ${label} sets ${field} '${entry}', which ${risk}.`,
+            this.help,
+            context?.locate?.([...path, field, index])
+          )
+        );
+      }
     }
 
     return diagnostics;
   },
   defaultSeverity: "warning",
-  help: "Remove the capability or the `security_opt` entry. If the service needs one specific thing, grant that instead, such as a single device in `devices`.",
+  help: "Remove the capability, the `security_opt` entry or the device. If the service needs one specific thing, grant that instead, such as a single device in `devices`.",
   key: "docker-doctor/no-weakened-confinement",
   message: "Do not weaken container confinement",
 };
