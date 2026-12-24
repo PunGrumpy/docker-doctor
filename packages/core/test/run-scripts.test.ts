@@ -169,6 +169,16 @@ test("avoid-run-cd reads the script of a `bash -c`", () => {
   expect(findings(avoidRunCd, "RUN bash -c \"echo 'cd /app'\"")).toBe(0);
 });
 
+test.each([
+  'useradd app && su app -c "cd /src && make"',
+  'dir=$(mktemp -d) && bash -c "cd $dir && make" && rm -r $dir',
+])(
+  "avoid-run-cd leaves the cd of one shell among other commands: %s",
+  (run) => {
+    expect(findings(avoidRunCd, `RUN ${run}`)).toBe(0);
+  }
+);
+
 test.each(
   [
     "$(",
