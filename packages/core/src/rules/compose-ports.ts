@@ -1,4 +1,5 @@
 import {
+  composeField,
   isComposeMapping,
   isComposeNumber,
   isComposeSequence,
@@ -84,31 +85,67 @@ const bindsAllInterfaces = (address: string): boolean => {
 // part before them as the host IP, so an unbracketed `::1` is still loopback.
 const PORT_PART_COUNT = 2;
 
-export const publishedOnAllInterfaces = (entry: ComposeValue): boolean => {
+// The host address an entry of `ports` names, "" when it names none.
+const portAddress = (entry: ComposeValue): string | undefined => {
   if (isComposeNumber(entry)) {
-    return true;
+    return "";
   }
 
   if (isComposeString(entry)) {
-    const parts = splitOnTopLevelColons(entry);
-
-    return (
-      parts.length <= PORT_PART_COUNT ||
-      bindsAllInterfaces(parts.slice(0, -PORT_PART_COUNT).join(":"))
-    );
+    return splitOnTopLevelColons(entry).slice(0, -PORT_PART_COUNT).join(":");
   }
 
   if (isComposeMapping(entry)) {
-    const hostIp = entry.host_ip;
+    const hostIp = entry.host_ip ?? "";
 
-    if (isComposeString(hostIp)) {
-      return bindsAllInterfaces(hostIp);
-    }
-
-    return hostIp === undefined || hostIp === null;
+    return isComposeString(hostIp) ? hostIp : undefined;
   }
 
-  return false;
+  return undefined;
+};
+
+export const publishedOnAllInterfaces = (
+  entry: ComposeValue,
+  defaultAddress = ""
+): boolean => {
+  const address = portAddress(entry);
+
+  return (
+    address !== undefined &&
+    bindsAllInterfaces(address === "" ? defaultAddress : address)
+  );
+};
+
+const HOST_BINDING = "com.docker.network.bridge.host_binding_ipv4";
+
+const networkNames = ({ networks }: ComposeMapping): string[] => {
+  if (isComposeMapping(networks)) {
+    return Object.keys(networks);
+  }
+
+  return isComposeSequence(networks)
+    ? networks.filter((name) => isComposeString(name))
+    : [];
+};
+
+// The address a port without one binds to, "" for every interface. A bridge
+// network can set its own, and Docker uses that of one of the networks a
+// service is on, so all of them have to name one.
+const defaultAddress = (
+  config: ComposeMapping,
+  project: ComposeValue
+): string => {
+  const names = networkNames(config);
+  const networks = composeField(project, "networks");
+
+  const addresses = (names.length === 0 ? ["default"] : names).map((name) => {
+    const options = composeField(composeField(networks, name), "driver_opts");
+    const address = composeField(options, HOST_BINDING);
+
+    return isComposeString(address) ? address : "";
+  });
+
+  return addresses.find(bindsAllInterfaces) ?? addresses[0] ?? "";
 };
 
 /**
@@ -300,20 +337,42 @@ const openWebuiAuthOff = (config: ComposeMapping): boolean => {
   return !resolved.includes("$") && resolved.toLowerCase() !== "true";
 };
 
+const OLLAMA_HOST = "OLLAMA_HOST";
+const SURROUNDING_QUOTES = /^["']|["']$/gu;
+const URL_SCHEME = /^[a-z]+:\/\//iu;
+
+const LOOPBACK_LISTENER =
+  /^(?:::1|(?:127(?:\.\d+){3}|localhost|\[::1\])(?::\d+)?)\/?$/iu;
+
+// `OLLAMA_HOST` is the address Ollama listens on, with or without a scheme and
+// a port (ollama `envconfig/config.go`). On loopback only the containers that
+// share its network, or the host on `network_mode: host`, reach it.
+const ollamaOnLoopback = (config: ComposeMapping): boolean => {
+  const address = environmentVariables(config).get(OLLAMA_HOST) ?? "";
+
+  return LOOPBACK_LISTENER.test(
+    applyFoldsAndDefaults(address)
+      .trim()
+      .replaceAll(SURROUNDING_QUOTES, "")
+      .replace(URL_SCHEME, "")
+  );
+};
+
 interface UnauthenticatedService {
-  hasAuth: (config: ComposeMapping) => boolean;
+  /** Whether a client needs a login, or none can reach the server. */
+  isClosed: (config: ComposeMapping) => boolean;
   product: string;
   repository: string;
 }
 
 const UNAUTHENTICATED_SERVICES: readonly UnauthenticatedService[] = [
   {
-    hasAuth: () => false,
+    isClosed: ollamaOnLoopback,
     product: "Ollama",
     repository: "ollama/ollama",
   },
   {
-    hasAuth: (config) =>
+    isClosed: (config) =>
       QDRANT_API_KEYS.some((key) => hasEnvironmentKey(config, key)) ||
       hasEnvFile(config) ||
       mountsQdrantConfig(config),
@@ -321,17 +380,17 @@ const UNAUTHENTICATED_SERVICES: readonly UnauthenticatedService[] = [
     repository: "qdrant/qdrant",
   },
   {
-    hasAuth: (config) => !allowsUnauthenticated(config),
+    isClosed: (config) => !allowsUnauthenticated(config),
     product: "MCP gateway",
     repository: MCP_GATEWAY_REPOSITORY,
   },
   {
-    hasAuth: () => false,
+    isClosed: () => false,
     product: "Docker Model Runner",
     repository: "docker/model-runner",
   },
   {
-    hasAuth: (config) => !openWebuiAuthOff(config),
+    isClosed: (config) => !openWebuiAuthOff(config),
     product: "Open WebUI",
     repository: "open-webui/open-webui",
   },
@@ -367,14 +426,15 @@ const exposedProduct = (config: ComposeMapping): string | undefined => {
     (service) => service.repository === repository
   );
 
-  return row && !row.hasAuth(config) ? row.product : undefined;
+  return row && !row.isClosed(config) ? row.product : undefined;
 };
 
 export const isHostNetwork = (config: ComposeMapping): boolean =>
   resolvedComposeString(config.network_mode)?.trim().toLowerCase() === "host";
 
 const exposingPath = (
-  config: ComposeMapping
+  config: ComposeMapping,
+  project: ComposeValue
 ): (string | number)[] | undefined => {
   if (isHostNetwork(config)) {
     return ["network_mode"];
@@ -386,7 +446,11 @@ const exposingPath = (
     return undefined;
   }
 
-  const index = ports.findIndex((entry) => publishedOnAllInterfaces(entry));
+  const address = defaultAddress(config, project);
+
+  const index = ports.findIndex((entry) =>
+    publishedOnAllInterfaces(entry, address)
+  );
 
   return index === -1 ? undefined : ["ports", index];
 };
@@ -408,7 +472,8 @@ const sharedNetworkService = (config: ComposeMapping): string | undefined => {
 // a loop, so a hostile chain of thousands of services stays linear and does
 // not overflow the stack.
 const publisherResolver = (
-  services: ReadonlyMap<string, ComposeMapping>
+  services: ReadonlyMap<string, ComposeMapping>,
+  project: ComposeValue
 ): ((name: string) => string | undefined) => {
   const memo = new Map<string, string | undefined>();
 
@@ -432,7 +497,8 @@ const publisherResolver = (
       }
 
       if (config !== undefined && shared === undefined) {
-        publisher = exposingPath(config) === undefined ? undefined : current;
+        publisher =
+          exposingPath(config, project) === undefined ? undefined : current;
       }
 
       current = shared;
@@ -458,6 +524,7 @@ interface Exposure {
 const exposure = (
   name: string,
   config: ComposeMapping,
+  project: ComposeValue,
   publisherOf: (name: string) => string | undefined
 ): Exposure | undefined => {
   const product = exposedProduct(config);
@@ -467,7 +534,7 @@ const exposure = (
   }
 
   const noAuth = `${product} has no authentication here. Anyone who can reach this host can use it.`;
-  const path = exposingPath(config);
+  const path = exposingPath(config, project);
 
   if (path !== undefined) {
     return {
@@ -492,12 +559,15 @@ export const noExposedUnauthenticatedService: ComposeRule = {
   check(composeContent, file, context) {
     const diagnostics: Diagnostic[] = [];
 
+    const project = context?.project ?? composeContent;
+
     const publisherOf = publisherResolver(
-      new Map(composeServices(context?.project ?? composeContent))
+      new Map(composeServices(project)),
+      project
     );
 
     for (const [name, config] of composeServices(composeContent)) {
-      const found = exposure(name, config, publisherOf);
+      const found = exposure(name, config, project, publisherOf);
 
       if (found !== undefined) {
         diagnostics.push(
