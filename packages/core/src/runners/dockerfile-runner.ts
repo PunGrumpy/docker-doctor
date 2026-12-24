@@ -1,3 +1,4 @@
+import { readOnbuildTrigger } from "../parsers/onbuild-trigger";
 import { allDockerfileRules } from "../rules/index";
 import { onbuildTriggerRules } from "../rules/security";
 import type {
@@ -9,8 +10,6 @@ import type {
 import { isAnalyzableDockerfile } from "./analyzable";
 import { resolveSeverity } from "./resolve-severity";
 
-const TRIGGER_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>\S[\s\S]*)$/u;
-
 // Each `ONBUILD <INSTRUCTION> <args>` followed by its trigger as an
 // instruction of its own, on the same line. A heredoc trigger keeps its
 // header so rules read the body as data, as they do for `ADD <<EOF`.
@@ -18,18 +17,18 @@ const withOnbuildTriggers = (
   instructions: DockerfileInstruction[]
 ): DockerfileInstruction[] =>
   instructions.flatMap((inst) => {
-    const groups =
+    const read =
       inst.instruction === "ONBUILD"
-        ? TRIGGER_RE.exec(inst.args.trim())?.groups
-        : undefined;
+        ? readOnbuildTrigger(inst.args.trimEnd())
+        : null;
 
-    if (groups === undefined) {
+    if (read === null) {
       return [inst];
     }
 
     const trigger: DockerfileInstruction = {
-      args: groups.args,
-      instruction: groups.inst.toUpperCase(),
+      args: read.args,
+      instruction: read.instruction,
       line: inst.line,
       raw: inst.raw,
     };
@@ -37,7 +36,7 @@ const withOnbuildTriggers = (
     const heredocHeader =
       inst.heredocHeader === undefined
         ? undefined
-        : TRIGGER_RE.exec(inst.heredocHeader.trim())?.groups?.args;
+        : readOnbuildTrigger(inst.heredocHeader.trimEnd())?.args;
 
     if (heredocHeader !== undefined) {
       trigger.heredocHeader = heredocHeader;

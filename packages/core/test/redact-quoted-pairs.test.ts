@@ -72,7 +72,6 @@ test.each(LINES)("a pair at the end of $name", (line) => {
 
 const PIECES = [
   "RUN",
-  "ENV",
   "curl",
   "&&",
   "|",
@@ -97,19 +96,38 @@ const PIECES = [
   `npm config set _authToken ${FAKE_VALUE}`,
 ] as const;
 
-test("the code frame masks a line as a message masks it", () => {
-  let state = 11;
+const randomLines = (seed: number, count: number): string[] => {
+  let state = seed;
 
-  for (let round = 0; round < 5000; round += 1) {
-    const pieces: string[] = [];
-
-    for (let count = 0; count < 6; count += 1) {
+  return Array.from({ length: count }, () =>
+    Array.from({ length: 6 }, () => {
       state = (state * 48_271) % 2_147_483_647;
-      pieces.push(PIECES[state % PIECES.length] ?? "");
-    }
 
-    const line = pieces.join(" ");
+      return PIECES[state % PIECES.length];
+    }).join(" ")
+  );
+};
 
-    expect(redactSecretLines([line])).toEqual([redactSecrets(line)]);
-  }
+test("the code frame masks a line as a message masks it", () => {
+  const lines = randomLines(11, 5000);
+
+  expect(lines.flatMap((line) => redactSecretLines([line]))).toEqual(
+    lines.map(redactSecrets)
+  );
+});
+
+const countValues = (text: string): number => text.split(FAKE_VALUE).length - 1;
+
+// An ENV may hide more in the frame. A quote that nothing closes takes the rest
+// of the line into the value.
+test("the code frame of an ENV shows no value that a message hides", () => {
+  const lines = randomLines(12, 5000).map((line) => `ENV ${line}`);
+
+  expect(
+    lines.filter(
+      (line) =>
+        countValues(redactSecretLines([line]).join("\n")) >
+        countValues(redactSecrets(line))
+    )
+  ).toEqual([]);
 });
