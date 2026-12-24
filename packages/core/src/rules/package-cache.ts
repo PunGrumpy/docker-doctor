@@ -2,6 +2,7 @@ import { splitBuilderFlags } from "../parsers/builder-flags";
 import { PRINTERS, stringCommands } from "../parsers/printed-commands";
 import { baseName, readRunScript } from "../parsers/run-commands";
 import type { RunCommand } from "../parsers/run-commands";
+import { visitWithVariables } from "../parsers/stage-variables";
 import type { DockerfileInstruction } from "../types/index";
 import {
   isApt,
@@ -31,9 +32,15 @@ const MOUNT_FLAG = "--mount=";
 const MOUNT_TARGET_KEYS = new Set(["destination", "dst", "target"]);
 const UNSHIPPED_MOUNTS = new Set(["type=cache", "type=tmpfs"]);
 
-// A directory under a cache mount or a tmpfs is not in the layer, so nothing has
-// to be removed there. Docker's own apt example relies on that.
-export const unshippedTargets = (inst: DockerfileInstruction): string[] => {
+/**
+ * The directories of a cache mount or a tmpfs. They are not in the layer, so
+ * nothing has to be removed there. Docker's own apt example relies on that.
+ * BuildKit fills the variables of a `target` in, which is what `expand` does.
+ */
+export const unshippedTargets = (
+  inst: DockerfileInstruction,
+  expand: (text: string) => string
+): string[] => {
   const targets: string[] = [];
 
   for (const flag of splitBuilderFlags(inst.args, "\\").flags) {
@@ -46,7 +53,7 @@ export const unshippedTargets = (inst: DockerfileInstruction): string[] => {
         const equalsAt = option.indexOf("=");
 
         if (MOUNT_TARGET_KEYS.has(option.slice(0, equalsAt))) {
-          targets.push(option.slice(equalsAt + 1));
+          targets.push(expand(option.slice(equalsAt + 1)));
         }
       }
     }
@@ -55,9 +62,24 @@ export const unshippedTargets = (inst: DockerfileInstruction): string[] => {
   return targets;
 };
 
+/** The same for each RUN of a file that has any. */
+export const collectUnshippedTargets = (
+  instructions: DockerfileInstruction[]
+): ReadonlyMap<DockerfileInstruction, readonly string[]> => {
+  const targets = new Map<DockerfileInstruction, readonly string[]>();
+
+  visitWithVariables(instructions, (inst, { expand }) => {
+    if (inst.instruction === "RUN" && inst.args.includes(MOUNT_FLAG)) {
+      targets.set(inst, unshippedTargets(inst, expand));
+    }
+  });
+
+  return targets;
+};
+
 const segmentsOf = (path: string): string[] => path.split("/").filter(Boolean);
 
-const isSameOrAbove = (path: string, dir: string): boolean => {
+export const isSameOrAbove = (path: string, dir: string): boolean => {
   const parent = segmentsOf(path);
   const segments = segmentsOf(dir);
 
@@ -172,7 +194,10 @@ const FIND_ALL_OPTIONS = new Set([
 
 // `find /var/lib/apt/lists -mindepth 1 -delete`. Above the cache, a test such as
 // `-name "*.log"` may leave it alone.
-const findRemoves = (words: string[], cache: PackageCache): boolean => {
+export const findRemoves = (
+  words: string[],
+  dirs: readonly string[]
+): boolean => {
   const actionAt = words.findIndex((word) => FIND_ACTIONS.has(word));
   const tests = actionAt === -1 ? words : words.slice(0, actionAt);
 
@@ -189,7 +214,7 @@ const findRemoves = (words: string[], cache: PackageCache): boolean => {
     tests.some(
       (word) =>
         word.startsWith("/") &&
-        cache.dirs.some(
+        dirs.some(
           (dir) =>
             removedPart(word, dir) !== "none" &&
             (takesAll || isSameOrAbove(dir, word))
@@ -209,7 +234,7 @@ const removesCache = (
   }
 
   if (baseName(program) === "find") {
-    return findRemoves(patterns.slice(1), cache);
+    return findRemoves(patterns.slice(1), cache.dirs);
   }
 
   const at = words.findIndex((word) => baseName(word) === "rm");
@@ -224,7 +249,8 @@ const removesCache = (
  */
 export const findCacheLeft = (
   inst: DockerfileInstruction,
-  cache: PackageCache
+  cache: PackageCache,
+  unshipped: readonly string[]
 ): PackageCommand | undefined => {
   const { commands, hasFunction } = readRunScript(inst);
   let left: PackageCommand[] = [];
@@ -257,7 +283,7 @@ export const findCacheLeft = (
   if (
     left.length === 0 ||
     isCleanedInAnyOrder ||
-    unshippedTargets(inst).some((target) =>
+    unshipped.some((target) =>
       cache.dirs.some((dir) => isSameOrAbove(target, dir))
     )
   ) {
