@@ -1,4 +1,5 @@
 import { parseCopyArgs } from "../parsers/add-args";
+import { collectStages, shippedStages } from "../parsers/build-stages";
 import { parseExecForm } from "../parsers/exec-form";
 import { installsNodeProject, readNodeCommand } from "../parsers/node-packages";
 import {
@@ -373,49 +374,55 @@ export const orderLayers: DockerfileRule = {
   message: "Order layers to maximize build cache utility",
 };
 
+// The line and the length of each row of RUNs with nothing between them.
+const consecutiveRuns = (
+  instructions: DockerfileInstruction[]
+): { count: number; line: number }[] => {
+  const rows: { count: number; line: number }[] = [];
+  let isInRow = false;
+
+  for (const { instruction, line } of instructions) {
+    const row = rows.at(-1);
+
+    if (instruction !== "RUN") {
+      isInRow = false;
+    } else if (isInRow && row !== undefined) {
+      row.count += 1;
+    } else {
+      rows.push({ count: 1, line });
+      isInRow = true;
+    }
+  }
+
+  return rows;
+};
+
 export const minimizeLayers: DockerfileRule = {
   category: "Performance",
   check(instructions, file) {
+    const stages = collectStages(instructions);
+
+    // A fragment with no FROM has no stage to discard.
+    const shipped =
+      stages.length === 0
+        ? [instructions]
+        : shippedStages(stages).map((stage) => stage.instructions);
+
     const diagnostics: Diagnostic[] = [];
-    let consecutiveRunCount = 0;
-    let firstRunLine = -1;
 
-    for (const inst of instructions) {
-      if (inst.instruction === "RUN") {
-        if (consecutiveRunCount === 0) {
-          firstRunLine = inst.line;
-        }
-
-        consecutiveRunCount += 1;
-      } else {
-        if (consecutiveRunCount > 2) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              `Found ${consecutiveRunCount} consecutive RUN instructions starting at line ${firstRunLine}. Consider combining them into a single RUN layer.`,
-              this.help,
-              firstRunLine
-            )
-          );
-        }
-
-        consecutiveRunCount = 0;
+    for (const { count, line } of shipped.flatMap(consecutiveRuns)) {
+      if (count > 2) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `Found ${count} consecutive RUN instructions starting at line ${line}. Consider combining them into a single RUN layer.`,
+            this.help,
+            line
+          )
+        );
       }
-    }
-
-    if (consecutiveRunCount > 2) {
-      diagnostics.push(
-        createDiagnostic(
-          file,
-          this.key,
-          this.defaultSeverity,
-          `Found ${consecutiveRunCount} consecutive RUN instructions starting at line ${firstRunLine}. Consider combining them into a single RUN layer.`,
-          this.help,
-          firstRunLine
-        )
-      );
     }
 
     return diagnostics;

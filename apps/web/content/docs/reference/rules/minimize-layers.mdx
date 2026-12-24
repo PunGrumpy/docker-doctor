@@ -6,7 +6,7 @@ description: >-
   Too many RUN instructions bloat Docker images. When and how to combine consecutive RUN commands with && to reduce layers.
 ---
 
-Every `RUN` instruction commits a layer, and a layer only ever _adds_ bytes — files deleted in a later layer are hidden, not removed. A Dockerfile written as a long list of small `RUN` steps accumulates layers (and often stray intermediate files) that the final image drags around forever. This rule flags runs of consecutive `RUN` instructions that could be one.
+Every `RUN` instruction commits a layer, and a layer only ever _adds_ bytes — files deleted in a later layer are hidden, not removed. A Dockerfile written as a long list of small `RUN` steps accumulates layers (and often stray intermediate files) that the final image drags around forever. This rule flags runs of consecutive `RUN` instructions that could be one. A stage that the final image does not build on is not reported, because its layers are thrown away.
 
 ## What the rule catches
 
