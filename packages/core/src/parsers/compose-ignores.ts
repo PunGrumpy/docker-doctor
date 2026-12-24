@@ -114,7 +114,8 @@ const linesWithoutComments = (
 };
 
 interface LineMap {
-  // The first line below line n that holds content, at index n.
+  // The first line below line n that holds content, at index n. The prologue of
+  // the file holds none, so a comment above it covers the line below it.
   contentAfter: (number | undefined)[];
   // The first line that holds content, not counting the document prologue.
   firstContent: number;
@@ -142,6 +143,14 @@ const mapContentLines = (lines: string[]): LineMap => {
         firstContent = line;
       }
     }
+  }
+
+  if (firstContent > lines.length) {
+    return { contentAfter: [], firstContent };
+  }
+
+  for (let line = 1; line < firstContent; line += 1) {
+    contentAfter[line] = firstContent;
   }
 
   return { contentAfter, firstContent };
