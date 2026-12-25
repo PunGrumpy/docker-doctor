@@ -82,9 +82,9 @@ The comment has this form.
 ```
 
 - Name at least one rule, by its full key (`docker-doctor/no-root-user`) or its short name (`no-root-user`). There is no wildcard.
-- The reason after `--` is optional. `--verbose` prints it, and the report stores it in `suppressed[].reason`.
+- The reason after `--` is optional. `--verbose` prints it, and the report stores it in `suppressed[].reason`. Secrets in it are masked as `***`.
 - The first form covers one location. The `-file` form covers every finding of those rules in the file, including findings that have no line.
-- A rule name docker-doctor does not know prints a warning with the file and line on stderr. The other names in the same comment still apply. A comment with no rule name prints a warning and does nothing.
+- A rule name docker-doctor does not know prints a warning with the file and line on stderr, with secrets in the names masked as `***`. The other names in the same comment still apply. A comment with no rule name prints a warning and does nothing.
 - `--no-config` also ignores these comments. A comment in a repository you did not write is as author-controlled as its config file.
 
 ### In a Dockerfile

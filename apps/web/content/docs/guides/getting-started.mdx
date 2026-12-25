@@ -42,7 +42,9 @@ A base Compose file and the override beside it, such as `compose.yaml` and `comp
 
 An environment file such as `compose.prod.yaml` is judged merged over the base, as `docker compose -f compose.yaml -f compose.prod.yaml` runs it, when it extends a service the base defines. The default override is not merged in, because `-f` stops Compose from loading it. The base keeps its own findings, and the environment file reports what it adds or changes. An environment file that shares no service with the base is judged alone.
 
-docker-doctor reads a Compose file the way Compose does, including `<<` merge keys, the YAML tags `!!binary`, `!!omap`, `!!pairs` and `!!set`, and the line breaks Compose recognizes. A `!reset` or `!override` applies only where Compose applies it: a `!reset` on a key or inside an `!override` value is an ordinary value, and one below a `<<` at the top of a file finds no setting. A file that some versions of Compose read in another way is refused with exit code `2` and the line and column on stderr. That covers a comment above a value that stands no further right than the key or list item it belongs to, a tag that holds a comma or a bracket (`cap_add: [!,x ALL]`), an anchor name with `:` or `?` (`API_TOKEN: &a:value`), a `?` key in braces (`web: {?privileged: true}`), a merged mapping that sets one key twice through an alias or `!!binary`, a quoted value that ends its line at an escaped quote, and invalid base64 in `!!binary`.
+docker-doctor reads a Compose file the way Compose does, including `<<` merge keys, the YAML tags `!!binary`, `!!omap`, `!!pairs` and `!!set`, and the line breaks Compose recognizes. A null key in a mapping that `<<` merges is left out, with its value, as Compose leaves it out. A `!reset` or `!override` applies only where Compose applies it: a `!reset` on a key or inside an `!override` value is an ordinary value, and one below a `<<` at the top of a file finds no setting. A file that some versions of Compose read in another way is refused with exit code `2` and the line and column on stderr. That covers a comment above a value that stands no further right than the key or list item it belongs to, a tag that holds a comma or a bracket (`cap_add: [!,x ALL]`), an anchor name with `:` or `?` (`API_TOKEN: &a:value`), a `?` key in braces (`web: {?privileged: true}`), a mapping key that is a list or a mapping (`? [a, b]`), an empty or null mapping key (`~: {image: nginx}`), an alias whose value contains it (`command: &a [echo, *a]`), a merged mapping that sets one key twice through an alias or `!!binary`, a quoted value that ends its line at an escaped quote, and invalid base64 in `!!binary`. The error names the line and column and does not quote the file.
+
+A Dockerfile fails the scan with exit code `2` when a backslash right behind a keyword joins it to the keyword of the next line: `RUN\` above `USER node` reads as `RUNUSER`, which BuildKit refuses. Dockerfile and YAML parse errors name the line (and YAML also the column) and never quote the file, so a password, heredoc delimiter or `escape` value stays out of the output.
 
 docker-doctor doesn't scan files with other names, such as `Containerfile` or `Dockerfile-prod`. When no file matches, it says so instead of printing a score.
 
@@ -72,6 +74,8 @@ Add `--verbose` to see every finding with its file and line, a code frame, an ex
 ```bash
 npx @docker-doctor/cli@latest . --verbose
 ```
+
+Secrets in the code frame and in findings are masked as `***`.
 
 By default the scan exits non-zero when any `error`-severity diagnostic is present (see [exit codes](/docs/reference/cli#exit-codes)), which makes it a natural CI gate — after your first scan, docker-doctor will offer to wire up a GitHub Actions workflow for you.
 
