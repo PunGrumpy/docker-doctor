@@ -62,7 +62,7 @@ Findings are matched by their `fingerprint`, so adding lines above a finding or 
 - In a Dockerfile, the whole instruction at the finding's line, continuation lines included. Any edit to that instruction makes its findings new. A finding about the whole file, such as `no-root-user` or `require-healthcheck`, keeps its fingerprint until it is fixed.
 - In a Compose file, the key path at the finding's line, plus the value of a list item. Editing a list item, such as a `volumes` or `environment` entry, makes its findings new, and a comment inside the item does not. Changing the value of a key keeps them, so a `pin-service-image` finding stays existing when the image changes. Renaming a service or a key makes the findings under it new.
 
-Identical findings, such as two copies of one instruction, are told apart by their order in the file. If you add a copy above an existing one, the `new` flag lands on the lower one, which is the older finding.
+Identical findings on different lines, such as two copies of one instruction, are told apart by their order in the file. If you add a copy above an existing one, the `new` flag lands on the lower one, which is the older finding. A risky value written twice on one line, such as `cap_add: [ALL, ALL]`, is one finding and has one fingerprint.
 
 Scan the same directory both times, because fingerprints include each file's path from the scanned directory. Pass the same config flags, such as `--config` or `--no-config`, when you save the report and when you gate on it, because the config and ignore comments decide which findings the scan reports. Findings hidden by an ignore comment never count. A report from a release before schema 8 has no fingerprints, and docker-doctor refuses it with exit `1`. Save it again with the current release.
 
@@ -89,6 +89,8 @@ Scan the same directory both times, because fingerprints include each file's pat
 | `failures` | Files docker-doctor found but could not read or parse, each with its error `message`. |
 | `project` | The Dockerfiles, Compose files and `.dockerignore` files docker-doctor found. |
 | `timestamp` | When the scan ran, in ISO 8601. |
+
+A risky value written twice on one line, such as `cap_add: [ALL, ALL]`, `ENV TOKEN=a TOKEN=b` or a second `--network=host` on a `RUN`, is one finding in the terminal report, in `diagnostics` and in the score.
 
 `schemaVersion` changes when a field is added or removed, or when the score formula changes. Compare scores only between reports with the same version.
 

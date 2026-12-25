@@ -105,12 +105,12 @@ The line a finding points to decides which instruction the comment must sit abov
 
 | Rule | Reports at |
 | --- | --- |
-| [`no-root-user`](/docs/reference/rules/no-root-user) | The last `USER` or `FROM`, whichever leaves the final stage as root |
+| [`no-root-user`](/docs/reference/rules/no-root-user) | The last `USER` or `FROM`, whichever leaves the final stage as root; on a Dockerfile without a `FROM`, the last `USER` if it sets one, otherwise the first instruction |
 | [`use-multi-stage`](/docs/reference/rules/use-multi-stage) | The `FROM` |
-| [`require-labels`](/docs/reference/rules/require-labels) | The final stage's `FROM` |
+| [`require-labels`](/docs/reference/rules/require-labels) | The final stage's `FROM`; on a Dockerfile without a `FROM`, the first instruction |
 | [`require-healthcheck`](/docs/reference/rules/require-healthcheck), [`use-dockerignore`](/docs/reference/rules/use-dockerignore) | Line 1 of the file, whatever it holds |
 
-A comment above `CMD` can never suppress a finding reported at `FROM`. A comment can never sit above line 1, so the two rules in the last row take the `-file` form.
+A comment above `CMD` can never suppress a finding reported at `FROM`. A comment can never sit above line 1, so the two rules in the last row take the `-file` form. On a Dockerfile without a `FROM`, `no-root-user` points at the last `USER`, or at the first instruction when the file sets none, and `require-labels` points at the first instruction; a comment above that line silences them, and when it is line 1, use the `-file` form.
 
 ### In a Compose file
 
@@ -118,7 +118,11 @@ A comment that trails a line applies to that line. A comment on its own line app
 
 [`require-resource-limits`](/docs/reference/rules/require-resource-limits) and [`require-restart-policy`](/docs/reference/rules/require-restart-policy) report at the service key's line, so the comment sits on that line or on its own line above it.
 
-A finding on a key that comes from a YAML merge key (`<<: *base`) reports at the `<<` line of the mapping that merges it, so the comment sits on that line or on its own line above it.
+A finding on a key that comes from a YAML merge key (`<<: *base`) reports at the `<<` line of the mapping that merges it, also when the service writes a `!reset` for that setting, so the comment sits on that line or on its own line above it.
+
+A finding on a key written as an alias (`*flag : true`) reports at that key's line, so the comment sits on that line or on its own line above it.
+
+In a file with several YAML documents, a finding reports at the line of the value Compose keeps, which can be in an earlier document when a later one names the setting without a value or with a `!reset` that Compose does not apply. A setting whose `!reset` or `!override` tag Compose does not apply, such as a `!reset` inside an `!override` value or on a key, reports at its own line.
 
 A `#` inside a block scalar or a quoted string is text, not a comment.
 

@@ -22,6 +22,8 @@ Each diagnostic adds a penalty based on its severity:
 | `warning` | 4       |
 | `info`    | 1       |
 
+A risky value written twice on one line, such as `cap_add: [ALL, ALL]`, is one diagnostic and adds its penalty once.
+
 ## Averaged per file
 
 docker-doctor adds up the penalties and divides the total by the number of Dockerfiles and Compose files it analyzed. The score therefore describes a typical file in the project, and a clean file counts as much as a bad one.
