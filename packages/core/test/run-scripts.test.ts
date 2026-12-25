@@ -171,7 +171,7 @@ describe("a heredoc inside of a script", () => {
       ["x=$(cat <<IN", "a | b", "IN", ")"],
       ["cat <<IN && ls", "don't", "a | b", "IN"],
       ["sudo tee /bin/sh <<IN", "a | b", "IN"],
-      ["cat <<IN", "a | b"],
+      ["cat <<IN", "x \\", "IN", "a | b", "IN"],
     ].map((lines) => [lines])
   )("is a text: %j", (lines) => {
     expect(pipeFindings(inScript(...lines))).toBe(0);
@@ -187,6 +187,13 @@ describe("a heredoc inside of a script", () => {
       ["sudo -u app sh <<IN", "a | b", "IN"],
       ["su app <<IN", "a | b", "IN"],
       ["cat | bash <<A", "a | b", "A"],
+      ["cat <<'IN'", " \\_\\", "IN", "a | b"],
+      ["cat <<IN", " \\\\", "IN", "a | b"],
+      ["cat <<IN", "a | b"],
+      ["for ((i=1; i<9; i<<=1)); do ls; done", "a | b"],
+      ["for ((i=1<<2; i<9; i++)); do ls; done", "a | b"],
+      ["((i <<= 1))", "a | b"],
+      ["a[1<<2]=3", "a | b"],
     ].map((lines) => [lines])
   )("hides nothing else: %j", (lines) => {
     expect(pipeFindings(inScript(...lines))).toBe(1);
@@ -196,8 +203,12 @@ describe("a heredoc inside of a script", () => {
     expect(pipeFindings("cat <<A > /x && bash <<B\ntext\nA\na | b\nB")).toBe(1);
   });
 
-  test("is read in linear time", () => {
-    const run = "cat <<A <<B\nx\n".repeat(20_000);
+  test.each([
+    "cat <<A <<B\nx\n".repeat(20_000),
+    `${"cat <<A\n".repeat(20_000)}x \\\nA\n`,
+    Array.from({ length: 20_000 }, (_, at) => `cat <<A${at}\n`).join(""),
+    `cat <<A\n${"\\".repeat(200_000)}\nA\n`,
+  ])("is read in linear time", (run) => {
     const instructions = parseDockerfile(`RUN <<END\n${run}END\n`);
 
     expect(
