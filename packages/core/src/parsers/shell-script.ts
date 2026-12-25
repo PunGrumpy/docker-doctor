@@ -72,13 +72,17 @@ interface CommandFrame {
   words: string[];
 }
 
-type TextKind = "arithmetic" | "group" | "parameter" | "string";
+type TextKind = "arithmetic" | "array" | "group" | "parameter";
 
 // Text inside a word, up to the character that ends it. `depth` counts the
 // brackets that are still open.
 interface TextFrame {
   depth: number;
   kind: TextKind;
+}
+
+interface StringFrame {
+  kind: "string";
 }
 
 // A heredoc whose body starts behind the next line break.
@@ -96,7 +100,7 @@ interface Lexer {
   closers?: Map<number, number>;
   readonly commands: CommandFrame[];
   readonly events: ShellEvent[];
-  readonly frames: (CommandFrame | TextFrame)[];
+  readonly frames: (CommandFrame | StringFrame | TextFrame)[];
   hasFunction: boolean;
   heredocs: Heredoc[];
   readonly lastApostrophe: number;
@@ -147,6 +151,8 @@ const PLAIN_RE = /[^\s"#$&'();<>\\`|]+/uy;
 const PLAIN_IN_STRING_RE = /[^"$\\`]+/uy;
 const PLAIN_IN_PARAMETER_RE = /[^"$'\\`}]+/uy;
 const PLAIN_IN_BRACKETS_RE = /[^"$'()\\`]+/uy;
+const PLAIN_IN_ARRAY_RE = /[^\s"$'()\\`]+/uy;
+const ARRAY_BLANKS_RE = /\s(?:\s|\\\r?\n)*/uy;
 const CONTINUATION_RE = /\\\r?\n/uy;
 const COMMENT_RE = /[^\n]*/uy;
 const EMPTY_BRACKETS_RE = /\(\s*\)/uy;
@@ -417,7 +423,7 @@ const readApostrophes = (lexer: Lexer): void => {
 const openString = (lexer: Lexer): void => {
   addText(lexer, "", false);
   lexer.at += 1;
-  lexer.frames.push({ depth: 1, kind: "string" });
+  lexer.frames.push({ kind: "string" });
 };
 
 const readInString = (lexer: Lexer): void => {
@@ -453,18 +459,36 @@ const readInString = (lexer: Lexer): void => {
   }
 };
 
+const PLAIN_RES: Record<TextKind, RegExp> = {
+  arithmetic: PLAIN_IN_BRACKETS_RE,
+  array: PLAIN_IN_ARRAY_RE,
+  group: PLAIN_IN_BRACKETS_RE,
+  parameter: PLAIN_IN_PARAMETER_RE,
+};
+
+// Only a `#` at the start of a word opens a comment.
+const skipComment = (lexer: Lexer): void => {
+  if (lexer.text[lexer.at] === "#") {
+    lexer.at += lengthAt(lexer, COMMENT_RE);
+  }
+};
+
 // The text of a `${ }`, of an arithmetic `(( ))`, or of the brackets in
 // `a=(b c)` and `@(b|c)`. Nothing in it joins two commands.
 const readInText = (lexer: Lexer, frame: TextFrame): void => {
-  const isParameter = frame.kind === "parameter";
-
-  const plain = lengthAt(
-    lexer,
-    isParameter ? PLAIN_IN_PARAMETER_RE : PLAIN_IN_BRACKETS_RE
-  );
+  const plain = lengthAt(lexer, PLAIN_RES[frame.kind]);
 
   if (plain > 0) {
     addWritten(lexer, plain);
+
+    return;
+  }
+
+  const blanks = frame.kind === "array" ? lengthAt(lexer, ARRAY_BLANKS_RE) : 0;
+
+  if (blanks > 0) {
+    addWritten(lexer, blanks);
+    skipComment(lexer);
 
     return;
   }
@@ -567,7 +591,12 @@ const readOpenBracket = (lexer: Lexer): void => {
   const { word } = frame;
 
   if (word?.isBare === true && opensGroup(word, frame.words.length)) {
-    openText(lexer, "group", 1, 1);
+    const isArray = word.last === "=";
+    openText(lexer, isArray ? "array" : "group", 1, 1);
+
+    if (isArray) {
+      skipComment(lexer);
+    }
 
     return;
   }
@@ -809,8 +838,8 @@ const readBacktick = (lexer: Lexer): void => {
 const readHash = (lexer: Lexer): void => {
   const frame = currentCommand(lexer);
 
-  if (frame.word === null && !frame.isTest) {
-    lexer.at += lengthAt(lexer, COMMENT_RE);
+  if (frame.word === null) {
+    skipComment(lexer);
   } else {
     addWritten(lexer, 1);
   }
