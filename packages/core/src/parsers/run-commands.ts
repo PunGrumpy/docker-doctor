@@ -180,7 +180,6 @@ const commandWords = (command: string): string[] => {
 };
 
 const COMMENT_LINE_RE = /^\s*#/u;
-const CONTINUATION_RE = /\\\r?\n/gu;
 
 // BuildKit runs a `RUN <<EOF` body that starts with `#!` through the program
 // that line names, which may be found through env: `#!/usr/bin/env python3`.
@@ -580,9 +579,7 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   // The shell reader would take the body for the one of an earlier opener.
   const command = headerWords(header, openers, 0, header.length);
 
-  return [...(wholeCommand ? [] : [command]), ...script]
-    .join("\n")
-    .replace(CONTINUATION_RE, " ");
+  return [...(wholeCommand ? [] : [command]), ...script].join("\n");
 };
 
 const heredocScripts = new WeakMap<DockerfileInstruction, string>();
