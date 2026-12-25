@@ -1,5 +1,5 @@
 import type { Document, Scalar, Tags } from "yaml";
-import { Composer, LineCounter } from "yaml";
+import { Composer, LineCounter, YAMLParseError } from "yaml";
 
 import { stripLeadingBom } from "./dockerfile-directives";
 import type { YamlToken } from "./yaml-tokens";
@@ -7,6 +7,7 @@ import {
   isClosed,
   isComment,
   isQuoted,
+  MAX_DEPTH,
   parseTokens,
   readTokens,
 } from "./yaml-tokens";
@@ -207,7 +208,25 @@ export const parseComposeYaml = (
     uniqueKeys,
   });
 
-  const documents = [...composer.compose(parseTokens(text))];
+  let deepAt: number | undefined;
+
+  const tokens = parseTokens(text, (offset) => {
+    deepAt = offset;
+  });
+
+  const documents = [...composer.compose(tokens)];
+
+  if (deepAt !== undefined) {
+    documents
+      .at(-1)
+      ?.errors.unshift(
+        new YAMLParseError(
+          [deepAt, deepAt + 1],
+          "RESOURCE_EXHAUSTION",
+          `Values nest more than ${MAX_DEPTH} levels deep`
+        )
+      );
+  }
 
   return { documents, lineCounter, text };
 };
