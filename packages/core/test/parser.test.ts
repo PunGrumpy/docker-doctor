@@ -3,6 +3,7 @@ import { describe, test, expect, spyOn } from "bun:test";
 import { ParseError } from "../src/errors";
 import { parseCompose, readComposeFile } from "../src/parsers/compose-parser";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { cpuNow } from "./cpu-time";
 
 describe("Dockerfile Parser", () => {
   test("should parse simple Dockerfile instruction", () => {
@@ -565,10 +566,10 @@ services:
       "services:\n  web:\n    image: nginx:1.27.3\n    v: *a24",
     ].join("\n");
 
-    const start = performance.now();
+    const start = cpuNow();
 
     expect(() => readComposeFile(content, "compose.yaml")).toThrow(ParseError);
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(cpuNow() - start).toBeLessThan(1000);
   });
 
   test("should parse compose yml content", () => {

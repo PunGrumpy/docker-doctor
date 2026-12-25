@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { sortMultilineArgs } from "../src/rules/best-practices";
+import { cpuNow } from "./cpu-time";
 
 const reports = (run: readonly string[]): boolean =>
   sortMultilineArgs.check(
@@ -173,30 +174,30 @@ test("a backslash with no space before it is not part of a name", () => {
 });
 
 test("sort-multiline-args reads 200,000 characters of installs in linear time", () => {
-  const start = performance.now();
+  const start = cpuNow();
 
   reports([`RUN ${"apt-get install \\\n".repeat(11_000)}curl`]);
   reports([`RUN ${"apk add b;".repeat(20_000)}`]);
   reports([`${APT} curl && printf x ${"--apt-get ".repeat(20_000)}`]);
 
-  expect(performance.now() - start).toBeLessThan(1000);
+  expect(cpuNow() - start).toBeLessThan(1000);
 });
 
 test("sort-multiline-args reads a manager's name in 40,000 options in linear time", () => {
-  const start = performance.now();
+  const start = cpuNow();
 
   reports([`RUN x yum${" -,yum".repeat(40_000)}`]);
   reports([`RUN x apk${" -,apk".repeat(40_000)}`]);
 
-  expect(performance.now() - start).toBeLessThan(1000);
+  expect(cpuNow() - start).toBeLessThan(1000);
 });
 
 test("sort-multiline-args reads a 200,000 character list in linear time", () => {
   const run = [`${APT} \\`, `${"curl=1 \\\n".repeat(22_000)}curl`];
 
-  const start = performance.now();
+  const start = cpuNow();
   const reported = reports(run);
-  const elapsed = performance.now() - start;
+  const elapsed = cpuNow() - start;
 
   expect(reported).toBe(false);
   expect(elapsed).toBeLessThan(1000);

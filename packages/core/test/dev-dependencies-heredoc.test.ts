@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { avoidDevDependencies } from "../src/rules/image-size";
+import { cpuNow } from "./cpu-time";
 
 const check = (source: string) =>
   avoidDevDependencies.check(parseDockerfile(source), "Dockerfile");
@@ -112,10 +113,10 @@ describe("avoidDevDependencies on a RUN with many keywords", () => {
     `RUN ${"if a; then ".repeat(20_000)}npm ci --omit=dev`,
   ])("scans a 200,000 character RUN of keywords quickly", (line) => {
     const instructions = parseDockerfile(`FROM node:22\n${line}`);
-    const start = performance.now();
+    const start = cpuNow();
 
     avoidDevDependencies.check(instructions, "Dockerfile");
 
-    expect(performance.now() - start).toBeLessThan(KEYWORD_LIMIT_MS);
+    expect(cpuNow() - start).toBeLessThan(KEYWORD_LIMIT_MS);
   });
 });

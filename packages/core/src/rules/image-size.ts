@@ -1,3 +1,4 @@
+import type { Scope } from "../parsers/expand-word";
 import {
   collectGlobalArgDefaults,
   isDockerSandboxTemplate,
@@ -303,7 +304,7 @@ const MINIMAL_BASE_SEGMENT_RE = /(?:^|[/_. -])(?:minimal|micro)(?:$|[/_. -])/u;
 // Judged on the base once build argument defaults are applied.
 const fullOsBase = (
   { from, parent }: BuildStage,
-  argDefaults: ReadonlyMap<string, string>
+  argDefaults: Scope
 ): { resolved: string; written: string } | null => {
   const imagePart = parseFromArgs(from.args).base;
 

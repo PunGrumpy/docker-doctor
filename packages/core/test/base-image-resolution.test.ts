@@ -106,6 +106,9 @@ describe("no-root-user with images that declare a non-root user", () => {
   const nonrootImages = [
     "mcr.microsoft.com/dotnet/aspnet:8.0-noble-chiseled",
     "mcr.microsoft.com/dotnet/runtime-deps:9.0-noble-chiseled-extra",
+    "mcr.microsoft.com/dotnet/aspnet:9.0-azurelinux3.0-distroless",
+    "mcr.microsoft.com/dotnet/runtime-deps:8.0-azurelinux3.0-distroless-extra",
+    "mcr.microsoft.com/dotnet/runtime:6.0-cbl-mariner2.0-distroless",
     "nginxinc/nginx-unprivileged",
     "nginxinc/nginx-unprivileged:1.27-alpine",
     "docker.io/nginxinc/nginx-unprivileged:1.27-alpine",
@@ -128,6 +131,8 @@ describe("no-root-user with images that declare a non-root user", () => {
   const rootImages = [
     "mcr.microsoft.com/dotnet/aspnet:8.0",
     "mcr.microsoft.com/dotnet/aspnet",
+    "mcr.microsoft.com/dotnet/aspnet:9.0-azurelinux3.0",
+    "registry.example.com/dotnet/aspnet:9.0-azurelinux3.0-distroless",
     "registry.example.com/dotnet/aspnet:8.0-noble-chiseled",
     "registry.example.com/nginxinc/nginx-unprivileged:1.27-alpine",
     "nginx:1.27-alpine",

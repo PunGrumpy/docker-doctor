@@ -752,11 +752,11 @@ describe("Security Rules", () => {
     {
       args: "ssh://git@github.com/moby/buildkit.git /src/",
       copy: 0,
-      remote: 0,
+      remote: 1,
     },
     { args: "HTTPS://example.com/x.tar.gz /opt/", copy: 0, remote: 0 },
-    { args: "GIT@github.com:moby/buildkit.git /src/", copy: 0, remote: 0 },
-    { args: "backup@2026-01-01:12.tar /opt/", copy: 0, remote: 0 },
+    { args: "GIT@github.com:moby/buildkit.git /src/", copy: 0, remote: 1 },
+    { args: "backup@2026-01-01:12.tar /opt/", copy: 0, remote: 1 },
     {
       args: "--checksum=be1f38e git@github.com:moby/buildkit.git#v0.26.2 /src/",
       copy: 0,

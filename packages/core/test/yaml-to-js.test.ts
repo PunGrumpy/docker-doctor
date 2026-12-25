@@ -18,6 +18,7 @@ import { readComposeFile } from "../src/parsers/compose-parser";
 import { composeField } from "../src/parsers/compose-value";
 import type { YamlValue } from "../src/parsers/yaml-to-js";
 import { findAliasTargets, toJsValue } from "../src/parsers/yaml-to-js";
+import { leastCpuMilliseconds } from "./cpu-time";
 
 const PARSE_OPTIONS = {
   customTags: [
@@ -498,11 +499,13 @@ describe("toJsValue", () => {
     ["20,000 anchors used once each", 20_000, true],
   ])("builds %s in linear time", (_name, count, isDistinct) => {
     const doc = parseDocument(manyAliases(count, isDistinct), PARSE_OPTIONS);
-    const start = performance.now();
-    const targets = findAliasTargets(doc);
-    const value = toJsValue(doc, targets);
+    let value: unknown;
 
-    expect(performance.now() - start).toBeLessThan(1000);
+    const elapsed = leastCpuMilliseconds(() => {
+      value = toJsValue(doc, findAliasTargets(doc));
+    }, 1000);
+
+    expect(elapsed).toBeLessThan(1000);
     expect(value).toMatchObject({
       uses: Array.from(
         { length: count },

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { noExposedUnauthenticatedService } from "../src/rules/compose-ports";
 import type { ComposeMapping } from "../src/types/index";
+import { cpuNow } from "./cpu-time";
 
 const COMPOSE = "compose.yaml";
 const COUNT = 5000;
@@ -30,10 +31,10 @@ const LIMIT_MS = 5000;
 const TIMEOUT_MS = 60_000;
 
 const timedCheck = (document: ComposeMapping) => {
-  const start = performance.now();
+  const start = cpuNow();
   const diagnostics = noExposedUnauthenticatedService.check(document, COMPOSE);
 
-  return { diagnostics, elapsed: performance.now() - start };
+  return { diagnostics, elapsed: cpuNow() - start };
 };
 
 describe("no-exposed-unauthenticated-service on a hostile network chain", () => {

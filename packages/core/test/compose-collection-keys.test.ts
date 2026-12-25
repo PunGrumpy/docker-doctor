@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { ParseError } from "../src/errors";
 import { readComposeFile } from "../src/parsers/compose-parser";
+import { cpuNow } from "./cpu-time";
 
 const COMPOSE = "compose.yaml";
 
@@ -104,11 +105,11 @@ describe("a mapping key that is a list or a mapping", () => {
     "is refused quickly however deep it nests",
     () => {
       const content = `x-a:\n  ${"? ".repeat(NESTED_KEYS)}k\n`;
-      const start = performance.now();
+      const start = cpuNow();
 
       refusal(content);
 
-      expect(performance.now() - start).toBeLessThan(LIMIT_MS);
+      expect(cpuNow() - start).toBeLessThan(LIMIT_MS);
     },
     TIMEOUT_MS
   );

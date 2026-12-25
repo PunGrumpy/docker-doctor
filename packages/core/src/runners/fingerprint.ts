@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import type { Hash } from "node:crypto";
 
 import type { ParsedNode } from "yaml";
 import { isAlias, isMap, isScalar, isSeq } from "yaml";
@@ -173,11 +174,39 @@ const composeSubjects = (content: string): SubjectAt => {
   };
 };
 
-const hash = (key: string, occurrence: number): string =>
-  createHash("sha256")
-    .update(`${key}${SEPARATOR}${occurrence}`)
+// The masked text of a line, worked out once. One `ENV` can hold thousands of
+// secrets, each a finding on its line.
+const maskedSubjects = (subjectAt: SubjectAt): SubjectAt => {
+  const masked = new Map<number, string>();
+
+  return (line) => {
+    const subject = masked.get(line) ?? redactSubject(subjectAt(line));
+
+    masked.set(line, subject);
+
+    return subject;
+  };
+};
+
+// The findings that share a rule, a file and a subject, with the hash of the
+// three. A copy of it takes in the occurrence, so a long subject is hashed once
+// and not for each finding.
+interface FindingGroup {
+  hash: Hash;
+  size: number;
+}
+
+const nextFingerprint = (group: FindingGroup): string => {
+  const occurrence = group.size;
+
+  group.size += 1;
+
+  return group.hash
+    .copy()
+    .update(String(occurrence))
     .digest("hex")
     .slice(0, FINGERPRINT_LENGTH);
+};
 
 /**
  * Gives each finding a key that stays the same across scans while the code it
@@ -209,21 +238,45 @@ export const fingerprintDiagnostics = (
     let subjects = subjectsByFile.get(diagnostic.file);
 
     if (subjects === undefined) {
-      subjects = COMPOSE_RULE_KEYS.has(diagnostic.rule)
-        ? composeSubjects(content)
-        : dockerfileSubjects(content, diagnostic.file);
+      subjects = maskedSubjects(
+        COMPOSE_RULE_KEYS.has(diagnostic.rule)
+          ? composeSubjects(content)
+          : dockerfileSubjects(content, diagnostic.file)
+      );
       subjectsByFile.set(diagnostic.file, subjects);
     }
 
-    return redactSubject(subjects(diagnostic.line));
+    return subjects(diagnostic.line);
+  };
+
+  const groupsByKey = new Map<string, FindingGroup>();
+  const groupsByLine = new Map<string, FindingGroup>();
+
+  const groupOf = (diagnostic: Diagnostic): FindingGroup => {
+    const { file, line, rule } = diagnostic;
+    const place = [rule, file, line].join(SEPARATOR);
+    const known = groupsByLine.get(place);
+
+    if (known !== undefined) {
+      return known;
+    }
+
+    const key = [rule, file, subjectOf(diagnostic)].join(SEPARATOR);
+
+    const group = groupsByKey.get(key) ?? {
+      hash: createHash("sha256").update(`${key}${SEPARATOR}`),
+      size: 0,
+    };
+
+    groupsByKey.set(key, group);
+    groupsByLine.set(place, group);
+
+    return group;
   };
 
   const entries = diagnostics.map((diagnostic) => ({
     diagnostic,
     fingerprint: "",
-    key: [diagnostic.rule, diagnostic.file, subjectOf(diagnostic)].join(
-      SEPARATOR
-    ),
   }));
 
   // Occurrences count in line order, not in the order the rules ran.
@@ -231,13 +284,8 @@ export const fingerprintDiagnostics = (
     (a, b) => (a.diagnostic.line ?? 0) - (b.diagnostic.line ?? 0)
   );
 
-  const seen = new Map<string, number>();
-
   for (const entry of byLine) {
-    const occurrence = seen.get(entry.key) ?? 0;
-
-    seen.set(entry.key, occurrence + 1);
-    entry.fingerprint = hash(entry.key, occurrence);
+    entry.fingerprint = nextFingerprint(groupOf(entry.diagnostic));
   }
 
   return entries.map(({ diagnostic, fingerprint }) => ({
