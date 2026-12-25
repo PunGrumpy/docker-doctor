@@ -34,13 +34,17 @@ const PAIR_ENDS = new Map([
 const WORD_END_RE = /[;\s"']/gu;
 
 // What a shell puts in, a number of one digit as in `pass=2`, or a mask.
-const NO_SECRET_RE = /^(?:\$\{?\w+\}?$|\$\(|`|\d$|[*x]+$|\.+$)/iu;
+const NO_SECRET_RE = /^(?:\$\{?\w+\}?$|\$\(|`|\d$|x+$)/iu;
 
 const CAPITALS_RE = /^[A-Z_]+$/u;
 
-// `?token=TOKEN` in a help text names the place of a token.
+const LABEL_RE = /^[A-Z][a-z]+$/u;
+
+// `?token=TOKEN` in a help text names the place of a token, and `"token":"Token"` in a
+// translation gives it a label.
 const isOwnName = (name: string, value: string): boolean =>
-  CAPITALS_RE.test(value) && name.toUpperCase().endsWith(value);
+  (CAPITALS_RE.test(value) && name.toUpperCase().endsWith(value)) ||
+  (LABEL_RE.test(value) && name === value.toLowerCase());
 
 const NEXT_PAIR_RE = /,[\w.-]{1,64}=/u;
 
@@ -56,8 +60,9 @@ const isPairSecret = (name: string, text: string): boolean => {
 
   return (
     !(NO_SECRET_RE.test(value) || isOwnName(name, value)) &&
-    isLiteralSecret(value) &&
-    isLiteralPassword(value)
+    [hasLiteralText, isLiteralSecret, isLiteralPassword].every((holds) =>
+      holds(value)
+    )
   );
 };
 

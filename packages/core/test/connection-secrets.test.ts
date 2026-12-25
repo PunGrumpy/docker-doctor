@@ -162,6 +162,8 @@ const HOLDING_NONE = [
   '{"db":{"user":"app","password":""}}',
   `{"db":{"user":"app","password":"\${PW}"}}`,
   '{"type":"object","required":["password"]}',
+  '{"time":"%t","token":"-","user":"%u"}',
+  '{"password":"Password","token":"Token"}',
   "bframes=3:pass=2;pass=1",
   "sh -c 'password=$(cat /run/pw) ./run'",
   "token=,region=eu",
