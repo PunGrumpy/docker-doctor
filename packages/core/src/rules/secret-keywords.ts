@@ -137,10 +137,7 @@ const SETTING_WORDS = [
   "algo",
   "arn",
   "audience",
-  "backend",
   "client_id",
-  "database",
-  "db",
   "domain",
   "encryption",
   "endpoint",
@@ -158,7 +155,6 @@ const SETTING_WORDS = [
   "level",
   "lifetime",
   "location",
-  "manager",
   "namespace",
   "permissions",
   "plugin",
@@ -175,14 +171,16 @@ const SETTING_WORDS = [
   "scheme",
   "scope",
   "scopes",
-  "server",
-  "service",
   "source",
   "store",
   "strategy",
 ] as const;
 
 const SETTING_SUFFIX = new RegExp(`_(?:${SETTING_WORDS.join("|")})$`, "iu");
+
+// `AUTH_DB` tells where to log in, and `PASSWORD_DB` holds the password of the database.
+// In another spelling, as in `secretManager`, the word is a part of a setting.
+const PLACE_SUFFIX = /_(?:backend|database|db|manager|server|service)$/iu;
 
 const OAUTH_RE = /oAuth/gu;
 const CAMEL_BOUNDARY_RE = /(?<=[a-z0-9])(?=[A-Z])/gu;
@@ -218,6 +216,10 @@ const isSecretInNormalForm = (key: string): boolean =>
   (holdsSecretWord(key) ||
     NORMAL_KEY_PATTERNS.some((regex) => regex.test(key)));
 
+const isSetting = (key: string, normal: string): boolean =>
+  SETTING_SUFFIX.test(normal) ||
+  (PLACE_SUFFIX.test(normal) && !holdsSecretWord(key));
+
 /**
  * Whether a printed value under this key is masked. It ignores the version allowance
  * and the words of a setting, because an unmasked token costs more than a masked
@@ -230,7 +232,7 @@ export const isMaskedSecretKey = (key: string): boolean =>
 export const isSecretKey = (key: string): boolean => {
   const normal = toNormalForm(key);
 
-  if (SETTING_SUFFIX.test(normal)) {
+  if (isSetting(key, normal)) {
     return false;
   }
 
