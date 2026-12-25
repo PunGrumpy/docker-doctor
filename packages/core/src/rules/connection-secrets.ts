@@ -123,21 +123,60 @@ const findAuthorizations = (text: string): SecretPlace[] =>
   });
 
 // The network and the address, and the slash in front of the name of the database.
-// Without a network only that slash tells them from a pattern such as `*.@(js|ts)`.
-const GO_ADDRESS_RE = /@(?:(?:cloudsql|tcp6?|unix)[(/]|(?:\([^()@]*\))?\/)/gu;
+// Without one of the usual networks, only the brackets and that slash tell them from a
+// pattern such as `*.@(js|ts)`.
+const GO_ADDRESS_RE =
+  /@(?:(?:cloudsql|tcp[46]?|unix)[(/]|(?:[^\s@/()|]*\([^()@|]*\))?\/)/gu;
 
 const USER_RE = /^[^\s:/@]+:(?!\/\/)/u;
 
+// The user of the next string in a list of them.
+const NEXT_USER_RE = /[\s,;|][^\s,:;/@|]+:(?!\/\/)/gu;
+
+// Where the password of each string starts and ends, up to the last address of it.
+const findGoPasswords = (text: string, first: number): SecretPlace[] => {
+  const places: SecretPlace[] = [];
+  let start = first;
+  let end = first;
+
+  for (const { index } of findMatches(text, GO_ADDRESS_RE)) {
+    const user = findMatches(text.slice(end, index), NEXT_USER_RE).at(-1);
+
+    if (user !== undefined && end > start) {
+      places.push({ end, start });
+      start = end + user.index + user[0].length;
+    }
+
+    end = index;
+  }
+
+  return [...places, { end, start }];
+};
+
 // `app:hunter2@tcp(db:3306)/app`, as the MySQL driver of Go takes it. The address and
 // the network in front of it may be left out, as in `app:hunter2@/app`. The password may
-// hold an `@/` as well, so the driver looks for the last one.
-const findGoPassword = (text: string): SecretPlace[] => {
-  const end = findMatches(text, GO_ADDRESS_RE).at(-1)?.index ?? 0;
-  const start = USER_RE.exec(text)?.[0].length ?? end;
+// hold an `@/` or a comma as well, so what looks like a list can be one long password.
+// The driver ends it at the last `@` in front of the last slash, and all up to there
+// counts as secret.
+const findGoSecret = (text: string): SecretPlace[] => {
+  const start = USER_RE.exec(text)?.[0].length;
 
-  return end > start && isLiteralPassword(text.slice(start, end))
-    ? [{ end, start }]
-    : [];
+  if (start === undefined) {
+    return [];
+  }
+
+  const places = findGoPasswords(text, start);
+
+  const isSecret = places.some((place) =>
+    isLiteralPassword(text.slice(place.start, place.end))
+  );
+
+  const end = Math.max(
+    places.at(-1)?.end ?? start,
+    text.lastIndexOf("@", text.lastIndexOf("/"))
+  );
+
+  return isSecret ? [{ end, start }] : [];
 };
 
 /**
@@ -155,5 +194,5 @@ export const findConnectionSecrets = (
         ...findPairs(text),
         ...findJsonPairs(text),
         ...findAuthorizations(text),
-        ...findGoPassword(text),
+        ...findGoSecret(text),
       ];

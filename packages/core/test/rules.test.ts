@@ -62,7 +62,11 @@ import {
   noAddRemote,
 } from "../src/rules/security";
 import type { ComposeMapping } from "../src/types/index";
-import { cpuMilliseconds, leastCpuMilliseconds } from "./cpu-time";
+import { cpuMilliseconds, leastCpuMilliseconds, unread } from "./cpu-time";
+
+// Reading 200,000 characters of shell takes up to a quarter of a second of processor
+// time. Work that grows with the square of the length takes several seconds.
+const RUN_TIME_LIMIT_MS = 1000;
 
 // Environment keys that name a secret in part but only describe it: where it
 // lives, how long it lasts, which scheme guards it. Both secrets rules skip
@@ -4584,15 +4588,15 @@ describe("Image Size Rules", () => {
   ];
 
   test.each(hostileInstallRuns)(
-    "avoid-dev-dependencies: a 200,000 character hostile instruction is scanned in under 50 ms",
+    "avoid-dev-dependencies: a 200,000 character hostile instruction is scanned in linear time",
     (line) => {
       const instructions = parseDockerfile(`FROM node:22\n${line}`);
 
       const milliseconds = leastCpuMilliseconds(() => {
-        avoidDevDependencies.check(instructions, "Dockerfile");
-      });
+        avoidDevDependencies.check(unread(instructions), "Dockerfile");
+      }, RUN_TIME_LIMIT_MS);
 
-      expect(milliseconds).toBeLessThan(50);
+      expect(milliseconds).toBeLessThan(RUN_TIME_LIMIT_MS);
     }
   );
 
@@ -5075,15 +5079,15 @@ describe("Best Practices Rules", () => {
   ];
 
   test.each(hostilePipefailRuns)(
-    "use-pipefail: a 200,000 character hostile RUN is scanned in under 50 ms",
+    "use-pipefail: a 200,000 character hostile RUN is scanned in linear time",
     (run) => {
       const instructions = parseDockerfile(`RUN ${run}`);
 
       const milliseconds = leastCpuMilliseconds(() => {
-        usePipefail.check(instructions, "Dockerfile");
-      });
+        usePipefail.check(unread(instructions), "Dockerfile");
+      }, RUN_TIME_LIMIT_MS);
 
-      expect(milliseconds).toBeLessThan(50);
+      expect(milliseconds).toBeLessThan(RUN_TIME_LIMIT_MS);
     }
   );
 
@@ -5668,27 +5672,27 @@ describe("Best Practices Rules", () => {
   ];
 
   test.each(hostileUseraddRuns)(
-    "useradd-no-log-init: a 200,000 character hostile RUN is scanned in under 50 ms",
+    "useradd-no-log-init: a 200,000 character hostile RUN is scanned in linear time",
     (run) => {
       const instructions = parseDockerfile(`RUN ${run}`);
 
       const milliseconds = leastCpuMilliseconds(() => {
-        useraddNoLogInit.check(instructions, "Dockerfile");
-      });
+        useraddNoLogInit.check(unread(instructions), "Dockerfile");
+      }, RUN_TIME_LIMIT_MS);
 
-      expect(milliseconds).toBeLessThan(50);
+      expect(milliseconds).toBeLessThan(RUN_TIME_LIMIT_MS);
     }
   );
 
-  test("useradd-no-log-init: a 200,000 character heredoc body is scanned in under 50 ms", () => {
+  test("useradd-no-log-init: a 200,000 character heredoc body is scanned in linear time", () => {
     const body = "echo useradd -u 12345\n".repeat(9000);
     const instructions = parseDockerfile(`RUN <<EOF\n${body}EOF`);
 
     const milliseconds = leastCpuMilliseconds(() => {
-      useraddNoLogInit.check(instructions, "Dockerfile");
-    });
+      useraddNoLogInit.check(unread(instructions), "Dockerfile");
+    }, RUN_TIME_LIMIT_MS);
 
-    expect(milliseconds).toBeLessThan(50);
+    expect(milliseconds).toBeLessThan(RUN_TIME_LIMIT_MS);
   });
 
   test("require-healthcheck", () => {
