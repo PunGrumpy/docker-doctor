@@ -189,6 +189,8 @@ describe("a heredoc inside of a script", () => {
       ["cat | bash <<A", "a | b", "A"],
       ["cat <<'IN'", " \\_\\", "IN", "a | b"],
       ["cat <<IN", " \\\\", "IN", "a | b"],
+      ["cat <<IN", "I\\", "N", "a | b", "IN"],
+      ["cat <<-IN", "\\", "\tIN", "a | b", "IN"],
       ["cat <<IN", "a | b"],
       ["for ((i=1; i<9; i<<=1)); do ls; done", "a | b"],
       ["for ((i=1<<2; i<9; i++)); do ls; done", "a | b"],
@@ -208,6 +210,8 @@ describe("a heredoc inside of a script", () => {
     `${"cat <<A\n".repeat(20_000)}x \\\nA\n`,
     Array.from({ length: 20_000 }, (_, at) => `cat <<A${at}\n`).join(""),
     `cat <<A\n${"\\".repeat(200_000)}\nA\n`,
+    `cat <<A\n${"x\\\n".repeat(100_000)}\nA\n`,
+    `cat <<-A\n${"\t\\\n".repeat(100_000)}A\n`,
   ])("is read in linear time", (run) => {
     const instructions = parseDockerfile(`RUN <<END\n${run}END\n`);
 
