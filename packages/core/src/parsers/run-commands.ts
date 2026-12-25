@@ -179,8 +179,6 @@ const commandWords = (command: string): string[] => {
   return words.slice(programIndex(words, SHELL_KEYWORDS));
 };
 
-const COMMENT_LINE_RE = /^\s*#/u;
-
 // BuildKit runs a `RUN <<EOF` body that starts with `#!` through the program
 // that line names, which may be found through env: `#!/usr/bin/env python3`.
 const shebangProgram = (line: string): string | undefined => {
@@ -573,22 +571,19 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
     return null;
   }
 
-  // An apostrophe in a comment would read as an open quote.
-  const script = body.filter((line) => !COMMENT_LINE_RE.test(line));
-
   // The shell reader would take the body for the one of an earlier opener.
   const command = headerWords(header, openers, 0, header.length);
 
-  return [...(wholeCommand ? [] : [command]), ...script].join("\n");
+  return [...(wholeCommand ? [] : [command]), ...body].join("\n");
 };
 
 const heredocScripts = new WeakMap<DockerfileInstruction, string>();
 
 /**
  * The text a shell parses for a RUN. A heredoc body is part of it only when
- * a shell runs the body, and then without its comment lines. Otherwise the
- * body is data, such as a file that `cat` writes or a script that `python3`
- * runs, and only the line that opens the heredoc counts.
+ * a shell runs the body. Otherwise the body is data, such as a file that
+ * `cat` writes or a script that `python3` runs, and only the line that opens
+ * the heredoc counts.
  */
 export const runShellText = (inst: DockerfileInstruction): string => {
   if (inst.heredocHeader === undefined) {

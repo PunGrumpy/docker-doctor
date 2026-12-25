@@ -172,6 +172,8 @@ describe("a heredoc inside of a script", () => {
       ["cat <<IN && ls", "don't", "a | b", "IN"],
       ["sudo tee /bin/sh <<IN", "a | b", "IN"],
       ["cat <<IN", "x \\", "IN", "a | b", "IN"],
+      ["cat <<IN", "# x \\", "IN", "a | b", "IN"],
+      ["ls # don't <<IN", "# it's a | b"],
     ].map((lines) => [lines])
   )("is a text: %j", (lines) => {
     expect(pipeFindings(inScript(...lines))).toBe(0);
@@ -191,6 +193,7 @@ describe("a heredoc inside of a script", () => {
       ["cat <<IN", " \\\\", "IN", "a | b"],
       ["cat <<IN", "I\\", "N", "a | b", "IN"],
       ["cat <<-IN", "\\", "\tIN", "a | b", "IN"],
+      ["cat <<IN", "x \\", "# don't", "IN", "a | b"],
       ["cat <<IN", "a | b"],
       ["for ((i=1; i<9; i<<=1)); do ls; done", "a | b"],
       ["for ((i=1<<2; i<9; i++)); do ls; done", "a | b"],
