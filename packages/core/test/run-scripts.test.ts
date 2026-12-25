@@ -8,7 +8,7 @@ import {
   useraddNoLogInit,
 } from "../src/rules/best-practices";
 import type { DockerfileRule } from "../src/types/index";
-import { leastCpuMilliseconds } from "./cpu-time";
+import { leastCpuMilliseconds, unread } from "./cpu-time";
 import { createRandom } from "./random";
 
 const findings = (rule: DockerfileRule, ...lines: string[]): number =>
@@ -217,7 +217,7 @@ describe("a heredoc inside of a script", () => {
 
     expect(
       leastCpuMilliseconds(() => {
-        usePipefail.check([...instructions], "Dockerfile");
+        usePipefail.check(unread(instructions), "Dockerfile");
       }, 1000)
     ).toBeLessThan(1000);
   });
@@ -294,7 +294,7 @@ test.each(
 
   expect(
     leastCpuMilliseconds(() => {
-      usePipefail.check([...instructions], "Dockerfile");
+      usePipefail.check(unread(instructions), "Dockerfile");
     }, 1000)
   ).toBeLessThan(1000);
 });
