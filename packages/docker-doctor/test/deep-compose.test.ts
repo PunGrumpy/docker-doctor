@@ -43,3 +43,22 @@ test.each([900, 4000])(
     expect(report).toContain("Values nest more than 250 levels deep at line 4");
   }
 );
+
+test("aliases that nest too deep leave the rest of the scan alone", () => {
+  const chain = Array.from({ length: 8 }, (_, at) => {
+    const value = at === 0 ? "1" : `*a${at - 1}`;
+
+    return `x-${at}: &a${at} ${"{a: ".repeat(200)}${value}${"}".repeat(200)}\n`;
+  }).join("");
+
+  const report = scan({
+    Dockerfile: "FROM alpine:3.21\nUSER root\n",
+    "compose.yaml": `${chain}${SERVICES}    deploy: *a7\n  b:\n    extends: web\n    deploy: *a7\n`,
+  });
+
+  expect(JSON.parse(report)).toMatchObject({
+    analyzedFiles: 1,
+    failures: [{ file: "compose.yaml" }],
+  });
+  expect(report).toContain("once their aliases are applied at line 2");
+});
