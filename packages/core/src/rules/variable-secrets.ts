@@ -5,8 +5,7 @@ import {
   findPrivateKeys,
   findProviderTokens,
   findUrlPasswords,
-  isLiteralSecret,
-  isSecretKey,
+  isSecretPair,
 } from "./secret-keywords";
 
 /**
@@ -19,7 +18,7 @@ export const findDirectSecrets = (
 ): SecretPlace[] => {
   const { length, text } = value;
 
-  if (isSecretKey(key) && isLiteralSecret(text)) {
+  if (isSecretPair(key, text)) {
     return [{ end: length, start: 0 }];
   }
 

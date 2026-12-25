@@ -5,7 +5,7 @@ import type {
 } from "../parsers/variable-value";
 import { readDockerfileValue, UNKNOWN } from "../parsers/variable-value";
 import type { SecretPlace } from "./secret-keywords";
-import { isLiteralSecret, isSecretKey } from "./secret-keywords";
+import { isSecretPair } from "./secret-keywords";
 import { findNamedSecrets, findDirectSecrets } from "./variable-secrets";
 
 /** A secret in the arguments of an ENV or ARG. */
@@ -105,8 +105,7 @@ const findSecretWords = (value: VariableValue): EnvSecret[] =>
       start: index + equals + 1,
     };
 
-    return isSecretKey(key) &&
-      isLiteralSecret(readPairValue(word.slice(equals + 1)))
+    return isSecretPair(key, readPairValue(word.slice(equals + 1)))
       ? [
           {
             key: lastName(key),
