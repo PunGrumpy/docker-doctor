@@ -731,19 +731,37 @@ const isContinued = (line: string): boolean => {
   return (line.length - start) % 2 === 1;
 };
 
+// A continued line can still say the start of the name that closes the heredoc.
+// Anything else is dropped, so a long chain of continued lines takes linear time.
+const startOfEnd = (
+  said: string,
+  { name, stripTabs }: Heredoc
+): string | undefined => {
+  const start = stripTabs ? said.replace(/^\t+/u, "") : said;
+
+  return name.startsWith(start) ? start : undefined;
+};
+
 const skipHeredoc = (lexer: Lexer, heredoc: Heredoc): void => {
   const { text } = lexer;
-  let isJoined = false;
+  let before: string | undefined = "";
   let isOpen = true;
 
   while (isOpen && lexer.at < text.length) {
     const lineBreak = text.indexOf("\n", lexer.at);
     const end = lineBreak === -1 ? text.length : lineBreak;
     const line = withoutLineEnd(text.slice(lexer.at, end));
-
-    isOpen = isJoined || !isHeredocEnd(line, heredoc);
-    isJoined = !heredoc.isQuoted && isContinued(line);
     lexer.at = end + 1;
+
+    if (!heredoc.isQuoted && isContinued(line)) {
+      before =
+        before === undefined
+          ? undefined
+          : startOfEnd(before + line.slice(0, -1), heredoc);
+    } else {
+      isOpen = before === undefined || !isHeredocEnd(before + line, heredoc);
+      before = "";
+    }
   }
 };
 
