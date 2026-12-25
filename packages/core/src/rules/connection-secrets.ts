@@ -33,6 +33,11 @@ const PAIR_ENDS = new Map([
 
 const WORD_END_RE = /[;\s"']/gu;
 
+const QUOTE_RE = /["']/u;
+
+// More than SQL Server takes for a password in braces.
+const MAX_BRACED = 256;
+
 // What a shell puts in, a number of one digit as in `pass=2`, or a mask.
 const NO_SECRET_RE = /^(?:\$\{?\w+\}?$|\$\(|`|\d$|x+$)/iu;
 
@@ -72,6 +77,59 @@ const endOfValue = (ends: RegExp, text: string, from: number): number => {
   return ends.exec(text)?.index ?? text.length;
 };
 
+// A closing character that counts twice is a part of the value, unless none follows it.
+const closeOf = (text: string, from: number, character: string): number => {
+  let close = text.indexOf(character, from);
+
+  while (close !== -1 && text[close + 1] === character) {
+    const next = text.indexOf(character, close + 2);
+
+    if (next === -1) {
+      return close;
+    }
+
+    close = next;
+  }
+
+  return close;
+};
+
+const BRACE_RE = /\{(?!["{])/uy;
+
+// ODBC takes a password with a `;` in braces, `Pwd={a;b}`. `{{ .Password }}` is a slot of
+// a template, and `{"id"` starts a JSON object.
+const endOfBraces = (text: string, from: number): number => {
+  BRACE_RE.lastIndex = from;
+
+  return BRACE_RE.test(text)
+    ? from + closeOf(text.slice(from, from + MAX_BRACED), 1, "}") + 1
+    : from;
+};
+
+interface PairValue extends SecretPlace {
+  /** Where the value ends when its braces mean nothing. */
+  plainEnd: number;
+}
+
+const readValue = (text: string, from: number, ends: RegExp): PairValue => {
+  if (QUOTE_RE.test(text.charAt(from))) {
+    const start = from + 1;
+    const close = closeOf(text, start, text[from]);
+    const end = close === -1 ? endOfValue(ends, text, start) : close;
+
+    return { end, plainEnd: end, start };
+  }
+
+  const plainEnd = endOfValue(ends, text, from);
+  const braces = endOfBraces(text, from);
+
+  return {
+    end: braces > plainEnd ? endOfValue(ends, text, braces) : plainEnd,
+    plainEnd,
+    start: from,
+  };
+};
+
 const findPairs = (text: string): SecretPlace[] => {
   const places: SecretPlace[] = [];
   let readTo = 0;
@@ -82,18 +140,17 @@ const findPairs = (text: string): SecretPlace[] => {
 
     // A pair inside the value of another one is a part of it.
     if (from > readTo && isPairName(name)) {
-      const quote = text[from] === '"' || text[from] === "'" ? text[from] : "";
-      const start = from + quote.length;
-      const close = quote === "" ? -1 : text.indexOf(quote, start);
+      const ends = PAIR_ENDS.get(before) ?? WORD_END_RE;
+      const { end, plainEnd, start } = readValue(text, from, ends);
 
-      const end =
-        close === -1
-          ? endOfValue(PAIR_ENDS.get(before) ?? WORD_END_RE, text, start)
-          : close;
+      // The whole of `{hunter2;${SUFFIX}}` looks like a label in front of a variable.
+      const isSecret = [plainEnd, end].some((to) =>
+        isPairSecret(name, text.slice(start, to))
+      );
 
-      readTo = end;
+      readTo = isSecret ? end : plainEnd;
 
-      if (isPairSecret(name, text.slice(start, end))) {
+      if (isSecret) {
         places.push({ end, start });
       }
     }
@@ -102,18 +159,54 @@ const findPairs = (text: string): SecretPlace[] => {
   return places;
 };
 
-const JSON_PAIR_RE =
-  /"(?<name>[\w.-]{1,64})"\s{0,9}:\s{0,9}"(?<value>[^"\\]*(?:\\.[^"\\]*)*)"/gu;
+const JSON_NAME_RE = /"(?<name>[\w.-]{1,64})"\s{0,9}:\s{0,9}"/gu;
 
-const findJsonPairs = (text: string): SecretPlace[] =>
-  findMatches(text, JSON_PAIR_RE).flatMap(({ 0: pair, groups, index }) => {
-    const { name = "", value = "" } = groups ?? {};
-    const end = index + pair.length - 1;
+const JSON_STOP_RE = /["\\]/gu;
 
-    return isPairName(name) && isPairSecret(name, value)
-      ? [{ end, start: end - value.length }]
-      : [];
-  });
+// The quote that closes a JSON text. One regular expression for the whole text runs out
+// of stack on a long value full of escapes.
+const endOfJsonText = (text: string, from: number): number => {
+  let at = from;
+
+  while (at < text.length) {
+    JSON_STOP_RE.lastIndex = at;
+    const stop = JSON_STOP_RE.exec(text);
+
+    if (stop === null) {
+      return -1;
+    }
+
+    if (stop[0] === '"') {
+      return stop.index;
+    }
+
+    at = stop.index + 2;
+  }
+
+  return -1;
+};
+
+const findJsonPairs = (text: string): SecretPlace[] => {
+  const places: SecretPlace[] = [];
+  let readTo = 0;
+
+  for (const { 0: opening, groups, index } of findMatches(text, JSON_NAME_RE)) {
+    const { name = "" } = groups ?? {};
+    const start = index + opening.length;
+
+    if (index >= readTo && isPairName(name)) {
+      const end = endOfJsonText(text, start);
+
+      if (end !== -1 && isPairSecret(name, text.slice(start, end))) {
+        places.push({ end, start });
+      }
+
+      readTo = end === -1 ? text.length : end + 1;
+    }
+  }
+
+  return places;
+};
 
 const AUTHORIZATION_RE =
   /authorization["']?\s{0,9}[:=]\s{0,9}["']?(?:basic|bearer|token)\s{1,9}(?<value>[^\s"',;]+)/giu;
@@ -236,19 +329,40 @@ const findGoSecret = (text: string): SecretPlace[] => {
     : [];
 };
 
-const ORACLE_RE =
-  /jdbc:oracle:[a-z\d]{1,9}:[^\s/:@]{1,128}\/(?<password>[^\s@]{1,256})@/giu;
+const ORACLE_USER_RE = /jdbc:oracle:[a-z\d]{1,9}:[^\s/:@]{1,128}\//giu;
+
+// Up to the first `@`. A blank needs quotes, which a Dockerfile takes out, so without
+// them the `//` of the address has to follow.
+const ORACLE_PASSWORD_RE = /^(?:"[^"]*"|[^\s@]*|[^"'@\n]*(?=@\/\/))(?=@)/u;
+
+const NEXT_QUOTE_RE = /(?<!\\)["']|$/u;
+const NEXT_BLANK_RE = /\s|$/u;
+
+// Where the address of the database starts. The password may hold an `@` too.
+const startOfAddress = (text: string): number => {
+  const rest = text.slice(0, text.search(NEXT_QUOTE_RE));
+
+  return Math.max(
+    rest.slice(0, rest.search(NEXT_BLANK_RE)).lastIndexOf("@"),
+    rest.lastIndexOf("@//")
+  );
+};
 
 // `jdbc:oracle:thin:app/hunter2@//db:1521/app`.
-const findOracleSecrets = (text: string): SecretPlace[] =>
-  findMatches(text, ORACLE_RE).flatMap(({ 0: match, groups, index }) => {
-    const { password = "" } = groups ?? {};
-    const end = index + match.length - 1;
+const findOracleSecrets = (text: string): SecretPlace[] => {
+  const users = [...findMatches(text, ORACLE_USER_RE)];
 
-    return isLiteralPassword(password)
-      ? [{ end, start: end - password.length }]
+  return users.flatMap(({ 0: user, index }, at) => {
+    const start = index + user.length;
+    const rest = text.slice(start, users[at + 1]?.index);
+    const password = ORACLE_PASSWORD_RE.exec(rest)?.[0] ?? "";
+    const end = password.length + startOfAddress(rest.slice(password.length));
+
+    return isLiteralPassword(password.replaceAll('"', ""))
+      ? [{ end: start + end, start }]
       : [];
   });
+};
 
 /**
  * The secrets that a value holds under names of its own, whatever the key of the
