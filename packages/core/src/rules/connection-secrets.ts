@@ -1,6 +1,7 @@
 import { findMatches } from "../text";
 import type { SecretPlace } from "./secret-keywords";
 import {
+  hasLiteralText,
   isFilePointer,
   isLiteralPassword,
   isLiteralSecret,
@@ -157,9 +158,10 @@ const findGoAddresses = (text: string): GoAddress[] =>
       : [];
   });
 
-const USER_RE = /(?:^|[\s,;|])[^\s,:;/@|]+:(?!\/\/)/gu;
+// `jdbc:oracle:thin:@/db` names a protocol and no user.
+const USER_RE = /(?:^|[\s,;|])(?!jdbc:)[^\s,:;/@|]+:(?!\/\/)/gu;
 
-const BLANK_RE = /\s/u;
+const BLANK_OR_QUOTE_RE = /[\s"']/u;
 
 const NEXT_STRING_RE = /[\s,;|]/u;
 
@@ -167,9 +169,10 @@ interface GoPassword extends SecretPlace {
   hasUsualNetwork: boolean;
 }
 
-// The password of each connection string in a list. One without a user in front of it is
-// a part of the password before it, which may hold an `@/` of its own. Behind an empty
-// password, a comma starts the next string: `root:@tcp(a)/app,ro@tcp(b)/app`.
+// The password of each connection string in a list. What stands in front of an address
+// without a user is a part of the password before it, which may hold an `@/` of its own.
+// Behind an empty password or a usual network, a comma starts the next string instead:
+// `root:@tcp(a)/app,ro@tcp(b)/app`.
 const findGoPasswords = (text: string): GoPassword[] => {
   const users = findMatches(text, USER_RE);
   const passwords: GoPassword[] = [];
@@ -190,7 +193,10 @@ const findGoPasswords = (text: string): GoPassword[] => {
       passwords.push({ end, hasUsualNetwork, start });
     } else if (
       last !== undefined &&
-      (last.end > last.start || !NEXT_STRING_RE.test(text.slice(readTo, end)))
+      !(
+        (last.end === last.start || last.hasUsualNetwork) &&
+        NEXT_STRING_RE.test(text.slice(readTo, end))
+      )
     ) {
       last.end = end;
       last.hasUsualNetwork = hasUsualNetwork;
@@ -213,7 +219,8 @@ const findGoSecret = (text: string): SecretPlace[] => {
     const password = text.slice(start, end);
 
     return (
-      (hasUsualNetwork || !BLANK_RE.test(password)) &&
+      (hasUsualNetwork ||
+        (hasLiteralText(password) && !BLANK_OR_QUOTE_RE.test(password))) &&
       isLiteralPassword(password)
     );
   });
@@ -222,6 +229,20 @@ const findGoSecret = (text: string): SecretPlace[] => {
     ? [{ end: text.lastIndexOf("@"), start: passwords[0].start }]
     : [];
 };
+
+const ORACLE_RE =
+  /jdbc:oracle:[a-z\d]{1,9}:[^\s/:@]{1,128}\/(?<password>[^\s@]{1,256})@/giu;
+
+// `jdbc:oracle:thin:app/hunter2@//db:1521/app`.
+const findOracleSecrets = (text: string): SecretPlace[] =>
+  findMatches(text, ORACLE_RE).flatMap(({ 0: match, groups, index }) => {
+    const { password = "" } = groups ?? {};
+    const end = index + match.length - 1;
+
+    return isLiteralPassword(password)
+      ? [{ end, start: end - password.length }]
+      : [];
+  });
 
 /**
  * The secrets that a value holds under names of its own, whatever the key of the
@@ -239,4 +260,5 @@ export const findConnectionSecrets = (
         ...findJsonPairs(text),
         ...findAuthorizations(text),
         ...findGoSecret(text),
+        ...findOracleSecrets(text),
       ];
