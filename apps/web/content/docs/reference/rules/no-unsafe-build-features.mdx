@@ -10,6 +10,8 @@ A `# syntax=` line at the top of a Dockerfile names a container image. BuildKit 
 
 The rule also reports `RUN --security=insecure` and `RUN --network=host`. Both flags remove isolation from one build step. The rule reads only the flags that come right after `RUN`, so `RUN docker run --network=host app` passes.
 
+A Compose file can ask for the same things for the build of a service. The rule reports `build.network: host`, which gives every `RUN` step the network of the host. It reports `build.privileged: true` and `security.insecure` under `build.entitlements`, which both let a `RUN --security=insecure` run without a question to the user. And it reports a `BUILDKIT_SYNTAX` under `build.args` that selects a frontend outside the official set. Each finding points at its line in the Compose file.
+
 ## What the rule catches
 
 ```dockerfile title="Dockerfile with a third-party frontend and two RUN steps that drop isolation"
@@ -50,7 +52,7 @@ Use the official frontend unless you have a reason not to:
 
 If you need a third-party frontend, review it and pin the exact image by digest. A tag can move, a digest cannot.
 
-BuildKit lets you set a frontend outside the Dockerfile too, with `--build-arg BUILDKIT_SYNTAX=…`. That value is not in the file, so this rule cannot see it. Check your build scripts and CI for it.
+BuildKit lets you set a frontend outside the Dockerfile too, with `--build-arg BUILDKIT_SYNTAX=…`. It wins over the `# syntax=` line. The rule reads it from `build.args` in a Compose file, but it cannot see one on a command line. Check your build scripts and CI for it.
 
 `--security=insecure` and `--network=host` need the matching entitlements on the builder (`--allow security.insecure`, `--allow network.host`). If a build step needs one of them, keep it in a dedicated build and leave it out of the Dockerfile you publish.
 

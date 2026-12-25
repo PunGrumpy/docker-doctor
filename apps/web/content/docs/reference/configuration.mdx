@@ -120,7 +120,7 @@ A comment that trails a line applies to that line. A comment on its own line app
 
 A finding on a key that comes from a YAML merge key (`<<: *base`) reports at the `<<` line of the mapping that merges it, so the comment sits on that line or on its own line above it.
 
-A `#` inside a block scalar or a quoted string is text, not a comment.
+A `#` inside a block scalar or a quoted string is text, not a comment. The text of `build.dockerfile_inline` is the exception. It is a Dockerfile, so a comment in it works as in a Dockerfile, and the `-file` form covers that text only. A finding in a literal block (`|`) reports at the line of its instruction. Written in any other style, the whole text reports at the line of its key, and the comment sits there.
 
 ## Compose `.env` files
 

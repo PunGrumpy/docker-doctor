@@ -15,6 +15,7 @@ import type {
   JsonReport,
   ProjectInfo,
   RuleSeverity,
+  ScannedDockerfile,
   ScoreResult,
   SuppressedDiagnostic,
 } from "@docker-doctor/core";
@@ -740,6 +741,8 @@ const runRulesEngine = async (
 
   setStatus(`Analyzing ${project.dockerfiles.length} Dockerfile(s)...`);
 
+  const dockerfiles = new Map<string, ScannedDockerfile>();
+
   const dockerfileResults = await Promise.all(
     project.dockerfiles.map(async (df): Promise<FileResult> => {
       const fullPath = path.join(rootDir, df);
@@ -748,6 +751,8 @@ const runRulesEngine = async (
         const content = await readScannedFile(realRootDir, fullPath);
         fileContents[df] = content;
         const instructions = parseDockerfile(content, df);
+        const directives = parseDockerfileDirectives(content);
+        dockerfiles.set(df, { directives, instructions });
 
         return {
           analyzed: isAnalyzableDockerfile(instructions),
@@ -757,7 +762,7 @@ const runRulesEngine = async (
             projectFilesList,
             rulesConfig,
             categoriesConfig,
-            parseDockerfileDirectives(content)
+            directives
           ),
           file: df,
           ignores: readIgnores
@@ -834,7 +839,12 @@ const runRulesEngine = async (
 
   const composeDiagnostics = runComposeFiles(
     composeSources,
-    { categoriesConfig, rulesConfig },
+    {
+      categoriesConfig,
+      dockerfiles,
+      projectFiles: projectFilesList,
+      rulesConfig,
+    },
     (message) => {
       printWarning(`Warning: ${message}`);
     }
@@ -851,7 +861,17 @@ const runRulesEngine = async (
       : { analyzed: false, diagnostics: [], failure: read, file: read.file }
   );
 
-  return summarizeFileResults([...dockerfileResults, ...composeResults]);
+  // The services say how each Dockerfile is built, and a Dockerfile answers for
+  // what that does to it.
+  const builtResults = dockerfileResults.map((result) => ({
+    ...result,
+    diagnostics: [
+      ...result.diagnostics,
+      ...(composeDiagnostics.get(result.file) ?? []),
+    ],
+  }));
+
+  return summarizeFileResults([...builtResults, ...composeResults]);
 };
 
 // A post-scan step that could not write its files is a failure of its own, but

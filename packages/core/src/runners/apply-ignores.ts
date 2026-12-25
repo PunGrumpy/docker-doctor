@@ -76,6 +76,8 @@ interface Reason {
 }
 
 interface RuleIgnores {
+  // The first line of each range that is in `lines` already.
+  blocks: Set<number>;
   file: Reason | null;
   lines: Map<number, Reason>;
 }
@@ -87,15 +89,32 @@ const addDirective = (
   directive: IgnoreDirective,
   ruleKey: string
 ): void => {
-  const entry = ignores.get(ruleKey) ?? { file: null, lines: new Map() };
-  const { reason } = directive;
+  const entry = ignores.get(ruleKey) ?? {
+    blocks: new Set(),
+    file: null,
+    lines: new Map(),
+  };
+
+  const { reason, scope } = directive;
 
   ignores.set(ruleKey, entry);
 
-  if (directive.scope.kind === "file") {
+  const addLine = (line: number): void => {
+    if (!entry.lines.has(line)) {
+      entry.lines.set(line, { reason });
+    }
+  };
+
+  if (scope.kind === "file") {
     entry.file ??= { reason };
-  } else if (!entry.lines.has(directive.scope.line)) {
-    entry.lines.set(directive.scope.line, { reason });
+  } else if (scope.kind === "line") {
+    addLine(scope.line);
+  } else if (!entry.blocks.has(scope.first)) {
+    entry.blocks.add(scope.first);
+
+    for (let { first: line } = scope; line <= scope.last; line += 1) {
+      addLine(line);
+    }
   }
 };
 

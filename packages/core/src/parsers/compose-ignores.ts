@@ -1,10 +1,15 @@
-import type { CST } from "yaml";
+import type { CST, Scalar } from "yaml";
+import { isNode, isPair } from "yaml";
 
-import type { FileIgnores } from "../types/index";
+import type { ComposeText, FileIgnores, IgnoreScope } from "../types/index";
+import { findKeys, isText, placeText } from "./compose-text";
+import { readDockerfileIgnores } from "./dockerfile-ignores";
 import type { YamlText } from "./go-yaml";
-import { toYamlText } from "./go-yaml";
+import { parseComposeYaml, toYamlText } from "./go-yaml";
 import type { IgnoreComment, IgnorePlacement } from "./ignore-comment";
 import { parseIgnoreComment, recordIgnore } from "./ignore-comment";
+import { inlineLineShift, readInlineOrNull } from "./inline-dockerfile";
+import { findAliasTargets, nodesOf, resolveNode } from "./yaml-to-js";
 import { parseTokens } from "./yaml-tokens";
 
 interface Branch {
@@ -187,8 +192,83 @@ const placeComment = (
     : { kind: "scope", scope: { kind: "line", line: target } };
 };
 
+// The ignore comments inside of one text, at their lines in the Compose file.
+const readInlineIgnores = (
+  written: string,
+  place: ComposeText
+): FileIgnores => {
+  const dockerfile = readInlineOrNull(written);
+
+  if (dockerfile === null) {
+    return { directives: [], warnings: [] };
+  }
+
+  const { instructions, text } = dockerfile;
+  const { directives, warnings } = readDockerfileIgnores(text, instructions);
+  const shift = inlineLineShift(text, place);
+
+  const lineOf = (line: number): number =>
+    shift === undefined ? place.line : line + shift;
+
+  // The Compose file goes on around the text.
+  const scopeOf = (scope: IgnoreScope): IgnoreScope =>
+    scope.kind === "line"
+      ? { kind: "line", line: lineOf(scope.line) }
+      : {
+          first: place.line,
+          kind: "lines",
+          last: lineOf(place.literalLines ?? 1),
+        };
+
+  return {
+    directives: directives.map((directive) => ({
+      ...directive,
+      line: lineOf(directive.line),
+      scope: scopeOf(directive.scope),
+    })),
+    warnings: warnings.map((warning) => ({
+      ...warning,
+      line: lineOf(warning.line),
+    })),
+  };
+};
+
+const INLINE_KEY = "dockerfile_inline";
+
+const readAllInlineIgnores = (content: string): FileIgnores[] => {
+  if (!content.includes(INLINE_KEY)) {
+    return [];
+  }
+
+  const { documents, lineCounter } = parseComposeYaml(content);
+  const keys = findKeys(documents);
+  // Services can share one text through an alias.
+  const texts = new Set<Scalar<string>>();
+
+  for (const doc of documents) {
+    const targets = findAliasTargets(doc);
+
+    for (const node of nodesOf(doc)) {
+      if (isPair(node) && isText(node.key) && node.key.value === INLINE_KEY) {
+        const text = isNode(node.value)
+          ? resolveNode(node.value, targets)
+          : undefined;
+
+        if (isText(text)) {
+          texts.add(text);
+        }
+      }
+    }
+  }
+
+  return [...texts].map((text) =>
+    readInlineIgnores(text.value, placeText(text, keys.get(text), lineCounter))
+  );
+};
+
 /**
- * Reads the ignore comments of one Compose file from its YAML comments.
+ * Reads the ignore comments of one Compose file from its YAML comments, and
+ * those of each Dockerfile that it holds.
  */
 export const readComposeIgnores = (content: string): FileIgnores => {
   const yaml = toYamlText(content);
@@ -213,5 +293,10 @@ export const readComposeIgnores = (content: string): FileIgnores => {
     }
   }
 
-  return ignores;
+  const all = [ignores, ...readAllInlineIgnores(content)];
+
+  return {
+    directives: all.flatMap(({ directives }) => directives),
+    warnings: all.flatMap(({ warnings }) => warnings),
+  };
 };

@@ -59,13 +59,25 @@ const matchAt = (
 };
 
 /**
- * A host path with its variables filled in as far as the file says. `$HOME`
- * and `$PWD` become `~` and `.` in every form that requires or defaults them,
- * and any other variable takes its default. One without a default stays as
- * `${NAME}`, a name nobody can read from the file. It holds no `/`, so the
- * path keeps its other segments. Each character is read once.
+ * What stands for a variable: `operator` and `word` are those of
+ * `${NAME<operator><word>}`, and `written` names the variable alone.
  */
-export const resolveHostVariables = (text: string): string => {
+export type FillVariable = (
+  name: string,
+  operator: string,
+  word: string,
+  written: string
+) => string;
+
+/**
+ * The text with each variable of Compose filled in, and `escapedDollar` for each
+ * `$$`. Each character is read once.
+ */
+export const fillVariables = (
+  text: string,
+  fill: FillVariable,
+  escapedDollar: "$" | "$$"
+): string => {
   const open: Substitution[] = [];
   let resolved = "";
   let index = 0;
@@ -89,7 +101,7 @@ export const resolveHostVariables = (text: string): string => {
     if (part === "}" && inner?.braces === 0) {
       const { name, operator, word } = inner;
       open.pop();
-      add(substitute(name, operator, word, `\${${name}}`));
+      add(fill(name, operator, word, `\${${name}}`));
 
       return 1;
     }
@@ -98,7 +110,7 @@ export const resolveHostVariables = (text: string): string => {
       inner.braces += BRACE_STEPS.get(part) ?? 0;
     }
 
-    add(part);
+    add(part === "$$" ? escapedDollar : part);
 
     return part.length;
   };
@@ -113,7 +125,7 @@ export const resolveHostVariables = (text: string): string => {
       open.push({ braces: 0, name, operator, start: index, word: "" });
       index += opening[0].length;
     } else if (bare?.groups) {
-      add(substitute(bare.groups.name ?? "", "", "", bare[0]));
+      add(fill(bare.groups.name ?? "", "", "", bare[0]));
       index += bare[0].length;
     } else {
       index += addText(index);
@@ -127,3 +139,13 @@ export const resolveHostVariables = (text: string): string => {
     ? resolved
     : resolved + text.slice(unclosed.start);
 };
+
+/**
+ * A host path with its variables filled in as far as the file says. `$HOME`
+ * and `$PWD` become `~` and `.` in every form that requires or defaults them,
+ * and any other variable takes its default. One without a default stays as
+ * `${NAME}`, a name nobody can read from the file. It holds no `/`, so the
+ * path keeps its other segments.
+ */
+export const resolveHostVariables = (text: string): string =>
+  fillVariables(text, substitute, "$$");

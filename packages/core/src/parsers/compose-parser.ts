@@ -11,7 +11,7 @@ import {
 } from "yaml";
 
 import { ParseError } from "../errors";
-import type { ComposeLocator, ComposeValue } from "../types/index";
+import type { ComposeLocator, ComposeText, ComposeValue } from "../types/index";
 import type { MergeRule } from "./compose-overlay";
 import {
   mergeEntries,
@@ -19,9 +19,11 @@ import {
   newOwnedValues,
   overlayCompose,
 } from "./compose-overlay";
+import { findKeys, isText, placeText } from "./compose-text";
 import { isComposeMapping, isComposeValue } from "./compose-value";
 import type { YamlText } from "./go-yaml";
 import { isBinary, parseComposeYaml } from "./go-yaml";
+import { refuseBrokenDockerfiles } from "./inline-dockerfile";
 import { findOtherReading } from "./yaml-other-reading";
 import type { AliasTargets } from "./yaml-to-js";
 import {
@@ -610,6 +612,8 @@ export const readComposeFile = (
     }
   }
 
+  refuseBrokenDockerfiles(document, filepath);
+
   return { document, documents, replacedPaths };
 };
 
@@ -768,9 +772,6 @@ interface Step {
 }
 
 const NOT_FOUND: Step = { offset: null, values: [] };
-
-const isText = (node: unknown): node is Scalar<string> =>
-  isScalar(node) && typeof node.value === "string";
 
 // Built once per list, as `keyIndexes` is per mapping.
 const listedKeys = new WeakMap<YAMLSeq, ReadonlyMap<string, Node>>();
@@ -1066,10 +1067,7 @@ const stepInto = (place: Place, segment: string | number): Place => {
 // The offset of the last key or item on the path, or null when the path
 // leaves the documents or that node has no position. A path that nothing sets
 // any more is at its tag: the runner reports a reset setting there.
-const findOffset = (
-  path: readonly (string | number)[],
-  root: Place
-): number | null => {
+const findPlace = (path: readonly (string | number)[], root: Place): Place => {
   let place = root;
 
   for (const segment of path) {
@@ -1079,7 +1077,16 @@ const findOffset = (
     place = next;
   }
 
-  return place.offset ?? place.tags?.tag?.offset ?? null;
+  return place;
+};
+
+const findOffset = (
+  path: readonly (string | number)[],
+  root: Place
+): number | null => {
+  const { offset, tags } = findPlace(path, root);
+
+  return offset ?? tags?.tag?.offset ?? null;
 };
 
 /**
@@ -1136,10 +1143,34 @@ export const createComposeLocator = (content: string): ComposeLocator => {
     mergedTags
   );
 
-  return (path, document) => {
+  let textKeys: ReadonlyMap<Node, Node> | undefined;
+
+  const locate: ComposeLocator = (path, document) => {
     const view = document === undefined ? merged : views[document];
     const offset = view === undefined ? null : findOffset(path, view);
 
     return offset === null ? undefined : lineCounter.linePos(offset).line;
   };
+
+  // Services share a text through an alias, and it can be long.
+  const places = new Map<Node, ComposeText>();
+
+  const placeOf = (text: Scalar<string>): ComposeText => {
+    textKeys ??= findKeys(documents);
+
+    const place =
+      places.get(text) ?? placeText(text, textKeys.get(text), lineCounter);
+
+    places.set(text, place);
+
+    return place;
+  };
+
+  locate.textAt = (path) => {
+    const node = findPlace(path, merged).values.at(-1)?.node;
+
+    return isText(node) ? placeOf(node) : undefined;
+  };
+
+  return locate;
 };
