@@ -33,6 +33,11 @@ const PAIR_ENDS = new Map([
 
 const WORD_END_RE = /[;\s"']/gu;
 
+const QUOTE_RE = /["']/u;
+
+// More than SQL Server takes for a password in braces.
+const MAX_BRACED = 256;
+
 // What a shell puts in, a number of one digit as in `pass=2`, or a mask.
 const NO_SECRET_RE = /^(?:\$\{?\w+\}?$|\$\(|`|\d$|x+$)/iu;
 
@@ -72,6 +77,59 @@ const endOfValue = (ends: RegExp, text: string, from: number): number => {
   return ends.exec(text)?.index ?? text.length;
 };
 
+// A closing character that counts twice is a part of the value, unless none follows it.
+const closeOf = (text: string, from: number, character: string): number => {
+  let close = text.indexOf(character, from);
+
+  while (close !== -1 && text[close + 1] === character) {
+    const next = text.indexOf(character, close + 2);
+
+    if (next === -1) {
+      return close;
+    }
+
+    close = next;
+  }
+
+  return close;
+};
+
+const BRACE_RE = /\{(?!["{])/uy;
+
+// ODBC takes a password with a `;` in braces, `Pwd={a;b}`. `{{ .Password }}` is a slot of
+// a template, and `{"id"` starts a JSON object.
+const endOfBraces = (text: string, from: number): number => {
+  BRACE_RE.lastIndex = from;
+
+  return BRACE_RE.test(text)
+    ? from + closeOf(text.slice(from, from + MAX_BRACED), 1, "}") + 1
+    : from;
+};
+
+interface PairValue extends SecretPlace {
+  /** Where the value ends when its braces mean nothing. */
+  plainEnd: number;
+}
+
+const readValue = (text: string, from: number, ends: RegExp): PairValue => {
+  if (QUOTE_RE.test(text.charAt(from))) {
+    const start = from + 1;
+    const close = closeOf(text, start, text[from]);
+    const end = close === -1 ? endOfValue(ends, text, start) : close;
+
+    return { end, plainEnd: end, start };
+  }
+
+  const plainEnd = endOfValue(ends, text, from);
+  const braces = endOfBraces(text, from);
+
+  return {
+    end: braces > plainEnd ? endOfValue(ends, text, braces) : plainEnd,
+    plainEnd,
+    start: from,
+  };
+};
+
 const findPairs = (text: string): SecretPlace[] => {
   const places: SecretPlace[] = [];
   let readTo = 0;
@@ -82,18 +140,17 @@ const findPairs = (text: string): SecretPlace[] => {
 
     // A pair inside the value of another one is a part of it.
     if (from > readTo && isPairName(name)) {
-      const quote = text[from] === '"' || text[from] === "'" ? text[from] : "";
-      const start = from + quote.length;
-      const close = quote === "" ? -1 : text.indexOf(quote, start);
+      const ends = PAIR_ENDS.get(before) ?? WORD_END_RE;
+      const { end, plainEnd, start } = readValue(text, from, ends);
 
-      const end =
-        close === -1
-          ? endOfValue(PAIR_ENDS.get(before) ?? WORD_END_RE, text, start)
-          : close;
+      // The whole of `{hunter2;${SUFFIX}}` looks like a label in front of a variable.
+      const isSecret = [plainEnd, end].some((to) =>
+        isPairSecret(name, text.slice(start, to))
+      );
 
-      readTo = end;
+      readTo = isSecret ? end : plainEnd;
 
-      if (isPairSecret(name, text.slice(start, end))) {
+      if (isSecret) {
         places.push({ end, start });
       }
     }

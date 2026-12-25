@@ -338,7 +338,7 @@ export const isMaskedSecretValue = (value: string): boolean =>
   isLiteralText(withoutEscapedDollars(withoutQuotesAndDefault(value)));
 
 // `<password>`, `{{password}}`, `{password}` and `{0}` are slots for a value.
-const SLOT_RE = /^(?:<[^<>]*>|\{\{.*\}\}|\{%.*%\}|\{\w*\})$/su;
+const SLOT_RE = /^(?:<[^<>]*>|\{\{.*\}\}|\{%.*%\}|\{\s*(?:\w+\s*)?\})$/su;
 const DOLLARS_RE = /^\$+$/u;
 
 const EXEMPT_VALUES = [
