@@ -122,61 +122,105 @@ const findAuthorizations = (text: string): SecretPlace[] =>
       : [];
   });
 
-// The network and the address, and the slash in front of the name of the database.
-// Without one of the usual networks, only the brackets and that slash tell them from a
-// pattern such as `*.@(js|ts)`.
 const GO_ADDRESS_RE =
-  /@(?:(?:cloudsql|tcp[46]?|unix)[(/]|(?:[^\s@/()|]*\([^()@|]*\))?\/)/gu;
+  /@(?<network>[^\s@/()|]*)(?<address>\([^()@|]*\))?(?<slash>\/)?/gu;
 
-const USER_RE = /^[^\s:/@]+:(?!\/\/)/u;
+const USUAL_NETWORK_RE = /^(?:cloudsql(?:-mysql)?|tcp[46]?|unix)$/u;
 
-// The user of the next string in a list of them.
-const NEXT_USER_RE = /[\s,;|][^\s,:;/@|]+:(?!\/\/)/gu;
+const BLANK_OR_SLASH_RE = /[\s/]/u;
 
-// Where the password of each string starts and ends, up to the last address of it.
-const findGoPasswords = (text: string, first: number): SecretPlace[] => {
-  const places: SecretPlace[] = [];
-  let start = first;
-  let end = first;
+interface GoAddress {
+  end: number;
+  hasUsualNetwork: boolean;
+  start: number;
+}
 
-  for (const { index } of findMatches(text, GO_ADDRESS_RE)) {
-    const user = findMatches(text.slice(end, index), NEXT_USER_RE).at(-1);
+// The network and the address, up to the name of the database. A usual network needs
+// nothing else. Any other one, as in `app:pw@custom(db)/app`, and the short `app:pw@/app`
+// need the slash, and no blank or slash in front of them: `src/@types(old)/x` is a path.
+const findGoAddresses = (text: string): GoAddress[] =>
+  findMatches(text, GO_ADDRESS_RE).flatMap(({ 0: match, groups, index }) => {
+    const { address, network = "", slash } = groups ?? {};
+    const end = index + match.length;
 
-    if (user !== undefined && end > start) {
-      places.push({ end, start });
-      start = end + user.index + user[0].length;
+    const hasUsualNetwork =
+      USUAL_NETWORK_RE.test(network) &&
+      (match.length > network.length + 1 || text[end] === "(");
+
+    const isOther =
+      slash !== undefined &&
+      (address !== undefined || network === "") &&
+      !BLANK_OR_SLASH_RE.test(text.charAt(index - 1));
+
+    return hasUsualNetwork || isOther
+      ? [{ end, hasUsualNetwork, start: index }]
+      : [];
+  });
+
+const USER_RE = /(?:^|[\s,;|])[^\s,:;/@|]+:(?!\/\/)/gu;
+
+const BLANK_RE = /\s/u;
+
+const NEXT_STRING_RE = /[\s,;|]/u;
+
+interface GoPassword extends SecretPlace {
+  hasUsualNetwork: boolean;
+}
+
+// The password of each connection string in a list. One without a user in front of it is
+// a part of the password before it, which may hold an `@/` of its own. Behind an empty
+// password, a comma starts the next string: `root:@tcp(a)/app,ro@tcp(b)/app`.
+const findGoPasswords = (text: string): GoPassword[] => {
+  const users = findMatches(text, USER_RE);
+  const passwords: GoPassword[] = [];
+  let next = 0;
+  let readTo = 0;
+
+  for (const address of findGoAddresses(text)) {
+    while (next < users.length && users[next].index < readTo) {
+      next += 1;
     }
 
-    end = index;
+    const { hasUsualNetwork, start: end } = address;
+    const user = users.at(next);
+    const start = user === undefined ? end + 1 : user.index + user[0].length;
+    const last = passwords.at(-1);
+
+    if (start <= end) {
+      passwords.push({ end, hasUsualNetwork, start });
+    } else if (
+      last !== undefined &&
+      (last.end > last.start || !NEXT_STRING_RE.test(text.slice(readTo, end)))
+    ) {
+      last.end = end;
+      last.hasUsualNetwork = hasUsualNetwork;
+    }
+
+    readTo = address.end;
   }
 
-  return [...places, { end, start }];
+  return passwords;
 };
 
-// `app:hunter2@tcp(db:3306)/app`, as the MySQL driver of Go takes it. The address and
-// the network in front of it may be left out, as in `app:hunter2@/app`. The password may
-// hold an `@/` or a comma as well, so what looks like a list can be one long password.
-// The driver ends it at the last `@` in front of the last slash, and all up to there
-// counts as secret.
+// `app:hunter2@tcp(db:3306)/app`, as the MySQL driver of Go takes it, or a list of them.
+// What looks like a list can be one long password, as the driver ends it at the last `@`
+// in front of the last slash. So one secret in it hides all from the first password up
+// to the last `@`.
 const findGoSecret = (text: string): SecretPlace[] => {
-  const start = USER_RE.exec(text)?.[0].length;
+  const passwords = findGoPasswords(text);
 
-  if (start === undefined) {
-    return [];
-  }
+  const isSecret = passwords.some(({ end, hasUsualNetwork, start }) => {
+    const password = text.slice(start, end);
 
-  const places = findGoPasswords(text, start);
+    return (
+      (hasUsualNetwork || !BLANK_RE.test(password)) &&
+      isLiteralPassword(password)
+    );
+  });
 
-  const isSecret = places.some((place) =>
-    isLiteralPassword(text.slice(place.start, place.end))
-  );
-
-  const end = Math.max(
-    places.at(-1)?.end ?? start,
-    text.lastIndexOf("@", text.lastIndexOf("/"))
-  );
-
-  return isSecret ? [{ end, start }] : [];
+  return isSecret
+    ? [{ end: text.lastIndexOf("@"), start: passwords[0].start }]
+    : [];
 };
 
 /**
