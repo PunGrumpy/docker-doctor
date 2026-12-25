@@ -2,6 +2,7 @@
 // it runs and what joins them. A stack takes the place of recursion, since a
 // hostile RUN can nest thousands of `$(`.
 
+import { withoutLineEnd } from "./dockerfile-directives";
 import { isHeredocEnd } from "./dockerfile-parser";
 import type { HeredocOpener } from "./dockerfile-parser";
 
@@ -83,6 +84,7 @@ interface TextFrame {
 
 // A heredoc whose body starts behind the next line break.
 interface Heredoc extends Pick<HeredocOpener, "name" | "stripTabs"> {
+  isQuoted: boolean;
   /** The command that reads it. */
   words: string[];
 }
@@ -100,6 +102,7 @@ interface Lexer {
   heredocs: Heredoc[];
   readonly lastApostrophe: number;
   readonly lastCaseEnd: number;
+  lastLines?: Map<string, number>;
   readonly runsStdin: RunsStdin;
   readonly script: CommandFrame;
   readonly text: string;
@@ -271,6 +274,7 @@ const endWord = (lexer: Lexer): void => {
   if (frame.redirect !== "") {
     if (frame.redirect !== "file") {
       lexer.heredocs.push({
+        isQuoted: !word.isBare,
         name: word.text,
         stripTabs: frame.redirect === "tabbed heredoc",
         words: frame.words,
@@ -555,6 +559,10 @@ const opensGroup = (
   return PATTERN_STARTS.has(last) && !isNegation;
 };
 
+// `((i <<= 1))` and `for ((i = 1; i < 9; i <<= 1))`.
+const startsArithmetic = ({ words }: CommandFrame): boolean =>
+  words.length === 0 || (words.length === 1 && words[0] === "for");
+
 const readOpenBracket = (lexer: Lexer): void => {
   const frame = currentCommand(lexer);
   const { word } = frame;
@@ -573,7 +581,7 @@ const readOpenBracket = (lexer: Lexer): void => {
     frame.words = [];
     lexer.at += empty;
     lexer.hasFunction = true;
-  } else if (frame.words.length === 0 && isArithmetic(lexer, lexer.at)) {
+  } else if (startsArithmetic(frame) && isArithmetic(lexer, lexer.at)) {
     openText(lexer, "arithmetic", 2, 2);
   } else {
     endCommand(lexer);
@@ -685,29 +693,76 @@ const readOperator = (lexer: Lexer, char: string): void => {
   }
 };
 
+// No line holds a line break, so this keeps them apart from the lines as written.
+const withoutTabs = (line: string): string => `\n${line.replace(/^\t+/u, "")}`;
+
+const findLastLines = (text: string): Map<string, number> => {
+  const lines = new Map<string, number>();
+  let at = 0;
+
+  for (const rawLine of text.split("\n")) {
+    const line = withoutLineEnd(rawLine);
+    lines.set(line, at);
+    lines.set(withoutTabs(line), at);
+    at += rawLine.length + 1;
+  }
+
+  return lines;
+};
+
+// A `<<` that no line closes is most likely something else, such as the shift in
+// `a[1<<2]=b`, so it hides nothing.
+const isClosed = (lexer: Lexer, { name, stripTabs }: Heredoc): boolean => {
+  lexer.lastLines ??= findLastLines(lexer.text);
+
+  const last = lexer.lastLines.get(stripTabs ? withoutTabs(name) : name);
+
+  return last !== undefined && last >= lexer.at;
+};
+
+// Whether a shell joins the line with the next one.
+const isContinued = (line: string): boolean => {
+  let start = line.length;
+
+  while (line[start - 1] === "\\") {
+    start -= 1;
+  }
+
+  return (line.length - start) % 2 === 1;
+};
+
+const skipHeredoc = (lexer: Lexer, heredoc: Heredoc): void => {
+  const { text } = lexer;
+  let isJoined = false;
+  let isOpen = true;
+
+  while (isOpen && lexer.at < text.length) {
+    const lineBreak = text.indexOf("\n", lexer.at);
+    const end = lineBreak === -1 ? text.length : lineBreak;
+    const line = withoutLineEnd(text.slice(lexer.at, end));
+
+    isOpen = isJoined || !isHeredocEnd(line, heredoc);
+    isJoined = !heredoc.isQuoted && isContinued(line);
+    lexer.at = end + 1;
+  }
+};
+
 // The body of a heredoc is a text, unless a shell runs it.
 const skipHeredocs = (lexer: Lexer): void => {
-  const { heredocs, text } = lexer;
+  const { heredocs } = lexer;
   let reader: string[] | undefined;
 
   lexer.heredocs = [];
 
   for (const heredoc of heredocs) {
-    if (heredoc.words !== reader && lexer.runsStdin(heredoc.words)) {
+    const isScript = heredoc.words !== reader && lexer.runsStdin(heredoc.words);
+
+    if (isScript || !isClosed(lexer, heredoc)) {
       return;
     }
 
     reader = heredoc.words;
-
-    let isOpen = true;
-
-    while (isOpen && lexer.at < text.length) {
-      const lineBreak = text.indexOf("\n", lexer.at);
-      const end = lineBreak === -1 ? text.length : lineBreak;
-
-      isOpen = !isHeredocEnd(text.slice(lexer.at, end), heredoc);
-      lexer.at = end + 1;
-    }
+    skipHeredoc(lexer, heredoc);
   }
 };
 
