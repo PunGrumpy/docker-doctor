@@ -159,18 +159,54 @@ const findPairs = (text: string): SecretPlace[] => {
   return places;
 };
 
-const JSON_PAIR_RE =
-  /"(?<name>[\w.-]{1,64})"\s{0,9}:\s{0,9}"(?<value>[^"\\]*(?:\\.[^"\\]*)*)"/gu;
+const JSON_NAME_RE = /"(?<name>[\w.-]{1,64})"\s{0,9}:\s{0,9}"/gu;
 
-const findJsonPairs = (text: string): SecretPlace[] =>
-  findMatches(text, JSON_PAIR_RE).flatMap(({ 0: pair, groups, index }) => {
-    const { name = "", value = "" } = groups ?? {};
-    const end = index + pair.length - 1;
+const JSON_STOP_RE = /["\\]/gu;
 
-    return isPairName(name) && isPairSecret(name, value)
-      ? [{ end, start: end - value.length }]
-      : [];
-  });
+// The quote that closes a JSON text. One regular expression for the whole text runs out
+// of stack on a long value full of escapes.
+const endOfJsonText = (text: string, from: number): number => {
+  let at = from;
+
+  while (at < text.length) {
+    JSON_STOP_RE.lastIndex = at;
+    const stop = JSON_STOP_RE.exec(text);
+
+    if (stop === null) {
+      return -1;
+    }
+
+    if (stop[0] === '"') {
+      return stop.index;
+    }
+
+    at = stop.index + 2;
+  }
+
+  return -1;
+};
+
+const findJsonPairs = (text: string): SecretPlace[] => {
+  const places: SecretPlace[] = [];
+  let readTo = 0;
+
+  for (const { 0: opening, groups, index } of findMatches(text, JSON_NAME_RE)) {
+    const { name = "" } = groups ?? {};
+    const start = index + opening.length;
+
+    if (index >= readTo && isPairName(name)) {
+      const end = endOfJsonText(text, start);
+
+      if (end !== -1 && isPairSecret(name, text.slice(start, end))) {
+        places.push({ end, start });
+      }
+
+      readTo = end === -1 ? text.length : end + 1;
+    }
+  }
+
+  return places;
+};
 
 const AUTHORIZATION_RE =
   /authorization["']?\s{0,9}[:=]\s{0,9}["']?(?:basic|bearer|token)\s{1,9}(?<value>[^\s"',;]+)/giu;

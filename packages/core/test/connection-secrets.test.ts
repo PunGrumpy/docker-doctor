@@ -237,6 +237,15 @@ test("the name of a file that holds a connection string is no secret", () => {
   ).toEqual([]);
 });
 
+test("a JSON text of 5,000,000 escapes is read to its end", () => {
+  const value = String.raw`\a`.repeat(5_000_000);
+  const start = '{"password":"'.length;
+
+  expect(findConnectionSecrets("A", `{"password":"${value}"}`)).toEqual([
+    { end: start + value.length, start },
+  ]);
+});
+
 test("200,000 characters of pairs are read in linear time", () => {
   const units = [
     "?password=a",
@@ -245,6 +254,7 @@ test("200,000 characters of pairs are read in linear time", () => {
     "&token='",
     '"password":"',
     '"password" ',
+    '"password":"\\',
     "authorization: bearer ",
     "a:@tcp(",
     ",a:b@/",
