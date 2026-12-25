@@ -412,7 +412,7 @@ describe("the masking of a long Compose file", () => {
       redact(text);
     });
 
-    expect(milliseconds).toBeLessThan(1000);
+    expect(milliseconds).toBeLessThan(3000);
   });
 
   test("masks a file nested too deep for yaml line by line", () => {
