@@ -580,14 +580,19 @@ const findUserinfo = (text: string): Span[] =>
   });
 
 // A URL between two quotes of a kind counts as a string of its own, also when the
-// first of them closes a string, as in `don't use 'https://<url>' yet`.
+// first of them closes a string, as in `don't use 'https://<url>' yet`. Between two empty
+// strings, as in `''https://<url>''b`, it is a part of a longer word.
 const findQueries =
   (isInQuotes: boolean): FindSpans =>
   (text) =>
     findMatches(text, URL_RE).flatMap(({ 0: url, index }) => {
       const query = url.indexOf("?") + 1;
       const end = index + url.length;
-      const isQuoted = isQuote(text[end]) && text[end] === text[index - 1];
+
+      const isQuoted =
+        isQuote(text[end]) &&
+        text[end] === text[index - 1] &&
+        !(text[end] === text[end + 1] && text[end] === text[index - 2]);
 
       return query === 0 || query === url.length || isQuoted !== isInQuotes
         ? []
