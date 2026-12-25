@@ -12,6 +12,7 @@ import { applyIgnores } from "../src/runners/apply-ignores";
 import { runComposeRules } from "../src/runners/compose-runner";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import type { Diagnostic, FileIgnores } from "../src/types/index";
+import { cpuMilliseconds } from "./cpu-time";
 
 const NO_ROOT_USER = "docker-doctor/no-root-user";
 const UNKNOWN_NAME_TAIL = 500;
@@ -197,6 +198,52 @@ describe("Dockerfile ignores", () => {
     expect(warning?.message).not.toContain("n".repeat(UNKNOWN_NAME_CAP + 1));
   });
 
+  test.each([
+    [
+      "a flag and its value",
+      "no-root-user login --password fakevalue1",
+      '"login", "--password", "***"',
+    ],
+    [
+      "a flag and its value between commas",
+      "no-root-user,--password,fakevalue1",
+      '"--password", "***"',
+    ],
+    [
+      "a URL with a comma in its password",
+      "no-root-user https://me:fake,value1@git.test",
+      '"https://***@git.test"',
+    ],
+    [
+      "a rule name behind a flag, which still applies",
+      "--password no-root-user",
+      '"--password", "***"',
+    ],
+  ])("a secret that spans two names is masked: %s", (_name, names, shown) => {
+    const { diagnostics, ignores } = scanDockerfile(
+      `# docker-doctor-ignore ${names}\n${dockerfile}`
+    );
+
+    const { suppressed, warnings } = applyIgnores(diagnostics, ignores);
+
+    expect(rulesOf(suppressed)).toEqual([NO_ROOT_USER]);
+    expect(warnings.map(({ message }) => message)).toEqual([
+      `unknown ${shown.includes(",") ? "rules" : "rule"} ${shown} in an ignore comment`,
+    ]);
+  });
+
+  test("a reason without a secret stays as written", () => {
+    const reason = "see\u001B[31m red\u200B";
+
+    const { diagnostics, ignores } = scanDockerfile(
+      `# docker-doctor-ignore no-root-user -- ${reason}\n${dockerfile}`
+    );
+
+    const [finding] = applyIgnores(diagnostics, ignores).suppressed;
+
+    expect(finding?.reason).toBe(reason);
+  });
+
   test("warnings from the reader carry the file name", () => {
     const { diagnostics, ignores } = scanDockerfile(
       `# docker-doctor-ignore\n${dockerfile}`
@@ -297,12 +344,14 @@ describe("applyIgnores", () => {
           {
             line: 1,
             names: ["no-root-user"],
+            namesText: "no-root-user",
             reason: "whole file",
             scope: { kind: "file" },
           },
           {
             line: 3,
             names: ["no-root-user"],
+            namesText: "no-root-user",
             reason: "this line",
             scope: { kind: "line", line: 4 },
           },
@@ -322,6 +371,7 @@ describe("applyIgnores", () => {
           {
             line: 1,
             names: ["no-root-user"],
+            namesText: "no-root-user",
             reason: null,
             scope: { kind: "line", line: 1 },
           },
@@ -343,6 +393,7 @@ describe("applyIgnores", () => {
           {
             line: 1,
             names: ["no-root-user"],
+            namesText: "no-root-user",
             reason: "x",
             scope: { kind: "file" },
           },
@@ -358,6 +409,7 @@ describe("applyIgnores", () => {
     const directives = Array.from({ length: 50_000 }, (_, index) => ({
       line: index + 1,
       names: ["no-root-user", "no-such-rule"],
+      namesText: "no-root-user, no-such-rule",
       reason: null,
       scope: { kind: "line" as const, line: index + 1 },
     }));
@@ -366,16 +418,20 @@ describe("applyIgnores", () => {
       diagnostic(NO_ROOT_USER, index + 1)
     );
 
-    const start = performance.now();
+    let suppressed = 0;
 
-    const result = applyIgnores(
-      findings,
-      ignoresFor({ directives, warnings: [] })
-    );
+    const milliseconds = cpuMilliseconds(() => {
+      const result = applyIgnores(
+        findings,
+        ignoresFor({ directives, warnings: [] })
+      );
 
-    expect(result.suppressed).toHaveLength(50_000);
+      suppressed = result.suppressed.length;
+    });
+
+    expect(suppressed).toBe(50_000);
     // Quadratic matching would take seconds here. A shared CI runner once
     // measured 268 ms for the linear version, so the bound leaves room.
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(milliseconds).toBeLessThan(1000);
   });
 });

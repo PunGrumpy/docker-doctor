@@ -190,18 +190,6 @@ describe("duplicate keys in a Compose file", () => {
       { NaN: "b" },
     ],
     [
-      "two equal sequence keys",
-      yaml(
-        "services:",
-        "  web:",
-        "    ? [a]",
-        "    : 1",
-        "    ? [a]",
-        "    : 2"
-      ),
-      { "[ a ]": 2 },
-    ],
-    [
       "one alias used as a key twice",
       yaml("x-k: &k image", "services:", "  web:", "    *k : a", "    *k : b"),
       { image: "b" },

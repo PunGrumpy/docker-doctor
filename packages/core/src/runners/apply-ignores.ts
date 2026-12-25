@@ -1,5 +1,11 @@
+import { splitNames } from "../parsers/ignore-comment";
 import { findRuleByName } from "../rules/index";
-import { redactSecrets } from "../rules/redact-secrets";
+import {
+  findSecretsAcross,
+  findTextSecrets,
+  maskSpans,
+} from "../rules/redact-secrets";
+import type { Span } from "../rules/redact-secrets";
 import type {
   Diagnostic,
   FileIgnores,
@@ -21,22 +27,48 @@ export interface IgnoreResult<T extends Diagnostic = Diagnostic> {
 
 const MAX_UNKNOWN_NAME_LENGTH = 80;
 
-// Controls, format characters (zero-width, bidi, tag characters) and the line
-// and paragraph separators. The warning goes to a terminal, and the name is
+// Controls and format characters (zero-width, bidi, tag characters) that are no
+// blanks, which part two names. The warning goes to a terminal, and the name is
 // whatever the comment's author typed.
-const HIDDEN_CHARS_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{E0000}-\u{E007F}]+/gu;
+const HIDDEN_CHARS_RE = /(?:(?!\s)[\p{Cc}\p{Cf}\u{E0000}-\u{E007F}])+/gu;
 
-// Hidden characters go first so they cannot split a credential that
-// redactSecrets would otherwise mask.
-const describeUnknownName = (name: string): string => {
-  const safe = redactSecrets(name.replaceAll(HIDDEN_CHARS_RE, ""));
+const withoutHiddenCharacters = (text: string): string =>
+  text.replaceAll(HIDDEN_CHARS_RE, "");
 
-  const shown =
-    safe.length > MAX_UNKNOWN_NAME_LENGTH
-      ? `${safe.slice(0, MAX_UNKNOWN_NAME_LENGTH)}…`
-      : safe;
+// A hidden character can split the flag in front of a secret, and it can part
+// that flag from the word before it. The text is read with them and without.
+const findSecrets = (text: string): Span[] => [
+  ...findTextSecrets(text),
+  ...(withoutHiddenCharacters(text) === text
+    ? []
+    : findSecretsAcross(text, HIDDEN_CHARS_RE)),
+];
 
-  return `"${shown}"`;
+const capName = (name: string): string =>
+  name.length > MAX_UNKNOWN_NAME_LENGTH
+    ? `${name.slice(0, MAX_UNKNOWN_NAME_LENGTH)}…`
+    : name;
+
+// The names are masked as one text, because `--password value` is two names.
+// It is read with its commas and with blanks for them. A comma parts a flag
+// from its value here, and it can also belong to a password.
+const describeUnknownNames = (namesText: string): string => {
+  const spaced = namesText.replaceAll(",", " ");
+
+  const secrets = [
+    ...findSecrets(namesText),
+    ...(spaced === namesText ? [] : findSecrets(spaced)),
+  ];
+
+  const shown = splitNames(maskSpans(namesText, secrets));
+  const unknown = shown.filter((name) => findRuleByName(name) === undefined);
+  const noun = unknown.length === 1 ? "rule" : "rules";
+
+  const quoted = unknown
+    .map((name) => `"${capName(withoutHiddenCharacters(name))}"`)
+    .join(", ");
+
+  return `unknown ${noun} ${quoted} in an ignore comment`;
 };
 
 interface Reason {
@@ -78,28 +110,30 @@ const indexFile = (
 ): IndexedFile => {
   const ignores: FileRuleIgnores = new Map();
   const fileWarnings = warnings.map((warning) => ({ file, ...warning }));
+  // Masking is slow, and a file often repeats one comment many times.
+  const messages = new Map<string, string>();
 
   for (const directive of directives) {
-    const unknown: string[] = [];
+    let hasUnknownName = false;
 
     for (const name of directive.names) {
       const rule = findRuleByName(name);
 
       if (rule === undefined) {
-        unknown.push(describeUnknownName(name));
+        hasUnknownName = true;
       } else {
         addDirective(ignores, directive, rule.key);
       }
     }
 
-    if (unknown.length > 0) {
-      const noun = unknown.length === 1 ? "rule" : "rules";
+    if (hasUnknownName) {
+      const { line, namesText } = directive;
 
-      fileWarnings.push({
-        file,
-        line: directive.line,
-        message: `unknown ${noun} ${unknown.join(", ")} in an ignore comment`,
-      });
+      const message =
+        messages.get(namesText) ?? describeUnknownNames(namesText);
+
+      messages.set(namesText, message);
+      fileWarnings.push({ file, line, message });
     }
   }
 
@@ -160,7 +194,10 @@ export const applyIgnores = <T extends Diagnostic>(
     } else {
       suppressed.push({
         ...diagnostic,
-        reason: match.reason === null ? null : redactSecrets(match.reason),
+        reason:
+          match.reason === null
+            ? null
+            : maskSpans(match.reason, findSecrets(match.reason)),
       });
     }
   }

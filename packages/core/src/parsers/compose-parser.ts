@@ -1,12 +1,4 @@
-import type {
-  Document,
-  LineCounter,
-  Node,
-  Pair,
-  Scalar,
-  YAMLMap,
-  YAMLSeq,
-} from "yaml";
+import type { Document, Node, Pair, Scalar, YAMLMap, YAMLSeq } from "yaml";
 import {
   isAlias,
   isCollection,
@@ -23,32 +15,59 @@ import type { ComposeLocator, ComposeValue } from "../types/index";
 import type { MergeRule } from "./compose-overlay";
 import { mergeEntries, mergeRuleAt, overlayCompose } from "./compose-overlay";
 import { isComposeMapping, isComposeValue } from "./compose-value";
+import type { YamlText } from "./go-yaml";
 import { isBinary, parseComposeYaml } from "./go-yaml";
 import { findOtherReading } from "./yaml-other-reading";
 import type { AliasTargets } from "./yaml-to-js";
 import {
   findAliasTargets,
   isMergeKey,
+  nodeError,
   nodeOrNull,
+  resolveNode,
   toJsValue,
 } from "./yaml-to-js";
 
-// What is wrong, and where. An error of the yaml package holds the offset. Its
-// message can go on in another line when it quotes the file.
+// Where a message of yaml's starts to quote the file. One of them starts with
+// the quote: `The !a! tag has no suffix`. A colon with a blank in front of it
+// names the sign, as in `Missing , or : between flow map items`.
+const YAML_QUOTE_RE =
+  /(?<! ): |(?<=^Unsupported YAML version|^Invalid escape sequence) |^The (?=\S+ tag has no suffix)/u;
+
+// yaml places an empty key before the blanks and comments that stand above it.
+const GAP_RE = /(?:\s|#.*)*/uy;
+
+const skipGap = (text: string, offset: number): number => {
+  GAP_RE.lastIndex = offset;
+  GAP_RE.test(text);
+
+  return GAP_RE.lastIndex;
+};
+
+// yaml quotes the text it could not read, and that text can be a secret: it
+// reads a password that starts with `|`, `*` or `!` as a block, an alias or a
+// tag. The message reaches --json output and PR comments, so it names the
+// line and column and leaves the quote out.
 const describeYamlError = (
   cause: unknown,
-  lineCounter: LineCounter
+  { lineCounter, text }: YamlText
 ): string => {
-  const text = cause instanceof Error ? cause.message : String(cause);
-  const firstLine = text.split("\n", 1)[0] ?? "";
-
+  // Any other error is one of this parser's own, and those quote nothing.
   if (!(cause instanceof YAMLParseError)) {
-    return firstLine;
+    return cause instanceof Error ? cause.message : String(cause);
   }
 
-  const { col, line } = lineCounter.linePos(cause.pos[0]);
+  const [said] = cause.message.split(YAML_QUOTE_RE, 1);
+  // A tag with a broken escape, such as `!!%FF`, fails in the engine, and yaml
+  // hands on the text of that error, which differs between engines.
+  const message = said === "" || said === "URIError" ? "Unresolved tag" : said;
+  const [start] = cause.pos;
 
-  return `${firstLine} at line ${line}, column ${col}`;
+  const { col, line } = lineCounter.linePos(
+    cause.code === "NON_STRING_KEY" ? skipGap(text, start) : start
+  );
+
+  return `${message} at line ${line}, column ${col}`;
 };
 
 // Compose's merge tags (compose-go `loader/reset.go:111-118`). `!reset`
@@ -104,11 +123,6 @@ interface TagScan {
   targets: AliasTargets;
 }
 
-const resolveNode = (
-  node: Node | undefined,
-  targets: AliasTargets
-): Node | undefined => (isAlias(node) ? targets.get(node) : node);
-
 const tagOf = (
   node: Node | undefined,
   targets: AliasTargets
@@ -134,9 +148,12 @@ const dropResetValues = (
   targets: AliasTargets
 ) => {
   if (isSeq(container)) {
-    container.items = container.items.filter(
-      (item) => !(isNode(item) && tagOf(item, targets) === RESET_TAG)
-    );
+    // `!!omap` and `!!pairs` make a pair of an item.
+    container.items = container.items.filter((item) => {
+      const value = isPair(item) ? item.value : item;
+
+      return !(isNode(value) && tagOf(value, targets) === RESET_TAG);
+    });
 
     return;
   }
@@ -228,33 +245,27 @@ const addExpansions = (left: Expansion, right: Expansion): Expansion => ({
   values: left.values + right.values,
 });
 
-// yaml copies a merged mapping again at every merge, so a merge key that
-// reaches a mapping it sits in would recurse until the stack overflows. The
-// mappings are checked at each merge key, before the sizes of the
-// containers holding them are reused.
-const refuseMergeCycle = (value: Node, sizing: Sizing) => {
-  const source = resolveNode(value, sizing.targets);
-  const merged = isSeq(source) ? source.items : [source];
+// The value a node or an alias stands for. Compose refuses an alias to a value
+// that holds the alias.
+const sizedValue = (node: Node, sizing: Sizing): Node | undefined => {
+  const value = resolveNode(node, sizing.targets);
 
-  for (const item of merged) {
-    const mapping = isNode(item) ? resolveNode(item, sizing.targets) : item;
-
-    // yaml refuses a source that is not a mapping before it reads the next.
-    if (!isMap(mapping)) {
-      return;
-    }
-
-    if (sizing.open.has(mapping)) {
-      throw new Error("A merge key merges a mapping into itself");
-    }
+  if (value !== undefined && sizing.open.has(value)) {
+    throw nodeError(
+      node,
+      "BAD_ALIAS",
+      "An alias refers to a value that contains it"
+    );
   }
+
+  return value;
 };
 
 // Each container is sized once, so a chain of anchors that doubles at every
-// step costs linear time to measure. An alias inside its own anchor counts
-// once, as the tag scan does. compose-go puts the mapping in place of the
-// alias in `<<: *x` before go-yaml reads it (`loader/reset.go:235-244`), so
-// those values count as written. The aliases in `<<: [*a, *b]` stay aliases.
+// step costs linear time to measure. compose-go puts the mapping in place of
+// the alias in `<<: *x` before go-yaml reads it (`loader/reset.go:235-244`),
+// so those values count as written. The aliases in `<<: [*a, *b]` stay
+// aliases.
 const expandedSize = (node: Node | Pair, sizing: Sizing): Expansion => {
   if (isPair(node)) {
     const key = isNode(node.key) ? expandedSize(node.key, sizing) : NO_VALUES;
@@ -267,9 +278,7 @@ const expandedSize = (node: Node | Pair, sizing: Sizing): Expansion => {
       return addExpansions(key, expandedSize(node.value, sizing));
     }
 
-    refuseMergeCycle(node.value, sizing);
-
-    const merged = resolveNode(node.value, sizing.targets);
+    const merged = sizedValue(node.value, sizing);
 
     return addExpansions(
       key,
@@ -278,9 +287,10 @@ const expandedSize = (node: Node | Pair, sizing: Sizing): Expansion => {
   }
 
   if (isAlias(node)) {
-    const target = sizing.targets.get(node);
+    const target = sizedValue(node, sizing);
 
-    if (target === undefined || sizing.open.has(target)) {
+    // The builder refuses an alias that names nothing.
+    if (target === undefined) {
       return ONE_VALUE;
     }
 
@@ -289,7 +299,7 @@ const expandedSize = (node: Node | Pair, sizing: Sizing): Expansion => {
     return { repeated: values, values: values + 1 };
   }
 
-  if (!isCollection(node) || sizing.open.has(node)) {
+  if (!isCollection(node)) {
     return ONE_VALUE;
   }
 
@@ -429,7 +439,7 @@ const scanDocument = (doc: Document, targets: AliasTargets): TaggedKey[] =>
 const readDocument = (
   doc: Document,
   filepath: string,
-  lineCounter: LineCounter
+  yamlText: YamlText
 ): Omit<ComposeFile, "documents"> => {
   let document: unknown;
   let replacedPaths: ComposePath[];
@@ -451,7 +461,7 @@ const readDocument = (
   } catch (error: unknown) {
     throw new ParseError({
       file: filepath,
-      message: describeYamlError(error, lineCounter),
+      message: describeYamlError(error, yamlText),
     });
   }
 
@@ -577,7 +587,7 @@ export const readComposeFile = (
       doc.errors = checked[index]?.errors ?? doc.errors;
     }
 
-    const next = readDocument(doc, filepath, lineCounter);
+    const next = readDocument(doc, filepath, { lineCounter, text });
 
     // compose-go `loader/loader.go` `prepare`. An empty or comment-only
     // document, such as one a trailing `---` opens, is not one either.

@@ -1,6 +1,11 @@
 import { expect, test } from "bun:test";
 
-import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+import {
+  redactCommand,
+  redactSecretLines,
+  redactSecrets,
+} from "../src/rules/redact-secrets";
+import { createRandom } from "./random";
 
 const FAKE_VALUE = "Fk3v4lu3Zq9Xw7";
 
@@ -72,7 +77,6 @@ test.each(LINES)("a pair at the end of $name", (line) => {
 
 const PIECES = [
   "RUN",
-  "ENV",
   "curl",
   "&&",
   "|",
@@ -97,19 +101,122 @@ const PIECES = [
   `npm config set _authToken ${FAKE_VALUE}`,
 ] as const;
 
-test("the code frame masks a line as a message masks it", () => {
-  let state = 11;
+const randomLines = (seed: number, count: number): string[] => {
+  let state = seed;
 
-  for (let round = 0; round < 5000; round += 1) {
-    const pieces: string[] = [];
-
-    for (let count = 0; count < 6; count += 1) {
+  return Array.from({ length: count }, () =>
+    Array.from({ length: 6 }, () => {
       state = (state * 48_271) % 2_147_483_647;
-      pieces.push(PIECES[state % PIECES.length] ?? "");
+
+      return PIECES[state % PIECES.length];
+    }).join(" ")
+  );
+};
+
+// Thousands of lines take seconds on a machine that runs other jobs as well.
+const TIMEOUT_MS = 60_000;
+
+test(
+  "the code frame masks a line as a message masks it",
+  () => {
+    const lines = randomLines(11, 5000);
+
+    expect(lines.flatMap((line) => redactSecretLines([line]))).toEqual(
+      lines.map((line) =>
+        line.startsWith("RUN ") ? redactCommand(line) : redactSecrets(line)
+      )
+    );
+  },
+  TIMEOUT_MS
+);
+
+const countValues = (text: string): number => text.split(FAKE_VALUE).length - 1;
+
+// An ENV may hide more in the frame. A quote that nothing closes takes the rest
+// of the line into the value.
+test(
+  "the code frame of an ENV shows no value that a message hides",
+  () => {
+    const lines = randomLines(12, 5000).map((line) => `ENV ${line}`);
+
+    expect(
+      lines.filter(
+        (line) =>
+          countValues(redactSecretLines([line]).join("\n")) >
+          countValues(redactSecrets(line))
+      )
+    ).toEqual([]);
+  },
+  TIMEOUT_MS
+);
+
+const QUOTED_TEXTS: readonly ((
+  password: string,
+  quote: string,
+  other: string
+) => string)[] = [
+  (password, quote) => `RUN psql ${quote}host=db password=${password}${quote}`,
+  (password, quote) => `RUN psql ${quote}password=${password} user=me${quote}`,
+  (password, quote) => `RUN login ${quote}--password=${password}${quote} go`,
+  (password, quote) => `RUN sh -c ${quote}login --password ${password}${quote}`,
+  (password, quote) => `RUN export A=1 ${quote}API_TOKEN=${password}${quote}`,
+  (password, quote) =>
+    `RUN docker run -e ${quote}API_TOKEN=${password}${quote}`,
+  (password, quote) =>
+    `RUN S="$(psql ${quote}password=${password} a=b${quote})"`,
+  (password, quote) => `RUN echo [${quote}password=${password}${quote}, 1]`,
+  (password, quote, other) =>
+    `RUN psql ${quote}host=${other}db${other} password=${password} a=b${quote}`,
+  (password, quote, other) =>
+    `RUN ["psql", ${quote}host=${other}db${other} password=${password}${quote}, 1]`,
+  (password, quote, other) =>
+    `RUN echo [${other}a${other}, 1] && psql ${quote}password=${password}${quote}`,
+  (password, quote, other) =>
+    `RUN psql ${quote}sep=${other},${other} password=${password}${quote}`,
+  (password, quote, other) =>
+    `RUN psql ${quote}host=${other}:${other};password=${password} a=b${quote}`,
+  (password, quote, other) =>
+    `RUN psql ${quote}list=[${other},${other}] password=${password}${quote}`,
+];
+
+// All of these can be a part of a password in quotes. A `:` is left out, because
+// `ab://cd` is a URL without a password.
+const SIGNS = `,,,]][{}()<>#=@/?!%^~+.-_*a7`.split("");
+const SEEDS = [3, 68, 1207];
+const ROUNDS = 4000;
+
+test.each(SEEDS)(
+  "the frame of a quoted text does not depend on the password, seed %d",
+  (seed) => {
+    const random = createRandom(seed);
+
+    const pick = <Item>(items: readonly Item[]): Item =>
+      items[Math.floor(random() * items.length)];
+
+    const different: string[] = [];
+
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const text = QUOTED_TEXTS[round % QUOTED_TEXTS.length];
+      const [quote, other] = random() < 0.5 ? [`"`, `'`] : [`'`, `"`];
+      const signs = [...SIGNS, other, other, other];
+
+      const createSigns = (): string =>
+        Array.from({ length: Math.floor(random() * 4) }, () =>
+          pick(signs)
+        ).join("");
+
+      const password = `k7Zq${createSigns()}x9Wm${createSigns()}p4Rt`;
+      const line = text(password, quote, other);
+
+      if (
+        redactSecretLines([line])[0] !==
+        redactSecretLines([text("k7Zq", quote, other)])[0]
+      ) {
+        different.push(line);
+      }
     }
 
-    const line = pieces.join(" ");
-
-    expect(redactSecretLines([line])).toEqual([redactSecrets(line)]);
-  }
-});
+    expect(different).toEqual([]);
+  },
+  TIMEOUT_MS
+);

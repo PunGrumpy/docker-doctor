@@ -9,7 +9,7 @@ import type {
   DockerfileInstruction,
   DockerfileRule,
 } from "../types/index";
-import { createDiagnostic } from "./create-diagnostic";
+import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
 
 const BUILD_SCRIPT_RE = /(?:npm\s+run|yarn|bun\s+run|cargo)\s+build/u;
 
@@ -399,11 +399,15 @@ export const orderLayers: DockerfileRule = {
           installedBeforeCopy ||= installsPipDependencies(inst);
         } else if (refetchesPackages(inst, installedBeforeCopy)) {
           diagnostics.push(
-            createDiagnostic(
+            createCommandDiagnostic(
               file,
               this.key,
               this.defaultSeverity,
-              `Running package installation command '${inst.heredocHeader ?? inst.args}' after copying application files (at line ${copyAllLine}). This invalidates the cache on any code changes.`,
+              {
+                after: ` after copying application files (at line ${copyAllLine}). This invalidates the cache on any code changes.`,
+                before: "Running package installation command",
+                command: inst.heredocHeader ?? inst.args,
+              },
               this.help,
               inst.line
             )
