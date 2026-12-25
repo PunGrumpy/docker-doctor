@@ -122,13 +122,17 @@ const findAuthorizations = (text: string): SecretPlace[] =>
       : [];
   });
 
-const GO_ADDRESS_RE = /@(?:cloudsql\(|(?:tcp6?|unix)?[(/])/u;
+// The network and the address, and the slash in front of the name of the database.
+// Without a network only that slash tells them from a pattern such as `*.@(js|ts)`.
+const GO_ADDRESS_RE = /@(?:(?:cloudsql|tcp6?|unix)[(/]|(?:\([^()@]*\))?\/)/gu;
+
 const USER_RE = /^[^\s:/@]+:(?!\/\/)/u;
 
 // `app:hunter2@tcp(db:3306)/app`, as the MySQL driver of Go takes it. The address and
-// the network in front of it may be left out, as in `app:hunter2@/app`.
+// the network in front of it may be left out, as in `app:hunter2@/app`. The password may
+// hold an `@/` as well, so the driver looks for the last one.
 const findGoPassword = (text: string): SecretPlace[] => {
-  const end = text.search(GO_ADDRESS_RE);
+  const end = findMatches(text, GO_ADDRESS_RE).at(-1)?.index ?? 0;
   const start = USER_RE.exec(text)?.[0].length ?? end;
 
   return end > start && isLiteralPassword(text.slice(start, end))

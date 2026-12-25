@@ -63,3 +63,50 @@ describe("a Compose file that nests", () => {
     });
   });
 });
+
+// Each value holds the one before it, so the text itself stays 100 levels deep.
+const aliasChain = (count: number, write: (before: string) => string): string =>
+  Array.from({ length: count }, (_, at) => {
+    const value = write(at === 0 ? "{}" : `*a${at - 1}`);
+
+    return `x-${at}: &a${at} ${value}\n`;
+  }).join("");
+
+const inLists = (before: string): string =>
+  `${"[".repeat(100)}${before}${"]".repeat(100)}`;
+
+describe("a Compose file whose aliases nest", () => {
+  test("200 levels deep is read", () => {
+    const content = `${aliasChain(2, inLists)}${SERVICES}`;
+
+    expect(readComposeFile(content, FILE).document).toMatchObject({
+      services: { web: { image: "nginx:1.27.0" } },
+    });
+  });
+
+  test.each<readonly [string, (before: string) => string]>([
+    ["lists", inLists],
+    [
+      "mappings",
+      (before) => `${"{a: ".repeat(100)}${before}${"}".repeat(100)}`,
+    ],
+    ["values that replace", (before) => `!override {a: ${inLists(before)}}`],
+    ["mapping keys", (before) => `{? {a: ${inLists(before)}} : 1}`],
+  ])("deeper than its text in %s is refused with its line", (_name, write) => {
+    const content = `${aliasChain(30, write)}${SERVICES}`;
+
+    expect(() => readComposeFile(content, FILE)).toThrow(
+      /Values nest more than 250 levels deep once their aliases are applied at line 3, column \d+/u
+    );
+    expect(readComposeIgnores(content)).toBeDefined();
+    expect(createComposeLocator(content)(["services", "web"])).toBeDefined();
+  });
+
+  test("only by merge keys is read", () => {
+    const chain = aliasChain(400, (before) => `{a: 1, <<: ${before}}`);
+
+    expect(readComposeFile(`${chain}${SERVICES}`, FILE).document).toMatchObject(
+      { "x-399": { a: 1 } }
+    );
+  });
+});

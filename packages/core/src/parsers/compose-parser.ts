@@ -24,6 +24,7 @@ import { isComposeMapping, isComposeValue } from "./compose-value";
 import type { YamlText } from "./go-yaml";
 import { isBinary, parseComposeYaml } from "./go-yaml";
 import { refuseBrokenDockerfiles } from "./inline-dockerfile";
+import { checkDepth } from "./yaml-depth";
 import { findOtherReading } from "./yaml-other-reading";
 import type { AliasTargets } from "./yaml-to-js";
 import {
@@ -456,6 +457,7 @@ const readDocument = (
 
     const targets = findAliasTargets(doc);
 
+    checkDepth(doc, targets);
     replacedPaths = scanDocument(doc, targets).map(({ path }) => path);
     // Counted after the scan has dropped the `!reset` values, as compose-go
     // counts them.
