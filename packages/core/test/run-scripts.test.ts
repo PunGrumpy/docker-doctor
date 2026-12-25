@@ -174,6 +174,7 @@ describe("a heredoc inside of a script", () => {
       ["cat <<IN", "x \\", "IN", "a | b", "IN"],
       ["cat <<IN", "# x \\", "IN", "a | b", "IN"],
       ["ls # don't <<IN", "# it's a | b"],
+      ["shopt -s extglob", "ls @(#'a|b'|c)"],
     ].map((lines) => [lines])
   )("is a text: %j", (lines) => {
     expect(pipeFindings(inScript(...lines))).toBe(0);
@@ -194,6 +195,12 @@ describe("a heredoc inside of a script", () => {
       ["cat <<IN", "I\\", "N", "a | b", "IN"],
       ["cat <<-IN", "\\", "\tIN", "a | b", "IN"],
       ["cat <<IN", "x \\", "# don't", "IN", "a | b"],
+      ["x=(", "a # don't", ")", "a | b 'c'"],
+      ["x=(# don't", "a)", "a | b 'c'"],
+      ["x=(a \\", "# don't", ")", "a | b 'c'"],
+      ["x=(a\\\\ # don't", ")", "a | b 'c'"],
+      ["x=(a#'b' c\\ #'d')", "a | b"],
+      ["[[ -n a && # don't", "-n b ]]", "a | b 'c'"],
       ["cat <<IN", "a | b"],
       ["for ((i=1; i<9; i<<=1)); do ls; done", "a | b"],
       ["for ((i=1<<2; i<9; i++)); do ls; done", "a | b"],
