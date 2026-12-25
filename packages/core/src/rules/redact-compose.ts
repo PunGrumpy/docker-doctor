@@ -2,6 +2,7 @@ import type { Node, Pair } from "yaml";
 import { isAlias, isPair, isScalar, isSeq, Scalar } from "yaml";
 
 import { parseComposeYaml } from "../parsers/go-yaml";
+import { readComposeText } from "../parsers/variable-value";
 import type { AliasTargets } from "../parsers/yaml-to-js";
 import { findAliasTargets, nodesOf, resolveNode } from "../parsers/yaml-to-js";
 import type { Span } from "./redact-secrets";
@@ -15,7 +16,8 @@ import {
   looksSecret,
   maskLines,
 } from "./redact-secrets";
-import { isMaskedSecretValue } from "./secret-keywords";
+import { hasLiteralText, isMaskedSecretValue } from "./secret-keywords";
+import { findSecretsInValue } from "./variable-secrets";
 
 const LINE_TEXT_RE = /\S(?:[^\n]*\S)?/gu;
 
@@ -188,10 +190,10 @@ const wholeValue = (scalar: Scalar): FoundSecrets => ({
   spans: [{ end: scalar.source?.length ?? 0, start: 0 }],
 });
 
-// The secrets rule reads a value with the blanks around it, so ` $abc` is a
-// literal and names no variable.
-const isSecretValue = ({ source = "" }: Scalar): boolean =>
-  isMaskedSecretValue(source) || isMaskedSecretValue(source.trim());
+// The secrets rule reads the value with the variables of the `.env` file in it. The
+// frame prints it as it is written, so any literal beside a variable counts.
+const isSecretText = (text: string): boolean =>
+  isMaskedSecretValue(text) || hasLiteralText(readComposeText(text).text);
 
 // The values under a secret key. Each name and each value is judged once, so
 // a long one with many aliases is not read again for each.
@@ -217,7 +219,7 @@ const findSecretValues = (
   }
 
   return [...values].flatMap((value) =>
-    isSecretValue(value) ? [wholeValue(value)] : []
+    isSecretText(value.source ?? "") ? [wholeValue(value)] : []
   );
 };
 
@@ -284,14 +286,22 @@ const valuesUnder = (
 
 // The secrets rule splits an entry such as `API_TOKEN=<value>` at its first `=`
 // and judges the whole rest, with its blanks and commas.
-const findEntryValue = (entry: string): Span[] => {
+const findEntrySecrets = (entry: string): Span[] => {
   const start = entry.indexOf("=") + 1;
 
-  return start > 0 &&
-    looksSecret(entry.slice(0, start - 1)) &&
-    isMaskedSecretValue(entry.slice(start))
+  if (start === 0) {
+    return [];
+  }
+
+  const key = entry.slice(0, start - 1);
+  const value = entry.slice(start);
+
+  return looksSecret(key) && isSecretText(value)
     ? [{ end: entry.length, start }]
-    : [];
+    : findSecretsInValue(key, readComposeText(value)).map((place) => ({
+        end: start + place.end,
+        start: start + place.start,
+      }));
 };
 
 const findSecretEntries = (
@@ -307,16 +317,30 @@ const findSecretEntries = (
   return [...entries].flatMap((scalar) =>
     scalar === undefined
       ? []
-      : [{ scalar, spans: findEntryValue(scalar.source ?? "") }]
+      : [{ scalar, spans: findEntrySecrets(scalar.source ?? "") }]
   );
 };
 
+// What the secrets rule finds in a value whatever its key is, and what else looks like
+// a secret in a text.
 const findSecretTexts = (nodes: readonly (Node | Pair)[]): FoundSecrets[] =>
-  nodes.flatMap((node) =>
-    isScalar(node)
-      ? [{ scalar: node, spans: findTextSecrets(node.source ?? "") }]
-      : []
-  );
+  nodes.flatMap((node) => {
+    if (!isScalar(node)) {
+      return [];
+    }
+
+    const { source = "" } = node;
+
+    return [
+      {
+        scalar: node,
+        spans: [
+          ...findTextSecrets(source),
+          ...findSecretsInValue("", readComposeText(source)),
+        ],
+      },
+    ];
+  });
 
 // A service can hold its whole Dockerfile as one text.
 const findInlineDockerfileSecrets = (

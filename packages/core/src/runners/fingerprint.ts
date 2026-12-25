@@ -14,12 +14,12 @@ import {
 } from "../parsers/dockerfile-parser";
 import { parseComposeYaml } from "../parsers/go-yaml";
 import { allComposeRules, findRule } from "../rules/index";
-import { looksSecret } from "../rules/redact-secrets";
 import type {
   Diagnostic,
   DockerfileInstruction,
   FingerprintedDiagnostic,
 } from "../types/index";
+import { isSubjectSecretKey } from "./fingerprint-secrets";
 import { redactSubject } from "./redact-subject";
 
 // 64 bits. A collision needs billions of findings in one project.
@@ -46,7 +46,10 @@ const canonicalText = (node: ParsedNode | null): string => {
   if (isMap(node)) {
     const entries = node.items.map((pair) => {
       const key = isScalar(pair.key) ? String(pair.key.value) : "";
-      const value = looksSecret(key) ? REDACTED : canonicalText(pair.value);
+
+      const value = isSubjectSecretKey(key)
+        ? REDACTED
+        : canonicalText(pair.value);
 
       return `${JSON.stringify(key)}:${value}`;
     });

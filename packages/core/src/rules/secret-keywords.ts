@@ -1,5 +1,10 @@
+import type { TextPlace } from "../parsers/variable-value";
+import { UNKNOWN } from "../parsers/variable-value";
 import { findMatches } from "../text";
 import { applyNestedDefaults } from "./compose-mounts";
+
+/** Where a secret starts and ends in a text. */
+export type SecretPlace = TextPlace;
 
 // A bare `_KEY` suffix would also catch PRIMARY_KEY and PUBLIC_KEY, so only
 // the words that name a credential count.
@@ -40,9 +45,25 @@ const OTHER_SECRET_KEY_PATTERNS: readonly RegExp[] = [
   /(?:^|[_-])api_key(?:[_-]|$)/iu,
   /(?:^|[_-])apikey(?:[_-]|$)/iu,
   /(?:^|[_-])private_key(?:[_-]|$)/iu,
-  /(?:^|[_-])auth(?:[_-]|$)/iu,
   // GITHUB_PAT; the trailing separator keeps PATH and PATTERN out.
   /(?:^|[_-])pat(?:[_-]|$)/iu,
+];
+
+const AUTH_WORD = /(?:^|[_-])auth(?:[_-]|$)/iu;
+
+// These match a key in its normal form. A bare `PWD` is the working directory, and a
+// bare `TOKENS` is a count, so both need the word in front of them.
+const NORMAL_KEY_PATTERNS: readonly RegExp[] = [
+  /_(?:pwd|pw)$/iu,
+  /passphrase(?:_|$)/iu,
+  /(?:^|_)passwords$/iu,
+  /(?:^|_)api_keys$/iu,
+  /(?:^|_)(?:access|api|auth|bearer|refresh)_?tokens$/iu,
+  /(?:^|_)(?:access|api|auth|bearer|refresh)token$/iu,
+  /(?:^|_)clientsecret$/iu,
+  /apikey$/iu,
+  // The key that Laravel encrypts with.
+  /^app_key$/iu,
 ];
 
 // The last word of a key that describes a secret instead of holding it.
@@ -108,25 +129,118 @@ const PUBLIC_WORD = /(?:^|[_-])public(?:[_-]|$)/iu;
 // build check skips the word anywhere in the key.
 const VERSION_WORD = /(?:^|[_-])version(?:[_-]|$)/iu;
 
+// The last word of a key that tells how a program uses a secret or where it asks for
+// one. The mask still hides the value, since showing a secret costs more than hiding a
+// host name.
+const SETTING_WORDS = [
+  "alg",
+  "algo",
+  "arn",
+  "audience",
+  "client_id",
+  "domain",
+  "encryption",
+  "endpoint",
+  "engine",
+  "field",
+  "format",
+  "hasher",
+  "helper",
+  "host",
+  "hostname",
+  "image",
+  "interval",
+  "issuer",
+  "iterations",
+  "level",
+  "lifetime",
+  "location",
+  "namespace",
+  "permissions",
+  "plugin",
+  "port",
+  "prefix",
+  "providers",
+  "realm",
+  "ref",
+  "region",
+  "replicas",
+  "retries",
+  "role",
+  "rounds",
+  "scheme",
+  "scope",
+  "scopes",
+  "source",
+  "store",
+  "strategy",
+] as const;
+
+const SETTING_SUFFIX = new RegExp(`_(?:${SETTING_WORDS.join("|")})$`, "iu");
+
+// `AUTH_DB` tells where to log in, and `PASSWORD_DB` holds the password of the database.
+// In another spelling, as in `secretManager`, the word is a part of a setting.
+const PLACE_SUFFIX = /_(?:backend|database|db|manager|server|service)$/iu;
+
+const OAUTH_RE = /oAuth/gu;
+const CAMEL_BOUNDARY_RE = /(?<=[a-z0-9])(?=[A-Z])/gu;
+const SEPARATORS_RE = /[._-]+/gu;
+const LAST_DIGIT_RE = /(?<=[a-z])\d$/iu;
+
+// `clientSecret`, `app.client-secret` and `App__Client__Secret` as `client_secret`, and
+// `DB_PASSWORD2` without its number.
+const toNormalForm = (key: string): string =>
+  key
+    .replaceAll(OAUTH_RE, "oauth")
+    .replaceAll(CAMEL_BOUNDARY_RE, "_")
+    .replaceAll(SEPARATORS_RE, "_")
+    .replace(LAST_DIGIT_RE, "");
+
+// `MAX_ACCESS_TOKENS` is a number of tokens.
+const TOKEN_NUMBER_RE = /^(?:max|min|num)_(?:\w+_)?tokens$/iu;
+
+const holdsSecretWord = (key: string): boolean =>
+  (TOKEN_WORD.test(key) && !TOKEN_BOUND.test(key)) ||
+  OTHER_SECRET_KEY_PATTERNS.some((regex) => regex.test(key));
+
+const isDescription = (key: string): boolean =>
+  SECRET_DESCRIPTOR_SUFFIX.test(key) || PUBLIC_WORD.test(key);
+
+const isSecretAsWritten = (key: string): boolean =>
+  !isDescription(key) && (holdsSecretWord(key) || AUTH_WORD.test(key));
+
+// `auth` counts only as written. In `app.auth.mode` or `authButton` it is a topic.
+const isSecretInNormalForm = (key: string): boolean =>
+  !isDescription(key) &&
+  !TOKEN_NUMBER_RE.test(key) &&
+  (holdsSecretWord(key) ||
+    NORMAL_KEY_PATTERNS.some((regex) => regex.test(key)));
+
+const isSetting = (key: string, normal: string): boolean =>
+  SETTING_SUFFIX.test(normal) ||
+  (PLACE_SUFFIX.test(normal) && !holdsSecretWord(key));
+
 /**
- * Whether a printed value under this key is masked. It ignores the version
- * allowance, because an unmasked token costs more than a masked version.
+ * Whether a printed value under this key is masked. It ignores the version allowance
+ * and the words of a setting, because an unmasked token costs more than a masked
+ * version.
  */
-export const isMaskedSecretKey = (key: string): boolean => {
-  if (SECRET_DESCRIPTOR_SUFFIX.test(key) || PUBLIC_WORD.test(key)) {
+export const isMaskedSecretKey = (key: string): boolean =>
+  isSecretAsWritten(key) || isSecretInNormalForm(toNormalForm(key));
+
+/** Whether the secrets rules report a literal value under this key. */
+export const isSecretKey = (key: string): boolean => {
+  const normal = toNormalForm(key);
+
+  if (isSetting(key, normal)) {
     return false;
   }
 
-  const hasTokenWord = TOKEN_WORD.test(key) && !TOKEN_BOUND.test(key);
-
   return (
-    hasTokenWord || OTHER_SECRET_KEY_PATTERNS.some((regex) => regex.test(key))
+    (!VERSION_WORD.test(key) && isSecretAsWritten(key)) ||
+    (!VERSION_WORD.test(normal) && isSecretInNormalForm(normal))
   );
 };
-
-/** Whether the secrets rules report a literal value under this key. */
-export const isSecretKey = (key: string): boolean =>
-  !VERSION_WORD.test(key) && isMaskedSecretKey(key);
 
 const CREDENTIAL_FREE_URL = /^[a-z][a-z0-9+.-]*:\/\/[^@/\s]*(?:\/|$)/iu;
 
@@ -147,9 +261,43 @@ const SURROUNDING_QUOTES_RE = /^(?<quote>["'])(?<inner>.*)\k<quote>$/su;
 // is not read as the default separator.
 const INTERPOLATION_DEFAULT_RE = /^\$\{[A-Za-z_]\w*:?-(?<fallback>.*)\}$/su;
 
-// `GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp.json` names the file
-// that holds the credential, like a `_FILE` key does.
+// `REDIS_AUTH=none` turns a check off or on.
+const SETTING_VALUE = /^(?:none|null|nil|disabled?|enabled?)$/iu;
+
+// `GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp.json` names the file that holds the
+// credential, like a `_FILE` key does. So does `./gcp.json` or `C:\\secrets\\gcp.json`.
 const ABSOLUTE_PATH = /^\/[^\s]*$/u;
+const RELATIVE_PATH = /^(?:\.{1,2}|~)[\\/]/u;
+const WINDOWS_PATH = /^[a-z]:[\\/][\w .\\/-]+$/iu;
+
+const FILE_NAME =
+  /^[\w./\\-]+\.(?:cer|conf|crt|env|ini|jks|json|key|p12|pem|pfx|pub|toml|txt|ya?ml)$/iu;
+
+const BASE64_RE = /^[A-Za-z\d+/]+(?<padding>={0,2})$/u;
+const MIN_KEY_SEGMENT = 16;
+
+const isMixed = (text: string): boolean =>
+  /[a-z]/u.test(text) && /[A-Z]/u.test(text) && /\d/u.test(text);
+
+// One in 64 base64 keys starts with `/`. A path has no `=` at its end, and no long part
+// of letters in both cases with digits.
+const isBase64Key = (text: string): boolean => {
+  const padding = BASE64_RE.exec(text)?.groups?.padding;
+
+  return (
+    padding !== undefined &&
+    (padding !== "" ||
+      text
+        .split("/")
+        .some((part) => part.length >= MIN_KEY_SEGMENT && isMixed(part)))
+  );
+};
+
+const PATHS = [RELATIVE_PATH, WINDOWS_PATH, FILE_NAME];
+
+const isPath = (text: string): boolean =>
+  PATHS.some((regex) => regex.test(text)) ||
+  (ABSOLUTE_PATH.test(text) && !isBase64Key(text));
 
 const isLiteralText = (text: string): boolean =>
   text.length > 0 &&
@@ -189,14 +337,96 @@ const withoutEscapedDollars = (text: string): string =>
 export const isMaskedSecretValue = (value: string): boolean =>
   isLiteralText(withoutEscapedDollars(withoutQuotesAndDefault(value)));
 
-/** Whether the secrets rules report a value under a secret key. */
-export const isLiteralSecretValue = (value: string): boolean =>
-  isLiteralText(withoutQuotesAndDefault(value)) &&
-  !ABSOLUTE_PATH.test(withoutQuotesAndDefault(value));
+// `<password>`, `{{password}}`, `{password}` and `{0}` are slots for a value.
+const SLOT_RE = /^(?:<[^<>]*>|\{\{.*\}\}|\{%.*%\}|\{\s*(?:\w+\s*)?\})$/su;
+const DOLLARS_RE = /^\$+$/u;
 
-/** Like {@link isLiteralSecretValue}, for a Compose value, which reads `$$`. */
-export const isLiteralComposeSecretValue = (value: string): boolean =>
-  isLiteralSecretValue(withoutEscapedDollars(withoutQuotesAndDefault(value)));
+const EXEMPT_VALUES = [
+  SWITCH_VALUE,
+  SETTING_VALUE,
+  SLOT_RE,
+  DOLLARS_RE,
+  CREDENTIAL_FREE_URL,
+];
+
+const isWholeSecret = (text: string): boolean =>
+  text !== "" &&
+  !isPath(text) &&
+  !EXEMPT_VALUES.some((regex) => regex.test(text));
+
+const LETTER_OR_DIGIT_RE = /[\p{L}\p{N}]/gu;
+const URL_START_RE = /^[a-z][a-z0-9+.-]*:\/\//iu;
+
+// Shorter text beside a variable, as in `${NAME}-db`, is no password.
+const MIN_PART_LENGTH = 4;
+
+const isWord = (text: string): boolean =>
+  !/\s/u.test(text) &&
+  (text.match(LETTER_OR_DIGIT_RE)?.length ?? 0) >= MIN_PART_LENGTH;
+
+// In front of a variable, `Bearer `, `admin:` and `acme_` say what follows.
+const LABEL_RE = /[\s:=_.,;/@|-]$/u;
+
+const LABEL_WORD_RE = /[^\s:=_.,;/@|-]{8,}/gu;
+
+// `Hunter2Zq9Xw-` is a part of the secret all the same.
+const holdsRandomWord = (part: string): boolean =>
+  part.match(LABEL_WORD_RE)?.some(isMixed) ?? false;
+
+// What makes an address or a path of the variable in front of it.
+const ADDRESS_RE = /^(?:[/?#@.]|:\/\/|:\d{1,5}(?:[/?#\s]|$))/u;
+
+// The literal text between variables. A part that a variable follows can name it.
+const isPartSecret = (part: string, index: number, count: number): boolean => {
+  const isLabel = index < count - 1 && LABEL_RE.test(part);
+  const isAddress = index > 0 && ADDRESS_RE.test(part);
+
+  if (isAddress) {
+    return false;
+  }
+
+  return holdsRandomWord(part) || (!isLabel && isWord(part.trim()));
+};
+
+/** Whether a value has text of its own once its variables are taken out. */
+export const hasLiteralText = (value: string): boolean =>
+  /[\p{L}\p{N}]/u.test(value.replaceAll(UNKNOWN, ""));
+
+const hasSecretPart = (text: string): boolean => {
+  const parts = text.split(UNKNOWN);
+
+  return parts.some((part, index) => isPartSecret(part, index, parts.length));
+};
+
+/**
+ * Whether the text of a secret is in the file, for a value whose variables are read
+ * already. Beside a variable without a value, a literal counts when it can be the
+ * secret: `${PREFIX}hunter2` holds one, and `Bearer ${TOKEN}` holds none.
+ */
+export const isLiteralSecret = (value: string): boolean => {
+  const quoted = value.trim();
+
+  const text = (
+    SURROUNDING_QUOTES_RE.exec(quoted)?.groups?.inner ?? quoted
+  ).trim();
+
+  if (!text.includes(UNKNOWN)) {
+    return isWholeSecret(text);
+  }
+
+  return !URL_START_RE.test(text) && hasSecretPart(text);
+};
+
+const AUTH_KEY_RE = /auth(?:[-_](?:host|local))?$/iu;
+
+const AUTH_METHOD_RE =
+  /^(?:basic|bearer|caching_sha2_password|cert|digest|gss|ident|ldap|md5|mysql_native_password|pam|peer|radius|reject|scram-sha-\d+|sha256_password|sspi|trust|unix_socket)$/iu;
+
+/** Whether the value of a key is a secret. `--auth=scram-sha-256` names a way to log in. */
+export const isSecretPair = (key: string, value: string): boolean =>
+  isSecretKey(key) &&
+  isLiteralSecret(value) &&
+  !(AUTH_KEY_RE.test(key) && AUTH_METHOD_RE.test(value.trim()));
 
 // The userinfo of any `scheme://user:password@host` URL. A bare token can
 // sit in the user part (`https://<token>@github.com`), so the redactor masks
@@ -211,40 +441,51 @@ export const isLiteralComposeSecretValue = (value: string): boolean =>
 export const URL_USERINFO_RE =
   /(?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*:\/\/(?<userinfo>[^\s/?#]+)@/giu;
 
-// A password that names a variable or a template slot holds no literal:
-// `$PW`, `${PW}`, `#{pw}`, `{{pw}}`, `%s` and `%(pw)s`.
-const PASSWORD_PLACEHOLDER_RE = /(?:^\$|\$\{|#\{|\{\{|%s|%\()/u;
+// A password that is a template slot holds no literal: `#{pw}`, `{{pw}}`, `{pw}`,
+// `[pw]`, `<pw>`, `%s` and `%(pw)s`.
+const PASSWORD_PLACEHOLDER_RE =
+  /#\{|\{\{|%s|%\(|^(?:<[^<>]*>|\[\w*\]|\{\w*\})$/u;
 
 // `*_FILE` names a path that holds the value.
 const FILE_POINTER_KEY_RE = /[_-]file$/iu;
 
-const isLiteralPassword = (userinfo: string): boolean => {
-  const colon = userinfo.indexOf(":");
+export const isFilePointer = (key: string): boolean =>
+  FILE_POINTER_KEY_RE.test(key);
 
-  if (colon === -1) {
+/** Whether the password of a URL is in the file. */
+export const isLiteralPassword = (password: string): boolean => {
+  if (password === "" || PASSWORD_PLACEHOLDER_RE.test(password)) {
     return false;
   }
 
-  const password = userinfo.slice(colon + 1);
-
-  return password.length > 0 && !PASSWORD_PLACEHOLDER_RE.test(password);
+  return !password.includes(UNKNOWN) || hasSecretPart(password);
 };
 
 /**
- * Whether a value holds a URL with a literal password in its userinfo, such
- * as `postgres://app:pw@db`. A user name alone (`ssh://git@host`), an empty
+ * The literal passwords in the URLs of a value whose variables are read already,
+ * such as `postgres://app:pw@db`. A user name alone (`ssh://git@host`), an empty
  * password and a placeholder are not literal passwords.
  */
-export const holdsUrlPassword = (key: string, value: string): boolean =>
-  !FILE_POINTER_KEY_RE.test(key) &&
-  findMatches(value, URL_USERINFO_RE).some(({ groups }) =>
-    isLiteralPassword(groups?.userinfo ?? "")
-  );
+export const findUrlPasswords = (key: string, value: string): SecretPlace[] =>
+  isFilePointer(key)
+    ? []
+    : findMatches(value, URL_USERINFO_RE).flatMap(
+        ({ 0: url, groups, index }) => {
+          const end = index + url.length - "@".length;
+          const userinfo = groups?.userinfo ?? "";
+          const colon = userinfo.indexOf(":");
+
+          return colon !== -1 && isLiteralPassword(userinfo.slice(colon + 1))
+            ? [{ end, start: end - userinfo.length + colon + 1 }]
+            : [];
+        }
+      );
 
 // Provider token prefixes: OpenAI-style `sk-`, Hugging Face `hf_`, GitHub
-// `ghp_` and `github_pat_`, npm access tokens (`npm_`), and AWS long-term
-// (`AKIA`) and temporary (`ASIA`) access key ids. The boundary keeps a longer
-// word that merely ends in a prefix, such as `task-`, out.
+// `ghp_` and `github_pat_`, npm access tokens (`npm_`), AWS long-term (`AKIA`) and
+// temporary (`ASIA`) access key ids, live Stripe keys, GitLab `glpat-`, Slack `xoxb-`
+// and Google `AIza`. The boundary keeps a longer word that merely ends in a prefix,
+// such as `task-`, out.
 const PROVIDER_TOKEN_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9])sk-[\w-]{20,}/gu,
   /(?<![A-Za-z0-9])hf_[A-Za-z0-9]{20,}/gu,
@@ -252,6 +493,10 @@ const PROVIDER_TOKEN_PATTERNS: readonly RegExp[] = [
   /(?<![A-Za-z0-9])github_pat_\w{20,}/gu,
   /(?<![A-Za-z0-9])npm_[A-Za-z0-9]{36}(?![A-Za-z0-9])/gu,
   /(?<![A-Za-z0-9])A(?:KI|SI)A[0-9A-Z]{16}(?![0-9A-Z])/gu,
+  /(?<![A-Za-z0-9])[rs]k_live_[A-Za-z0-9]{20,}/gu,
+  /(?<![A-Za-z0-9])glpat-[\w-]{20,}/gu,
+  /(?<![A-Za-z0-9])xox[abeprs]-[A-Za-z0-9-]{20,}/gu,
+  /(?<![A-Za-z0-9])AIza[\w-]{35}(?![\w-])/gu,
 ];
 
 const DIGIT = /\d/u;
@@ -264,14 +509,40 @@ export const isRealToken = (match: string): boolean =>
   DIGIT.test(match) && RANDOM_RUN.test(match) && !match.endsWith("EXAMPLE");
 
 /** Where each provider token starts and ends in the text. */
-export const findProviderTokens = (
-  text: string
-): { end: number; start: number }[] =>
+export const findProviderTokens = (text: string): SecretPlace[] =>
   PROVIDER_TOKEN_PATTERNS.flatMap((regex) =>
     findMatches(text, regex).flatMap(({ 0: match, index }) =>
       isRealToken(match) ? [{ end: index + match.length, start: index }] : []
     )
   );
 
-export const containsProviderToken = (value: string): boolean =>
-  findProviderTokens(value).length > 0;
+const PRIVATE_KEY_RE =
+  /-----BEGIN (?:[A-Z]{1,12} ){0,2}PRIVATE KEY(?: BLOCK)?-----/gu;
+
+const PRIVATE_KEY_END = "-----END";
+
+// A line of the key, not the `...` of a sample.
+const KEY_TEXT_RE = /[A-Za-z\d+/]{8}/u;
+
+/** Where the text of each PEM private key starts and ends. */
+export const findPrivateKeys = (text: string): SecretPlace[] => {
+  const places: SecretPlace[] = [];
+  let readTo = 0;
+
+  for (const { 0: header, index } of findMatches(text, PRIVATE_KEY_RE)) {
+    if (index >= readTo) {
+      const start = index + header.length;
+      const footer = text.indexOf(PRIVATE_KEY_END, start);
+      const end = footer === -1 ? text.length : footer;
+      const key = text.slice(start, end);
+
+      readTo = end;
+
+      if (KEY_TEXT_RE.test(key) && DIGIT.test(key)) {
+        places.push({ end, start });
+      }
+    }
+  }
+
+  return places;
+};

@@ -16,11 +16,15 @@ import {
   findCommandStringEnd,
   findShellStrings,
 } from "../parsers/shell-strings";
+import { readDockerfileValue } from "../parsers/variable-value";
 import { findMatches } from "../text";
 import type { DockerfileInstruction } from "../types";
-import { findEnvSecrets } from "./env-secrets";
+import type { EnvFacts } from "./env-scopes";
+import { readEnvFacts } from "./env-scopes";
+import { readEnvSecrets } from "./env-secrets";
 import {
   findProviderTokens,
+  hasLiteralText,
   isMaskedSecretKey,
   isMaskedSecretValue,
   URL_USERINFO_RE,
@@ -1776,21 +1780,36 @@ const createEndReader = (
   };
 };
 
-// The secrets that `no-secrets-in-env` reports. The rule ends a value at a
+// The arguments of an ENV or ARG, with what the lines around it say.
+interface EnvLine {
+  args: string;
+  escapeCharacter: EscapeCharacter;
+  facts?: EnvFacts;
+  instruction: string;
+}
+
+// The secrets that `no-secrets-in-env` reports. The rule ends a `key=value` word at a
 // blank, also inside quotes. To BuildKit, the value of a variable goes on there.
 const findReportedSecrets = (
-  instruction: string,
-  args: string,
+  { args, escapeCharacter, facts, instruction }: EnvLine,
   variables: readonly EnvVariable[]
 ): Span[] => {
   const readEnd = createEndReader(args, variables);
 
-  return findEnvSecrets(instruction, args).flatMap(({ end, key, start }) => {
-    const last = readEnd({ end, start });
-
-    // In `password="`, the closing quote is all that stands behind the key.
-    return looksSecret(key) && last > start ? [{ end: last, start }] : [];
-  });
+  return readEnvSecrets(instruction, args, {
+    escapeCharacter,
+    lookup: (name) => facts?.values.get(name),
+  }).flatMap(({ hidden, secrets }) => [
+    ...hidden,
+    ...secrets.flatMap(({ mayGoOn, places }) =>
+      mayGoOn
+        ? places.map(({ end, start }) => ({
+            end: readEnd({ end, start }),
+            start,
+          }))
+        : places
+    ),
+  ]);
 };
 
 const PAIR_KEY_RE = /(?<![^\s=;&|,(])(?<key>[^\s=;&|,(]+)=/gu;
@@ -1839,21 +1858,28 @@ const findPairSecrets = (
 };
 
 // The secret values of an ENV or ARG, those that `no-secrets-in-env` reports
-// included.
-const findVariableSecrets = (
-  instruction: string,
-  args: string,
-  escapeCharacter: EscapeCharacter
-): Span[] => {
+// included, and those that a reported secret in another line is made of.
+const findVariableSecrets = (line: EnvLine): Span[] => {
+  const { args, escapeCharacter, facts, instruction } = line;
   const variables = findVariables(instruction, args, escapeCharacter);
+
+  // The rule leaves out a literal that it takes for a label or an unused word. It may
+  // still be a secret, so it is not shown.
+  const holdsText = (text: string): boolean =>
+    isMaskedSecretValue(text) ||
+    hasLiteralText(
+      readDockerfileValue(text, { escapeCharacter, keepsAlternatives: true })
+        .text
+    );
 
   const named = variables.filter(
     ({ end, key, start }) =>
-      looksSecret(key) && isMaskedSecretValue(args.slice(start, end))
+      facts?.leaked.has(key) === true ||
+      (looksSecret(key) && holdsText(args.slice(start, end)))
   );
 
   return [
-    ...findReportedSecrets(instruction, args, variables),
+    ...findReportedSecrets(line, variables),
     ...findPairSecrets(args, variables),
     ...named,
   ];
@@ -1886,12 +1912,17 @@ const readEnvArguments = (
 // parser does not list. In a script there, `env` is a command.
 const CAPITAL_ENV_RE = /^\s*(?:ARG|ENV|LABEL|ONBUILD)(?=[\s\\`]|$)/u;
 
+interface RunContext {
+  escapeCharacter: EscapeCharacter;
+  facts?: EnvFacts;
+  isInstruction: boolean;
+}
+
 // The secrets of an ENV, ARG or LABEL in joined lines. BuildKit takes each
 // continuation out, so `ENV DB_SEC\` and `RET=value` below it set DB_SECRET.
 const findEnvInstructionSecrets = (
   text: string,
-  isInstruction: boolean,
-  escapeCharacter: EscapeCharacter
+  { escapeCharacter, facts, isInstruction }: RunContext
 ): Span[] => {
   const { joined, places } = omitContinuations(text, escapeCharacter);
   const written = trimGoSpace(stripLeadingBom(joined));
@@ -1909,13 +1940,18 @@ const findEnvInstructionSecrets = (
       ? [
           // The flags. These instructions have none, but the rule reads them as
           // variables.
-          ...findVariableSecrets("ARG", line.slice(0, start), escapeCharacter),
+          ...findVariableSecrets({
+            args: line.slice(0, start),
+            escapeCharacter,
+            instruction: "ARG",
+          }),
           ...moveSpans(
-            findVariableSecrets(
-              env.keyword,
-              line.slice(start),
-              escapeCharacter
-            ),
+            findVariableSecrets({
+              args: line.slice(start),
+              escapeCharacter,
+              facts,
+              instruction: env.keyword,
+            }),
             start
           ),
         ]
@@ -2041,15 +2077,15 @@ const findJoinedRuns = (
 
 const findRunSecrets = (
   lines: readonly string[],
-  isInstruction: boolean,
-  escapeCharacter: EscapeCharacter
+  context: RunContext
 ): Span[] => {
+  const { escapeCharacter, isInstruction } = context;
   const text = lines.join("\n");
   const find = isInstruction ? findInstructionSecrets : findTextSecrets;
 
   return [
     ...find(text, escapeCharacter),
-    ...findEnvInstructionSecrets(text, isInstruction, escapeCharacter),
+    ...findEnvInstructionSecrets(text, context),
   ];
 };
 
@@ -2074,7 +2110,10 @@ const findLowerEnvSecrets = (
   }
 
   return parts.flatMap((part) =>
-    moveSpans(findRunSecrets(part.lines, false, escapeCharacter), part.start)
+    moveSpans(
+      findRunSecrets(part.lines, { escapeCharacter, isInstruction: false }),
+      part.start
+    )
   );
 };
 
@@ -2156,16 +2195,23 @@ const findSettingLines = findValues(SETTING_LINE_RE, isSecretSetting);
 const findLineSecrets = (
   lines: readonly string[],
   lineStarts: readonly number[],
-  instructions: ReadonlySet<number>,
+  instructions: readonly DockerfileInstruction[],
   escapeCharacter: EscapeCharacter
-): Span[] =>
-  findJoinedRuns(lines, instructions, escapeCharacter).flatMap((run) => {
+): Span[] => {
+  const starts = new Set(instructions.map(({ line }) => line - 1));
+  const facts = readEnvFacts(instructions);
+
+  return findJoinedRuns(lines, starts, escapeCharacter).flatMap((run) => {
     const runLines = run.map((index) => lines[index]);
-    const isInstruction = instructions.has(run[0]);
+    const isInstruction = starts.has(run[0]);
 
     return moveToFile(
       [
-        ...findRunSecrets(runLines, isInstruction, escapeCharacter),
+        ...findRunSecrets(runLines, {
+          escapeCharacter,
+          facts: facts.get(run[0] + 1),
+          isInstruction,
+        }),
         ...(isInstruction
           ? []
           : [
@@ -2176,6 +2222,7 @@ const findLineSecrets = (
       findRunParts(run, lines, lineStarts)
     );
   });
+};
 
 // Where a command of a script ends: a line break outside its strings and
 // comments that no backslash covers. A private key is one text as well, and so is
@@ -2277,12 +2324,7 @@ export const findFileSecrets = (
 
   return [
     ...findHeredocSecrets(lines, lineStarts, instructions),
-    ...findLineSecrets(
-      lines,
-      lineStarts,
-      new Set(instructions.map(({ line }) => line - 1)),
-      escapeCharacter
-    ),
+    ...findLineSecrets(lines, lineStarts, instructions, escapeCharacter),
   ];
 };
 
