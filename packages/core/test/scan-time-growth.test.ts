@@ -21,6 +21,10 @@ const GROWTH = 4;
 const LIMIT = 8;
 const TIMEOUT_MS = 120_000;
 
+// A pause of the engine can outweigh the few milliseconds of a short input.
+// Quadratic work is above the limit every time.
+const ATTEMPTS = 3;
+
 const repeat = (count: number, line: (index: number) => string): string =>
   Array.from({ length: count }, (_, index) => line(index)).join("");
 
@@ -224,14 +228,24 @@ const INPUTS: [name: string, size: number, prepare: Prepare][] = [
   ],
 ];
 
+const measureGrowth = (size: number, prepare: Prepare): number => {
+  let growth = Number.POSITIVE_INFINITY;
+
+  for (let attempt = 0; attempt < ATTEMPTS && growth >= LIMIT; attempt += 1) {
+    const short = leastCpuMilliseconds(prepare(size));
+    const long = leastCpuMilliseconds(prepare(size * GROWTH));
+
+    growth = Math.min(growth, long / short);
+  }
+
+  return growth;
+};
+
 describe("the time a scan takes grows with the length of the input", () => {
   test.each(INPUTS)(
     "%s",
     (_name, size, prepare) => {
-      const short = leastCpuMilliseconds(prepare(size));
-      const long = leastCpuMilliseconds(prepare(size * GROWTH));
-
-      expect(long / short).toBeLessThan(LIMIT);
+      expect(measureGrowth(size, prepare)).toBeLessThan(LIMIT);
     },
     TIMEOUT_MS
   );

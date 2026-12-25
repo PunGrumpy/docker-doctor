@@ -1,3 +1,5 @@
+import type { DockerfileInstruction } from "../src/types/index";
+
 /**
  * The processor time that this process has taken so far, in milliseconds. The
  * clock on the wall also counts what the other jobs of a busy machine take.
@@ -30,3 +32,12 @@ export const leastCpuMilliseconds = (work: () => void, enough = 0): number => {
 
   return least;
 };
+
+/**
+ * Copies that no rule has read. The rules keep what they read of an instruction,
+ * so a second run on the same ones takes no time and says nothing.
+ */
+export const unread = (
+  instructions: readonly DockerfileInstruction[]
+): DockerfileInstruction[] =>
+  instructions.map((instruction) => ({ ...instruction }));

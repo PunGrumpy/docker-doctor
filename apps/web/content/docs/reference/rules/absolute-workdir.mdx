@@ -6,7 +6,7 @@ description: >-
   Relative WORKDIR paths in a Dockerfile resolve against whatever came before. Why WORKDIR should always be absolute.
 ---
 
-`WORKDIR app` doesn't mean `/app` — it means "`app` relative to wherever the previous `WORKDIR` (or the base image's default) left us". The directory your files actually land in depends on instruction order and on the base image, and both can change under you. This rule flags `WORKDIR` instructions with relative paths.
+`WORKDIR app` doesn't mean `/app` — it means "`app` relative to wherever the previous `WORKDIR` (or the base image's default) left us". The directory your files actually land in depends on instruction order and on the base image, and both can change under you. This rule flags `WORKDIR` instructions with relative paths. A variable counts with the value it has in a plain `docker build`, from an `ENV` or from the default of an `ARG`. A path that starts with an unknown variable is not reported.
 
 ## What the rule catches
 

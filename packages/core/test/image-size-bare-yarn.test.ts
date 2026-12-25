@@ -15,6 +15,7 @@ describe("avoidDevDependencies bare yarn", () => {
     "yarn --frozen-lockfile",
     "yarn --immutable",
     "NODE_ENV=development yarn",
+    "yarn --cwd app",
   ])("`%s` is Yarn's default install and is flagged", (command) => {
     expect(run(command)).toHaveLength(1);
   });
@@ -28,7 +29,6 @@ describe("avoidDevDependencies bare yarn", () => {
     "yarn --help",
     "yarn --offline --help",
     "yarn --offline -v",
-    "yarn --cwd app",
     "yarn build",
     "yarn run build",
   ])("`%s` is not flagged", (command) => {

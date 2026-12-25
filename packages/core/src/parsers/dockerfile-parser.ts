@@ -286,7 +286,7 @@ export const findHeredocOpeners = (line: string): HeredocOpener[] => {
 
 export const isHeredocEnd = (
   rawLine: string,
-  delimiter: HeredocOpener
+  delimiter: Pick<HeredocOpener, "name" | "stripTabs">
 ): boolean => {
   const line = withoutLineEnd(rawLine);
 
