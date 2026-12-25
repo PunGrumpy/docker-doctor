@@ -85,6 +85,19 @@ interface StringFrame {
   kind: "string";
 }
 
+// The body of a heredoc whose name has no quote. A shell reads it as a string in which a
+// `"` is a character, and runs each `$( )` in it.
+interface BodyFrame {
+  /** How many bodies it stands in, itself included. */
+  depth: number;
+  end: number;
+  kind: "body";
+  /** Where the script goes on behind it. */
+  next: number;
+}
+
+type QuotedFrame = BodyFrame | StringFrame;
+
 // A heredoc whose body starts behind the next line break.
 interface Heredoc extends Pick<HeredocOpener, "name" | "stripTabs"> {
   isQuoted: boolean;
@@ -99,10 +112,11 @@ interface Lexer {
   at: number;
   /** How many of the open commands stand in backticks. */
   backticks: number;
+  readonly bodies: BodyFrame[];
   closers?: Map<number, number>;
   readonly commands: CommandFrame[];
   readonly events: ShellEvent[];
-  readonly frames: (CommandFrame | StringFrame | TextFrame)[];
+  readonly frames: (CommandFrame | QuotedFrame | TextFrame)[];
   hasFunction: boolean;
   heredocs: Heredoc[];
   readonly lastApostrophe: number;
@@ -403,7 +417,7 @@ const isDefaultInString = (lexer: Lexer): boolean => {
   const kind = lexer.frames.at(-1)?.kind;
 
   return (
-    (kind === "string" || kind === "default") &&
+    (kind === "string" || kind === "default" || kind === "body") &&
     lengthAt(lexer, DEFAULT_START_RE) > 0
   );
 };
@@ -474,7 +488,7 @@ const openString = (lexer: Lexer): void => {
   lexer.frames.push({ kind: "string" });
 };
 
-const readInString = (lexer: Lexer): void => {
+const readInString = (lexer: Lexer, { kind }: QuotedFrame): void => {
   const plain = lengthAt(lexer, PLAIN_IN_STRING_RE);
 
   if (plain > 0) {
@@ -487,7 +501,11 @@ const readInString = (lexer: Lexer): void => {
   switch (lexer.text[lexer.at]) {
     case '"': {
       lexer.at += 1;
-      lexer.frames.pop();
+
+      if (kind === "string") {
+        lexer.frames.pop();
+      }
+
       break;
     }
 
@@ -835,12 +853,14 @@ const readEnd = (
   return name.startsWith(text, said) ? said + text.length : undefined;
 };
 
+// A body inside of another one ends with it.
 const skipHeredoc = (lexer: Lexer, heredoc: Heredoc): void => {
   const { text } = lexer;
+  const limit = lexer.bodies.at(-1)?.end ?? text.length;
   let said: number | undefined = 0;
   let isOpen = true;
 
-  while (isOpen && lexer.at < text.length) {
+  while (isOpen && lexer.at < limit) {
     const lineBreak = text.indexOf("\n", lexer.at);
     const end = lineBreak === -1 ? text.length : lineBreak;
     const line = withoutLineEnd(text.slice(lexer.at, end));
@@ -858,24 +878,80 @@ const skipHeredoc = (lexer: Lexer, heredoc: Heredoc): void => {
   }
 };
 
+interface Span {
+  end: number;
+  start: number;
+}
+
+const HAS_OUTPUT_RE = /\$\(|`/u;
+
+// Each body in a body is looked through once more for its end, so a limit keeps the time
+// in line with the length of the script.
+const MAX_BODY_DEPTH = 8;
+
+const openBodies = (lexer: Lexer, bodies: readonly Span[]): void => {
+  const depth = (lexer.bodies.at(-1)?.depth ?? 0) + 1;
+
+  if (depth > MAX_BODY_DEPTH) {
+    return;
+  }
+
+  for (const { end, start } of bodies.toReversed()) {
+    if (HAS_OUTPUT_RE.test(lexer.text.slice(start, end))) {
+      const body: BodyFrame = { depth, end, kind: "body", next: lexer.at };
+
+      lexer.bodies.push(body);
+      lexer.frames.push(body);
+      // It takes the text of the body, which is no word of a command.
+      lexer.commands.push(createCommandFrame(""));
+      lexer.at = start;
+    }
+  }
+};
+
+// What is still open in a body ends with it.
+const closeBody = (lexer: Lexer, body: BodyFrame): void => {
+  while (lexer.frames.at(-1) !== body) {
+    if (lexer.frames.at(-1)?.kind === "command") {
+      closeCommand(lexer);
+    } else {
+      lexer.frames.pop();
+    }
+  }
+
+  lexer.bodies.pop();
+  lexer.frames.pop();
+  lexer.commands.pop();
+  lexer.heredocs = [];
+  lexer.at = body.next;
+};
+
 // The body of a heredoc is a text, unless a shell runs it.
 const skipHeredocs = (lexer: Lexer): void => {
   const { heredocs } = lexer;
+  const bodies: Span[] = [];
   let reader: string[] | undefined;
 
   lexer.heredocs = [];
 
   for (const heredoc of heredocs) {
     if (heredoc.words !== reader && lexer.runsStdin(heredoc.words)) {
-      return;
+      break;
     }
 
     reader = heredoc.words;
 
     if (isClosed(lexer, heredoc)) {
+      const start = lexer.at;
       skipHeredoc(lexer, heredoc);
+
+      if (!heredoc.isQuoted) {
+        bodies.push({ end: Math.min(lexer.at, lexer.text.length), start });
+      }
     }
   }
+
+  openBodies(lexer, bodies);
 };
 
 const readBlank = (lexer: Lexer, char: string): void => {
@@ -960,6 +1036,21 @@ const readInCommand = (lexer: Lexer): void => {
   }
 };
 
+const readNext = (lexer: Lexer): void => {
+  const body = lexer.bodies.at(-1);
+  const frame = lexer.frames.at(-1);
+
+  if (body !== undefined && lexer.at >= body.end) {
+    closeBody(lexer, body);
+  } else if (frame === undefined || frame.kind === "command") {
+    readInCommand(lexer);
+  } else if (frame.kind === "string" || frame.kind === "body") {
+    readInString(lexer, frame);
+  } else {
+    readInText(lexer, frame);
+  }
+};
+
 const runsNothing: RunsStdin = () => false;
 
 export const readShellScript = (
@@ -971,6 +1062,7 @@ export const readShellScript = (
   const lexer: Lexer = {
     at: 0,
     backticks: 0,
+    bodies: [],
     commands: [script],
     events: [],
     frames: [script],
@@ -983,16 +1075,8 @@ export const readShellScript = (
     text,
   };
 
-  while (lexer.at < text.length) {
-    const frame = lexer.frames.at(-1);
-
-    if (frame === undefined || frame.kind === "command") {
-      readInCommand(lexer);
-    } else if (frame.kind === "string") {
-      readInString(lexer);
-    } else {
-      readInText(lexer, frame);
-    }
+  while (lexer.at < text.length || lexer.bodies.length > 0) {
+    readNext(lexer);
   }
 
   while (lexer.commands.length > 1) {
