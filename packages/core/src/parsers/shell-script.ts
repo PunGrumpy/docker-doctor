@@ -155,6 +155,7 @@ const PLAIN_IN_BRACKETS_RE = /[^"$'()\\`]+/uy;
 const PLAIN_IN_ARRAY_RE = /[^\s"$'()\\`]+/uy;
 const DEFAULT_START_RE = /\$\{!?(?:\w+|[!#$*?@-])(?:\[[^\]"$`]*\])?:?[-+=?]/uy;
 const JOINED_BLANKS_RE = /(?:\s|\\\r?\n)+/uy;
+const COMMENT_LINE_RE = /^[ \t]*#[^\n]*/gmu;
 const CONTINUATION_RE = /\\\r?\n/uy;
 const COMMENT_RE = /[^\n]*/uy;
 const EMPTY_BRACKETS_RE = /\(\s*\)/uy;
@@ -335,7 +336,11 @@ const closeCommand = (lexer: Lexer): void => {
 
 // The bracket that closes each `(`, without a look at quotes. Only this tells
 // the `((` of arithmetic from the one that opens two subshells.
-const findClosers = (text: string): Map<number, number> => {
+const findClosers = (script: string): Map<number, number> => {
+  const text = script.replaceAll(COMMENT_LINE_RE, (line) =>
+    " ".repeat(line.length)
+  );
+
   const closers = new Map<number, number>();
   const open: number[] = [];
 
