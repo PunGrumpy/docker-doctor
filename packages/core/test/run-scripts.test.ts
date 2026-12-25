@@ -214,6 +214,8 @@ describe("a heredoc inside of a script", () => {
       ["x=(a \\", "# don't", ")", "a | b 'c'"],
       ["x=(a\\\\ # don't", ")", "a | b 'c'"],
       ["x=(a#'b' c\\ #'d')", "a | b"],
+      ["x=(\\", "# don't", "a)", "a | b 'c'"],
+      [String.raw`x=($'it\'s' b)`, "a | b 'c'"],
       ["[[ -n a && # don't", "-n b ]]", "a | b 'c'"],
       ["cat <<IN", "a | b"],
       ["for ((i=1; i<9; i<<=1)); do ls; done", "a | b"],

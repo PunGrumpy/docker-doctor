@@ -154,7 +154,7 @@ const PLAIN_IN_DEFAULT_RE = /[^"$\\`}]+/uy;
 const PLAIN_IN_BRACKETS_RE = /[^"$'()\\`]+/uy;
 const PLAIN_IN_ARRAY_RE = /[^\s"$'()\\`]+/uy;
 const DEFAULT_START_RE = /\$\{!?(?:\w+|[!#$*?@-])(?:\[[^\]"$`]*\])?:?[-+=?]/uy;
-const ARRAY_BLANKS_RE = /\s(?:\s|\\\r?\n)*/uy;
+const JOINED_BLANKS_RE = /(?:\s|\\\r?\n)+/uy;
 const CONTINUATION_RE = /\\\r?\n/uy;
 const COMMENT_RE = /[^\n]*/uy;
 const EMPTY_BRACKETS_RE = /\(\s*\)/uy;
@@ -412,6 +412,31 @@ const readDollar = (lexer: Lexer): void => {
   }
 };
 
+// A `$'…'`, in which a backslash protects an apostrophe. A pattern for all of it
+// overflows the stack of Node.js on a long one.
+const readAnsiString = (lexer: Lexer): void => {
+  const { text } = lexer;
+  const start = lexer.at + ANSI_STRING_START.length;
+  let end = start;
+
+  while (end < text.length && text[end] !== "'") {
+    ANSI_STRING_STOP_RE.lastIndex = text[end] === "\\" ? end + 2 : end;
+    end = ANSI_STRING_STOP_RE.exec(text)?.index ?? text.length;
+  }
+
+  addText(lexer, text.slice(start, end), false);
+  lexer.at = end + 1;
+};
+
+// Outside of a string, where `$'` starts one.
+const readBareDollar = (lexer: Lexer): void => {
+  if (lexer.text.startsWith(ANSI_STRING_START, lexer.at)) {
+    readAnsiString(lexer);
+  } else {
+    readDollar(lexer);
+  }
+};
+
 // A backslash and the character that it protects.
 const readEscape = (lexer: Lexer, isKept: boolean): void => {
   const continuation = lengthAt(lexer, CONTINUATION_RE);
@@ -487,6 +512,12 @@ const skipComment = (lexer: Lexer): void => {
   }
 };
 
+// Up to the next word of an array, with the comment in front of it.
+const skipArrayBlanks = (lexer: Lexer): void => {
+  addWritten(lexer, lengthAt(lexer, JOINED_BLANKS_RE));
+  skipComment(lexer);
+};
+
 // The text of a `${ }`, of an arithmetic `(( ))`, or of the brackets in
 // `a=(b c)` and `@(b|c)`. Nothing in it joins two commands.
 const readInText = (lexer: Lexer, frame: TextFrame): void => {
@@ -498,23 +529,27 @@ const readInText = (lexer: Lexer, frame: TextFrame): void => {
     return;
   }
 
-  const blanks = frame.kind === "array" ? lengthAt(lexer, ARRAY_BLANKS_RE) : 0;
+  const char = lexer.text.charAt(lexer.at);
 
-  if (blanks > 0) {
-    addWritten(lexer, blanks);
-    skipComment(lexer);
+  if (frame.kind === "array" && BLANK_RE.test(char)) {
+    skipArrayBlanks(lexer);
 
     return;
   }
 
-  switch (lexer.text[lexer.at]) {
+  switch (char) {
     case '"': {
       openString(lexer);
       break;
     }
 
     case "$": {
-      readDollar(lexer);
+      if (frame.kind === "default") {
+        readDollar(lexer);
+      } else {
+        readBareDollar(lexer);
+      }
+
       break;
     }
 
@@ -609,7 +644,7 @@ const readOpenBracket = (lexer: Lexer): void => {
     openText(lexer, isArray ? "array" : "group", 1, 1);
 
     if (isArray) {
-      skipComment(lexer);
+      skipArrayBlanks(lexer);
     }
 
     return;
@@ -858,22 +893,6 @@ const readHash = (lexer: Lexer): void => {
   }
 };
 
-// A `$'…'`, in which a backslash protects an apostrophe. A pattern for all of it
-// overflows the stack of Node.js on a long one.
-const readAnsiString = (lexer: Lexer): void => {
-  const { text } = lexer;
-  const start = lexer.at + ANSI_STRING_START.length;
-  let end = start;
-
-  while (end < text.length && text[end] !== "'") {
-    ANSI_STRING_STOP_RE.lastIndex = text[end] === "\\" ? end + 2 : end;
-    end = ANSI_STRING_STOP_RE.exec(text)?.index ?? text.length;
-  }
-
-  addText(lexer, text.slice(start, end), false);
-  lexer.at = end + 1;
-};
-
 const readInCommand = (lexer: Lexer): void => {
   const plain = lengthAt(lexer, PLAIN_RE);
 
@@ -897,12 +916,7 @@ const readInCommand = (lexer: Lexer): void => {
     }
 
     case "$": {
-      if (lexer.text.startsWith(ANSI_STRING_START, lexer.at)) {
-        readAnsiString(lexer);
-      } else {
-        readDollar(lexer);
-      }
-
+      readBareDollar(lexer);
       break;
     }
 
