@@ -1,6 +1,7 @@
 import { hasText } from "../text";
 import type { DockerfileInstruction } from "../types/index";
-import { splitShellWords } from "./shell-words";
+import { expandIn, readGlobalScope } from "./build-scope";
+import type { Scope } from "./expand-word";
 
 export interface ImageRef {
   registry?: string;
@@ -132,21 +133,23 @@ export const isDistrolessNonroot = (imagePart: string): boolean => {
   );
 };
 
-const CHISELED_TAG_RE = /(?:^|-)chiseled(?:-|$)/u;
+const DOTNET_NONROOT_TAG_RE = /(?:^|-)(?:chiseled|distroless)(?:-|$)/u;
 
 /**
- * .NET images built on chiseled Ubuntu. Registry reads on 2026-12-15 of
- * chiseled 6.0, 8.0, 9.0 and 10.0 tags, with and without `-extra`, all found
- * user 1654.
+ * .NET images with no shell, on chiseled Ubuntu or on the distroless forms of
+ * Azure Linux and CBL-Mariner. Registry reads on 2026-12-15 of chiseled 6.0,
+ * 8.0, 9.0 and 10.0 tags, with and without `-extra`, all found user 1654. Reads
+ * on 2026-12-25 of distroless 6.0 to 10.0 tags found user 1654 on Azure Linux
+ * and user `app` on CBL-Mariner.
  */
-export const isDotnetChiseled = (imagePart: string): boolean => {
+export const isDotnetNonroot = (imagePart: string): boolean => {
   const { name, registry, tag } = parseImageRef(imagePart);
 
   return (
     registry === "mcr.microsoft.com" &&
     name.startsWith("dotnet/") &&
     tag !== undefined &&
-    CHISELED_TAG_RE.test(tag)
+    DOTNET_NONROOT_TAG_RE.test(tag)
   );
 };
 
@@ -187,114 +190,22 @@ export const parseFromArgs = (args: string): FromArgs => {
   };
 };
 
-// The word stops at the next `$`, so a line of unclosed `${` is not scanned
-// to its end from every start.
-const FROM_VARIABLE_RE =
-  /\$(?:\{(?<braced>[A-Za-z_]\w*)(?:(?<operator>:?-)(?<word>[^}$]*))?\}|(?<bare>[A-Za-z_]\w*))/gu;
-
-// BuildKit sets these in the global scope for every build, never empty, so
-// a FROM line that uses one never falls back to its word.
-const AUTOMATIC_PLATFORM_ARGS = new Set([
-  "BUILDARCH",
-  "BUILDOS",
-  "BUILDPLATFORM",
-  "TARGETARCH",
-  "TARGETOS",
-  "TARGETPLATFORM",
-]);
-
-// BuildKit sets these too, but to an empty value on a platform with no
-// variant, such as linux/amd64. Without a default declared in the file they
-// are read as set and empty: `:-word` uses the word, `-word` keeps the empty
-// value, and a bare reference stays as written.
-const PLATFORM_VARIANT_ARGS = new Set(["BUILDVARIANT", "TARGETVARIANT"]);
-
-// Docker caps a name at 255 characters and a tag at 128, so no real reference
-// is this long. Without a limit, a short file of ARGs that each repeat the one
-// above it expands until memory runs out.
-const MAX_REFERENCE_LENGTH = 1024;
-
 /**
- * Replaces `$NAME`, `${NAME}`, `${NAME:-word}` and `${NAME-word}` in a FROM
- * base with what a plain `docker build` uses: the ARG default, else `word`.
- * A variable with neither stays as written, and so does a whole base that
- * would grow past MAX_REFERENCE_LENGTH.
+ * The base of a FROM as BuildKit reads it: without quotes, and with the value
+ * that a plain `docker build` gives each variable. One that only a build knows
+ * stays as written, and so does a whole base that BuildKit fails on.
  */
 export const resolveFromVariables = (
   base: string,
-  defaults: ReadonlyMap<string, string>
-): string => {
-  let { length } = base;
+  scope: Scope,
+  escapeCharacter?: string
+): string => expandIn(base, scope, { escapeCharacter })?.text ?? base;
 
-  const resolved = base.replace(
-    FROM_VARIABLE_RE,
-    (
-      match: string,
-      braced: string | undefined,
-      operator: string | undefined,
-      word: string | undefined,
-      bare: string | undefined
-    ) => {
-      const name = braced ?? bare ?? "";
-
-      if (AUTOMATIC_PLATFORM_ARGS.has(name)) {
-        return match;
-      }
-
-      const isEmptyVariant =
-        PLATFORM_VARIANT_ARGS.has(name) && operator !== undefined;
-
-      const value = defaults.get(name) ?? (isEmptyVariant ? "" : undefined);
-
-      const isUnset =
-        value === undefined || (operator === ":-" && value === "");
-
-      if (!isUnset) {
-        length += value.length;
-
-        // Past the limit the result is dropped, so stop building it.
-        return length > MAX_REFERENCE_LENGTH ? "" : value;
-      }
-
-      return operator === undefined ? match : (word ?? "");
-    }
-  );
-
-  return length > MAX_REFERENCE_LENGTH ? base : resolved;
-};
-
-/**
- * The defaults of the build arguments declared before the first FROM, the
- * only ones a FROM line can use. An ARG without a default is left out. As in
- * a build, a default sees only the ARGs above it, so a reference to itself or
- * to a later ARG stays as written and nothing can loop.
- */
+/** What a FROM can use: the ARGs above the first one. */
 export const collectGlobalArgDefaults = (
-  instructions: DockerfileInstruction[]
-): Map<string, string> => {
-  const defaults = new Map<string, string>();
-
-  for (const inst of instructions) {
-    if (inst.instruction === "FROM") {
-      break;
-    }
-
-    if (inst.instruction === "ARG") {
-      for (const word of splitShellWords(inst.args)) {
-        const equalsIndex = word.indexOf("=");
-
-        if (equalsIndex > 0) {
-          defaults.set(
-            word.slice(0, equalsIndex),
-            resolveFromVariables(word.slice(equalsIndex + 1), defaults)
-          );
-        }
-      }
-    }
-  }
-
-  return defaults;
-};
+  instructions: readonly DockerfileInstruction[],
+  escapeCharacter?: string
+): Scope => readGlobalScope(instructions, { escapeCharacter });
 
 /**
  * True when applying defaults left nothing to judge: no text at all, or an

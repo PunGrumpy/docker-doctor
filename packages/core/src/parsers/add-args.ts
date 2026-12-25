@@ -7,11 +7,11 @@ export interface CopyArgs {
 }
 
 export interface AddArgs {
-  /** BuildKit verifies a download when ADD has a non-empty `--checksum=`. */
-  hasChecksum: boolean;
+  /** What `--checksum=` holds, or undefined without the flag. */
+  checksum: string | undefined;
   /**
-   * Every operand before the destination, as BuildKit reads it once quotes
-   * are removed. Empty when ADD has fewer than two operands.
+   * Every operand before the destination, with its quotes and variables. Empty
+   * when ADD has fewer than two operands.
    */
   sources: string[];
 }
@@ -34,20 +34,44 @@ export const parseCopyArgs = (args: string): CopyArgs => {
   };
 };
 
+const CHECKSUM_FLAG = "--checksum=";
+const BLANKS_RE = /\s+/u;
+
+/**
+ * The words of an ADD before BuildKit expands them. It splits the operands at
+ * each blank, quoted or not.
+ */
 export const parseAddArgs = (args: string): AddArgs => {
-  const { flags, operands } = parseCopyArgs(args);
+  const { words: flags, end } = scanWords(args, "flags");
+  const rest = args.slice(end).trim();
+  const operands = parseExecForm(rest) ?? rest.split(BLANKS_RE);
 
   return {
-    hasChecksum: flags.some(
-      (flag) => flag.startsWith("--checksum=") && flag !== "--checksum="
-    ),
+    checksum: flags
+      .find((flag) => flag.startsWith(CHECKSUM_FLAG))
+      ?.slice(CHECKSUM_FLAG.length),
     sources: operands.slice(0, -1),
   };
 };
 
-// BuildKit clones `git@host:path`, and an http(s) URL only when its path ends
-// in `.git`. It fetches any other URL as a plain file.
-const GIT_REMOTE = /^(?:git@[\w.-]+:|https?:\/\/[^/]+\/.*\.git$)/u;
+const GIT_URL = /^(?:git|ssh):\/\//iu;
+const GIT_ADDRESS = /^[\w-]+@[\w.-]+:/u;
+const HTTP_PATH = /^https?:\/\/[^/]+\//iu;
+
+// Whether BuildKit clones it (`ParseGitRef` in its frontend/dockerfile/
+// dfgitutil), given the source without its query and fragment. It takes the
+// scheme in any case, and an http(s) URL only when its path ends in `.git`.
+const isGitRemote = (remote: string): boolean =>
+  GIT_URL.test(remote) ||
+  GIT_ADDRESS.test(remote) ||
+  (remote.endsWith(".git") && HTTP_PATH.test(remote));
+
+// What BuildKit downloads as a plain file, if it does not clone it.
+const HTTP_SOURCE = /^https?:\/\//u;
+
+/** Whether ADD fetches the source. Anything else is a path in the context. */
+export const isRemoteSource = (source: string): boolean =>
+  HTTP_SOURCE.test(source) || isGitRemote(source.split(/[?#]/u, 1)[0]);
 
 const FULL_COMMIT = /^(?:[\da-f]{40}|[\da-f]{64})$/u;
 const HEX = /^[\da-f]+$/iu;
@@ -57,7 +81,7 @@ export const isPinnedGitSource = (source: string): boolean => {
   const [url, fragment = ""] = source.split("#", 2);
   const [remote, query = ""] = url.split("?", 2);
 
-  if (!GIT_REMOTE.test(remote)) {
+  if (!isGitRemote(remote)) {
     return false;
   }
 

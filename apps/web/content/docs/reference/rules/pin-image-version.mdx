@@ -6,9 +6,9 @@ description: >-
   Why FROM node or FROM node:latest breaks reproducible Docker builds, and how to pin base image tags (or digests) properly.
 ---
 
-`FROM node` and `FROM node:latest` mean "whatever the registry serves today". The same Dockerfile produces different images on different days, so a build that passed CI last week can fail — or ship different behavior — this week without a single line changing. This rule flags any `FROM` that uses no tag or the `latest` tag. A base that takes its tag from a build argument is judged by the default of that argument, so `ARG VERSION=latest` followed by `FROM node:$VERSION` is reported. A build argument with no default is skipped, unless the `FROM` line gives a fallback of its own. Two more cases are not judged: a default that leaves the name, tag or digest empty, and a platform argument that BuildKit always fills in, such as `$TARGETARCH`.
+`FROM node` and `FROM node:latest` mean "whatever the registry serves today". The same Dockerfile produces different images on different days, so a build that passed CI last week can fail — or ship different behavior — this week without a single line changing. This rule flags any `FROM` that uses no tag or the `latest` tag. A base that takes its tag from a build argument is judged by the default of that argument, so `ARG VERSION=latest` followed by `FROM node:$VERSION` is reported. Quotes around the base count for nothing, and the rule follows a variable through every form that BuildKit knows: a word behind `:-` or `:+`, a prefix cut off with `#`, a suffix cut off with `%`, and a replacement with `/`. A build argument with no default is skipped, unless the `FROM` line gives a fallback of its own. Two more cases are not judged: a default that leaves the name, tag or digest empty, and a platform argument that BuildKit always fills in, such as `$TARGETARCH`.
 
-The rule also flags a `COPY --from` that names an image with the `latest` tag, such as `COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/`. Docker pulls that image like a base image, and the files it copies change whenever the tag moves.
+The rule also flags a `COPY --from` that names an image with the `latest` tag, such as `COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/`. Docker pulls that image like a base image, and the files it copies change whenever the tag moves. A `RUN --mount=from=ghcr.io/astral-sh/uv:latest,target=/uv` mounts files from such an image, so it is flagged too. Both also count behind `ONBUILD`, where every image built on this one runs them.
 
 ## What the rule catches
 
@@ -45,7 +45,7 @@ How specific to pin is a spectrum:
 
 Whichever you choose, let a bot (Renovate, Dependabot) propose the bumps so pinning doesn't decay into running years-old bases.
 
-`COPY --from` also accepts a stage name, a stage number or a named build context, so a source with no tag, such as `COPY --from=nginx`, is not reported. Neither is one that contains a variable, because `COPY --from` does not expand build arguments.
+`COPY --from` and `RUN --mount=from=` also accept a stage name or a named build context, so a source with no tag, such as `COPY --from=nginx`, is not reported. Neither is one that contains a variable, because neither of them expands build arguments.
 
 ## Rule details
 
