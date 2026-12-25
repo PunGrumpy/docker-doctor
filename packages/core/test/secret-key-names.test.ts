@@ -21,6 +21,9 @@ const SECRET_NAMES = [
   ["GPG_PASSPHRASE", "SSH_KEY_PASSPHRASE", "PASSPHRASE", "VAULT_SECRET_ID"],
   ["AUTHTOKEN", "ACCESSTOKEN", "CLIENTSECRET", "OPENAIAPIKEY", "APP_KEY"],
   ["npm_config_//registry.test/:_authToken"],
+  ["PASSWORD_DB", "MYSQL_PASSWORD_DB", "PASSWORD_DATABASE", "PASSWORD_SERVER"],
+  ["SECRET_KEY_DB", "TOKEN_SERVICE", "API_KEY_MANAGER", "AUTH_PASSWORD_DB"],
+  ["PASSWORD_BACKEND"],
 ].flat();
 
 const OTHER_NAMES = [
@@ -33,6 +36,8 @@ const OTHER_NAMES = [
   ["clientSecretFile", "app.jwt.secret.path", "Jwt__Key__Path"],
   ["oAuthClientId", "authButton", "app.auth.mode", "PUBLIC_API_KEYS"],
   ["ACCESS_TOKEN_LIFETIME", "AUTH_CLIENT_ID", "MONGO_AUTH_SOURCE", "AUTH_DB"],
+  ["AUTH_SERVER", "AUTH_SERVICE", "AUTH_BACKEND", "AUTH_MANAGER"],
+  ["Services__TokenService", "credentials.backend", "secretManager"],
   ["GF_AUTH_ANONYMOUS_ORG_ROLE", "PASSWORD_ENCRYPTION", "SECRET_KEY_REF"],
   ["PUSHER_APP_KEY", "PRIMARY_KEYS", "SESSION_KEY", "HTTP2", "MD5"],
 ].flat();

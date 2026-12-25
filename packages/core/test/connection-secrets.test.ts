@@ -68,6 +68,15 @@ const HOLDING = [
   `Server=db;Password=${SECRET};Encrypt=false`,
   `Server=db;Password="${SECRET};a";Encrypt=false`,
   `Server=db;Pwd=a ${SECRET};Encrypt=false`,
+  `Uid=sa;Pwd={p;${SECRET}};Encrypt=yes`,
+  `Uid=sa;Pwd={p}};${SECRET}};Encrypt=yes`,
+  `Uid=sa;Pwd={p}${SECRET};Encrypt=yes`,
+  `Uid=sa;Pwd={${SECRET};\${SUFFIX}};Encrypt=yes`,
+  `Pwd={a ${SECRET}};Server=db`,
+  `Server=db;Password="p"";${SECRET}";Encrypt=false`,
+  `Server=db;Password='p'';${SECRET}';Encrypt=false`,
+  `Server=db;Password=""";${SECRET}";Encrypt=false`,
+  `sh -c "run --cs 'Server=db;Password="p;${SECRET}""`,
   `password=${SECRET};host=db`,
   `Pwd=${SECRET};Server=db`,
   `AccountKey=${SECRET}==;AccountName=app`,
@@ -99,6 +108,13 @@ const HOLDING = [
   `app:p@/a,b:${SECRET}@tcp(db:3306)/app`,
   `jdbc:oracle:thin:app/${SECRET}@//db:1521/app`,
   `jdbc:oracle:thin:app/${SECRET}@db:1521:app`,
+  `jdbc:oracle:thin:app/p@${SECRET}@//db:1521/app`,
+  `jdbc:oracle:thin:app/${SECRET}@/b@db:1521:app`,
+  `jdbc:oracle:thin:app/"p@ ${SECRET}"@//db:1521/app`,
+  `jdbc:oracle:thin:app/p@ ${SECRET}@//db:1521/app`,
+  `jdbc:oracle:thin:app/a ${SECRET}@//db:1521/app`,
+  `jdbc:oracle:thin:a/\${PW}@//a/x,jdbc:oracle:thin:a/${SECRET}@//b/x`,
+  `{"url":"jdbc:oracle:thin:app/${SECRET}@\${DB_HOST}:1521/app","mail":"ops@example.com"}`,
   `root:@tcp(a:3306)/app_%s,app:${SECRET}@tcp(b:3306)/app_%s`,
   `ro@tcp(a:3306)/app,app:${SECRET}@tcp(b:3306)/app`,
   `app:${SECRET}@tcp(a:3306)/app,app:${SECRET}@\${REPLICA}`,
@@ -116,6 +132,10 @@ const HOLDING_NONE = [
   `Server=db;Password=\${PW};Encrypt=false`,
   "Server=db;Password=<password>;Encrypt=false",
   "User Id={0};Password={1};Encrypt=false",
+  "Uid={user};Pwd={password};Encrypt=yes",
+  "Uid={{ .User }};Pwd={{ .Password }};Driver={SQL Server}",
+  "Uid={ user };Pwd={ password };Encrypt=yes",
+  'https://hooks.example.test/deploy?token={"id"}',
   "{user}:{password}@tcp({host})/{db}",
   "[user]:[password]@/db",
   "postgres://{user}:{password}@{host}/{db}",
@@ -153,6 +173,9 @@ const HOLDING_NONE = [
   "jdbc:oracle:thin:@/XEPDB1",
   "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(HOST=db)(PORT=1521))(CONNECT_DATA=(SID=x)))",
   `jdbc:oracle:thin:\${DB_USER}/\${PW}@//\${ORACLE_HOST}:1521/XEPDB1`,
+  `jdbc:oracle:thin:a/\${PW}@//a/x,jdbc:oracle:thin:a/\${PW}@//b/x`,
+  'jdbc:oracle:thin:a/"<password>"@//db:1521/app?mail=ops@example.com',
+  '{"url":"jdbc:oracle:thin:app/<password>@//db:1521/app","mail":"ops@example.com"}',
   `app:\${PW}@tcp(\${A}:3306)/app,ro@tcp(b)/app`,
   `app:\${PW}@tcp(\${A}:3306)/app;ro@tcp(b)/app`,
   "root:@tcp(a:3306)/app,root:@tcp(b:3306)/app",
@@ -196,12 +219,31 @@ describe.each(KINDS)("a value in a $kind", ({ report, show, write }) => {
   });
 });
 
+test.each(["hunter2", '"hunter2"'])(
+  "the password %s in front of a variable is no label",
+  (password) => {
+    const value = `jdbc:oracle:thin:app/${password}@\${HOST}:1521/app?mail=ops@example.com`;
+
+    expect(COMPOSE.report(COMPOSE.write(value))).toHaveLength(1);
+    expect(COMPOSE.show(COMPOSE.write(value))).not.toContain("hunter2");
+  }
+);
+
 test("the name of a file that holds a connection string is no secret", () => {
   expect(
     COMPOSE.report(
       `services:\n  web:\n    environment:\n      DSN_FILE: "db?password=${SECRET}"\n`
     )
   ).toEqual([]);
+});
+
+test("a JSON text of 5,000,000 escapes is read to its end", () => {
+  const value = String.raw`\a`.repeat(5_000_000);
+  const start = '{"password":"'.length;
+
+  expect(findConnectionSecrets("A", `{"password":"${value}"}`)).toEqual([
+    { end: start + value.length, start },
+  ]);
 });
 
 test("200,000 characters of pairs are read in linear time", () => {
@@ -212,11 +254,18 @@ test("200,000 characters of pairs are read in linear time", () => {
     "&token='",
     '"password":"',
     '"password" ',
+    '"password":"\\',
     "authorization: bearer ",
     "a:@tcp(",
     ",a:b@/",
     "@tcp(a)/,",
     "jdbc:oracle:thin:a/",
+    "jdbc:oracle:thin:a/@",
+    'jdbc:oracle:thin:a/"@',
+    ";pwd={",
+    ";pwd={{",
+    ";pwd={}}",
+    ';pwd="";',
     "@/",
     "password",
     '"a\\"',
