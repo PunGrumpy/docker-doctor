@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { cleanPackageCache } from "../src/rules/image-size";
+import { cpuNow } from "./cpu-time";
 
 const APT_INSTALL = "apt-get update && apt-get install -y curl";
 
@@ -50,11 +51,11 @@ describe("clean-package-cache on a removed parent directory", () => {
     ["slashes", `rm -rf /var${"/".repeat(200_000)}x`],
     ["operands", `rm -rf ${"/a/* ".repeat(40_000)}`],
   ])("checks a 200,000 character line of %s in linear time", (_, removal) => {
-    const start = performance.now();
+    const start = cpuNow();
 
     expect(run(`${APT_INSTALL} && ${removal}`)).toHaveLength(1);
     // The bound is loose because CI runners are slow. A quadratic scan of a
     // line this long takes several seconds.
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(cpuNow() - start).toBeLessThan(1000);
   });
 });

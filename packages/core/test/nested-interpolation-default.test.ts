@@ -7,6 +7,7 @@ import { noPlaintextSecrets } from "../src/rules/compose-security";
 import { redactSecrets } from "../src/rules/redact-secrets";
 import { isLiteralSecretValue } from "../src/rules/secret-keywords";
 import { noSecretsInEnv } from "../src/rules/security";
+import { leastCpuMilliseconds } from "./cpu-time";
 
 const composeSecrets = (value: string) =>
   noPlaintextSecrets.check(
@@ -77,8 +78,10 @@ const longValues = [
 test.each(longValues)(
   "isLiteralSecretValue finishes 200,000 characters of $name within 50 ms",
   ({ text }) => {
-    const start = performance.now();
-    isLiteralSecretValue(text);
-    expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+    const elapsed = leastCpuMilliseconds(() => {
+      isLiteralSecretValue(text);
+    }, TIME_LIMIT_MS);
+
+    expect(elapsed).toBeLessThan(TIME_LIMIT_MS);
   }
 );

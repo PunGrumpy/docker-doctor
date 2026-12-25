@@ -211,14 +211,58 @@ const pathKey: EntryKey = (entry) =>
 // each text, and where the entry for each key is.
 interface FoldIndex {
   entryKey?: EntryKey;
-  positions: ReadonlyMap<string, number>;
+  positions: Map<string, number>;
   read: unknown;
-  texts: ReadonlyMap<string, number>;
+  texts: Map<string, number>;
 }
 
 const foldIndexes = new WeakMap<readonly unknown[], FoldIndex>();
 
 const identity = (entry: ComposeValue): ComposeValue => entry;
+
+/**
+ * The mappings and lists that a chain of merges made itself. Nothing else holds
+ * them, so the next merge of the chain changes them in place. A copy for each
+ * of many documents would take time quadratic in their number.
+ */
+export interface OwnedValues {
+  lists: WeakMap<readonly ComposeValue[], ComposeValue[]>;
+  mappings: WeakSet<ComposeMapping>;
+}
+
+export const newOwnedValues = (): OwnedValues => ({
+  lists: new WeakMap(),
+  mappings: new WeakSet(),
+});
+
+const ownMapping = (
+  mapping: ComposeMapping,
+  { mappings }: OwnedValues
+): ComposeMapping => {
+  if (mappings.has(mapping)) {
+    return mapping;
+  }
+
+  const copy = { ...mapping };
+
+  mappings.add(copy);
+
+  return copy;
+};
+
+// An assignment would call the setter of a key named `__proto__`.
+const setEntry = (
+  mapping: ComposeMapping,
+  key: string,
+  value: ComposeValue | undefined
+): void => {
+  Object.defineProperty(mapping, key, {
+    configurable: true,
+    enumerable: true,
+    value,
+    writable: true,
+  });
+};
 
 // Lists merged in order (`override/merge.go:202-210`): each list after the
 // first appends the entries that are not already there. Where Compose keeps
@@ -228,10 +272,12 @@ const identity = (entry: ComposeValue): ComposeValue => entry;
 // a list replaces still counts as there until that list has merged, as
 // Compose compares a list's entries with the merged list before it collapses
 // keys. One pass over every entry, so many documents merge in linear time.
+// `owned` is the first list, when the fold may change it.
 const foldEntries = <Entry>(
   lists: readonly (readonly Entry[])[],
   read: (entry: Entry) => ComposeValue,
-  entryKey?: EntryKey
+  entryKey?: EntryKey,
+  owned?: Entry[]
 ): Entry[] => {
   const [first = [], ...rest] = lists;
 
@@ -245,9 +291,17 @@ const foldEntries = <Entry>(
   const known =
     cached?.read === read && cached.entryKey === entryKey ? cached : undefined;
 
-  const merged: Entry[] = known === undefined ? [] : [...first];
-  const texts = new Map<string, number>(known?.texts);
-  const positions = new Map<string, number>(known?.positions);
+  const reused = known === undefined ? undefined : owned;
+  const merged: Entry[] = reused ?? (known === undefined ? [] : [...first]);
+
+  const { positions, texts } =
+    known !== undefined && reused !== undefined
+      ? known
+      : {
+          positions: new Map<string, number>(known?.positions),
+          texts: new Map<string, number>(known?.texts),
+        };
+
   let replaced: string[] = [];
 
   const add = (entry: Entry, compared: boolean) => {
@@ -508,10 +562,11 @@ const toBuild = (value: ComposeValue): ComposeValue =>
 
 type Forms =
   | { merged: ComposeValue }
+  | { entries: [string, ComposeValue | undefined][]; base: ComposeMapping }
   | { base: ComposeValue; override: ComposeValue };
 
-// For each merge, the two values in the form Compose merges them in, or the
-// merged value when the merge settles it.
+// For each merge, the two values in the form Compose merges them in, the
+// entries to set in the base, or the merged value when the merge settles it.
 const FORMS: Record<
   MergeKind,
   (base: ComposeValue, override: ComposeValue, rule: MergeRule) => Forms
@@ -522,7 +577,8 @@ const FORMS: Record<
   }),
   // The last value for a key wins, at the place of the first.
   keyValue: (base, override) => ({
-    merged: Object.fromEntries([...keyValues(base), ...keyValues(override)]),
+    base: isComposeMapping(base) ? base : Object.fromEntries(keyValues(base)),
+    entries: keyValues(override),
   }),
   logging: (base, override) => {
     const driver = composeField(override, "driver");
@@ -548,11 +604,65 @@ const FORMS: Record<
   }),
 };
 
+const foldLists = (
+  base: readonly ComposeValue[],
+  override: readonly ComposeValue[],
+  entryKey: EntryKey | undefined,
+  { lists }: OwnedValues
+): ComposeValue[] => {
+  const merged = foldEntries(
+    [base, override],
+    identity,
+    entryKey,
+    lists.get(base)
+  );
+
+  lists.set(merged, merged);
+
+  return merged;
+};
+
+const setEntries = (
+  base: ComposeMapping,
+  entries: readonly [string, ComposeValue | undefined][],
+  owned: OwnedValues
+): ComposeMapping => {
+  const merged = ownMapping(base, owned);
+
+  for (const [key, value] of entries) {
+    setEntry(merged, key, value);
+  }
+
+  return merged;
+};
+
+const mergeMappings = (
+  base: ComposeMapping,
+  override: ComposeMapping,
+  mergeEntry: (
+    base: ComposeValue,
+    override: ComposeValue,
+    key: string
+  ) => ComposeValue
+): [string, ComposeValue][] =>
+  Object.entries(override).flatMap(([key, value]) => {
+    if (value === undefined) {
+      return [];
+    }
+
+    const existing = Object.hasOwn(base, key) ? base[key] : undefined;
+
+    return [
+      [key, existing === undefined ? value : mergeEntry(existing, value, key)],
+    ];
+  });
+
 // `override/merge.go:79-125`
 const mergeValue = (
   base: ComposeValue,
   override: ComposeValue,
-  path: ComposePath
+  path: ComposePath,
+  owned: OwnedValues
 ): ComposeValue => {
   // A null override keeps the base value. Only `!reset` removes it.
   if (override === null) {
@@ -574,32 +684,23 @@ const mergeValue = (
     return forms.merged;
   }
 
+  if ("entries" in forms) {
+    return setEntries(forms.base, forms.entries, owned);
+  }
+
   const { base: left, override: right } = forms;
 
   if (isComposeMapping(left) && isComposeMapping(right)) {
-    const merged = new Map(Object.entries(left));
+    const entries = mergeMappings(left, right, (from, over, key) =>
+      mergeValue(from, over, [...path, key], owned)
+    );
 
-    for (const [key, value] of Object.entries(right)) {
-      const existing = merged.get(key);
-
-      if (value !== undefined) {
-        merged.set(
-          key,
-          existing === undefined
-            ? value
-            : mergeValue(existing, value, [...path, key])
-        );
-      }
-    }
-
-    return Object.fromEntries(merged);
+    return setEntries(left, entries, owned);
   }
 
-  if (isComposeSequence(left) && isComposeSequence(right)) {
-    return foldEntries([left, right], identity, rule?.entryKey);
-  }
-
-  return right;
+  return isComposeSequence(left) && isComposeSequence(right)
+    ? foldLists(left, right, rule?.entryKey, owned)
+    : right;
 };
 
 /**
@@ -611,43 +712,60 @@ export const extendService = (
   child: ComposeMapping,
   name: string
 ): ComposeMapping => {
-  const merged = mergeValue(parent, child, ["services", name]);
+  const merged = mergeValue(
+    parent,
+    child,
+    ["services", name],
+    newOwnedValues()
+  );
 
   return isComposeMapping(merged) ? merged : child;
 };
 
 // `loader/reset.go:285-324`: the value at a tagged path is deleted from the
 // files loaded so far, before the tagged file merges over them.
-const withoutPath = (value: ComposeValue, path: ComposePath): ComposeValue => {
+const withoutPath = (
+  value: ComposeValue,
+  path: ComposePath,
+  owned: OwnedValues
+): ComposeValue => {
   const [key, ...rest] = path;
 
-  if (key === undefined || !isComposeMapping(value) || !(key in value)) {
+  if (
+    key === undefined ||
+    !isComposeMapping(value) ||
+    !Object.hasOwn(value, key)
+  ) {
     return value;
   }
 
+  const kept = ownMapping(value, owned);
+
   if (rest.length === 0) {
-    return Object.fromEntries(
-      Object.entries(value).filter(([name]) => name !== key)
-    );
+    Reflect.deleteProperty(kept, key);
+  } else {
+    setEntry(kept, key, withoutPath(value[key] ?? null, rest, owned));
   }
 
-  return { ...value, [key]: withoutPath(value[key] ?? null, rest) };
+  return kept;
 };
 
 /**
  * The project Compose runs from a base file and its override: the override's
  * `!reset` and `!override` paths are deleted from the base, then the
  * override merges over it (compose-go `loader/loader.go:623` and `:637`).
+ * Merges that each go over the result of the last one share `owned`.
  */
 export const overlayCompose = (
   base: Pick<ComposeFile, "document">,
-  override: Pick<ComposeFile, "document" | "replacedPaths">
+  override: Pick<ComposeFile, "document" | "replacedPaths">,
+  owned = newOwnedValues()
 ): ComposeValue => {
   let cleared = base.document;
 
   for (const path of override.replacedPaths) {
-    cleared = withoutPath(cleared, path);
+    cleared = withoutPath(cleared, path, owned);
   }
 
-  return mergeValue(cleared, override.document, []);
+  return mergeValue(cleared, override.document, [], owned);
 };

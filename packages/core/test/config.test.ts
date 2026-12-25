@@ -5,6 +5,7 @@ import path from "node:path";
 
 import { loadConfig, typeStrippingFailure } from "../src/config/loader";
 import { ConfigError } from "../src/errors";
+import { cpuNow } from "./cpu-time";
 
 const failureMessage = async (
   configDir: string,
@@ -233,13 +234,13 @@ describe("loadConfig", () => {
       JSON.stringify({ rules: config })
     );
 
-    const start = performance.now();
+    const start = cpuNow();
     const warnings = await collectWarnings(dir);
 
     expect(warnings).toHaveLength(20);
     // A full table per key and candidate takes several seconds here. The
     // bound is loose because CI runners are 5 to 10 times slower.
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(cpuNow() - start).toBeLessThan(1000);
   });
 
   test("says category names are case-sensitive only for a case difference", async () => {

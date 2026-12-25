@@ -57,44 +57,57 @@ const writtenServices = (
   return written;
 };
 
-const chainIn = (
+const writtenParent = (
   written: ReadonlyMap<string, ComposeMapping>,
   name: string
-): string[] => {
-  const chain = [name];
-  let config = written.get(name);
+): string | undefined => {
+  const parent = extendedName(written.get(name) ?? {});
 
-  while (config !== undefined) {
-    const parent = extendedName(config);
+  return parent !== undefined && written.has(parent) ? parent : undefined;
+};
 
-    if (parent === undefined || !written.has(parent)) {
-      return chain;
+/** The service of the same file that a service extends, if any. */
+export type ParentOf = (name: string) => string | undefined;
+
+// Each service is walked once, so a long chain takes time linear in its length.
+const parentsIn = (written: ReadonlyMap<string, ComposeMapping>): ParentOf => {
+  const parents = new Map<string, string | undefined>();
+  const looping = new Set<string>();
+
+  for (const start of written.keys()) {
+    const chain = new Set<string>();
+    let name: string | undefined = start;
+
+    while (name !== undefined && !parents.has(name) && !chain.has(name)) {
+      chain.add(name);
+      name = writtenParent(written, name);
     }
 
-    if (chain.includes(parent)) {
-      return [name];
-    }
+    const isLoop = name !== undefined && (chain.has(name) || looping.has(name));
 
-    chain.push(parent);
-    config = written.get(parent);
+    for (const service of chain) {
+      parents.set(
+        service,
+        isLoop ? undefined : writtenParent(written, service)
+      );
+
+      if (isLoop) {
+        looping.add(service);
+      }
+    }
   }
 
-  return chain;
+  return (name) => parents.get(name);
 };
 
 /**
- * Looks up, for a service `name`, it and the services of the same file it
- * extends, nearest first. The chain stops at a service that is missing or
- * extends another file. A chain that loops is invalid Compose and holds
- * `name` alone, so the service is judged as written.
+ * Looks up the service of the same file that a service extends. It is
+ * undefined for one that extends a missing service or another file. A chain
+ * that loops is invalid Compose, so each service that leads into the loop is
+ * judged as written and has no parent.
  */
-export const extendsChains = (
-  composeContent: ComposeValue
-): ((name: string) => string[]) => {
-  const written = writtenServices(composeContent);
-
-  return (name) => chainIn(written, name);
-};
+export const extendsParents = (composeContent: ComposeValue): ParentOf =>
+  parentsIn(writtenServices(composeContent));
 
 // The settings a service writes itself, without the `extends` that Compose
 // drops once it has merged the parent in.
@@ -116,26 +129,36 @@ export const composeServices = (
   composeContent: ComposeValue
 ): [string, ComposeMapping][] => {
   const written = writtenServices(composeContent);
+  const parentOf = parentsIn(written);
+  const merged = new Map<string, ComposeMapping>();
 
-  return [...written].map(([name, config]) => {
-    const chain = chainIn(written, name);
+  const mergedOver = (name: string): ComposeMapping => {
+    const chain: string[] = [];
+    let service: string | undefined = name;
 
-    if (chain.length === 1) {
-      return [name, config];
+    while (service !== undefined && !merged.has(service)) {
+      chain.push(service);
+      service = parentOf(service);
     }
 
-    let merged: ComposeMapping = {};
+    let config = service === undefined ? {} : (merged.get(service) ?? {});
 
-    for (const service of chain.toReversed()) {
-      merged = extendService(
-        merged,
-        ownSettings(written.get(service) ?? {}),
-        name
+    for (const child of chain.toReversed()) {
+      config = extendService(
+        config,
+        ownSettings(written.get(child) ?? {}),
+        child
       );
+      merged.set(child, config);
     }
 
-    return [name, merged];
-  });
+    return config;
+  };
+
+  return [...written].map(([name, config]) => [
+    name,
+    parentOf(name) === undefined ? config : mergedOver(name),
+  ]);
 };
 
 // A parent that is still named after resolving is not in this file, such as

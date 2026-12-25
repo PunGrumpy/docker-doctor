@@ -31,10 +31,11 @@ import {
 } from "../rules/compose-security";
 import {
   composeServices,
-  extendsChains,
+  extendsParents,
   isProviderService,
   resolveExtends,
 } from "../rules/compose-services";
+import type { ParentOf } from "../rules/compose-services";
 import { allComposeRules } from "../rules/index";
 import type {
   ComposeLocator,
@@ -117,6 +118,37 @@ const valueAt = (
   return node;
 };
 
+// Built once per list, or each finding on a long list would read all of it.
+const listedSettings = new WeakMap<
+  readonly ComposeValue[],
+  ReadonlyMap<string, string>
+>();
+
+// The entries of a `KEY=VALUE` list by key, the first one for each.
+const listedSettingsOf = (
+  list: readonly ComposeValue[]
+): ReadonlyMap<string, string> => {
+  const cached = listedSettings.get(list);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const entries = new Map<string, string>();
+
+  for (const entry of list) {
+    const key = isComposeString(entry) ? entry.split("=", 1)[0] : undefined;
+
+    if (isComposeString(entry) && key !== undefined && !entries.has(key)) {
+      entries.set(key, entry);
+    }
+  }
+
+  listedSettings.set(list, entries);
+
+  return entries;
+};
+
 // The value at `path`. The merged project holds a `KEY=VALUE` list as a
 // mapping, so a file that writes the list holds the value of `KEY` in the
 // entry that names it.
@@ -131,48 +163,111 @@ const settingAt = (
     return valueAt(document, path);
   }
 
-  return list.find(
-    (entry) => isComposeString(entry) && entry.split("=", 1)[0] === path.at(-1)
-  );
+  return listedSettingsOf(list).get(path.at(-1) ?? "");
 };
 
 type LocatorPath = Parameters<ComposeLocator>[0];
 
-interface ListSource {
-  list: number;
+// An entry of a merged list, with the list it was written in, `from`, and its
+// position there.
+interface ListEntry<From> {
+  from: From;
   position: number;
-}
-
-interface ListEntry extends ListSource {
   value: ComposeValue;
 }
 
-// The list that holds the entry at `position` of the lists merged in order
-// at `path`, and the entry's position there.
-const listSource = (
-  lists: readonly (ComposeValue | undefined)[],
-  path: LocatorPath,
-  position: number
-): ListSource | undefined =>
-  mergeEntries(
-    lists.flatMap((entries, list): ListEntry[][] =>
-      isComposeSequence(entries)
-        ? [entries.map((value, index) => ({ list, position: index, value }))]
-        : []
-    ),
-    (entry) => entry.value,
-    path
-  )[position];
+const entriesFrom = <From>(
+  list: ComposeValue | undefined,
+  from: From
+): ListEntry<From>[] | undefined =>
+  isComposeSequence(list)
+    ? list.map((value, position) => ({ from, position, value }))
+    : undefined;
+
+const entryValue = ({ value }: ListEntry<unknown>): ComposeValue => value;
+
+const mergeListed = <From>(
+  base: ListEntry<From>[] | undefined,
+  next: ListEntry<From>[] | undefined,
+  path: LocatorPath
+): ListEntry<From>[] | undefined =>
+  base === undefined || next === undefined
+    ? (next ?? base)
+    : mergeEntries([base, next], entryValue, path);
+
+// Looks a value up for a service: its own, or one worked out from the value of
+// the service it extends. Each service is worked out once.
+const inheritedLookup = <Value>(
+  parentOf: ParentOf,
+  settle: (service: string, inherited: Value | undefined) => Value | undefined
+): ((name: string) => Value | undefined) => {
+  const settled = new Map<string, Value | undefined>();
+
+  return (name) => {
+    const chain: string[] = [];
+    let service: string | undefined = name;
+
+    while (service !== undefined && !settled.has(service)) {
+      chain.push(service);
+      service = parentOf(service);
+    }
+
+    let value = service === undefined ? undefined : settled.get(service);
+
+    for (const child of chain.toReversed()) {
+      value = settle(child, value);
+      settled.set(child, value);
+    }
+
+    return value;
+  };
+};
+
+const memoByPath = <Value>(
+  create: (path: ComposePath) => Value
+): ((path: ComposePath) => Value) => {
+  const created = new Map<string, Value>();
+
+  return (path) => {
+    const key = JSON.stringify(path);
+    const value = created.get(key) ?? create(path);
+
+    created.set(key, value);
+
+    return value;
+  };
+};
 
 // A setting a service inherits through `extends` is written on a service it
 // extends. This maps the setting's path on the merged service to its path on
-// the service of `document` that writes it. The chains are looked up once
-// per document, not per finding, or thousands of services would take time
-// quadratic in their number.
+// the service of `document` that writes it. What one finding looks up is kept
+// for the next, or thousands of services would take time quadratic in their
+// number.
 const writtenPaths = (
   document: ComposeValue
 ): ((path: LocatorPath) => LocatorPath) => {
-  const chainOf = extendsChains(document);
+  const parentOf = extendsParents(document);
+
+  const writtenBy = (service: string, keys: ComposePath) =>
+    settingAt(document, ["services", service, ...keys]);
+
+  const writers = memoByPath((keys) =>
+    inheritedLookup<string>(parentOf, (service, inherited) => {
+      const value = writtenBy(service, keys);
+
+      return value === undefined || value === null ? inherited : service;
+    })
+  );
+
+  const lists = memoByPath((keys) =>
+    inheritedLookup<ListEntry<string>[]>(parentOf, (service, inherited) =>
+      mergeListed(inherited, entriesFrom(writtenBy(service, keys), service), [
+        "services",
+        service,
+        ...keys,
+      ])
+    )
+  );
 
   return (path) => {
     const [root, name, ...setting] = path;
@@ -181,38 +276,26 @@ const writtenPaths = (
       return path;
     }
 
-    const chain = chainOf(String(name));
+    const service = String(name);
     const listEnd = setting.findIndex(Number.isInteger);
 
     const keys = (listEnd === -1 ? setting : setting.slice(0, listEnd)).map(
       String
     );
 
-    const written = chain.map((service) =>
-      settingAt(document, ["services", service, ...keys])
-    );
-
     if (listEnd === -1) {
-      const writer = written.findIndex(
-        (value) => value !== undefined && value !== null
-      );
-
-      return ["services", chain[writer] ?? name, ...setting];
+      return ["services", writers(keys)(service) ?? name, ...setting];
     }
 
-    const source = listSource(
-      written.toReversed(),
-      ["services", name, ...keys],
-      Number(setting[listEnd])
-    );
+    const entry = lists(keys)(service)?.[Number(setting[listEnd])];
 
-    return source === undefined
+    return entry === undefined
       ? path
       : [
           "services",
-          chain.toReversed()[source.list] ?? name,
+          entry.from,
           ...keys,
-          source.position,
+          entry.position,
           ...setting.slice(listEnd + 1),
         ];
   };
@@ -485,7 +568,7 @@ const removedByOverride = (
   base: ComposeValue,
   replacedPaths: readonly ComposePath[]
 ): Map<string, ComposePath> => {
-  const onServices: ComposePath[] = [];
+  let onServices: ComposePath | undefined;
   const byService = new Map<string, ComposePath[]>();
 
   for (const path of replacedPaths) {
@@ -495,9 +578,9 @@ const removedByOverride = (
       continue;
     }
 
-    // A tag on `services` itself reaches every service.
+    // A tag on `services` itself reaches every service, so the first is enough.
     if (name === undefined) {
-      onServices.push(path);
+      onServices ??= path;
     } else {
       const tags = byService.get(name) ?? [];
       tags.push(path);
@@ -514,9 +597,11 @@ const removedByOverride = (
         : [["services", name, ...setting]]
     );
 
-    const removal = [...onServices, ...(byService.get(name) ?? [])].find(
-      (path) => held.some((setting) => isPrefix(path, setting))
-    );
+    const tags = byService.get(name) ?? [];
+
+    const removal = (
+      onServices === undefined ? tags : [onServices, ...tags]
+    ).find((path) => held.some((setting) => isPrefix(path, setting)));
 
     if (removal !== undefined) {
       removed.set(name, removal);
@@ -569,48 +654,56 @@ interface ValueSource {
   side: Side;
 }
 
-// The file that last set the merged project's value at `path`, and the
-// path of that value in the file. A list keeps the base's entries first,
-// unless a `!reset` or `!override` cleared them, and appends the override's
-// entries it does not already hold. Any other value comes from the override
-// when the override sets it, as a null there keeps the base value.
-const sourceOf = (
-  path: LocatorPath,
+// The file that last set the merged project's value at a path, and the path of
+// that value in the file. A list keeps the base's entries first, unless a
+// `!reset` or `!override` cleared them, and appends the override's entries it
+// does not already hold. Any other value comes from the override when the
+// override sets it, as a null there keeps the base value.
+const valueSources = (
   base: ComposeFile,
   override: ComposeFile
-): ValueSource => {
-  const listEnd = path.findIndex((segment) => Number.isInteger(segment));
-
-  if (listEnd === -1) {
-    const value = settingAt(override.document, path.map(String));
-
-    return {
-      path,
-      side: value === undefined || value === null ? "base" : "override",
-    };
-  }
-
-  const listPath = path.slice(0, listEnd).map(String);
-
-  const cleared = override.replacedPaths.some((tagged) =>
-    isPrefix(tagged, listPath)
+): ((path: LocatorPath) => ValueSource) => {
+  const tagged = new Set(
+    override.replacedPaths.map((path) => JSON.stringify(path))
   );
 
-  const source = listSource(
-    [
-      cleared ? undefined : valueAt(base.document, listPath),
-      valueAt(override.document, listPath),
-    ],
-    listPath,
-    Number(path[listEnd])
+  const isCleared = (path: ComposePath): boolean =>
+    [...path.keys(), path.length].some((length) =>
+      tagged.has(JSON.stringify(path.slice(0, length)))
+    );
+
+  const lists = memoByPath((path) =>
+    mergeListed<Side>(
+      isCleared(path)
+        ? undefined
+        : entriesFrom(valueAt(base.document, path), "base"),
+      entriesFrom(valueAt(override.document, path), "override"),
+      path
+    )
   );
 
-  return source === undefined
-    ? { path, side: "override" }
-    : {
-        path: [...listPath, source.position, ...path.slice(listEnd + 1)],
-        side: source.list === 0 ? "base" : "override",
+  return (path) => {
+    const listEnd = path.findIndex((segment) => Number.isInteger(segment));
+
+    if (listEnd === -1) {
+      const value = settingAt(override.document, path.map(String));
+
+      return {
+        path,
+        side: value === undefined || value === null ? "base" : "override",
       };
+    }
+
+    const listPath = path.slice(0, listEnd).map(String);
+    const entry = lists(listPath)?.[Number(path[listEnd])];
+
+    return entry === undefined
+      ? { path, side: "override" }
+      : {
+          path: [...listPath, entry.position, ...path.slice(listEnd + 1)],
+          side: entry.from,
+        };
+  };
 };
 
 // One file's locator for a rule that judges the merged project: the line
@@ -703,11 +796,12 @@ const pairInputs = (
     });
   }
 
+  const sourceOf = valueSources(resolvedBase, resolvedOverride);
   const basePaths = writtenPaths(base.compose.document);
   const overridePaths = writtenPaths(override.compose.document);
 
   const owner = (path: LocatorPath): ValueSource => {
-    const source = sourceOf(path, resolvedBase, resolvedOverride);
+    const source = sourceOf(path);
     const writtenPath = source.side === "base" ? basePaths : overridePaths;
 
     return { ...source, path: writtenPath(source.path) };

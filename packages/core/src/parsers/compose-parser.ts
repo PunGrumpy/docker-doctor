@@ -13,7 +13,12 @@ import {
 import { ParseError } from "../errors";
 import type { ComposeLocator, ComposeValue } from "../types/index";
 import type { MergeRule } from "./compose-overlay";
-import { mergeEntries, mergeRuleAt, overlayCompose } from "./compose-overlay";
+import {
+  mergeEntries,
+  mergeRuleAt,
+  newOwnedValues,
+  overlayCompose,
+} from "./compose-overlay";
 import { isComposeMapping, isComposeValue } from "./compose-value";
 import type { YamlText } from "./go-yaml";
 import { isBinary, parseComposeYaml } from "./go-yaml";
@@ -545,11 +550,10 @@ export const readComposeFile = (
   content: string,
   filepath: string
 ): ComposeFile => {
-  let loaded: ComposeFile = {
-    document: null,
-    documents: [],
-    replacedPaths: [],
-  };
+  const documents: ComposeValue[] = [];
+  const replacedPaths: ComposePath[] = [];
+  const owned = newOwnedValues();
+  let document: ComposeValue = null;
 
   const {
     documents: docs,
@@ -598,14 +602,15 @@ export const readComposeFile = (
       });
     }
 
-    loaded = {
-      document: overlayCompose(loaded, next),
-      documents: [...loaded.documents, next.document],
-      replacedPaths: [...loaded.replacedPaths, ...next.replacedPaths],
-    };
+    document = overlayCompose({ document }, next, owned);
+    documents.push(next.document);
+
+    for (const path of next.replacedPaths) {
+      replacedPaths.push(path);
+    }
   }
 
-  return loaded;
+  return { document, documents, replacedPaths };
 };
 
 export const parseCompose = (content: string, filepath: string): ComposeValue =>
@@ -632,24 +637,31 @@ interface WrittenPair {
   value: Node | null;
 }
 
-// A mapping's merge keys and its own keys, the last pair for each name.
-interface KeyIndex {
-  merges: { key: Scalar; value: Node }[];
-  own: Map<string, WrittenPair>;
+// `merge` is the mapping's own merge key when the key came through one.
+interface FoundPair extends WrittenPair {
+  merge: Scalar | null;
 }
+
+type KeyIndex = ReadonlyMap<string, FoundPair>;
 
 // Built once per mapping, so finding each key of a large mapping takes
 // constant time, not time in its size.
 const keyIndexes = new WeakMap<YAMLMap, KeyIndex>();
 
-const keyIndexOf = (map: YAMLMap, targets: AliasTargets): KeyIndex => {
-  const cached = keyIndexes.get(map);
+interface MergedValue {
+  key: Scalar;
+  value: Node;
+}
 
-  if (cached !== undefined) {
-    return cached;
-  }
+// A mapping's own keys, the last pair for each name, and its merge keys.
+interface MappingPairs {
+  merges: MergedValue[];
+  own: Map<string, FoundPair>;
+}
 
-  const index: KeyIndex = { merges: [], own: new Map() };
+const readPairs = (map: YAMLMap, targets: AliasTargets): MappingPairs => {
+  const merges: MergedValue[] = [];
+  const own = new Map<string, FoundPair>();
 
   for (const { key, value } of map.items) {
     const node = isNode(value) ? value : null;
@@ -657,48 +669,42 @@ const keyIndexOf = (map: YAMLMap, targets: AliasTargets): KeyIndex => {
 
     if (isMergeKey(key)) {
       if (node !== null) {
-        index.merges.push({ key, value: node });
+        merges.push({ key, value: node });
       }
     } else if (isNode(key) && isScalar(name)) {
-      index.own.set(String(name.value), { key, value: node });
+      own.set(String(name.value), { key, merge: null, value: node });
+    }
+  }
+
+  return { merges, own };
+};
+
+// The key node and value that set each key, looked up as yaml merges: the
+// mapping's own keys first, then each merged mapping in order.
+const keyIndexOf = (map: YAMLMap, targets: AliasTargets): KeyIndex => {
+  const cached = keyIndexes.get(map);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const { merges, own: index } = readPairs(map, targets);
+
+  for (const { key: merge, value } of merges) {
+    const inherited = mergedMappings(value, targets).flatMap((mapping) => [
+      ...keyIndexOf(mapping, targets),
+    ]);
+
+    for (const [name, pair] of inherited) {
+      if (!index.has(name)) {
+        index.set(name, { ...pair, merge });
+      }
     }
   }
 
   keyIndexes.set(map, index);
 
   return index;
-};
-
-// `merge` is the mapping's own merge key when the key came through one.
-interface FoundPair extends WrittenPair {
-  merge: Scalar | null;
-}
-
-// The key node and value that set a key, looked up as yaml merges: the
-// mapping's own keys first, then each merged mapping in order.
-const findKey = (
-  map: YAMLMap,
-  key: string,
-  targets: AliasTargets
-): FoundPair | null => {
-  const index = keyIndexOf(map, targets);
-  const pair = index.own.get(key);
-
-  if (pair !== undefined) {
-    return { ...pair, merge: null };
-  }
-
-  for (const { key: merge, value } of index.merges) {
-    for (const mapping of mergedMappings(value, targets)) {
-      const found = findKey(mapping, key, targets);
-
-      if (found !== null) {
-        return { ...found, merge };
-      }
-    }
-  }
-
-  return null;
 };
 
 // A YAML document, its place in the file, and what its aliases name.
@@ -732,31 +738,27 @@ const writtenAt = (
 const isSameKind = (left: Node, right: Node): boolean =>
   (isMap(left) && isMap(right)) || (isSeq(left) && isSeq(right));
 
-// The values Compose merges at a path, oldest first, once `next` is merged
-// over them (compose-overlay `mergeValue`): a null keeps them, and a rule
-// that replaces, or two values of another kind than the rule merges,
-// replace them.
-const mergeWritten = (
-  values: Written[],
-  next: Written,
+// What `next` does to the values Compose merges at a path, of which `first` is
+// the oldest (compose-overlay `mergeValue`): a null keeps them, and a rule
+// that replaces, or two values of another kind than the rule merges, replace
+// them.
+const mergeOf = (
+  first: Written | undefined,
+  next: Written | undefined,
   rule?: MergeRule
-): Written[] => {
-  if (isScalar(next.node) && next.node.value === null) {
-    return values;
+): "add" | "keep" | "replace" => {
+  if (next === undefined || (isScalar(next.node) && next.node.value === null)) {
+    return "keep";
   }
 
-  const [first] = values;
-
   if (first === undefined || rule?.merge === "replace") {
-    return [next];
+    return "replace";
   }
 
   // These rules merge a list with a mapping, or a string with either.
   const mergesForms = rule?.merge !== undefined && rule.merge !== "logging";
 
-  return mergesForms || isSameKind(first.node, next.node)
-    ? [...values, next]
-    : [next];
+  return mergesForms || isSameKind(first.node, next.node) ? "add" : "replace";
 };
 
 // The key or item a step lands on, and the values Compose merges below it.
@@ -767,21 +769,38 @@ interface Step {
 
 const NOT_FOUND: Step = { offset: null, values: [] };
 
-// The last item of a list of names or `KEY=VALUE` entries that sets `key`.
-const findListedKey = (
+const isText = (node: unknown): node is Scalar<string> =>
+  isScalar(node) && typeof node.value === "string";
+
+// Built once per list, as `keyIndexes` is per mapping.
+const listedKeys = new WeakMap<YAMLSeq, ReadonlyMap<string, Node>>();
+
+// The entries of a list of names or `KEY=VALUE` texts, by key. The last entry
+// that sets a key counts.
+const listedKeysOf = (
   list: YAMLSeq,
-  key: string,
   targets: AliasTargets
-): Node | undefined =>
-  list.items.findLast((entry): entry is Node => {
+): ReadonlyMap<string, Node> => {
+  const cached = listedKeys.get(list);
+
+  if (cached !== undefined) {
+    return cached;
+  }
+
+  const entries = new Map<string, Node>();
+
+  for (const entry of list.items) {
     const item = isNode(entry) ? resolveNode(entry, targets) : null;
 
-    return (
-      isScalar(item) &&
-      typeof item.value === "string" &&
-      item.value.split("=", 1)[0] === key
-    );
-  });
+    if (isNode(entry) && isText(item)) {
+      entries.set(item.value.split("=", 1)[0] ?? "", entry);
+    }
+  }
+
+  listedKeys.set(list, entries);
+
+  return entries;
+};
 
 interface Found {
   child: Written | undefined;
@@ -790,9 +809,9 @@ interface Found {
 
 // Where one value writes a key, and the value it writes there.
 const findPair = (value: Written, map: YAMLMap, key: string): Found | null => {
-  const pair = findKey(map, key, value.targets);
+  const pair = keyIndexOf(map, value.targets).get(key);
 
-  if (pair === null) {
+  if (pair === undefined) {
     return null;
   }
 
@@ -811,7 +830,7 @@ const findEntry = (
   list: YAMLSeq,
   key: string
 ): Found | null => {
-  const entry = findListedKey(list, key, value.targets);
+  const entry = listedKeysOf(list, value.targets).get(key);
 
   return entry === undefined
     ? null
@@ -825,7 +844,7 @@ const findEntry = (
 // Compose merges below it. A null keeps the values before it, so the key is
 // still that of the last one.
 const stepIntoKey = (
-  values: Written[],
+  values: readonly Written[],
   segment: string | number,
   rules: { parent: MergeRule | undefined; child: MergeRule | undefined }
 ): Step => {
@@ -848,15 +867,17 @@ const stepIntoKey = (
     }
 
     const { child } = found;
+    const merge = mergeOf(below[0], child, rules.child);
 
-    const merged =
-      child === undefined ? below : mergeWritten(below, child, rules.child);
-
-    if (merged !== below || below.length === 0) {
+    if (merge !== "keep" || below.length === 0) {
       ({ offset } = found);
     }
 
-    below = merged;
+    if (child !== undefined && merge === "add") {
+      below.push(child);
+    } else if (child !== undefined && merge === "replace") {
+      below = [child];
+    }
   }
 
   return offset === null ? NOT_FOUND : { offset, values: below };
@@ -893,12 +914,11 @@ const itemsOf = (
 };
 
 // The items of the merged list at `path`, merged as compose-overlay
-// `mergeValue` merges them.
-const stepIntoItem = (
-  values: Written[],
-  index: number,
+// `mergeValue` merges them, or none when one of the values is no list.
+const itemsAt = (
+  values: readonly Written[],
   path: readonly (string | number)[]
-): Step => {
+): Item[] => {
   const rule = mergeRuleAt(path);
   const lists: Item[][] = [];
 
@@ -906,15 +926,16 @@ const stepIntoItem = (
     const own = itemsOf(value, rule, values.length > 1);
 
     if (own === undefined) {
-      return NOT_FOUND;
+      return [];
     }
 
     lists.push(own);
   }
 
-  const items = mergeEntries(lists, (item) => item.value, path);
-  const found = items[index];
+  return mergeEntries(lists, (item) => item.value, path);
+};
 
+const stepIntoItem = (found: Item | undefined): Step => {
   if (found === undefined) {
     return NOT_FOUND;
   }
@@ -955,42 +976,110 @@ const addTag = (tree: TagTree, path: ComposePath, tag: Tag): void => {
   place.tag = tag;
 };
 
-// The values that Compose merges, and the tags beside them.
-interface View {
-  roots: Written[];
-  tags: TagTree;
+// The values that Compose merges at a path, and the tags beside them. What a
+// path needs is worked out once: findings share most of their path, and many
+// documents or items stand below one part of it.
+interface Place extends Step {
+  below: Map<string | number, Place>;
+  isMapping: boolean;
+  items?: Item[];
+  keyed?: ReadonlyMap<string, Written[]>;
+  path: readonly (string | number)[];
+  tags: TagTree | undefined;
 }
 
-// The offset of the last key or item on the path, or null when the path
-// leaves the documents or that node has no position. A tag deletes what the
-// documents before it set at its path (compose-go `loader/reset.go:285-324`).
-// A path that nothing sets any more is at its tag: the runner reports a
-// reset setting there.
-const findOffset = (
+const newPlace = (
+  step: Step,
   path: readonly (string | number)[],
-  { roots, tags }: View
-): number | null => {
-  let step: Step = { offset: null, values: roots };
-  let tree: TagTree | undefined = tags;
+  tags: TagTree | undefined
+): Place => ({
+  ...step,
+  below: new Map(),
+  isMapping: step.values.every(({ node }) => isMap(node)),
+  path,
+  tags,
+});
 
-  for (const [depth, segment] of path.entries()) {
-    const parent = path.slice(0, depth);
+// The values that write each key, in document order.
+const valuesByKey = (
+  values: readonly Written[]
+): ReadonlyMap<string, Written[]> => {
+  const keyed = new Map<string, Written[]>();
 
-    tree = tree?.below.get(String(segment));
+  for (const value of values) {
+    const { node, targets } = value;
+    const listed = isSeq(node) ? listedKeysOf(node, targets) : null;
+    const names = isMap(node) ? keyIndexOf(node, targets) : listed;
 
-    const since = tree?.tag?.index ?? 0;
-    const values = step.values.filter(({ index }) => index >= since);
+    for (const name of names?.keys() ?? []) {
+      const writers = keyed.get(name) ?? [];
 
-    step =
-      isSequenceIndex(segment) && !values.every(({ node }) => isMap(node))
-        ? stepIntoItem(values, segment, parent)
-        : stepIntoKey(values, segment, {
-            child: mergeRuleAt(path.slice(0, depth + 1)),
-            parent: mergeRuleAt(parent),
-          });
+      writers.push(value);
+      keyed.set(name, writers);
+    }
   }
 
-  return step.offset ?? tree?.tag?.offset ?? null;
+  return keyed;
+};
+
+const stepInto = (place: Place, segment: string | number): Place => {
+  const path = [...place.path, segment];
+  const tags = place.tags?.below.get(String(segment));
+
+  // A tag deletes what the documents before it set at its path (compose-go
+  // `loader/reset.go:285-324`).
+  const since = tags?.tag?.index ?? 0;
+  const isKept = ({ index }: Written): boolean => index >= since;
+
+  if (isSequenceIndex(segment) && !place.isMapping) {
+    if (since === 0) {
+      place.items ??= itemsAt(place.values, place.path);
+
+      return newPlace(stepIntoItem(place.items[segment]), path, tags);
+    }
+
+    const kept = place.values.filter(isKept);
+
+    if (!kept.every(({ node }) => isMap(node))) {
+      const items = itemsAt(kept, place.path);
+
+      return newPlace(stepIntoItem(items[segment]), path, tags);
+    }
+  }
+
+  let writers = place.values;
+
+  if (writers.length > 1) {
+    place.keyed ??= valuesByKey(writers);
+    writers = place.keyed.get(String(segment)) ?? [];
+  }
+
+  const rules = { child: mergeRuleAt(path), parent: mergeRuleAt(place.path) };
+
+  return newPlace(
+    stepIntoKey(writers.filter(isKept), segment, rules),
+    path,
+    tags
+  );
+};
+
+// The offset of the last key or item on the path, or null when the path
+// leaves the documents or that node has no position. A path that nothing sets
+// any more is at its tag: the runner reports a reset setting there.
+const findOffset = (
+  path: readonly (string | number)[],
+  root: Place
+): number | null => {
+  let place = root;
+
+  for (const segment of path) {
+    const next = place.below.get(segment) ?? stepInto(place, segment);
+
+    place.below.set(segment, next);
+    place = next;
+  }
+
+  return place.offset ?? place.tags?.tag?.offset ?? null;
 };
 
 /**
@@ -1006,8 +1095,9 @@ const findOffset = (
  */
 export const createComposeLocator = (content: string): ComposeLocator => {
   const { documents, lineCounter } = parseComposeYaml(content);
-  const views: View[] = [];
-  const merged: View = { roots: [], tags: newTagTree() };
+  const views: Place[] = [];
+  const mergedTags = newTagTree();
+  let mergedRoots: Written[] = [];
 
   for (const [index, doc] of documents.entries()) {
     const targets = findAliasTargets(doc);
@@ -1015,7 +1105,7 @@ export const createComposeLocator = (content: string): ComposeLocator => {
 
     for (const { offset, path } of scanDocument(doc, targets).toReversed()) {
       addTag(tags, path, { index, offset });
-      addTag(merged.tags, path, { index, offset });
+      addTag(mergedTags, path, { index, offset });
     }
 
     const root =
@@ -1023,12 +1113,28 @@ export const createComposeLocator = (content: string): ComposeLocator => {
         ? undefined
         : writtenAt(doc.contents, { doc, index, targets }, null);
 
-    views.push({ roots: root === undefined ? [] : [root], tags });
+    views.push(
+      newPlace(
+        { offset: null, values: root === undefined ? [] : [root] },
+        [],
+        tags
+      )
+    );
 
-    if (root !== undefined) {
-      merged.roots = mergeWritten(merged.roots, root);
+    const merge = mergeOf(mergedRoots[0], root);
+
+    if (root !== undefined && merge === "add") {
+      mergedRoots.push(root);
+    } else if (root !== undefined && merge === "replace") {
+      mergedRoots = [root];
     }
   }
+
+  const merged = newPlace(
+    { offset: null, values: mergedRoots },
+    [],
+    mergedTags
+  );
 
   return (path, document) => {
     const view = document === undefined ? merged : views[document];

@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { redactSecretLines } from "../src/rules/redact-secrets";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
+import { cpuNow } from "./cpu-time";
 
 const SECRET = "q7Zt41LmXw90";
 
@@ -95,10 +96,10 @@ describe("a `--` that ends the flags of an instruction", () => {
   // each one takes a second.
   test("the code frame of 20,000 carriage returns takes under 300 ms", () => {
     const line = `${"\r".repeat(20_000)}x`;
-    const start = performance.now();
+    const start = cpuNow();
 
     expect(redactSecretLines([line])).toEqual([line]);
-    expect(performance.now() - start).toBeLessThan(300);
+    expect(cpuNow() - start).toBeLessThan(300);
   });
 
   test.each(INSTRUCTIONS)("%j reads the same with it", (instruction) => {
