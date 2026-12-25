@@ -22,6 +22,8 @@ Each diagnostic adds a penalty based on its severity:
 | `warning` | 4       |
 | `info`    | 1       |
 
+A risky value written twice on one line, such as `cap_add: [ALL, ALL]`, is one diagnostic and adds its penalty once.
+
 ## Averaged per file
 
 docker-doctor adds up the penalties and divides the total by the number of Dockerfiles and Compose files it analyzed. The score therefore describes a typical file in the project, and a clean file counts as much as a bad one.
@@ -32,7 +34,7 @@ penalty = sum of penalties / analyzed files
 
 A project with one Docker file is scored on that file alone. A monorepo with 20 files and two warnings in each scores the same 89 as a single file with two warnings.
 
-A file counts as analyzed when docker-doctor parsed it and the rules have something to check in it. A Dockerfile needs at least one instruction. A Compose file needs a top-level mapping with at least one service, a top-level `models` entry or a `version` key. Files that could not be parsed, empty files and files with nothing to check are left out of the count, so they do not pull the average up. The JSON report gives the count as `analyzedFiles`.
+A file counts as analyzed when docker-doctor parsed it and the rules have something to check in it. A Dockerfile needs at least one instruction. A Compose file needs a top-level mapping that holds at least one `services` or `jobs` entry, a top-level `models` entry, a `volumes` entry with `driver_opts`, a `configs` or `secrets` entry with a `file`, or a `version` key. Files that could not be parsed, empty files and files with nothing to check are left out of the count, so they do not pull the average up. The JSON report gives the count as `analyzedFiles`.
 
 When no file was analyzed, there is no score. That covers a directory with no Dockerfile or Compose file, files that all failed to parse, and files with nothing to check. `--json` reports `score` and `label` as `null`, `--score` prints nothing, and the GitHub Action leaves its `score` and `label` outputs empty. The exit code is `2` when files failed to parse and `0` otherwise.
 
