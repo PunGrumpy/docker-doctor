@@ -1,5 +1,5 @@
 import type { Document, Scalar, Tags } from "yaml";
-import { Composer, LineCounter } from "yaml";
+import { Composer, LineCounter, YAMLParseError } from "yaml";
 
 import { stripLeadingBom } from "./dockerfile-directives";
 import type { YamlToken } from "./yaml-tokens";
@@ -7,6 +7,7 @@ import {
   isClosed,
   isComment,
   isQuoted,
+  MAX_DEPTH,
   parseTokens,
   readTokens,
 } from "./yaml-tokens";
@@ -117,11 +118,19 @@ export interface YamlText {
   text: string;
 }
 
+// The yaml package takes a tab at the end of the file for the indentation of a
+// value, and refuses the file. In front of a newline the tab is a blank line.
+const endBlankLine = (text: string): string => {
+  const lastLine = text.slice(text.lastIndexOf("\n") + 1);
+
+  return lastLine.includes("\t") && lastLine.trim() === "" ? `${text}\n` : text;
+};
+
 /**
  * Prepares a Compose file so that the yaml package finds the keys Compose
  * finds. A comment that ends in a lone carriage return would otherwise hide
  * the setting after it, and a byte order mark would indent the first line.
- * The text keeps its length, so an offset in it is an offset in the file.
+ * No character moves, so an offset in the text is an offset in the file.
  */
 export const toYamlText = (content: string): YamlText => {
   const source = stripLeadingBom(content);
@@ -135,7 +144,7 @@ export const toYamlText = (content: string): YamlText => {
 
   const text = LONE_LINE_BREAK.test(source) ? readLineBreaks(source) : source;
 
-  return { lineCounter, text };
+  return { lineCounter, text: endBlankLine(text) };
 };
 
 const BINARY_TAG = "tag:yaml.org,2002:binary";
@@ -199,7 +208,25 @@ export const parseComposeYaml = (
     uniqueKeys,
   });
 
-  const documents = [...composer.compose(parseTokens(text))];
+  let deepAt: number | undefined;
+
+  const tokens = parseTokens(text, (offset) => {
+    deepAt = offset;
+  });
+
+  const documents = [...composer.compose(tokens)];
+
+  if (deepAt !== undefined) {
+    documents
+      .at(-1)
+      ?.errors.unshift(
+        new YAMLParseError(
+          [deepAt, deepAt + 1],
+          "RESOURCE_EXHAUSTION",
+          `Values nest more than ${MAX_DEPTH} levels deep`
+        )
+      );
+  }
 
   return { documents, lineCounter, text };
 };

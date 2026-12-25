@@ -1,11 +1,10 @@
-import path from "node:path";
-
 import { resolveHostVariables } from "../parsers/compose-host-variables";
 import {
   composeField,
   isComposeMapping,
   isComposeString,
 } from "../parsers/compose-value";
+import { normalizePath } from "../parsers/posix-path";
 import { splitVolumeSpec } from "../parsers/volume-spec";
 import { hasText } from "../text";
 import type { ComposeValue } from "../types/index";
@@ -244,9 +243,9 @@ const HOME_PREFIX = /^~(?=\/|$)/u;
 const MACOS_PRIVATE = /^\/private(?=\/(?:etc|var)(?:\/|$))/u;
 
 const normalizeHostPath = (hostPath: string): string => {
-  const collapsed = path.posix
-    .normalize(hostPath.replace(HOME_PREFIX, "/home/~"))
-    .replace(MACOS_PRIVATE, "");
+  const collapsed = normalizePath(
+    hostPath.replace(HOME_PREFIX, "/home/~")
+  ).replace(MACOS_PRIVATE, "");
 
   return collapsed.length > 1
     ? collapsed.replace(/(?<!\/)\/+$/u, "")
@@ -458,7 +457,7 @@ export const classifyHostPath = (hostPath: string): HostPathScope => {
   }
 
   if (!normalized.startsWith("/")) {
-    // `path.posix.normalize("./src")` yields `src`.
+    // `normalizePath("./src")` yields `src`.
     return "project";
   }
 

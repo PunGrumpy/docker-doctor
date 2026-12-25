@@ -1,10 +1,9 @@
-import nodePath from "node:path";
-
 import {
   composeField,
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
+import { normalizePath } from "../parsers/posix-path";
 import { hasText } from "../text";
 import type { ComposeMapping, ComposeValue } from "../types/index";
 import { resolvedComposeString } from "./compose-mounts";
@@ -40,7 +39,7 @@ const deviceSource = (device: ComposeValue): string | undefined => {
 };
 
 const deviceRisk = (source: string): string | undefined => {
-  const path = nodePath.posix.normalize(source.trim());
+  const path = normalizePath(source.trim());
 
   if (path === "/dev" || path === "/dev/") {
     return "gives it every device of the host, the raw disks included";

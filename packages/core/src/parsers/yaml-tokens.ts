@@ -121,13 +121,28 @@ export const readTokens = function* readTokens(
   }
 };
 
-// The syntax tree the yaml package builds from these tokens.
+/**
+ * How deep the values of a file may nest. go-yaml stops at 10,000 levels. The yaml
+ * package calls itself for each of them, and Node.js runs out of stack at about 700.
+ */
+export const MAX_DEPTH = 250;
+
+// The syntax tree the yaml package builds from these tokens. It ends where a value
+// nests too deep, and `onTooDeep` gets the place.
 export const parseTokens = function* parseTokens(
-  text: string
+  text: string,
+  onTooDeep?: (offset: number) => void
 ): Generator<CST.Token> {
   const parser = new Parser();
 
-  for (const { marks, text: source } of readTokens(text)) {
+  for (const { marks, start, text: source } of readTokens(text)) {
+    // The document itself is the first level.
+    if (parser.stack.length > MAX_DEPTH + 1) {
+      onTooDeep?.(start);
+
+      break;
+    }
+
     for (const mark of marks) {
       yield* parser.next(mark);
     }
