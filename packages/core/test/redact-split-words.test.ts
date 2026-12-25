@@ -18,6 +18,7 @@ const SECRET_LINES: readonly (readonly [line: string, secret: string])[] = [
   [`RUN curl -H "Authorization: Bearer ${FAKE_TOKEN}" x.test`, FAKE_TOKEN],
   [`RUN curl -u me:${FAKE_VALUE} x.test`, FAKE_VALUE],
   [`RUN curl https://x.test/a?sig=${FAKE_VALUE}`, FAKE_VALUE],
+  [`RUN curl ''https://x.test/a?sig=${FAKE_VALUE}''${FAKE_VALUE}`, FAKE_VALUE],
   [`RUN git clone https://me:${FAKE_VALUE}@x.test/a`, FAKE_VALUE],
   [`RUN login --password ${FAKE_VALUE} --yes`, FAKE_VALUE],
   [`RUN login -token "${FAKE_VALUE} ${FAKE_VALUE}"`, FAKE_VALUE],
