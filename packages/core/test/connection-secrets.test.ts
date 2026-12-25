@@ -140,6 +140,8 @@ const HOLDING_NONE = [
   "glob:**/@types(old)/x",
   "src:src/@/components",
   "components:@/components,utils:@/lib/utils",
+  "react:preact/compat,@/lib:./lib",
+  "app:src/app,ui:@/ui",
   "see: the guide @/docs",
   "note: write to the guide@/docs",
   '{"baseUrl":".","paths":{"@/*":["./src/*"]}}',

@@ -133,7 +133,7 @@ const GO_ADDRESS_RE =
 
 const USUAL_NETWORK_RE = /^(?:cloudsql(?:-mysql)?|tcp[46]?|unix)$/u;
 
-const BLANK_OR_SLASH_RE = /[\s/]/u;
+const NO_PASSWORD_END_RE = /[\s,/:;]/u;
 
 interface GoAddress {
   end: number;
@@ -143,7 +143,8 @@ interface GoAddress {
 
 // The network and the address, up to the name of the database. A usual network needs
 // nothing else. Any other one, as in `app:pw@custom(db)/app`, and the short `app:pw@/app`
-// need the slash, and no blank or slash in front of them: `src/@types(old)/x` is a path.
+// need the slash, and none of `/`, `:`, `,`, `;` and a blank in front of them, since
+// `src/@types(old)/x` is a path and `src:./src,@/lib:./lib` is a list of aliases.
 const findGoAddresses = (text: string): GoAddress[] =>
   findMatches(text, GO_ADDRESS_RE).flatMap(({ 0: match, groups, index }) => {
     const { address, network = "", slash } = groups ?? {};
@@ -156,7 +157,7 @@ const findGoAddresses = (text: string): GoAddress[] =>
     const isOther =
       slash !== undefined &&
       (address !== undefined || network === "") &&
-      !BLANK_OR_SLASH_RE.test(text.charAt(index - 1));
+      !NO_PASSWORD_END_RE.test(text.charAt(index - 1));
 
     return hasUsualNetwork || isOther
       ? [{ end, hasUsualNetwork, start: index }]
