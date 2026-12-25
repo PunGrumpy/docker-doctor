@@ -174,7 +174,9 @@ CMD ["node"]
     const content = `FROM node:22\n${run}\nhello\nEOF\nUSER node\n`;
 
     expect(() => parseDockerfile(content)).toThrow(ParseError);
-    expect(() => parseDockerfile(content)).toThrow(`"${delimiter}"`);
+    expect(() => parseDockerfile(content)).toThrow(
+      "Unterminated heredoc: the one opened on line 2 never closes."
+    );
     expect(
       parseDockerfile(content.replace("\nEOF\n", `\n${delimiter}\n`))
     ).toHaveLength(3);
@@ -319,7 +321,7 @@ USER node
       }
 
       expect(error.file).toBe("svc/Dockerfile");
-      expect(error.message).toContain("EOF");
+      expect(error.message).toContain("the one opened on line 2 never closes");
     }
   });
 

@@ -358,7 +358,7 @@ test("names the first of 20,000 mistakes in one line in linear time", () => {
 
 test("names the line of a mistake whose text goes on in the next line", () => {
   expect(() => parseCompose('a: b\nc: "\\u12\n  34"\n', FILE)).toThrow(
-    "Invalid escape sequence \\u12 at line 2, column 5"
+    "Invalid escape sequence at line 2, column 5"
   );
 });
 

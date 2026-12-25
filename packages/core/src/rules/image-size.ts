@@ -20,7 +20,7 @@ import type {
   DockerfileRule,
   RuleCategory,
 } from "../types/index";
-import { createDiagnostic } from "./create-diagnostic";
+import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
 import { aptInstallManager } from "./package-managers";
 
 const IMAGE_SIZE = "Image Size" satisfies RuleCategory;
@@ -944,11 +944,15 @@ export const avoidDevDependencies: DockerfileRule = {
             : `in stage '${stage.name}', whose layers the final stage inherits,`;
 
         diagnostics.push(
-          createDiagnostic(
+          createCommandDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
-            `Running package install '${inst.heredocHeader ?? inst.args}' ${where} without omitting devDependencies.`,
+            {
+              after: ` ${where} without omitting devDependencies.`,
+              before: "Running package install",
+              command: inst.heredocHeader ?? inst.args,
+            },
             this.help,
             inst.line
           )

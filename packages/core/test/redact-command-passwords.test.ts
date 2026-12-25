@@ -1,12 +1,15 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+import { cpuMilliseconds } from "./cpu-time";
 
 // The code frame of `--verbose` prints the lines around a finding, so a
 // password a command takes as a plain argument reached the terminal and the
 // CI log. These commands name the password by position or by a short flag,
 // which the secret-key patterns cannot see.
 const FAKE = "fakevaluefakevalue1";
+
+const TIMEOUT_MS = 60_000;
 
 describe("redactSecrets on a password a command takes as an argument", () => {
   test.each([
@@ -166,6 +169,100 @@ describe("redactSecretLines on a command password below a continuation", () => {
   });
 });
 
+type Layout = (accounts: string[]) => string[];
+
+// The password stands as the quotes around the list need it.
+const ACCOUNT_LISTS: readonly [string, string, Layout][] = [
+  [
+    "single quotes",
+    FAKE,
+    (accounts) => [`RUN printf '${accounts.join("\\n")}' | chpasswd`],
+  ],
+  [
+    "double quotes",
+    FAKE,
+    (accounts) => [`RUN printf "${accounts.join("\\n")}" | sudo chpasswd`],
+  ],
+  [
+    "a script in quotes",
+    FAKE,
+    (accounts) => [`RUN sh -c 'printf "${accounts.join("\\n")}" | chpasswd'`],
+  ],
+  [
+    "a continued string",
+    FAKE,
+    (accounts) => [
+      'RUN echo "\\',
+      ...accounts.map((account) => `${account}\\n\\`),
+      '" | chpasswd',
+    ],
+  ],
+  [
+    "a heredoc",
+    FAKE,
+    (accounts) =>
+      `RUN <<EOF\necho "${accounts.join("\n")}" | chpasswd\nEOF`.split("\n"),
+  ],
+  [
+    "single quotes that each password holds too",
+    String.raw`fake'\''value1`,
+    (accounts) => [`RUN printf '${accounts.join("\\n")}' | chpasswd`],
+  ],
+  [
+    "double quotes that each password holds too",
+    String.raw`fake\"value1`,
+    (accounts) => [`RUN printf "${accounts.join("\\n")}" | chpasswd`],
+  ],
+  [
+    "two kinds of quotes",
+    FAKE,
+    (accounts) => [
+      `RUN printf '${accounts.join("\\n")}\\n'"${accounts.join("\\n")}" | chpasswd`,
+    ],
+  ],
+  [
+    "quotes in front of a quoted variable",
+    FAKE,
+    (accounts) => [
+      `RUN printf '${accounts.join("\\n")}\\nlast:'"$LAST" | chpasswd`,
+    ],
+  ],
+  [
+    "quotes in front of a variable",
+    FAKE,
+    (accounts) => [
+      `RUN printf '${accounts.join("\\n")}\\nlast:'$LAST | chpasswd`,
+    ],
+  ],
+];
+
+describe("a long text in front of a pipe to chpasswd", () => {
+  test.each(ACCOUNT_LISTS)(
+    "hides each password of 200 accounts in %s",
+    (_name, password, layout) => {
+      const accountsWith = (value: string): string[] =>
+        layout(
+          Array.from({ length: 200 }, (_item, index) => `user${index}:${value}`)
+        );
+
+      expect(redactSecretLines(accountsWith(password))).toEqual(
+        accountsWith("***")
+      );
+    }
+  );
+
+  test.each([
+    ["without quotes", ""],
+    ["with quotes at its end", '"fake value"'],
+  ])("hides a password of 2,000 characters %s", (_name, end) => {
+    expect(
+      redactSecretLines([
+        `RUN echo root:${"fakevalue1".repeat(200)}${end} | chpasswd`,
+      ])
+    ).toEqual(["RUN echo root:*** | chpasswd"]);
+  });
+});
+
 // A seeded generator, so a failure names the seed that reproduces it.
 const random = (seed: number) => {
   let state = seed;
@@ -243,10 +340,45 @@ describe("the command password scan on a long line", () => {
     ["docker login before one open quote", "docker login "],
   ])("reads %s 20,000 times in linear time", (_name, unit) => {
     const text = `${unit.repeat(20_000)}"${"x ".repeat(20_000)}`;
-    const start = performance.now();
 
-    redactSecrets(text);
+    const milliseconds = cpuMilliseconds(() => {
+      redactSecrets(text);
+    });
 
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(milliseconds).toBeLessThan(1000);
   });
+
+  test.each([
+    [
+      "accounts in a string that never closes",
+      'printf "',
+      String.raw`user:fake1\n`,
+      String.raw`\"`,
+    ],
+    ["strings in one password", "echo root:", `'fake'"value"`, ""],
+    [
+      "escaped quotes in one password",
+      "echo root:'",
+      String.raw`fake'\''`,
+      "'",
+    ],
+    [
+      "pipes behind two strings",
+      "true",
+      String.raw`; echo 'a:b\na:'"$B" | chpasswd`,
+      "",
+    ],
+  ])(
+    "reads 20,000 %s in linear time",
+    (_name, start, unit, end) => {
+      const text = `${start}${unit.repeat(20_000)}${end} | chpasswd`;
+
+      const milliseconds = cpuMilliseconds(() => {
+        redactSecrets(text);
+      });
+
+      expect(milliseconds).toBeLessThan(3000);
+    },
+    TIMEOUT_MS
+  );
 });

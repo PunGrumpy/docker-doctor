@@ -206,7 +206,7 @@ describe("the escape parser directive", () => {
     [
       "a value other than a backslash or a backtick",
       ["# escape=^", "FROM alpine:3.20"],
-      'Invalid escape directive on line 1: "^" is not a backslash or a backtick',
+      "Invalid escape directive on line 1: the value is not a backslash or a backtick",
     ],
     [
       "a second escape directive",

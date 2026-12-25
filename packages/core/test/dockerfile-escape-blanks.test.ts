@@ -79,7 +79,7 @@ describe("blanks in an escape directive", () => {
 
   test("an escape directive with a blank value is refused, as in BuildKit", () => {
     expect(() => parseDockerfile("# escape= \nFROM node:22")).toThrow(
-      'Invalid escape directive on line 1: "" is not a backslash or a backtick'
+      "Invalid escape directive on line 1: the value is not a backslash or a backtick"
     );
   });
 

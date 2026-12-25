@@ -207,7 +207,11 @@ const matchInstruction = (
   return { args: written + flagEnd + command, command, instruction };
 };
 
-const readHeader = (line: string, escapeCharacter: string): Header | null => {
+/** Splits the line of an instruction as BuildKit joins it. */
+export const readHeader = (
+  line: string,
+  escapeCharacter: string
+): Header | null => {
   const header = matchInstruction(line, escapeCharacter);
 
   if (header?.instruction !== "ONBUILD") {
@@ -416,11 +420,11 @@ const startsBelowText = (state: ParserState, line: string): boolean => {
     return false;
   }
 
-  const text = trimGoSpace(line);
+  const part = textBeforeEscape(line, escapeCharacter) ?? line;
 
   return (
-    readHeader(text, escapeCharacter) !== null &&
-    readHeader(header + line, escapeCharacter) === null
+    readHeader(trimGoSpace(part), escapeCharacter) !== null &&
+    readHeader(header + part, escapeCharacter) === null
   );
 };
 
@@ -474,7 +478,8 @@ const usesDockerfileSyntax = (content: string): boolean => {
 
 // Whether the unknown line is a mistake in a Dockerfile. `dockerfile.site` with
 // the line `user nginx;` is none, so a file with such a name has to start with a
-// FROM, an ARG or a mistake like `FRMO node:22`. A document holds other text.
+// FROM, an ARG or a mistake like `FRMO node:22`. `RUN\` above `USER node` is a
+// mistake too, one line that only a document reads as two instructions.
 const isMistake = (
   first: DockerfileInstruction,
   unknown: UnknownLine,
@@ -486,6 +491,10 @@ const isMistake = (
 
   if (isDocument(file)) {
     return false;
+  }
+
+  if (first.line === unknown.line) {
+    return true;
   }
 
   return first.line < unknown.line
@@ -594,6 +603,25 @@ export const readInstructions = (
   return state;
 };
 
+/**
+ * The instructions of a file that parseDockerfile accepts. A line that starts
+ * none is text, and an instruction may stand below it.
+ */
+export const readKnownInstructions = (
+  content: string,
+  escapeCharacter: string
+): DockerfileInstruction[] => {
+  const { instructions, unknownLines } = readInstructions(
+    content,
+    escapeCharacter
+  );
+
+  return unknownLines.length === 0
+    ? instructions
+    : readInstructions(content, escapeCharacter, { hasText: true })
+        .instructions;
+};
+
 export const parseDockerfile = (
   content: string,
   file = "Dockerfile"
@@ -602,21 +630,25 @@ export const parseDockerfile = (
   let state = readInstructions(content, escapeCharacter);
   let rejectedLine = findRejectedLine(state, content, file);
 
-  // Each unknown line is text now, and an instruction may stand below it.
+  // Each unknown line is text now, and an instruction may stand below it. For
+  // BuildKit, `RUN\` above `USER node` is still one unknown instruction.
   if (rejectedLine === null && state.unknownLines.length > 0) {
-    state = readInstructions(content, escapeCharacter, { hasText: true });
-    rejectedLine = findRejectedLine(state, content, file);
-  }
+    const { unknownLines } = state;
 
-  const unterminated = openHeredoc(state);
+    state = readInstructions(content, escapeCharacter, { hasText: true });
+    rejectedLine =
+      findRejectedLine({ ...state, unknownLines }, content, file) ??
+      findRejectedLine(state, content, file);
+  }
 
   // A heredoc that never closed swallowed every following instruction, so
   // the rules would scan a truncated file and report it clean. BuildKit
-  // rejects this Dockerfile too, so fail it rather than scan a fiction.
-  if (unterminated !== undefined) {
+  // rejects this Dockerfile too, so fail it rather than scan a fiction. No
+  // reporter masks this message, so it does not quote the delimiter.
+  if (openHeredoc(state) !== undefined) {
     throw new ParseError({
       file,
-      message: `Unterminated heredoc: delimiter "${unterminated.name}" (opened on line ${state.startLine}) never closed. BuildKit rejects this Dockerfile too.`,
+      message: `Unterminated heredoc: the one opened on line ${state.startLine} never closes. BuildKit rejects this Dockerfile too.`,
     });
   }
 
