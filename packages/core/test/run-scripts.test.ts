@@ -162,6 +162,19 @@ describe("use-pipefail reads a RUN as a shell does", () => {
 const inScript = (...lines: string[]): string =>
   ["<<END", ...lines, "END"].join("\n");
 
+test.each(["[[ -d /srv ]]", "[[\n-d /srv ]]", "if [[ -d /srv ]]\nthen :; fi"])(
+  "the line behind %j starts a command of its own",
+  (script) => {
+    expect(
+      findings(
+        useraddNoLogInit,
+        BASH,
+        `RUN ${inScript(script, "useradd -u 123456 app")}`
+      )
+    ).toBe(1);
+  }
+);
+
 describe("a heredoc inside of a script", () => {
   test.each(
     [
@@ -175,6 +188,8 @@ describe("a heredoc inside of a script", () => {
       ["cat <<IN", "# x \\", "IN", "a | b", "IN"],
       ["ls # don't <<IN", "# it's a | b"],
       ["shopt -s extglob", "ls @(#'a|b'|c)"],
+      ["a[1<<2]=3; cat <<IN", "a | b", "IN"],
+      [`echo "\${x:-it's a | b}"`],
     ].map((lines) => [lines])
   )("is a text: %j", (lines) => {
     expect(pipeFindings(inScript(...lines))).toBe(0);
@@ -200,12 +215,18 @@ describe("a heredoc inside of a script", () => {
       ["x=(a \\", "# don't", ")", "a | b 'c'"],
       ["x=(a\\\\ # don't", ")", "a | b 'c'"],
       ["x=(a#'b' c\\ #'d')", "a | b"],
+      ["x=(\\", "# don't", "a)", "a | b 'c'"],
+      [String.raw`x=($'it\'s' b)`, "a | b 'c'"],
       ["[[ -n a && # don't", "-n b ]]", "a | b 'c'"],
       ["cat <<IN", "a | b"],
       ["for ((i=1; i<9; i<<=1)); do ls; done", "a | b"],
       ["for ((i=1<<2; i<9; i++)); do ls; done", "a | b"],
       ["((i <<= 1))", "a | b"],
+      ["((a | b)", "# (c", ")"],
       ["a[1<<2]=3", "a | b"],
+      [`echo "\${x:-it's ready}"`, "a | b", "echo 'c'"],
+      [`echo "\${x:+\${y[0]?it's}}"`, "a | b # don't"],
+      [`echo "\${x%'"'*}"`, "a | b"],
     ].map((lines) => [lines])
   )("hides nothing else: %j", (lines) => {
     expect(pipeFindings(inScript(...lines))).toBe(1);
