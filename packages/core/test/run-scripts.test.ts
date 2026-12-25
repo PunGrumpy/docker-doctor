@@ -8,7 +8,7 @@ import {
   useraddNoLogInit,
 } from "../src/rules/best-practices";
 import type { DockerfileRule } from "../src/types/index";
-import { leastCpuMilliseconds } from "./cpu-time";
+import { leastCpuMilliseconds, unread } from "./cpu-time";
 import { createRandom } from "./random";
 
 const findings = (rule: DockerfileRule, ...lines: string[]): number =>
@@ -172,6 +172,8 @@ describe("a heredoc inside of a script", () => {
       ["cat <<IN && ls", "don't", "a | b", "IN"],
       ["sudo tee /bin/sh <<IN", "a | b", "IN"],
       ["cat <<IN", "x \\", "IN", "a | b", "IN"],
+      ["cat <<IN", "# x \\", "IN", "a | b", "IN"],
+      ["ls # don't <<IN", "# it's a | b"],
     ].map((lines) => [lines])
   )("is a text: %j", (lines) => {
     expect(pipeFindings(inScript(...lines))).toBe(0);
@@ -191,6 +193,7 @@ describe("a heredoc inside of a script", () => {
       ["cat <<IN", " \\\\", "IN", "a | b"],
       ["cat <<IN", "I\\", "N", "a | b", "IN"],
       ["cat <<-IN", "\\", "\tIN", "a | b", "IN"],
+      ["cat <<IN", "x \\", "# don't", "IN", "a | b"],
       ["cat <<IN", "a | b"],
       ["for ((i=1; i<9; i<<=1)); do ls; done", "a | b"],
       ["for ((i=1<<2; i<9; i++)); do ls; done", "a | b"],
@@ -212,12 +215,13 @@ describe("a heredoc inside of a script", () => {
     `cat <<A\n${"\\".repeat(200_000)}\nA\n`,
     `cat <<A\n${"x\\\n".repeat(100_000)}\nA\n`,
     `cat <<-A\n${"\t\\\n".repeat(100_000)}A\n`,
+    `cat <<${"x".repeat(100_000)}\n${"x\\\n".repeat(100_000)}\n${"x".repeat(100_000)}\n`,
   ])("is read in linear time", (run) => {
     const instructions = parseDockerfile(`RUN <<END\n${run}END\n`);
 
     expect(
       leastCpuMilliseconds(() => {
-        usePipefail.check([...instructions], "Dockerfile");
+        usePipefail.check(unread(instructions), "Dockerfile");
       }, 1000)
     ).toBeLessThan(1000);
   });
@@ -294,7 +298,7 @@ test.each(
 
   expect(
     leastCpuMilliseconds(() => {
-      usePipefail.check([...instructions], "Dockerfile");
+      usePipefail.check(unread(instructions), "Dockerfile");
     }, 1000)
   ).toBeLessThan(1000);
 });
