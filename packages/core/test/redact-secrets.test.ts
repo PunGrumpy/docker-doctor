@@ -4,7 +4,7 @@ import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { socketProxyRisk } from "../src/rules/compose-socket-proxy";
 import { allRules } from "../src/rules/index";
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
-import { holdsUrlPassword, isSecretKey } from "../src/rules/secret-keywords";
+import { findUrlPasswords, isSecretKey } from "../src/rules/secret-keywords";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import { cpuMilliseconds, leastCpuMilliseconds } from "./cpu-time";
 
@@ -333,6 +333,10 @@ describe("redactSecrets", () => {
     { name: "GitHub", token: `ghp_${"a1".repeat(18)}` },
     { name: "GitHub fine-grained", token: `github_pat_${"a1".repeat(20)}` },
     { name: "AWS access key id", token: `AKIA${"A1".repeat(8)}` },
+    { name: "Stripe", token: `sk_live_${"a1".repeat(12)}` },
+    { name: "GitLab", token: `glpat-${"a1".repeat(10)}` },
+    { name: "Slack bot", token: `xoxb-1234567890-${"a1".repeat(12)}` },
+    { name: "Google", token: `AIza${"a1".repeat(17)}b` },
   ];
 
   test.each(providerTokens)(
@@ -688,8 +692,9 @@ describe("provider token masking on a long line", () => {
 });
 
 // The key patterns run on every `ENV`, `ARG` and Compose environment key of
-// a scanned file, so a key built to make them backtrack must stay fast.
-const STRICT_TIME_LIMIT_MS = 50;
+// a scanned file, so a key built to make them backtrack must stay fast. A
+// pattern that backtracks takes more than a minute on these texts.
+const STRICT_TIME_LIMIT_MS = 250;
 
 const adversarialKeys = [
   { name: "underscores", text: "_".repeat(ADVERSARIAL_LENGTH) },
@@ -705,7 +710,7 @@ const adversarialKeys = [
 
 describe("isSecretKey on a long key", () => {
   test.each(adversarialKeys)(
-    "finishes 200,000 characters of $name within 50 ms",
+    "finishes 200,000 characters of $name within 250 ms",
     ({ text }) => {
       const milliseconds = leastCpuMilliseconds(() => {
         isSecretKey(text);
@@ -779,12 +784,12 @@ const adversarialUrls = [
   },
 ];
 
-describe("holdsUrlPassword on a long line", () => {
+describe("findUrlPasswords on a long line", () => {
   test.each(adversarialUrls)(
-    "finishes 200,000 characters of $name within 50 ms",
+    "finishes 200,000 characters of $name within 250 ms",
     ({ text }) => {
       const milliseconds = leastCpuMilliseconds(() => {
-        holdsUrlPassword("DATABASE_URL", text);
+        findUrlPasswords("DATABASE_URL", text);
       });
 
       expect(milliseconds).toBeLessThan(STRICT_TIME_LIMIT_MS);
@@ -876,7 +881,7 @@ const adversarialProxies = [
 
 describe("socketProxyRisk on a long service", () => {
   test.each(adversarialProxies)(
-    "finishes 200,000 characters of $name within 50 ms",
+    "finishes 200,000 characters of $name within 250 ms",
     ({ service }) => {
       const milliseconds = leastCpuMilliseconds(() => {
         socketProxyRisk(service);

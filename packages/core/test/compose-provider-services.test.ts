@@ -26,6 +26,58 @@ const flagged = (yaml: string) => {
 const dependsOnFlagged = (yaml: string) =>
   useDependsOnCondition.check(parseCompose(yaml, FILE), FILE).length;
 
+const CONTAINER_SETTINGS = [
+  "privileged: true",
+  "cap_add: [ALL]",
+  "cap_add: [SYS_ADMIN]",
+  "devices: [/dev/sda]",
+  "pid: host",
+  'volumes: ["/:/host"]',
+  'volumes: ["/var/run/docker.sock:/var/run/docker.sock"]',
+  "use_api_socket: true",
+  "configs: [root]",
+  "post_start: [{ command: x, privileged: true }]",
+  "pre_start: [{ image: busybox:1.37, command: x, privileged: true }]",
+  "image: ghcr.io/acme/app:latest",
+  "{ image: 'ollama/ollama:0.12.3', ports: ['11434:11434'] }",
+];
+
+const riskyService = (setting: string, provider: string) => {
+  const lines = [
+    "restart: always",
+    "mem_limit: 1g",
+    provider,
+    setting.startsWith("{") ? `<<: ${setting}` : setting,
+  ];
+
+  return `services:\n  app:\n    ${lines.join("\n    ")}\nconfigs:\n  root: { file: / }\n`;
+};
+
+const rulesFor = (yaml: string) =>
+  (
+    runComposeFiles([{ compose: readComposeFile(yaml, FILE), file: FILE }]).get(
+      FILE
+    ) ?? []
+  ).map(({ rule }) => rule);
+
+describe("container settings on a provider service", () => {
+  test.each(CONTAINER_SETTINGS)("%s grants nothing", (setting) => {
+    const provider = "provider: { type: awesomecloud }";
+
+    expect(rulesFor(riskyService(setting, "init: true"))).not.toEqual([]);
+    expect(rulesFor(riskyService(setting, provider))).toEqual([]);
+  });
+
+  test("a secret in the file is still reported", () => {
+    const yaml = riskyService(
+      "environment: { API_TOKEN: hunter2-x7Kq9 }",
+      "provider: { type: awesomecloud }"
+    );
+
+    expect(rulesFor(yaml)).toEqual(["docker-doctor/no-plaintext-secrets"]);
+  });
+});
+
 describe("provider services and the container absence rules", () => {
   test("a provider service needs no restart policy or limits", () => {
     const { limits, restart } = flagged(`

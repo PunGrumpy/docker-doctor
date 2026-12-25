@@ -2,9 +2,11 @@ import { toTriggerInstruction } from "../parsers/onbuild-trigger";
 import { allDockerfileRules } from "../rules/index";
 import { onbuildTriggerRules } from "../rules/security";
 import type {
+  Diagnostic,
+  DockerfileBuild,
   DockerfileDirectives,
   DockerfileInstruction,
-  Diagnostic,
+  DockerfileRule,
   RuleSeverity,
 } from "../types/index";
 import { isAnalyzableDockerfile } from "./analyzable";
@@ -20,13 +22,24 @@ const withOnbuildTriggers = (
     return trigger === null ? [inst] : [inst, trigger];
   });
 
-export const runDockerfileRules = (
-  instructions: DockerfileInstruction[],
-  file: string,
-  projectFiles: string[],
-  rulesConfig?: Record<string, RuleSeverity>,
-  categoriesConfig?: Record<string, RuleSeverity>,
-  directives?: DockerfileDirectives
+export interface RuleSettings {
+  categoriesConfig?: Record<string, RuleSeverity>;
+  rulesConfig?: Record<string, RuleSeverity>;
+}
+
+/** One Dockerfile, and what a scan knows about it. */
+export interface DockerfileCheck {
+  build?: DockerfileBuild;
+  directives?: DockerfileDirectives;
+  file: string;
+  instructions: DockerfileInstruction[];
+  projectFiles?: string[];
+}
+
+export const checkDockerfile = (
+  { build, directives, file, instructions, projectFiles }: DockerfileCheck,
+  { categoriesConfig, rulesConfig }: RuleSettings,
+  rules: readonly DockerfileRule[] = allDockerfileRules
 ): Diagnostic[] => {
   // A file with no instructions (empty, comment-only, a stub) has nothing
   // to check. Whole-file rules such as no-root-user would otherwise report
@@ -38,7 +51,7 @@ export const runDockerfileRules = (
   const diagnostics: Diagnostic[] = [];
   const withTriggers = withOnbuildTriggers(instructions);
 
-  for (const rule of allDockerfileRules) {
+  for (const rule of rules) {
     const severity = resolveSeverity(rule, rulesConfig, categoriesConfig);
 
     if (severity === "off") {
@@ -51,10 +64,7 @@ export const runDockerfileRules = (
     const ruleDiagnostics = rule.check(
       onbuildTriggerRules.has(rule) ? withTriggers : instructions,
       file,
-      {
-        directives,
-        projectFiles,
-      }
+      { build, directives, projectFiles }
     );
 
     for (const diag of ruleDiagnostics) {
@@ -70,3 +80,16 @@ export const runDockerfileRules = (
 
   return diagnostics;
 };
+
+export const runDockerfileRules = (
+  instructions: DockerfileInstruction[],
+  file: string,
+  projectFiles: string[],
+  rulesConfig?: Record<string, RuleSeverity>,
+  categoriesConfig?: Record<string, RuleSeverity>,
+  directives?: DockerfileDirectives
+): Diagnostic[] =>
+  checkDockerfile(
+    { directives, file, instructions, projectFiles },
+    { categoriesConfig, rulesConfig }
+  );

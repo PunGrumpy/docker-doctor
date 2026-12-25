@@ -29,6 +29,8 @@ export { fingerprintDiagnostics } from "./runners/fingerprint";
 
 export { dropRepeats } from "./runners/drop-repeats";
 
+export { type ScannedDockerfile } from "./runners/compose-builds";
+
 export {
   type ComposeSource,
   runComposeFiles,

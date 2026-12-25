@@ -3,6 +3,8 @@ export interface DockerfileInstruction {
   args: string;
   line: number;
   raw: string;
+  /** What escapes a character, when the file sets another one than a backslash. */
+  escapeCharacter?: string;
   /** The joined arguments before any inline heredoc content. */
   heredocHeader?: string;
   /** How many lines of `raw` stand before the first heredoc body. */
@@ -38,7 +40,11 @@ export interface FingerprintedDiagnostic extends Diagnostic {
   fingerprint: string;
 }
 
-export type IgnoreScope = { kind: "file" } | { kind: "line"; line: number };
+export type IgnoreScope =
+  | { kind: "file" }
+  | { kind: "line"; line: number }
+  // The lines of a Dockerfile that a Compose file holds.
+  | { kind: "lines"; first: number; last: number };
 
 export interface IgnoreDirective {
   // Rule names as written in the comment, before they are resolved.
@@ -104,7 +110,12 @@ export interface DockerfileRule extends RuleDefinition {
   check: (
     instructions: DockerfileInstruction[],
     file: string,
-    context?: { projectFiles?: string[]; directives?: DockerfileDirectives }
+    context?: {
+      /** The build to judge. Undefined for a plain `docker build`. */
+      build?: DockerfileBuild;
+      directives?: DockerfileDirectives;
+      projectFiles?: string[];
+    }
   ) => Diagnostic[];
 }
 
@@ -134,10 +145,32 @@ export interface ComposeMapping {
  * document to look in; without it, the path is looked up in the documents
  * merged as Compose merges them.
  */
-export type ComposeLocator = (
-  path: readonly (string | number)[],
-  document?: number
-) => number | undefined;
+export interface ComposeLocator {
+  (path: readonly (string | number)[], document?: number): number | undefined;
+  /** Where the text at a path is written, which aliases can share. */
+  textAt?: (path: readonly (string | number)[]) => ComposeText | undefined;
+}
+
+export interface ComposeText {
+  /** The first line of a literal block, or the line of the key. */
+  line: number;
+  /** How many lines a literal block has. Undefined for any other style. */
+  literalLines?: number;
+}
+
+/** How a Compose service builds a Dockerfile. */
+export interface DockerfileBuild {
+  /** Null for a value that only the environment knows. */
+  args: ReadonlyMap<string, string | null>;
+  /**
+   * The named contexts that take the place of an image, each with the image it
+   * stands for. Null for a directory, for the image of another service and for a
+   * value that only the environment knows.
+   */
+  contexts: ReadonlyMap<string, string | null>;
+  service: string;
+  target?: string;
+}
 
 export interface ComposeRule extends RuleDefinition {
   check: (

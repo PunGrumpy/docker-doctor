@@ -54,10 +54,7 @@ import {
   minimizeLayers,
   useDockerignore,
 } from "../src/rules/performance";
-import {
-  containsProviderToken,
-  isSecretKey,
-} from "../src/rules/secret-keywords";
+import { findProviderTokens, isSecretKey } from "../src/rules/secret-keywords";
 import {
   noRootUser,
   pinImageVersion,
@@ -145,7 +142,7 @@ const urlPasswordCases = [
   },
   { reported: false, value: `postgres://app:\${DB_PW}@db/app` },
   { reported: false, value: "postgres://app:$DB_PW@db/app" },
-  { reported: false, value: `postgres://app:\${DB_PW:-FAKEpw}@db/app` },
+  { reported: true, value: `postgres://app:\${DB_PW:-FAKEpw}@db/app` },
   { reported: false, value: "postgres://app:#{pw}@db/app" },
   { reported: false, value: "postgres://app:{{pw}}@db/app" },
   { reported: false, value: "postgres://app:%s@db/app" },
@@ -1105,12 +1102,17 @@ describe("secret key words and value shapes", () => {
     },
     { name: "AWS access key id", value: `AKIA${"A1".repeat(8)}` },
     { name: "AWS temporary key id", value: `ASIA${"A1".repeat(8)}` },
+    { name: "Stripe", value: `sk_live_${"a1".repeat(12)}` },
+    { name: "Stripe restricted", value: `rk_live_${"a1".repeat(12)}` },
+    { name: "GitLab", value: `glpat-${"a1".repeat(10)}` },
+    { name: "Slack bot", value: `xoxb-1234567890-${"a1".repeat(12)}` },
+    { name: "Google", value: `AIza${"a1".repeat(17)}b` },
     { name: "quoted", value: `"sk-${"a1".repeat(20)}"` },
     { name: "after a header word", value: `Bearer sk-${"a1".repeat(20)}` },
   ];
 
   test.each(providerTokens)("$name token has a secret shape", ({ value }) => {
-    expect(containsProviderToken(value)).toBe(true);
+    expect(findProviderTokens(value)).toHaveLength(1);
   });
 
   const notTokens = [
@@ -1128,6 +1130,12 @@ describe("secret key words and value shapes", () => {
     `ghp_${"x".repeat(36)}`,
     `hf_${"x".repeat(34)}`,
     `AKIA${"X".repeat(16)}`,
+    `sk_test_${"a1".repeat(12)}`,
+    `pk_live_${"a1".repeat(12)}`,
+    `sk_live_${"x".repeat(24)}`,
+    `glpat-${"x".repeat(20)}`,
+    "xoxb-your-slack-bot-token-1",
+    `AIza${"a1".repeat(18)}`,
     "AKIAIOSFODNN7EXAMPLE",
     `\${KEY:-sk-your-openai-api-key-here}`,
     `task-${"a1".repeat(20)}`,
@@ -1137,7 +1145,7 @@ describe("secret key words and value shapes", () => {
   ];
 
   test.each(notTokens)("%p does not have a secret shape", (value) => {
-    expect(containsProviderToken(value)).toBe(false);
+    expect(findProviderTokens(value)).toHaveLength(0);
   });
 
   test("a 200,000 character run finishes quickly", () => {
@@ -1147,7 +1155,7 @@ describe("secret key words and value shapes", () => {
         "sk-".repeat(70_000),
         `sk-${"a1".repeat(9)}-`.repeat(10_000),
       ]) {
-        containsProviderToken(text);
+        findProviderTokens(text);
       }
     });
 
@@ -3670,7 +3678,7 @@ describe("Compose Ports Rules", () => {
     {
       environment:
         "environment:\n      QDRANT__SERVICE__READ_ONLY_API_KEY: from-host",
-      expected: 1,
+      expected: 0,
     },
     { environment: "env_file: .env", expected: 0 },
     {

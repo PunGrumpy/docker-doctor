@@ -3,15 +3,18 @@ import {
   isRemoteSource,
   parseCopyArgs,
 } from "../parsers/add-args";
+import type { BuildOptions } from "../parsers/build-scope";
+import { readGlobalScope } from "../parsers/build-scope";
 import { splitBuilderFlags } from "../parsers/builder-flags";
 import {
+  DEFAULT_ESCAPE,
   DOCKERFILE_FRONTENDS,
   parseFrontendImage,
 } from "../parsers/dockerfile-directives";
 import type { Word } from "../parsers/expand-word";
 import { isKnown } from "../parsers/expand-word";
 import {
-  collectGlobalArgDefaults,
+  contextName,
   createStageLookup,
   isDistrolessNonroot,
   isDockerSandboxTemplate,
@@ -34,13 +37,17 @@ import type {
   DockerfileRule,
 } from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
-import { findEnvSecrets } from "./env-secrets";
+import { readEnvFacts } from "./env-scopes";
 
 const ROOT_USER_RE = /^(?:root|[+-]?0+)$/iu;
 
 // The administrator of a Windows container, whose name counts in any case and may
 // carry its domain.
 const WINDOWS_ADMIN_RE = /^(?:[^\\]+\\)?ContainerAdministrator$/iu;
+
+/** Whether a user without its group is root. An empty one is. */
+export const isRootUserName = (user: string): boolean =>
+  user === "" || ROOT_USER_RE.test(user) || WINDOWS_ADMIN_RE.test(user);
 
 // USER accepts "user", "uid", "user:group" and "uid:gid". Only the user half
 // decides whether the container runs as root, so the group may be a variable
@@ -55,10 +62,7 @@ const isRootUser = (word: Word | null): boolean => {
   const isSettled = isKnown(word) || (colon !== -1 && word.known > colon);
   const user = colon === -1 ? word.text : word.text.slice(0, colon);
 
-  return (
-    isSettled &&
-    (user === "" || ROOT_USER_RE.test(user) || WINDOWS_ADMIN_RE.test(user))
-  );
+  return isSettled && isRootUserName(user);
 };
 
 const NONROOT_IMAGE_FAMILIES = [
@@ -82,13 +86,59 @@ const imageBelow = (stage: Stage): string => {
   return lowest.base;
 };
 
-const runsAsRoot = (stage: Stage): boolean =>
-  stage.user === undefined
-    ? !defaultsToNonroot(imageBelow(stage))
-    : isRootUser(stage.user.word);
+type RuleContext = Parameters<DockerfileRule["check"]>[2];
+
+// The image that a named context of the build puts in the place of this one. Null for
+// one that nobody knows, and undefined when the build takes the image as written.
+const replacementOf = (
+  image: string,
+  context: RuleContext
+): string | null | undefined =>
+  context?.build?.contexts.get(contextName(image));
+
+// The image whose user the stage keeps. Undefined when nobody knows it, as with an
+// argument that only the environment sets.
+const knownImageBelow = (
+  stage: Stage,
+  context: RuleContext
+): string | undefined => {
+  const image = imageBelow(stage);
+  const replacement = replacementOf(image, context);
+
+  if (replacement !== undefined) {
+    return replacement ?? undefined;
+  }
+
+  const isUnknown =
+    image.includes("$") &&
+    [...(context?.build?.args.values() ?? [])].includes(null);
+
+  return isUnknown ? undefined : image;
+};
+
+const runsAsRoot = (stage: Stage, context: RuleContext): boolean => {
+  if (stage.user !== undefined) {
+    return isRootUser(stage.user.word);
+  }
+
+  const image = knownImageBelow(stage, context);
+
+  return image !== undefined && !defaultsToNonroot(image);
+};
+
+const buildOptions = (context: RuleContext): BuildOptions => ({
+  buildArgs: context?.build?.args,
+  escapeCharacter: context?.directives?.escape,
+});
+
+// Which build gives the variables of a word their values.
+const describeBuild = (context: RuleContext): string =>
+  context?.build === undefined
+    ? "by default"
+    : `in the build of ${context.build.service}`;
 
 // Why a USER that does not say root is root.
-const describeUser = ({ user }: Stage): string => {
+const describeUser = ({ user }: Stage, build: string): string => {
   if (user === undefined || user.word?.text === user.written) {
     return "";
   }
@@ -97,18 +147,16 @@ const describeUser = ({ user }: Stage): string => {
     ? `'${user.word.text}'`
     : "no user, which is root,";
 
-  return `, since 'USER ${user.written}' resolves to ${resolved} by default`;
+  return `, since 'USER ${user.written}' resolves to ${resolved} ${build}`;
 };
 
 export const noRootUser: DockerfileRule = {
   anchor: "file",
   category: "Security",
   check(instructions, file, context) {
-    const stage = resolveStages(instructions, {
-      escapeCharacter: context?.directives?.escape,
-    }).at(-1);
+    const stage = resolveStages(instructions, buildOptions(context)).at(-1);
 
-    if (stage === undefined || !runsAsRoot(stage)) {
+    if (stage === undefined || !runsAsRoot(stage, context)) {
       return [];
     }
 
@@ -117,7 +165,7 @@ export const noRootUser: DockerfileRule = {
         file,
         this.key,
         this.defaultSeverity,
-        `The container runs as root${describeUser(stage)}. Running as root allows potential container breakout vulnerabilities.`,
+        `The container runs as root${describeUser(stage, describeBuild(context))}. Running as root allows potential container breakout vulnerabilities.`,
         this.help,
         stage.line
       ),
@@ -133,10 +181,11 @@ export const noSecretsInEnv: DockerfileRule = {
   category: "Security",
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
+    const facts = readEnvFacts(instructions);
 
     for (const inst of instructions) {
       if (inst.instruction === "ENV" || inst.instruction === "ARG") {
-        for (const { key } of findEnvSecrets(inst.instruction, inst.args)) {
+        for (const { key } of facts.get(inst.line)?.secrets ?? []) {
           diagnostics.push(
             createDiagnostic(
               file,
@@ -182,7 +231,8 @@ const basePinIssue = (
 const describeBasePinIssue = (
   imagePart: string,
   resolved: string,
-  issue: NonNullable<ReturnType<typeof mutableRefIssue>>
+  issue: NonNullable<ReturnType<typeof mutableRefIssue>>,
+  build: string
 ): string => {
   const problem =
     issue === "untagged"
@@ -192,7 +242,7 @@ const describeBasePinIssue = (
   // Without a variable there are only quotes and escapes to drop.
   return resolved === imagePart || !imagePart.includes("$")
     ? `Base image '${resolved}' ${problem}.`
-    : `Base image '${imagePart}' resolves to '${resolved}' by default, which ${problem}.`;
+    : `Base image '${imagePart}' resolves to '${resolved}' ${build}, which ${problem}.`;
 };
 
 const COPY_FROM_FLAG = "--from=";
@@ -221,7 +271,7 @@ const readMountSource = (flag: string): string | undefined => {
 // `latest` is reported.
 const describeImageSources = (
   { args, heredocHeader, instruction }: DockerfileInstruction,
-  escapeCharacter = "\\"
+  context: RuleContext
 ): string[] => {
   const header = heredocHeader ?? args;
   const problems: string[] = [];
@@ -229,6 +279,7 @@ const describeImageSources = (
   const judge = (source: string | undefined, action: string): void => {
     if (
       source !== undefined &&
+      replacementOf(source, context) === undefined &&
       mutableRefIssue(parseImageRef(source)) === "latest"
     ) {
       problems.push(
@@ -240,6 +291,9 @@ const describeImageSources = (
   if (instruction === "COPY") {
     judge(readCopySource(header), "COPY takes");
   } else if (instruction === "RUN") {
+    const { escape: escapeCharacter = DEFAULT_ESCAPE } =
+      context?.directives ?? {};
+
     for (const flag of splitBuilderFlags(header, escapeCharacter).flags) {
       judge(readMountSource(flag), "RUN mounts");
     }
@@ -254,7 +308,7 @@ export const pinImageVersion: DockerfileRule = {
     const diagnostics: Diagnostic[] = [];
     const isEarlierStage = createStageLookup(instructions);
     const escapeCharacter = context?.directives?.escape;
-    const argDefaults = collectGlobalArgDefaults(instructions, escapeCharacter);
+    const globalScope = readGlobalScope(instructions, buildOptions(context));
 
     const report = (line: number, problem: string): void => {
       diagnostics.push(
@@ -270,7 +324,7 @@ export const pinImageVersion: DockerfileRule = {
     };
 
     for (const inst of instructions) {
-      const problems = describeImageSources(inst, escapeCharacter);
+      const problems = describeImageSources(inst, context);
 
       for (const problem of problems) {
         report(inst.line, problem);
@@ -282,7 +336,7 @@ export const pinImageVersion: DockerfileRule = {
       if (hasText(imagePart)) {
         const resolved = resolveFromVariables(
           imagePart,
-          argDefaults,
+          globalScope,
           escapeCharacter
         );
 
@@ -293,8 +347,19 @@ export const pinImageVersion: DockerfileRule = {
           inst.line
         );
 
-        if (issue !== undefined) {
-          report(inst.line, describeBasePinIssue(imagePart, resolved, issue));
+        if (
+          issue !== undefined &&
+          replacementOf(resolved, context) === undefined
+        ) {
+          report(
+            inst.line,
+            describeBasePinIssue(
+              imagePart,
+              resolved,
+              issue,
+              describeBuild(context)
+            )
+          );
         }
       }
     }
@@ -310,10 +375,10 @@ export const pinImageVersion: DockerfileRule = {
 
 // How a finding names a remote source nothing verifies, or undefined when the
 // source is a local path or a Git source pinned to a commit.
-const describeUnverifiedSource = ({
-  word,
-  written,
-}: StageWord): string | undefined => {
+const describeUnverifiedSource = (
+  { word, written }: StageWord,
+  build: string
+): string | undefined => {
   const resolved = word?.text ?? written;
 
   const isUnverified =
@@ -325,15 +390,17 @@ const describeUnverifiedSource = ({
 
   return resolved === written
     ? `'${written}'`
-    : `'${written}', which resolves to '${resolved}' by default,`;
+    : `'${written}', which resolves to '${resolved}' ${build},`;
 };
 
 export const noAddRemote: DockerfileRule = {
   category: "Security",
   check(instructions, file, context) {
-    const adds = resolveStages(instructions, {
-      escapeCharacter: context?.directives?.escape,
-    }).flatMap((stage) => stage.adds);
+    const adds = resolveStages(instructions, buildOptions(context)).flatMap(
+      (stage) => stage.adds
+    );
+
+    const build = describeBuild(context);
 
     return adds.flatMap(({ checksum, line, sources }) => {
       const hasFlag = checksum !== undefined;
@@ -344,7 +411,7 @@ export const noAddRemote: DockerfileRule = {
       }
 
       const subject = sources
-        .map(describeUnverifiedSource)
+        .map((source) => describeUnverifiedSource(source, build))
         .find((described) => described !== undefined);
 
       return subject === undefined
@@ -375,7 +442,7 @@ const RUN_FLAG_TOKEN = /(?:"[^"]*"|'[^']*'|\\.|[^\s"'])+/gu;
 const QUOTE = /["']/gu;
 const UNSAFE_RUN_FLAGS = new Set(["--network=host", "--security=insecure"]);
 
-const isTrustedFrontend = (syntax: string): boolean => {
+export const isTrustedFrontend = (syntax: string): boolean => {
   const { digest, name, registry } = parseFrontendImage(syntax);
 
   return (

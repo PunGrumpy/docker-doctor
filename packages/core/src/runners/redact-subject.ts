@@ -1,13 +1,15 @@
 // The mask of version 0.13.0. A fingerprint is a hash of the text that this mask
 // gives, and saved baselines hold these hashes. A change here gives their findings
 // another fingerprint, so this file has patterns of its own for where a secret can
-// stand and for the tokens of a provider. It shares the tests for a secret name and a
-// secret value with the mask for output, so a new name there does change the
-// fingerprints of the lines that hold one.
-import { looksSecret, maskSpans } from "../rules/redact-secrets";
+// stand, and `fingerprint-secrets.ts` has the names and the values that count as one.
+import { maskSpans } from "../rules/redact-secrets";
 import type { Span } from "../rules/redact-secrets";
-import { isMaskedSecretValue, isRealToken } from "../rules/secret-keywords";
 import { findMatches } from "../text";
+import {
+  isSubjectSecretKey,
+  isSubjectSecretValue,
+  isSubjectToken,
+} from "./fingerprint-secrets";
 
 const REDACTED = "***";
 
@@ -79,11 +81,11 @@ const maskUser = (match: string, lead: string, value: string): string => {
 };
 
 const isLiteralCookie = (value: string): boolean =>
-  COOKIE_PAIR_RE.test(value) || isMaskedSecretValue(value);
+  COOKIE_PAIR_RE.test(value) || isSubjectSecretValue(value);
 
 const isLiteralField = (name: string, sep: string, value: string): boolean =>
-  (AUTH_HEADER_RE.test(name) || (sep.length > 1 && looksSecret(name))) &&
-  isMaskedSecretValue(value.trim().split(WHITESPACE_RE).at(-1) ?? value);
+  (AUTH_HEADER_RE.test(name) || (sep.length > 1 && isSubjectSecretKey(name))) &&
+  isSubjectSecretValue(value.trim().split(WHITESPACE_RE).at(-1) ?? value);
 
 const maskHeader = (
   match: string,
@@ -120,7 +122,7 @@ const maskMapping = (
 
 // Under a key that is not a secret, the words of a value in quotes are read.
 const maskAssignment = (match: string, key: string, value: string): string => {
-  if (looksSecret(key) && isMaskedSecretValue(value)) {
+  if (isSubjectSecretKey(key) && isSubjectSecretValue(value)) {
     return `${key}=${maskValue(value)}`;
   }
 
@@ -138,7 +140,7 @@ const maskFlag = (
   gap: string,
   value: string
 ): string =>
-  looksSecret(flag) && isMaskedSecretValue(value)
+  isSubjectSecretKey(flag) && isSubjectSecretValue(value)
     ? `${lead}${flag}${gap}${REDACTED}`
     : match;
 
@@ -157,9 +159,9 @@ const readConfigSet = (text: string, from: number): Span[] => {
     }
 
     const isFlag = word.startsWith("-");
-    const isKey = !isFlag && !word.includes("=") && looksSecret(word);
+    const isKey = !isFlag && !word.includes("=") && isSubjectSecretKey(word);
 
-    if (afterKey && !isFlag && isMaskedSecretValue(word)) {
+    if (afterKey && !isFlag && isSubjectSecretValue(word)) {
       const end = CONFIG_SET_WORD_RE.lastIndex;
       spans.push({ end, start: end - word.length });
     }
@@ -191,7 +193,7 @@ const findEnvValues = (text: string): Span[] =>
     const { key = "", value = "" } = groups ?? {};
     const end = index + env.length;
 
-    return looksSecret(key) && isMaskedSecretValue(value.trimEnd())
+    return isSubjectSecretKey(key) && isSubjectSecretValue(value.trimEnd())
       ? [{ end, start: end - value.length }]
       : [];
   });
@@ -211,7 +213,7 @@ const maskTokens = (text: string): string => {
 
   for (const regex of PROVIDER_TOKEN_RES) {
     masked = masked.replaceAll(regex, (token) =>
-      isRealToken(token) ? REDACTED : token
+      isSubjectToken(token) ? REDACTED : token
     );
   }
 

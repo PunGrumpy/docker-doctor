@@ -127,6 +127,7 @@ const mainMasks = (key: string): boolean =>
     key
       .replaceAll(/(?<=[a-z0-9])(?=[A-Z])/gu, "_")
       .replaceAll("-", "_")
+      .replaceAll("VERSION", "X")
       .replaceAll(/version/giu, "x")
   );
 

@@ -16,7 +16,8 @@ import type {
   Diagnostic,
 } from "../types/index";
 import { applyFoldsAndDefaults } from "./compose-mounts";
-import { composeServices } from "./compose-services";
+import { composeContainers, composeServices } from "./compose-services";
+import type { ComposeUnit } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
 const MODEL_VARIABLE = /\$\{?[A-Za-z_]/u;
@@ -66,7 +67,7 @@ export const undefinedModelReference: ComposeRule = {
     const defined = new Set(Object.keys(topLevelModels(project)));
 
     const flag = (
-      serviceName: string,
+      { path, subject }: ComposeUnit,
       modelName: string,
       pathTail: string | number
     ) => {
@@ -75,27 +76,27 @@ export const undefinedModelReference: ComposeRule = {
           file,
           this.key,
           this.defaultSeverity,
-          `Service '${serviceName}' references model '${modelName}', which is not declared in the top-level models section. Compose cannot resolve it.`,
+          `${subject} references model '${modelName}', which is not declared in the top-level models section. Compose cannot resolve it.`,
           this.help,
-          context?.locate?.(["services", serviceName, "models", pathTail]) ??
-            context?.locate?.(["services", serviceName])
+          context?.locate?.([...path, "models", pathTail]) ??
+            context?.locate?.(path)
         )
       );
     };
 
-    for (const [name, config] of composeServices(composeContent)) {
-      const { models } = config;
+    for (const unit of composeContainers(composeContent)) {
+      const { models } = unit.config;
 
       if (isComposeSequence(models)) {
         for (const [index, entry] of models.entries()) {
           if (isComposeString(entry) && isMissingModelName(entry, defined)) {
-            flag(name, entry, index);
+            flag(unit, entry, index);
           }
         }
       } else if (isComposeMapping(models)) {
         for (const modelName of Object.keys(models)) {
           if (!defined.has(modelName)) {
-            flag(name, modelName, modelName);
+            flag(unit, modelName, modelName);
           }
         }
       }
@@ -115,22 +116,26 @@ interface ModelBinding {
   path: (string | number)[];
 }
 
-// The model a `provider: { type: model, options: { model } }` block names,
-// or null when the block is missing or is another kind of provider.
-const providerModel = (provider: ComposeValue | undefined): string | null => {
-  if (!isComposeMapping(provider)) {
-    return null;
+// The models a `provider: { type: model, options: { model } }` block names, each
+// with the rest of its path. Compose takes one value or a list for an option.
+const providerModels = (
+  provider: ComposeValue | undefined
+): { model: string; place: number[] }[] => {
+  if (composeField(provider, "type") !== "model") {
+    return [];
   }
 
-  const { type, options } = provider;
+  const option = composeField(composeField(provider, "options"), "model");
 
-  if (type !== "model" || !isComposeMapping(options)) {
-    return null;
+  if (isComposeString(option)) {
+    return [{ model: option, place: [] }];
   }
 
-  const { model } = options;
-
-  return isComposeString(model) ? model : null;
+  return isComposeSequence(option)
+    ? option.flatMap((model, index) =>
+        isComposeString(model) ? [{ model, place: [index] }] : []
+      )
+    : [];
 };
 
 // Top-level `models:` (Compose ≥ 2.38) plus the older service-level
@@ -155,12 +160,10 @@ const collectModelBindings = (composeContent: ComposeValue): ModelBinding[] => {
   }
 
   for (const [name, config] of composeServices(composeContent)) {
-    const model = providerModel(config.provider);
-
-    if (model !== null) {
+    for (const { model, place } of providerModels(config.provider)) {
       bindings.push({
         model,
-        path: ["services", name, "provider", "options", "model"],
+        path: ["services", name, "provider", "options", "model", ...place],
         subject: `Service '${name}' model provider`,
       });
     }

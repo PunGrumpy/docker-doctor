@@ -2,12 +2,16 @@ import { describe, expect, test } from "bun:test";
 
 import { parseCompose } from "../src/parsers/compose-parser";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { readDockerfileValue } from "../src/parsers/variable-value";
 import { applyFoldsAndDefaults } from "../src/rules/compose-mounts";
 import { noPlaintextSecrets } from "../src/rules/compose-security";
 import { redactSecrets } from "../src/rules/redact-secrets";
-import { isLiteralSecretValue } from "../src/rules/secret-keywords";
+import { isLiteralSecret } from "../src/rules/secret-keywords";
 import { noSecretsInEnv } from "../src/rules/security";
 import { leastCpuMilliseconds } from "./cpu-time";
+
+const isLiteralSecretValue = (value: string): boolean =>
+  isLiteralSecret(readDockerfileValue(value, { escapeCharacter: "\\" }).text);
 
 const composeSecrets = (value: string) =>
   noPlaintextSecrets.check(
@@ -78,10 +82,10 @@ const longValues = [
 test.each(longValues)(
   "isLiteralSecretValue finishes 200,000 characters of $name within 50 ms",
   ({ text }) => {
-    const elapsed = leastCpuMilliseconds(() => {
-      isLiteralSecretValue(text);
-    }, TIME_LIMIT_MS);
-
-    expect(elapsed).toBeLessThan(TIME_LIMIT_MS);
+    expect(
+      leastCpuMilliseconds(() => {
+        isLiteralSecretValue(text);
+      }, TIME_LIMIT_MS)
+    ).toBeLessThan(TIME_LIMIT_MS);
   }
 );
