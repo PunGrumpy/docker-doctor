@@ -223,6 +223,8 @@ describe("a heredoc inside of a script", () => {
       ["for ((i=1<<2; i<9; i++)); do ls; done", "a | b"],
       ["((i <<= 1))", "a | b"],
       ["((a | b)", "# (c", ")"],
+      ["ls `# don't` && a | b", "ls 'c'"],
+      ["ls `x # \\` y` | b"],
       ["a[1<<2]=3", "a | b"],
       [`echo "\${x:-it's ready}"`, "a | b", "echo 'c'"],
       [`echo "\${x:+\${y[0]?it's}}"`, "a | b # don't"],

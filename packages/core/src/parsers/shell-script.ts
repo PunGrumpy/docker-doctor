@@ -97,6 +97,8 @@ export type RunsStdin = (words: string[]) => boolean;
 
 interface Lexer {
   at: number;
+  /** How many of the open commands stand in backticks. */
+  backticks: number;
   closers?: Map<number, number>;
   readonly commands: CommandFrame[];
   readonly events: ShellEvent[];
@@ -158,6 +160,7 @@ const JOINED_BLANKS_RE = /(?:\s|\\\r?\n)+/uy;
 const COMMENT_LINE_RE = /^[ \t]*#[^\n]*/gmu;
 const CONTINUATION_RE = /\\\r?\n/uy;
 const COMMENT_RE = /[^\n]*/uy;
+const COMMENT_IN_BACKTICKS_RE = /(?:[^\n\\`]|\\[^\n]?)*/uy;
 const EMPTY_BRACKETS_RE = /\(\s*\)/uy;
 const REDIRECT_RE = /&>>?|<<<|<<-?|<&|<>|<|>>|>&|>\||>/uy;
 const CASE_BREAK_RE = /;;&?|;&/uy;
@@ -325,10 +328,12 @@ const openCommand = (lexer: Lexer, close: CommandFrame["close"]): void => {
   lexer.frames.push(frame);
   lexer.commands.push(frame);
   lexer.events.push(OPEN);
+  lexer.backticks += close === "`" ? 1 : 0;
 };
 
 const closeCommand = (lexer: Lexer): void => {
   endCommand(lexer);
+  lexer.backticks -= currentCommand(lexer).close === "`" ? 1 : 0;
   lexer.frames.pop();
   lexer.commands.pop();
   lexer.events.push(CLOSE);
@@ -510,10 +515,14 @@ const PLAIN_RES: Record<TextKind, RegExp> = {
   parameter: PLAIN_IN_PARAMETER_RE,
 };
 
-// Only a `#` at the start of a word opens a comment.
+// Only a `#` at the start of a word opens a comment. A shell takes the text between two
+// backticks out before it reads it, so the comment ends at the second one.
 const skipComment = (lexer: Lexer): void => {
   if (lexer.text[lexer.at] === "#") {
-    lexer.at += lengthAt(lexer, COMMENT_RE);
+    lexer.at += lengthAt(
+      lexer,
+      lexer.backticks > 0 ? COMMENT_IN_BACKTICKS_RE : COMMENT_RE
+    );
   }
 };
 
@@ -961,6 +970,7 @@ export const readShellScript = (
 
   const lexer: Lexer = {
     at: 0,
+    backticks: 0,
     commands: [script],
     events: [],
     frames: [script],
