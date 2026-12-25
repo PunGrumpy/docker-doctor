@@ -3,7 +3,6 @@
 // hostile RUN can nest thousands of `$(`.
 
 import { withoutLineEnd } from "./dockerfile-directives";
-import { isHeredocEnd } from "./dockerfile-parser";
 import type { HeredocOpener } from "./dockerfile-parser";
 
 export interface ShellCommand {
@@ -731,36 +730,38 @@ const isContinued = (line: string): boolean => {
   return (line.length - start) % 2 === 1;
 };
 
-// A continued line can still say the start of the name that closes the heredoc.
-// Anything else is dropped, so a long chain of continued lines takes linear time.
-const startOfEnd = (
-  said: string,
-  { name, stripTabs }: Heredoc
-): string | undefined => {
-  const start = stripTabs ? said.replace(/^\t+/u, "") : said;
+// How much of the name that closes the heredoc is said up to this line, when the
+// continued lines in front of it said the first `said` characters. Only the new part
+// is compared, so a long name on many lines takes linear time.
+const readEnd = (
+  line: string,
+  { name, stripTabs }: Heredoc,
+  said: number
+): number | undefined => {
+  const text = said === 0 && stripTabs ? line.replace(/^\t+/u, "") : line;
 
-  return name.startsWith(start) ? start : undefined;
+  return name.startsWith(text, said) ? said + text.length : undefined;
 };
 
 const skipHeredoc = (lexer: Lexer, heredoc: Heredoc): void => {
   const { text } = lexer;
-  let before: string | undefined = "";
+  let said: number | undefined = 0;
   let isOpen = true;
 
   while (isOpen && lexer.at < text.length) {
     const lineBreak = text.indexOf("\n", lexer.at);
     const end = lineBreak === -1 ? text.length : lineBreak;
     const line = withoutLineEnd(text.slice(lexer.at, end));
+    const isJoined = !heredoc.isQuoted && isContinued(line);
     lexer.at = end + 1;
 
-    if (!heredoc.isQuoted && isContinued(line)) {
-      before =
-        before === undefined
-          ? undefined
-          : startOfEnd(before + line.slice(0, -1), heredoc);
-    } else {
-      isOpen = before === undefined || !isHeredocEnd(before + line, heredoc);
-      before = "";
+    if (said !== undefined) {
+      said = readEnd(isJoined ? line.slice(0, -1) : line, heredoc, said);
+    }
+
+    if (!isJoined) {
+      isOpen = said !== heredoc.name.length;
+      said = 0;
     }
   }
 };
