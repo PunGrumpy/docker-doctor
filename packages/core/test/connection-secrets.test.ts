@@ -99,6 +99,13 @@ const HOLDING = [
   `app:p@/a,b:${SECRET}@tcp(db:3306)/app`,
   `jdbc:oracle:thin:app/${SECRET}@//db:1521/app`,
   `jdbc:oracle:thin:app/${SECRET}@db:1521:app`,
+  `jdbc:oracle:thin:app/p@${SECRET}@//db:1521/app`,
+  `jdbc:oracle:thin:app/${SECRET}@/b@db:1521:app`,
+  `jdbc:oracle:thin:app/"p@ ${SECRET}"@//db:1521/app`,
+  `jdbc:oracle:thin:app/p@ ${SECRET}@//db:1521/app`,
+  `jdbc:oracle:thin:app/a ${SECRET}@//db:1521/app`,
+  `jdbc:oracle:thin:a/\${PW}@//a/x,jdbc:oracle:thin:a/${SECRET}@//b/x`,
+  `{"url":"jdbc:oracle:thin:app/${SECRET}@\${DB_HOST}:1521/app","mail":"ops@example.com"}`,
   `root:@tcp(a:3306)/app_%s,app:${SECRET}@tcp(b:3306)/app_%s`,
   `ro@tcp(a:3306)/app,app:${SECRET}@tcp(b:3306)/app`,
   `app:${SECRET}@tcp(a:3306)/app,app:${SECRET}@\${REPLICA}`,
@@ -153,6 +160,9 @@ const HOLDING_NONE = [
   "jdbc:oracle:thin:@/XEPDB1",
   "jdbc:oracle:thin:@(DESCRIPTION=(ADDRESS=(HOST=db)(PORT=1521))(CONNECT_DATA=(SID=x)))",
   `jdbc:oracle:thin:\${DB_USER}/\${PW}@//\${ORACLE_HOST}:1521/XEPDB1`,
+  `jdbc:oracle:thin:a/\${PW}@//a/x,jdbc:oracle:thin:a/\${PW}@//b/x`,
+  'jdbc:oracle:thin:a/"<password>"@//db:1521/app?mail=ops@example.com',
+  '{"url":"jdbc:oracle:thin:app/<password>@//db:1521/app","mail":"ops@example.com"}',
   `app:\${PW}@tcp(\${A}:3306)/app,ro@tcp(b)/app`,
   `app:\${PW}@tcp(\${A}:3306)/app;ro@tcp(b)/app`,
   "root:@tcp(a:3306)/app,root:@tcp(b:3306)/app",
@@ -196,6 +206,16 @@ describe.each(KINDS)("a value in a $kind", ({ report, show, write }) => {
   });
 });
 
+test.each(["hunter2", '"hunter2"'])(
+  "the password %s in front of a variable is no label",
+  (password) => {
+    const value = `jdbc:oracle:thin:app/${password}@\${HOST}:1521/app?mail=ops@example.com`;
+
+    expect(COMPOSE.report(COMPOSE.write(value))).toHaveLength(1);
+    expect(COMPOSE.show(COMPOSE.write(value))).not.toContain("hunter2");
+  }
+);
+
 test("the name of a file that holds a connection string is no secret", () => {
   expect(
     COMPOSE.report(
@@ -217,6 +237,8 @@ test("200,000 characters of pairs are read in linear time", () => {
     ",a:b@/",
     "@tcp(a)/,",
     "jdbc:oracle:thin:a/",
+    "jdbc:oracle:thin:a/@",
+    'jdbc:oracle:thin:a/"@',
     "@/",
     "password",
     '"a\\"',

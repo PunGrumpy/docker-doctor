@@ -236,19 +236,40 @@ const findGoSecret = (text: string): SecretPlace[] => {
     : [];
 };
 
-const ORACLE_RE =
-  /jdbc:oracle:[a-z\d]{1,9}:[^\s/:@]{1,128}\/(?<password>[^\s@]{1,256})@/giu;
+const ORACLE_USER_RE = /jdbc:oracle:[a-z\d]{1,9}:[^\s/:@]{1,128}\//giu;
+
+// Up to the first `@`. A blank needs quotes, which a Dockerfile takes out, so without
+// them the `//` of the address has to follow.
+const ORACLE_PASSWORD_RE = /^(?:"[^"]*"|[^\s@]*|[^"'@\n]*(?=@\/\/))(?=@)/u;
+
+const NEXT_QUOTE_RE = /(?<!\\)["']|$/u;
+const NEXT_BLANK_RE = /\s|$/u;
+
+// Where the address of the database starts. The password may hold an `@` too.
+const startOfAddress = (text: string): number => {
+  const rest = text.slice(0, text.search(NEXT_QUOTE_RE));
+
+  return Math.max(
+    rest.slice(0, rest.search(NEXT_BLANK_RE)).lastIndexOf("@"),
+    rest.lastIndexOf("@//")
+  );
+};
 
 // `jdbc:oracle:thin:app/hunter2@//db:1521/app`.
-const findOracleSecrets = (text: string): SecretPlace[] =>
-  findMatches(text, ORACLE_RE).flatMap(({ 0: match, groups, index }) => {
-    const { password = "" } = groups ?? {};
-    const end = index + match.length - 1;
+const findOracleSecrets = (text: string): SecretPlace[] => {
+  const users = [...findMatches(text, ORACLE_USER_RE)];
 
-    return isLiteralPassword(password)
-      ? [{ end, start: end - password.length }]
+  return users.flatMap(({ 0: user, index }, at) => {
+    const start = index + user.length;
+    const rest = text.slice(start, users[at + 1]?.index);
+    const password = ORACLE_PASSWORD_RE.exec(rest)?.[0] ?? "";
+    const end = password.length + startOfAddress(rest.slice(password.length));
+
+    return isLiteralPassword(password.replaceAll('"', ""))
+      ? [{ end: start + end, start }]
       : [];
   });
+};
 
 /**
  * The secrets that a value holds under names of its own, whatever the key of the
