@@ -84,6 +84,7 @@ const FLAT_WORDS: readonly Text[] = [
   (writer) => `\${x:-"${pick(writer, TEXTS)}"}`,
   (writer) => `"\${x:-it's $(${mark(writer)})}"`,
   (writer) => `\`${mark(writer)}\``,
+  (writer) => `\`${mark(writer)} # it's; decoy\``,
 ];
 
 // The line break ends a comment or a heredoc in front of the bracket.
@@ -170,8 +171,16 @@ interface Heredoc {
   opener: string;
 }
 
-// In front of the line that closes it, a line that a backslash joins with the next one
-// hides that next one, unless the name of the heredoc has a quote.
+const BODY_OUTPUTS = [
+  "$(@)",
+  "it's \"$( @ | @\n)",
+  "`@`",
+  `\${x:-it's $(@)}`,
+  "$(cat <<A\nit's; decoy $(@)\nA\n)",
+];
+
+// Unless the name of a heredoc has a quote, a shell runs each `$( )` in the body, and a
+// line that ends in a backslash hides the next one, even the one with the name.
 const writeHeredoc = (writer: Writer): Heredoc => {
   writer.heredocs += 1;
 
@@ -185,6 +194,7 @@ const writeHeredoc = (writer: Writer): Heredoc => {
           ...several(writer, () => pick(writer, TEXTS)),
           "it's \\",
           name,
+          pick(writer, BODY_OUTPUTS).replaceAll("@", () => mark(writer)),
           "decoy",
         ]
       : [...several(writer, () => pick(writer, RAW_TEXTS)), "decoy \\"];
