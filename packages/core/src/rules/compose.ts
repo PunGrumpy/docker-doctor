@@ -1,6 +1,7 @@
 import {
   composeField,
   isComposeMapping,
+  isComposeNumber,
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
@@ -20,6 +21,7 @@ import {
   composeContainers,
   composeServices,
   isProviderService,
+  startedContainers,
 } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
 
@@ -47,6 +49,28 @@ export const noVersionKey: ComposeRule = {
   message: "Remove the `version` key from the Compose file",
 };
 
+// The number in front of a unit, as in `512m`.
+const AMOUNT = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)/u;
+
+// Compose drops a limit of zero from the project, and the Engine applies one
+// only above zero (moby `daemon/daemon_unix.go`, `getMemoryResources` and
+// `getCPUResources`), so `mem_limit: "0"` and `cpu_quota: -1` limit nothing. A
+// variable with no default is set where the project runs, so it counts.
+const setsLimit = (value: ComposeValue | undefined): boolean => {
+  if (isComposeNumber(value)) {
+    return value > 0;
+  }
+
+  if (!isComposeString(value)) {
+    return Boolean(value);
+  }
+
+  const resolved = applyFoldsAndDefaults(value).trim();
+  const amount = AMOUNT.exec(resolved)?.[0];
+
+  return amount === undefined ? value.trim() !== "" : Number(amount) > 0;
+};
+
 export const requireResourceLimits: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -65,14 +89,14 @@ export const requireResourceLimits: ComposeRule = {
       const hasDeployLimits = [
         composeField(limits, "cpus"),
         composeField(limits, "memory"),
-      ].some(Boolean);
+      ].some(setsLimit);
 
       // Pre-`deploy` spelling of the same limits, still in the spec.
       const hasServiceLevelLimits = [
         config.mem_limit,
         config.cpus,
         config.cpu_quota,
-      ].some(Boolean);
+      ].some(setsLimit);
 
       if (!(hasDeployLimits || hasServiceLevelLimits)) {
         diagnostics.push(
@@ -96,13 +120,22 @@ export const requireResourceLimits: ComposeRule = {
   message: "Define resource limits for services",
 };
 
+// Every container of a project by the path of its service, job or step.
+const containersByPath = (project: ComposeValue): Map<string, ComposeMapping> =>
+  new Map(
+    composeContainers(project).map(({ config, path }) => [
+      path.join("/"),
+      config,
+    ])
+  );
+
 // The services some service waits on to finish (`condition:
 // service_completed_successfully`). They are one-shot jobs, and a restart
 // policy such as `restart: always` would run them again forever.
 const oneShotServices = (project: ComposeValue): Set<string> => {
   const oneShot = new Set<string>();
 
-  for (const [, config] of composeServices(project)) {
+  for (const { config } of composeContainers(project)) {
     const { depends_on: dependsOn } = config;
 
     if (!isComposeMapping(dependsOn)) {
@@ -233,32 +266,53 @@ const dependenciesWithoutHealthcheck = (
 const withoutHealthcheckHelp = (dependencies: readonly string[]): string =>
   `No \`healthcheck\` is set on \`${dependencies.join("`, `")}\`. Unless the image sets a \`HEALTHCHECK\`, \`condition: service_healthy\` stops \`docker compose up\` with an error. Add a \`healthcheck\` first, then use \`condition: service_healthy\`. A one-shot job that exits fits \`condition: service_completed_successfully\`, and \`condition: service_started\` waits only for the container to start, as the list does now.`;
 
+// The entries that wait for a start only. Compose turns the list into a mapping
+// to merge it with the one of the other file, which can give an entry a
+// condition.
+const withoutCondition = (
+  dependsOn: readonly ComposeValue[],
+  merged: ComposeValue | undefined
+): readonly ComposeValue[] =>
+  isComposeMapping(merged)
+    ? dependsOn.filter((dependency) => {
+        const condition = isComposeString(dependency)
+          ? composeField(merged[dependency], "condition")
+          : undefined;
+
+        return condition === undefined || condition === "service_started";
+      })
+    : dependsOn;
+
 export const useDependsOnCondition: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
     const project = context?.project ?? composeContent;
     const services = new Map(composeServices(project));
+    const merged = containersByPath(project);
     const diagnostics: Diagnostic[] = [];
 
-    for (const [name, config] of composeServices(composeContent)) {
-      if (
-        isComposeSequence(config.depends_on) &&
-        namesOrdinaryService(config.depends_on, services)
-      ) {
-        const missing = dependenciesWithoutHealthcheck(
-          config.depends_on,
-          services
-        );
+    for (const { config, path, subject } of composeContainers(composeContent)) {
+      if (!isComposeSequence(config.depends_on)) {
+        continue;
+      }
+
+      const dependsOn = withoutCondition(
+        config.depends_on,
+        merged.get(path.join("/"))?.depends_on
+      );
+
+      if (namesOrdinaryService(dependsOn, services)) {
+        const missing = dependenciesWithoutHealthcheck(dependsOn, services);
 
         diagnostics.push(
           createDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
-            `Service '${name}' uses shorthand depends_on list. This only checks if containers are started, not if they are ready/healthy.`,
+            `${subject} uses shorthand depends_on list. This only checks if containers are started, not if they are ready/healthy.`,
             missing.length > 0 ? withoutHealthcheckHelp(missing) : this.help,
-            context?.locate?.(["services", name, "depends_on"]) ??
-              context?.locate?.(["services", name])
+            context?.locate?.([...path, "depends_on"]) ??
+              context?.locate?.(path)
           )
         );
       }
@@ -287,7 +341,7 @@ const pullPolicy = ({ pull_policy: policy }: ComposeMapping): string =>
 const builtImages = (project: ComposeValue): Set<string> => {
   const built = new Set<string>();
 
-  for (const [, config] of composeServices(project)) {
+  for (const { config } of composeContainers(project)) {
     if (
       config.build !== undefined &&
       config.build !== null &&
@@ -320,9 +374,9 @@ export const pinServiceImage: ComposeRule = {
     const diagnostics: Diagnostic[] = [];
     const project = context?.project ?? composeContent;
     const built = builtImages(project);
-    const merged = new Map(composeServices(project));
+    const merged = containersByPath(project);
 
-    for (const { config, label, path } of composeContainers(composeContent)) {
+    for (const { config, path, subject } of startedContainers(composeContent)) {
       const { image } = config;
 
       // With `build:` present, `image` only names the locally built
@@ -331,14 +385,14 @@ export const pinServiceImage: ComposeRule = {
         continue;
       }
 
-      const [, service, ...step] = path;
+      const [root, name, ...step] = path;
 
       // A step takes the service's policy unless it sets one. The other file
       // of a pair can set the service's.
       const policyHolder =
         step.length > 0 && isComposeString(config.pull_policy)
           ? config
-          : (merged.get(String(service)) ?? config);
+          : (merged.get(`${root}/${name}`) ?? config);
 
       const resolved = applyFoldsAndDefaults(image);
       const ref = parseImageRef(resolved);
@@ -358,8 +412,8 @@ export const pinServiceImage: ComposeRule = {
 
         const detail =
           resolved === image
-            ? `Service ${label} image '${image}' ${problem}.`
-            : `Service ${label} image '${image}' resolves to '${resolved}' by default, which ${problem}.`;
+            ? `${subject} image '${image}' ${problem}.`
+            : `${subject} image '${image}' resolves to '${resolved}' by default, which ${problem}.`;
 
         diagnostics.push(
           createDiagnostic(

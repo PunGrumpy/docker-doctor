@@ -31,11 +31,12 @@ import {
 } from "../rules/compose-security";
 import {
   composeServices,
+  CONTAINER_ROOTS,
   extendsParents,
   isProviderService,
   resolveExtends,
 } from "../rules/compose-services";
-import type { ParentOf } from "../rules/compose-services";
+import type { ContainerRoot, ParentOf } from "../rules/compose-services";
 import { allComposeRules } from "../rules/index";
 import type {
   ComposeLocator,
@@ -47,6 +48,7 @@ import type {
 } from "../types/index";
 import { isAnalyzableCompose } from "./analyzable";
 import { withDotEnv } from "./compose-dotenv";
+import { extendOwnFile } from "./compose-own-file";
 import { resolveSeverity } from "./resolve-severity";
 
 interface RuleSettings {
@@ -238,18 +240,15 @@ const memoByPath = <Value>(
   };
 };
 
-// A setting a service inherits through `extends` is written on a service it
-// extends. This maps the setting's path on the merged service to its path on
-// the service of `document` that writes it. What one finding looks up is kept
-// for the next, or thousands of services would take time quadratic in their
-// number.
-const writtenPaths = (
-  document: ComposeValue
+// The written paths of the entries of one section.
+const writtenPathsIn = (
+  document: ComposeValue,
+  root: ContainerRoot
 ): ((path: LocatorPath) => LocatorPath) => {
-  const parentOf = extendsParents(document);
+  const parentOf = extendsParents(document, root);
 
   const writtenBy = (service: string, keys: ComposePath) =>
-    settingAt(document, ["services", service, ...keys]);
+    settingAt(document, [root, service, ...keys]);
 
   const writers = memoByPath((keys) =>
     inheritedLookup<string>(parentOf, (service, inherited) => {
@@ -262,7 +261,7 @@ const writtenPaths = (
   const lists = memoByPath((keys) =>
     inheritedLookup<ListEntry<string>[]>(parentOf, (service, inherited) =>
       mergeListed(inherited, entriesFrom(writtenBy(service, keys), service), [
-        "services",
+        root,
         service,
         ...keys,
       ])
@@ -270,9 +269,9 @@ const writtenPaths = (
   );
 
   return (path) => {
-    const [root, name, ...setting] = path;
+    const [, name, ...setting] = path;
 
-    if (root !== "services" || name === undefined || setting.length === 0) {
+    if (name === undefined || setting.length === 0) {
       return path;
     }
 
@@ -284,7 +283,7 @@ const writtenPaths = (
     );
 
     if (listEnd === -1) {
-      return ["services", writers(keys)(service) ?? name, ...setting];
+      return [root, writers(keys)(service) ?? name, ...setting];
     }
 
     const entry = lists(keys)(service)?.[Number(setting[listEnd])];
@@ -292,13 +291,29 @@ const writtenPaths = (
     return entry === undefined
       ? path
       : [
-          "services",
+          root,
           entry.from,
           ...keys,
           entry.position,
           ...setting.slice(listEnd + 1),
         ];
   };
+};
+
+// A setting a service inherits through `extends` is written on a service it
+// extends. This maps the setting's path on the merged service to its path on
+// the service of `document` that writes it. What one finding looks up is kept
+// for the next, or thousands of services would take time quadratic in their
+// number.
+const writtenPaths = (
+  document: ComposeValue
+): ((path: LocatorPath) => LocatorPath) => {
+  const pathsByRoot = new Map<
+    string | number,
+    (path: LocatorPath) => LocatorPath
+  >(CONTAINER_ROOTS.map((root) => [root, writtenPathsIn(document, root)]));
+
+  return (path) => pathsByRoot.get(path[0] ?? "")?.(path) ?? path;
 };
 
 const locateWriters = (
@@ -335,12 +350,13 @@ export const runComposeRules = (
     return [];
   }
 
-  const content = withDotEnv(dotenv)(composeContent);
+  const content = extendOwnFile(withDotEnv(dotenv)(composeContent), file);
   const input = { content, locate: locateWriters(locate, content) };
+  const asWritten = extendOwnFile(composeContent, file);
 
   const written = {
-    content: composeContent,
-    locate: locateWriters(locate, composeContent),
+    content: asWritten,
+    locate: locateWriters(locate, asWritten),
   };
 
   return applyRules(
@@ -726,11 +742,46 @@ const locateOwnValues =
       : locateNearest(locate, source.path);
   };
 
+// The images the project pulls because the override takes away the `build` that
+// made them. Neither file shows one on its own: the base builds the image, and
+// the override does not name it. The tag that removes the build stands for it.
+const unbuiltImages = (
+  project: ComposeValue,
+  base: ComposeSource,
+  override: ComposeSource
+): RuleInput => {
+  const removed = removedByOverride(
+    [["build"]],
+    base.compose.document,
+    override.compose.replacedPaths
+  );
+
+  const named = composeField(override.compose.document, "services");
+
+  const services = composeServices(project).flatMap(
+    ([name, { build, image, pull_policy: policy = null }]) =>
+      removed.has(name) &&
+      build === undefined &&
+      composeField(composeField(named, name), "image") === undefined
+        ? [[name, { image, pull_policy: policy }] as const]
+        : []
+  );
+
+  const locate = locateRemovals(override.locate, removed);
+
+  return {
+    content: { services: Object.fromEntries(services) },
+    locate: locate && ((path) => locate(path.slice(0, 2))),
+    project,
+  };
+};
+
 const inputsFor =
   (
     source: ComposeSource,
     project: ComposeValue,
-    merged: ReadonlyMap<ComposeRule, RuleInput>
+    merged: ReadonlyMap<ComposeRule, RuleInput>,
+    unbuilt?: RuleInput
   ): InputFor =>
   (rule) => {
     const input = merged.get(rule);
@@ -739,10 +790,28 @@ const inputsFor =
       return [input];
     }
 
-    return PROJECT_LOOKUP_RULES.has(rule)
-      ? [{ ...ownInput(source), project }]
-      : documentInputs(source);
+    if (!PROJECT_LOOKUP_RULES.has(rule)) {
+      return documentInputs(source);
+    }
+
+    const own = { ...ownInput(source), project };
+
+    return rule === pinServiceImage && unbuilt !== undefined
+      ? [own, unbuilt]
+      : [own];
   };
+
+const mapDocuments = (
+  source: ComposeSource,
+  read: (document: ComposeValue) => ComposeValue
+): ComposeSource => ({
+  ...source,
+  compose: {
+    ...source.compose,
+    document: read(source.compose.document),
+    documents: source.compose.documents.map((document) => read(document)),
+  },
+});
 
 const withExtendsResolved = (compose: ComposeFile): ComposeFile => ({
   ...compose,
@@ -820,11 +889,49 @@ const pairInputs = (
 
   return [
     inputsFor(base, project, baseInputs),
-    inputsFor(override, project, overrideInputs),
+    inputsFor(
+      override,
+      project,
+      overrideInputs,
+      unbuiltImages(project, base, override)
+    ),
   ];
 };
 
-const sharesService = (base: ComposeSource, overlay: ComposeSource) => {
+const RESOURCE_ROOTS = ["configs", "secrets", "volumes"];
+
+// An overlay with no services of its own can still change what the base's
+// services mount, through a volume, config or secret both files name.
+const sharesResource = (base: ComposeValue, overlay: ComposeValue): boolean =>
+  composeServices(overlay).length === 0 &&
+  RESOURCE_ROOTS.some((root) => {
+    const inBase = composeField(base, root);
+    const inOverlay = composeField(overlay, root);
+
+    return (
+      isComposeMapping(inBase) &&
+      isComposeMapping(inOverlay) &&
+      Object.keys(inOverlay).some((name) => name in inBase)
+    );
+  });
+
+const extendsBase = (base: ComposeSource, overlay: ComposeSource): boolean => {
+  if (sharesResource(base.compose.document, overlay.compose.document)) {
+    return true;
+  }
+
+  const jobs = new Set(
+    composeServices(base.compose.document, "jobs").map(([name]) => name)
+  );
+
+  if (
+    composeServices(overlay.compose.document, "jobs").some(([name]) =>
+      jobs.has(name)
+    )
+  ) {
+    return true;
+  }
+
   const inBase = new Set(
     composeServices(base.compose.document).map(([name]) => name)
   );
@@ -860,8 +967,8 @@ const pairedInputs = (
   }
 
   // `-f base -f overlay` loads no default override, and the base keeps the
-  // input it has without the overlay. An overlay that names none of the
-  // base's services, or of the services its base includes, is likely a
+  // input it has without the overlay. An overlay whose services are
+  // none of the base's, nor of the ones its base includes, is likely a
   // project of its own, so it is judged alone.
   for (const { base, overlay } of pairNamedOverlays(
     sources.map((source) => source.file)
@@ -872,7 +979,7 @@ const pairedInputs = (
     if (
       baseSource === undefined ||
       overlaySource === undefined ||
-      !sharesService(baseSource, overlaySource)
+      !extendsBase(baseSource, overlaySource)
     ) {
       continue;
     }
@@ -896,20 +1003,18 @@ export const runComposeFiles = (
   settings: RuleSettings = {},
   onWarning?: (message: string) => void
 ): Map<string, Diagnostic[]> => {
-  const reads = sources.map((written) => {
-    const interpolate = withDotEnv(written.dotenv);
-    const { compose } = written;
+  const reads = sources.map((parsed) => {
+    const { dotenv, file } = parsed;
+    const interpolate = withDotEnv(dotenv);
 
-    const source: ComposeSource = {
-      ...written,
-      compose: {
-        ...compose,
-        document: interpolate(compose.document),
-        documents: compose.documents.map((document) => interpolate(document)),
-      },
+    return {
+      source: mapDocuments(parsed, (document) =>
+        extendOwnFile(interpolate(document), file)
+      ),
+      written: mapDocuments(parsed, (document) =>
+        extendOwnFile(document, file)
+      ),
     };
-
-    return { source, written };
   });
 
   const paired = pairedInputs(

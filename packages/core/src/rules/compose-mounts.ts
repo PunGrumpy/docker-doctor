@@ -1,5 +1,6 @@
 import path from "node:path";
 
+import { resolveHostVariables } from "../parsers/compose-host-variables";
 import {
   composeField,
   isComposeMapping,
@@ -28,8 +29,6 @@ const HOME_INTERPOLATION = /\$\{HOME\}|\$HOME(?!\w)/gu;
 // `$PWD` is the directory Compose was started from, usually the project
 // directory, so `$PWD` and `${PWD}` are read as `.`.
 const PWD_INTERPOLATION = /\$\{PWD\}|\$PWD(?!\w)/gu;
-
-const LEADING_INTERPOLATION_RE = /^\$(?:\{[^}]*\}|[A-Za-z_]\w*)/u;
 
 // Each pass resolves the innermost `${...}` of a nested default such as
 // `${A:-${B:-x}}`. The cap keeps a value nested thousands deep linear.
@@ -116,7 +115,10 @@ export interface VolumeMount {
   target?: string;
   /** `:ro` in the short syntax, `read_only: true` in the long syntax. */
   readOnly: boolean;
-  /** Long-syntax `type`; the short syntax leaves it out. */
+  /**
+   * Long-syntax `type`. The short syntax leaves it out, and one that depends
+   * on a variable is unknown. The source then tells a path from a name.
+   */
   type?: string;
 }
 
@@ -154,7 +156,7 @@ export const volumeMount = (
     }
 
     return {
-      readOnly: shortSyntaxReadOnly(mode),
+      readOnly: shortSyntaxReadOnly(mode && applyNestedDefaults(mode)),
       source,
       target,
     };
@@ -165,7 +167,7 @@ export const volumeMount = (
       readOnly: isComposeTrue(composeField(volume, "read_only")),
       source: stringOrUndefined(composeField(volume, "source")),
       target: stringOrUndefined(composeField(volume, "target")),
-      type: stringOrUndefined(composeField(volume, "type")),
+      type: resolvedComposeString(composeField(volume, "type")),
     };
   }
 
@@ -178,7 +180,8 @@ export const volumeMount = (
  * not a bind mount (named volume, tmpfs, anonymous volume) or when the
  * source starts with an interpolation that has no default. A source such as
  * `${DATA_DIR}/pg` names no known host location, so no rule can say whether
- * it is inside the project.
+ * it is inside the project. Further on in the path, such a variable stays as
+ * a segment of its own, so `/var/lib/${APP}` is not `/var/lib`.
  */
 export const bindMountSource = (mount: VolumeMount): string | undefined => {
   if (mount.type !== undefined && mount.type !== "bind") {
@@ -189,21 +192,9 @@ export const bindMountSource = (mount: VolumeMount): string | undefined => {
     return undefined;
   }
 
-  const withDefaults = applyFoldsAndDefaults(mount.source);
+  const resolved = resolveHostVariables(mount.source).replaceAll("\\", "/");
 
-  if (LEADING_INTERPOLATION_RE.test(withDefaults)) {
-    return undefined;
-  }
-
-  const resolved = withDefaults
-    .replace(INTERPOLATION_WITHOUT_DEFAULT, "")
-    .replaceAll("\\", "/");
-
-  if (resolved === "" || !PATH_LIKE.test(resolved)) {
-    return undefined;
-  }
-
-  return resolved;
+  return PATH_LIKE.test(resolved) ? resolved : undefined;
 };
 
 /** The named volume an entry mounts, with interpolation defaults applied. */
@@ -245,8 +236,17 @@ export const volumeBindMount = (
     : undefined;
 };
 
+// Compose joins what follows `~` to the home directory, so `~/..` is `/home`.
+// `~` stands in for the name of the user, which no path in a file repeats.
+const HOME_PREFIX = /^~(?=\/|$)/u;
+
+// macOS keeps `/etc` and `/var` below `/private` and links them from the root.
+const MACOS_PRIVATE = /^\/private(?=\/(?:etc|var)(?:\/|$))/u;
+
 const normalizeHostPath = (hostPath: string): string => {
-  const collapsed = path.posix.normalize(hostPath);
+  const collapsed = path.posix
+    .normalize(hostPath.replace(HOME_PREFIX, "/home/~"))
+    .replace(MACOS_PRIVATE, "");
 
   return collapsed.length > 1
     ? collapsed.replace(/(?<!\/)\/+$/u, "")
@@ -273,8 +273,17 @@ const isDockerSocketTarget = (target: string): boolean =>
 // lets the container connect to the socket.
 const DOCKER_SOCKET_DIRECTORIES = new Set(["/run", "/var/run"]);
 
-/** A mount of the socket itself, or of the directory that holds it. */
-export type DockerSocketMount = "socket" | "directory";
+// The sockets of Podman and containerd by the end of their paths, for a path
+// whose start is unknown, such as `${XDG_RUNTIME_DIR}/podman/podman.sock`. One
+// with a known start lies in a system or hidden directory, which
+// no-broad-bind-mount reports.
+const ENGINE_SOCKET = /\/(?:containerd\/containerd|podman\/podman)\.sock$/u;
+
+/**
+ * A mount of the Docker socket itself, of the directory that holds it, or of
+ * the socket of another container engine.
+ */
+export type DockerSocketMount = "socket" | "directory" | "engine";
 
 /**
  * How the entry hands the container the Docker socket: a bind mount of the
@@ -325,10 +334,14 @@ export const dockerSocketMount = (
 
   const remainder = resolveInterpolationDefaults(mount.source);
 
-  return isDockerSocketPath(remainder) ||
+  if (
+    isDockerSocketPath(remainder) ||
     (remainder === "" && isDockerSocketTarget(target))
-    ? "socket"
-    : undefined;
+  ) {
+    return "socket";
+  }
+
+  return ENGINE_SOCKET.test(remainder) ? "engine" : undefined;
 };
 
 const WINDOWS_DRIVE_ROOT = /^[A-Za-z]:\/?$/u;
@@ -358,8 +371,11 @@ const SYSTEM_DIRECTORIES = [
   "/boot",
   "/run",
   "/var/lib/containerd",
+  "/var/lib/containers",
   "/var/lib/docker",
+  "/var/lib/kubelet",
   "/var/run",
+  "/var/snap/docker",
 ] as const;
 
 // Directories whose children are ordinary application paths. `/var/www` and
@@ -373,6 +389,11 @@ const USER_HOME_DIRECTORY = /^\/(?:home|Users)\/[^/.][^/]*/u;
 // Docker Desktop for Windows mounts `C:\Users\alice`, the Windows spelling of
 // `/Users/alice`. Windows paths ignore case, so `c:/users` is the same one.
 const WINDOWS_USERS_DIRECTORY = /^[a-z]:\/users(?=\/|$)/iu;
+
+// The `C:` drive as WSL, Docker Desktop's VM and Git Bash name it. Another
+// letter can be an ordinary directory of a Linux host.
+const MOUNTED_WINDOWS_DRIVE =
+  /^(?:\/mnt|\/host_mnt|\/run\/desktop\/mnt\/host)?\/c(?=\/|$)/iu;
 
 const startsWithDirectory = (hostPath: string, directory: string): boolean =>
   hostPath === directory || hostPath.startsWith(`${directory}/`);
@@ -394,15 +415,19 @@ export const isReadOnlyExemptHostPath = (
   mount.readOnly &&
   READ_ONLY_EXEMPT_HOST_PATHS.has(normalizeHostPath(hostPath));
 
+const foldHostPath = (hostPath: string): string =>
+  normalizeHostPath(hostPath)
+    .replace(MOUNTED_WINDOWS_DRIVE, "C:")
+    .replace(WINDOWS_USERS_DIRECTORY, "/Users")
+    .replace(USER_HOME_DIRECTORY, "~");
+
 /**
  * Classifies where on the host a bind-mount source points. `project` is a
  * relative path that stays inside the Compose project directory; everything
  * else reaches outside it.
  */
 export const classifyHostPath = (hostPath: string): HostPathScope => {
-  const normalized = normalizeHostPath(hostPath)
-    .replace(WINDOWS_USERS_DIRECTORY, "/Users")
-    .replace(USER_HOME_DIRECTORY, "~");
+  const normalized = foldHostPath(hostPath);
 
   if (normalized === "~") {
     return "home";
@@ -448,4 +473,47 @@ export const classifyHostPath = (hostPath: string): HostPathScope => {
   }
 
   return "host";
+};
+
+// Directories of a home that hold keys, tokens and the configuration of
+// other tools.
+const HOME_CREDENTIAL_DIRECTORIES = [
+  "~/.aws",
+  "~/.azure",
+  "~/.config",
+  "~/.config/gcloud",
+  "~/.docker",
+  "~/.gnupg",
+  "~/.kube",
+  "~/.ssh",
+];
+
+const BROAD_DIRECTORIES: ReadonlySet<string> = new Set([
+  "/",
+  "~",
+  ...EXACT_SYSTEM_DIRECTORIES,
+  ...HOME_CREDENTIAL_DIRECTORIES,
+  ...SYSTEM_DIRECTORIES,
+]);
+
+const BROAD_PATHS = [
+  /\.sock$/u,
+  /^\.\.(?:\/\.\.)*$/u,
+  /^\/(?:proc|sys)\//u,
+  WINDOWS_DRIVE_ROOT,
+];
+
+/**
+ * Whether a host path outside the project names a socket or a directory known
+ * to be broad. A config or a secret stands for one file, and `~/.npmrc`,
+ * `../db.txt` and `/etc/ssl/private/site.key` are ordinary ones. The path does
+ * not say whether another name is a file, so such a name is not judged.
+ */
+export const isBroadDirectoryOrSocket = (hostPath: string): boolean => {
+  const folded = foldHostPath(hostPath);
+
+  return (
+    BROAD_DIRECTORIES.has(folded) ||
+    BROAD_PATHS.some((pattern) => pattern.test(folded))
+  );
 };
