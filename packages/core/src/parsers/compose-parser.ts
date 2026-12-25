@@ -24,6 +24,7 @@ import { isComposeMapping, isComposeValue } from "./compose-value";
 import type { YamlText } from "./go-yaml";
 import { isBinary, parseComposeYaml } from "./go-yaml";
 import { refuseBrokenDockerfiles } from "./inline-dockerfile";
+import { checkDepth } from "./yaml-depth";
 import { findOtherReading } from "./yaml-other-reading";
 import type { AliasTargets } from "./yaml-to-js";
 import {
@@ -214,10 +215,6 @@ const MAX_EXPANDED_VALUES = 1_000_000;
 const allowedRepeatedShare = (values: number): number => {
   if (values <= SHRINK_FROM_VALUES) {
     return LARGEST_REPEATED_SHARE;
-  }
-
-  if (values >= SHRINK_TO_VALUES) {
-    return SMALLEST_REPEATED_SHARE;
   }
 
   const progress =
@@ -460,6 +457,7 @@ const readDocument = (
 
     const targets = findAliasTargets(doc);
 
+    checkDepth(doc, targets);
     replacedPaths = scanDocument(doc, targets).map(({ path }) => path);
     // Counted after the scan has dropped the `!reset` values, as compose-go
     // counts them.

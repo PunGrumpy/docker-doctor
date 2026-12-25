@@ -115,7 +115,7 @@ type YamlScalar = string | number | boolean | bigint | symbol | null | Date;
 
 export type YamlValue = YamlScalar | YamlValue[] | YamlObject;
 
-export interface YamlObject {
+interface YamlObject {
   [name: string]: YamlValue;
   [name: symbol]: YamlValue;
 }

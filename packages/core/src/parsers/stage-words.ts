@@ -19,7 +19,7 @@ export interface StageWord {
   written: string;
 }
 
-export interface StageAdd {
+interface StageAdd {
   /** What `--checksum` holds, or undefined without the flag. */
   checksum: Word | null | undefined;
   line: number;

@@ -20,6 +20,7 @@ import {
   inlineTextOf,
   readInlineDockerfile,
 } from "../parsers/inline-dockerfile";
+import { joinPaths } from "../parsers/posix-path";
 import { builtImageTest, oneShotTest } from "../rules/compose";
 import type { ComposeUnit } from "../rules/compose-services";
 import { startedContainers } from "../rules/compose-services";
@@ -191,7 +192,7 @@ const dockerfilePathOf = (
     OUTSIDE_RE.test(directory) ||
     OUTSIDE_RE.test(name)
     ? undefined
-    : posix.join(posix.dirname(file), directory, name);
+    : joinPaths(posix.dirname(file), directory, name);
 };
 
 // Services can share one text and each pass other arguments. Past this many

@@ -11,7 +11,7 @@ import type { ComposeUnit } from "./compose-services";
 import { startedContainers } from "./compose-services";
 
 /** The host file of a top-level config or secret, in one container. */
-export interface FileMount {
+interface FileMount {
   mount: VolumeMount;
   /** The config or secret, as a message names it. */
   owner: string;

@@ -1,12 +1,12 @@
 import { parseExecForm } from "./exec-form";
 import { scanWords } from "./shell-words";
 
-export interface CopyArgs {
+interface CopyArgs {
   flags: string[];
   operands: string[];
 }
 
-export interface AddArgs {
+interface AddArgs {
   /** What `--checksum=` holds, or undefined without the flag. */
   checksum: string | undefined;
   /**

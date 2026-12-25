@@ -12,12 +12,12 @@ import type {
 // Bump whenever the JSON report shape or the score formula/weights change.
 export const REPORT_SCHEMA_VERSION = 8;
 
-export interface ReportFailure {
+interface ReportFailure {
   file: string;
   message: string;
 }
 
-export interface ReportDiagnostic {
+interface ReportDiagnostic {
   category: RuleCategory;
   file: string;
   // Stays the same across scans while the code the finding points at is
@@ -36,7 +36,7 @@ export interface ReportDiagnostic {
 // A finding that an inline ignore comment hid. It never counts toward the
 // score or the exit code, and it lives in its own array so a consumer cannot
 // count it by accident.
-export interface ReportSuppressed extends ReportDiagnostic {
+interface ReportSuppressed extends ReportDiagnostic {
   reason: string | null;
 }
 

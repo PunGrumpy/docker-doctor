@@ -1,11 +1,10 @@
-import path from "node:path";
-
 import { resolveHostVariables } from "../parsers/compose-host-variables";
 import {
   composeField,
   isComposeMapping,
   isComposeString,
 } from "../parsers/compose-value";
+import { normalizePath } from "../parsers/posix-path";
 import { splitVolumeSpec } from "../parsers/volume-spec";
 import { hasText } from "../text";
 import type { ComposeValue } from "../types/index";
@@ -108,7 +107,7 @@ export const resolveInterpolationDefaults = (value: string): string =>
 
 // Named volumes cannot start with a path prefix, so only path-shaped
 // sources are bind mounts.
-export const PATH_LIKE = /^(?:[/.~]|[A-Za-z]:)/u;
+const PATH_LIKE = /^(?:[/.~]|[A-Za-z]:)/u;
 
 export interface VolumeMount {
   source: string | undefined;
@@ -244,9 +243,9 @@ const HOME_PREFIX = /^~(?=\/|$)/u;
 const MACOS_PRIVATE = /^\/private(?=\/(?:etc|var)(?:\/|$))/u;
 
 const normalizeHostPath = (hostPath: string): string => {
-  const collapsed = path.posix
-    .normalize(hostPath.replace(HOME_PREFIX, "/home/~"))
-    .replace(MACOS_PRIVATE, "");
+  const collapsed = normalizePath(
+    hostPath.replace(HOME_PREFIX, "/home/~")
+  ).replace(MACOS_PRIVATE, "");
 
   return collapsed.length > 1
     ? collapsed.replace(/(?<!\/)\/+$/u, "")
@@ -283,7 +282,7 @@ const ENGINE_SOCKET = /\/(?:containerd\/containerd|podman\/podman)\.sock$/u;
  * A mount of the Docker socket itself, of the directory that holds it, or of
  * the socket of another container engine.
  */
-export type DockerSocketMount = "socket" | "directory" | "engine";
+type DockerSocketMount = "socket" | "directory" | "engine";
 
 /**
  * How the entry hands the container the Docker socket: a bind mount of the
@@ -458,7 +457,7 @@ export const classifyHostPath = (hostPath: string): HostPathScope => {
   }
 
   if (!normalized.startsWith("/")) {
-    // `path.posix.normalize("./src")` yields `src`.
+    // `normalizePath("./src")` yields `src`.
     return "project";
   }
 

@@ -1,16 +1,15 @@
-import nodePath from "node:path";
-
 import {
   composeField,
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
+import { normalizePath } from "../parsers/posix-path";
 import { hasText } from "../text";
 import type { ComposeMapping, ComposeValue } from "../types/index";
 import { resolvedComposeString } from "./compose-mounts";
 
 /** One entry of a service that hands the container raw devices of the host. */
-export interface DeviceRisk {
+interface DeviceRisk {
   /** The entry as a message quotes it. */
   entry: string;
   field: "device_cgroup_rules" | "devices";
@@ -40,7 +39,7 @@ const deviceSource = (device: ComposeValue): string | undefined => {
 };
 
 const deviceRisk = (source: string): string | undefined => {
-  const path = nodePath.posix.normalize(source.trim());
+  const path = normalizePath(source.trim());
 
   if (path === "/dev" || path === "/dev/") {
     return "gives it every device of the host, the raw disks included";

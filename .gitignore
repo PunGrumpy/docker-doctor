@@ -230,3 +230,6 @@ packages/docker-doctor/skill/
 
 # Local implementation plans (scratch handoffs for coding agents)
 plans/
+
+# Faults that packages/core/test/fuzz/run.ts saves
+fuzz-faults

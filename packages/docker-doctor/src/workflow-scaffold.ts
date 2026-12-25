@@ -5,7 +5,7 @@ import { isWriteContained } from "./contained-path";
 
 export const WORKFLOW_RELATIVE_PATH = ".github/workflows/docker-doctor.yml";
 
-export type ScaffoldStatus = "created" | "kept" | "updated";
+type ScaffoldStatus = "created" | "kept" | "updated";
 
 const fileExists = async (filePath: string): Promise<boolean> => {
   try {

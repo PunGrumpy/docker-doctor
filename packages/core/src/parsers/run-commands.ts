@@ -18,7 +18,7 @@ const SHORT_OPTIONS_RE = /^[-+]\w/u;
 
 // Words that open a command without being the command. In POSIX grammar the
 // word after one of them is in command position.
-export const SHELL_KEYWORDS: ReadonlySet<string> = new Set([
+const SHELL_KEYWORDS: ReadonlySet<string> = new Set([
   "!",
   "{",
   "do",
@@ -585,7 +585,7 @@ const heredocScripts = new WeakMap<DockerfileInstruction, string>();
  * `cat` writes or a script that `python3` runs, and only the line that opens
  * the heredoc counts.
  */
-export const runShellText = (inst: DockerfileInstruction): string => {
+const runShellText = (inst: DockerfileInstruction): string => {
   if (inst.heredocHeader === undefined) {
     return inst.args;
   }
@@ -626,13 +626,13 @@ export interface RunCommand {
   words: string[];
 }
 
-export type RunEvent =
+type RunEvent =
   | RunCommand
   | ShellJoint
   /** A shell that runs one of its words, as in `bash -c "…"`, up to that word. */
   | { kind: "shell"; words: string[] };
 
-export interface RunScript {
+interface RunScript {
   commands: RunCommand[];
   events: RunEvent[];
   hasFunction: boolean;

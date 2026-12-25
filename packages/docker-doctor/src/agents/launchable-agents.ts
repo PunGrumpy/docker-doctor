@@ -2,7 +2,7 @@ import { isCommandAvailable } from "./is-command-available";
 
 export type LaunchableAgentId = "claude-code" | "codex" | "cursor";
 
-export const LAUNCHABLE_AGENT_IDS: readonly LaunchableAgentId[] = [
+const LAUNCHABLE_AGENT_IDS: readonly LaunchableAgentId[] = [
   "claude-code",
   "codex",
   "cursor",

@@ -36,11 +36,7 @@ const isMissingModelName = (
 export const topLevelModels = (
   composeContent: ComposeValue
 ): ComposeMapping => {
-  if (!isComposeMapping(composeContent)) {
-    return {};
-  }
-
-  const { models } = composeContent;
+  const models = composeField(composeContent, "models");
 
   return isComposeMapping(models) ? models : {};
 };
