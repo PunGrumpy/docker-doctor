@@ -72,7 +72,7 @@ interface CommandFrame {
   words: string[];
 }
 
-type TextKind = "arithmetic" | "array" | "group" | "parameter";
+type TextKind = "arithmetic" | "array" | "default" | "group" | "parameter";
 
 // Text inside a word, up to the character that ends it. `depth` counts the
 // brackets that are still open.
@@ -150,9 +150,12 @@ const TEST_END = "]]";
 const PLAIN_RE = /[^\s"#$&'();<>\\`|]+/uy;
 const PLAIN_IN_STRING_RE = /[^"$\\`]+/uy;
 const PLAIN_IN_PARAMETER_RE = /[^"$'\\`}]+/uy;
+const PLAIN_IN_DEFAULT_RE = /[^"$\\`}]+/uy;
 const PLAIN_IN_BRACKETS_RE = /[^"$'()\\`]+/uy;
 const PLAIN_IN_ARRAY_RE = /[^\s"$'()\\`]+/uy;
-const ARRAY_BLANKS_RE = /\s(?:\s|\\\r?\n)*/uy;
+const DEFAULT_START_RE = /\$\{!?(?:\w+|[!#$*?@-])(?:\[[^\]"$`]*\])?:?[-+=?]/uy;
+const JOINED_BLANKS_RE = /(?:\s|\\\r?\n)+/uy;
+const COMMENT_LINE_RE = /^[ \t]*#[^\n]*/gmu;
 const CONTINUATION_RE = /\\\r?\n/uy;
 const COMMENT_RE = /[^\n]*/uy;
 const EMPTY_BRACKETS_RE = /\(\s*\)/uy;
@@ -333,7 +336,11 @@ const closeCommand = (lexer: Lexer): void => {
 
 // The bracket that closes each `(`, without a look at quotes. Only this tells
 // the `((` of arithmetic from the one that opens two subshells.
-const findClosers = (text: string): Map<number, number> => {
+const findClosers = (script: string): Map<number, number> => {
+  const text = script.replaceAll(COMMENT_LINE_RE, (line) =>
+    " ".repeat(line.length)
+  );
+
   const closers = new Map<number, number>();
   const open: number[] = [];
 
@@ -385,17 +392,53 @@ const openOutput = (
   openCommand(lexer, close);
 };
 
+// In a string, an apostrophe in the default value of a variable is a character as any
+// other one: `"${GREETING:-it's ready}"`. It quotes in a pattern: `"${NAME%'"'*}"`.
+const isDefaultInString = (lexer: Lexer): boolean => {
+  const kind = lexer.frames.at(-1)?.kind;
+
+  return (
+    (kind === "string" || kind === "default") &&
+    lengthAt(lexer, DEFAULT_START_RE) > 0
+  );
+};
+
 const readDollar = (lexer: Lexer): void => {
   const { at, text } = lexer;
 
   if (text.startsWith("${", at)) {
-    openText(lexer, "parameter", 2, 1);
+    openText(lexer, isDefaultInString(lexer) ? "default" : "parameter", 2, 1);
   } else if (isArithmetic(lexer, at + 1)) {
     openText(lexer, "arithmetic", 3, 2);
   } else if (text[at + 1] === "(") {
     openOutput(lexer, ")", 2);
   } else {
     addWritten(lexer, 1);
+  }
+};
+
+// A `$'…'`, in which a backslash protects an apostrophe. A pattern for all of it
+// overflows the stack of Node.js on a long one.
+const readAnsiString = (lexer: Lexer): void => {
+  const { text } = lexer;
+  const start = lexer.at + ANSI_STRING_START.length;
+  let end = start;
+
+  while (end < text.length && text[end] !== "'") {
+    ANSI_STRING_STOP_RE.lastIndex = text[end] === "\\" ? end + 2 : end;
+    end = ANSI_STRING_STOP_RE.exec(text)?.index ?? text.length;
+  }
+
+  addText(lexer, text.slice(start, end), false);
+  lexer.at = end + 1;
+};
+
+// Outside of a string, where `$'` starts one.
+const readBareDollar = (lexer: Lexer): void => {
+  if (lexer.text.startsWith(ANSI_STRING_START, lexer.at)) {
+    readAnsiString(lexer);
+  } else {
+    readDollar(lexer);
   }
 };
 
@@ -462,6 +505,7 @@ const readInString = (lexer: Lexer): void => {
 const PLAIN_RES: Record<TextKind, RegExp> = {
   arithmetic: PLAIN_IN_BRACKETS_RE,
   array: PLAIN_IN_ARRAY_RE,
+  default: PLAIN_IN_DEFAULT_RE,
   group: PLAIN_IN_BRACKETS_RE,
   parameter: PLAIN_IN_PARAMETER_RE,
 };
@@ -471,6 +515,12 @@ const skipComment = (lexer: Lexer): void => {
   if (lexer.text[lexer.at] === "#") {
     lexer.at += lengthAt(lexer, COMMENT_RE);
   }
+};
+
+// Up to the next word of an array, with the comment in front of it.
+const skipArrayBlanks = (lexer: Lexer): void => {
+  addWritten(lexer, lengthAt(lexer, JOINED_BLANKS_RE));
+  skipComment(lexer);
 };
 
 // The text of a `${ }`, of an arithmetic `(( ))`, or of the brackets in
@@ -484,23 +534,27 @@ const readInText = (lexer: Lexer, frame: TextFrame): void => {
     return;
   }
 
-  const blanks = frame.kind === "array" ? lengthAt(lexer, ARRAY_BLANKS_RE) : 0;
+  const char = lexer.text.charAt(lexer.at);
 
-  if (blanks > 0) {
-    addWritten(lexer, blanks);
-    skipComment(lexer);
+  if (frame.kind === "array" && BLANK_RE.test(char)) {
+    skipArrayBlanks(lexer);
 
     return;
   }
 
-  switch (lexer.text[lexer.at]) {
+  switch (char) {
     case '"': {
       openString(lexer);
       break;
     }
 
     case "$": {
-      readDollar(lexer);
+      if (frame.kind === "default") {
+        readDollar(lexer);
+      } else {
+        readBareDollar(lexer);
+      }
+
       break;
     }
 
@@ -595,7 +649,7 @@ const readOpenBracket = (lexer: Lexer): void => {
     openText(lexer, isArray ? "array" : "group", 1, 1);
 
     if (isArray) {
-      skipComment(lexer);
+      skipArrayBlanks(lexer);
     }
 
     return;
@@ -803,26 +857,26 @@ const skipHeredocs = (lexer: Lexer): void => {
   lexer.heredocs = [];
 
   for (const heredoc of heredocs) {
-    const isScript = heredoc.words !== reader && lexer.runsStdin(heredoc.words);
-
-    if (isScript || !isClosed(lexer, heredoc)) {
+    if (heredoc.words !== reader && lexer.runsStdin(heredoc.words)) {
       return;
     }
 
     reader = heredoc.words;
-    skipHeredoc(lexer, heredoc);
+
+    if (isClosed(lexer, heredoc)) {
+      skipHeredoc(lexer, heredoc);
+    }
   }
 };
 
 const readBlank = (lexer: Lexer, char: string): void => {
-  const frame = currentCommand(lexer);
+  // This word can be the `]]` that ends a test, or the `[[` that starts it.
+  endWord(lexer);
   lexer.at += 1;
 
-  if (char === "\n" && !frame.isTest) {
+  if (char === "\n" && !currentCommand(lexer).isTest) {
     endCommand(lexer);
     skipHeredocs(lexer);
-  } else {
-    endWord(lexer);
   }
 };
 
@@ -843,22 +897,6 @@ const readHash = (lexer: Lexer): void => {
   } else {
     addWritten(lexer, 1);
   }
-};
-
-// A `$'…'`, in which a backslash protects an apostrophe. A pattern for all of it
-// overflows the stack of Node.js on a long one.
-const readAnsiString = (lexer: Lexer): void => {
-  const { text } = lexer;
-  const start = lexer.at + ANSI_STRING_START.length;
-  let end = start;
-
-  while (end < text.length && text[end] !== "'") {
-    ANSI_STRING_STOP_RE.lastIndex = text[end] === "\\" ? end + 2 : end;
-    end = ANSI_STRING_STOP_RE.exec(text)?.index ?? text.length;
-  }
-
-  addText(lexer, text.slice(start, end), false);
-  lexer.at = end + 1;
 };
 
 const readInCommand = (lexer: Lexer): void => {
@@ -884,12 +922,7 @@ const readInCommand = (lexer: Lexer): void => {
     }
 
     case "$": {
-      if (lexer.text.startsWith(ANSI_STRING_START, lexer.at)) {
-        readAnsiString(lexer);
-      } else {
-        readDollar(lexer);
-      }
-
+      readBareDollar(lexer);
       break;
     }
 
