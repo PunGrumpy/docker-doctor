@@ -852,14 +852,15 @@ const skipHeredocs = (lexer: Lexer): void => {
   lexer.heredocs = [];
 
   for (const heredoc of heredocs) {
-    const isScript = heredoc.words !== reader && lexer.runsStdin(heredoc.words);
-
-    if (isScript || !isClosed(lexer, heredoc)) {
+    if (heredoc.words !== reader && lexer.runsStdin(heredoc.words)) {
       return;
     }
 
     reader = heredoc.words;
-    skipHeredoc(lexer, heredoc);
+
+    if (isClosed(lexer, heredoc)) {
+      skipHeredoc(lexer, heredoc);
+    }
   }
 };
 

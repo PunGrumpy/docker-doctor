@@ -188,6 +188,7 @@ describe("a heredoc inside of a script", () => {
       ["cat <<IN", "# x \\", "IN", "a | b", "IN"],
       ["ls # don't <<IN", "# it's a | b"],
       ["shopt -s extglob", "ls @(#'a|b'|c)"],
+      ["a[1<<2]=3; cat <<IN", "a | b", "IN"],
       [`echo "\${x:-it's a | b}"`],
     ].map((lines) => [lines])
   )("is a text: %j", (lines) => {
