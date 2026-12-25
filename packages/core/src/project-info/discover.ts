@@ -10,7 +10,7 @@ import { isSourceOrDocument } from "./source-file";
 // installed dependencies, caches and build output. `build/`, `out/`,
 // `target/` and `vendor/` are deliberately absent. Real Dockerfiles live in
 // them often enough that skipping would hide findings; use `ignore.files`.
-export const PRUNED_DIRECTORIES = [
+const PRUNED_DIRECTORIES = [
   ".git",
   ".hg",
   ".svn",

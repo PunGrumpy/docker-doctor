@@ -18,7 +18,7 @@ export interface VariableValue {
   text: string;
 }
 
-export type Lookup = (name: string) => string | undefined;
+type Lookup = (name: string) => string | undefined;
 
 interface Dialect {
   /** Reads the character at `at` when it is none, and returns where to go on. */

@@ -9,7 +9,7 @@ import { toTriggerInstruction } from "./onbuild-trigger";
  * passes with a value nobody knows yet. As in a build, one that no `ARG`
  * declares does nothing.
  */
-export type BuildArgs = ReadonlyMap<string, string | null>;
+type BuildArgs = ReadonlyMap<string, string | null>;
 
 export interface BuildOptions {
   buildArgs?: BuildArgs;

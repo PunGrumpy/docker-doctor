@@ -58,7 +58,7 @@ export interface IgnoreDirective {
   scope: IgnoreScope;
 }
 
-export interface IgnoreWarning {
+interface IgnoreWarning {
   line: number;
   message: string;
 }
@@ -72,13 +72,6 @@ export interface ProjectInfo {
   dockerfiles: string[];
   composeFiles: string[];
   dockerignores?: string[];
-}
-
-export interface DiagnoseResult {
-  score: number;
-  label: string;
-  diagnostics: Diagnostic[];
-  project: ProjectInfo;
 }
 
 export type RuleCategory =

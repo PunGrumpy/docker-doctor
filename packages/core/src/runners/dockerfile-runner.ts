@@ -28,7 +28,7 @@ export interface RuleSettings {
 }
 
 /** One Dockerfile, and what a scan knows about it. */
-export interface DockerfileCheck {
+interface DockerfileCheck {
   build?: DockerfileBuild;
   directives?: DockerfileDirectives;
   file: string;

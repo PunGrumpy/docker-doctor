@@ -3,7 +3,7 @@ interface TextPart {
   start: number;
 }
 
-export interface QuotedCommand extends TextPart {
+interface QuotedCommand extends TextPart {
   /** The commands that the strings of this one hold. */
   inner: TextPart[];
 }

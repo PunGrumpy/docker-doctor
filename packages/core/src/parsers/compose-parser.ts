@@ -217,10 +217,6 @@ const allowedRepeatedShare = (values: number): number => {
     return LARGEST_REPEATED_SHARE;
   }
 
-  if (values >= SHRINK_TO_VALUES) {
-    return SMALLEST_REPEATED_SHARE;
-  }
-
   const progress =
     (values - SHRINK_FROM_VALUES) / (SHRINK_TO_VALUES - SHRINK_FROM_VALUES);
 

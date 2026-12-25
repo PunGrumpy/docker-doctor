@@ -149,7 +149,7 @@ const findSecretsOf = (key: string, value: VariableValue): FoundSecrets => {
 const withoutValue = (key: string): string => key.split(";").at(-1) ?? key;
 
 /** A variable that an ENV or ARG sets, as BuildKit reads it. */
-export interface EnvReading {
+interface EnvReading {
   /** The places of secrets that another finding stands for. */
   hidden: readonly SecretPlace[];
   key: string;

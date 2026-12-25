@@ -37,7 +37,7 @@ export interface ShellJoint {
 
 export type ShellEvent = (ShellCommand & { kind: "command" }) | ShellJoint;
 
-export interface ShellScript {
+interface ShellScript {
   /** In the order in which the commands end. */
   events: ShellEvent[];
   /** Whether a part of the script is a function, which runs where it is called. */
