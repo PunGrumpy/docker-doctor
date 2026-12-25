@@ -391,6 +391,17 @@ export const isLiteralSecret = (value: string): boolean => {
   return !URL_START_RE.test(text) && hasSecretPart(text);
 };
 
+const AUTH_KEY_RE = /auth(?:[-_](?:host|local))?$/iu;
+
+const AUTH_METHOD_RE =
+  /^(?:basic|bearer|caching_sha2_password|cert|digest|gss|ident|ldap|md5|mysql_native_password|pam|peer|radius|reject|scram-sha-\d+|sha256_password|sspi|trust|unix_socket)$/iu;
+
+/** Whether the value of a key is a secret. `--auth=scram-sha-256` names a way to log in. */
+export const isSecretPair = (key: string, value: string): boolean =>
+  isSecretKey(key) &&
+  isLiteralSecret(value) &&
+  !(AUTH_KEY_RE.test(key) && AUTH_METHOD_RE.test(value.trim()));
+
 // The userinfo of any `scheme://user:password@host` URL. A bare token can
 // sit in the user part (`https://<token>@github.com`), so the redactor masks
 // a user name even without a password. URL parsers split at the last `@`

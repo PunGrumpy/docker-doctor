@@ -29,6 +29,7 @@ describe("a word of an ENV or ARG", () => {
     [`ENV JAVA_OPTS="-Ddb.password=${SECRET} -Xmx1g"`, "-Ddb.password"],
     [`ENV JAVA_OPTS=-Ddb.password=${SECRET}`, "-Ddb.password"],
     [`ENV PGCONN="password=${SECRET} host=db"`, "password"],
+    [`ENV REDIS_OPTS="--auth=${SECRET}"`, "--auth"],
     [`ENV PGCONN='password=${SECRET} host=db'`, "password"],
     [`ENV PGCONN=" password=${SECRET}"`, "password"],
     [`ENV PGCONN="$BASE password=${SECRET}"`, "password"],
@@ -53,6 +54,10 @@ describe("a word of an ENV or ARG", () => {
     'ENV PGCONN="password= host=db"',
     'ENV OPTS="--password-file=/run/secrets/pg"',
     'ENV H="token=,region=eu"',
+    'ENV POSTGRES_INITDB_ARGS="--auth=scram-sha-256"',
+    "ENV POSTGRES_INITDB_ARGS='--auth-host=md5 --auth-local=trust'",
+    'ENV MYSQLD_OPTS="--default-auth=mysql_native_password"',
+    "ENV PROXY_AUTH=basic",
     `ENV ARGS='["--password=$DB_PASSWORD","--user=app"]'`,
   ])("holds no secret in %s", (line) => {
     expect(messagesOf(line)).toEqual([]);
