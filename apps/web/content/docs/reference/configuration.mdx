@@ -105,12 +105,12 @@ The line a finding points to decides which instruction the comment must sit abov
 
 | Rule | Reports at |
 | --- | --- |
-| [`no-root-user`](/docs/reference/rules/no-root-user) | The last `USER` or `FROM`, whichever leaves the final stage as root; on a Dockerfile without a `FROM`, the last `USER` if it sets one, otherwise the first instruction |
+| [`no-root-user`](/docs/reference/rules/no-root-user) | The last `USER` or `FROM`, whichever leaves the final stage as root, including an `ONBUILD USER` in a stage it builds on; on a Dockerfile without a `FROM`, the last `USER` if it sets one, otherwise the first instruction |
 | [`use-multi-stage`](/docs/reference/rules/use-multi-stage) | The `FROM` |
 | [`require-labels`](/docs/reference/rules/require-labels) | The final stage's `FROM`; on a Dockerfile without a `FROM`, the first instruction |
 | [`require-healthcheck`](/docs/reference/rules/require-healthcheck), [`use-dockerignore`](/docs/reference/rules/use-dockerignore) | Line 1 of the file, whatever it holds |
 
-A comment above `CMD` can never suppress a finding reported at `FROM`. A comment can never sit above line 1, so the two rules in the last row take the `-file` form. On a Dockerfile without a `FROM`, `no-root-user` points at the last `USER`, or at the first instruction when the file sets none, and `require-labels` points at the first instruction; a comment above that line silences them, and when it is line 1, use the `-file` form.
+A comment above `CMD` can never suppress a finding reported at `FROM`. A comment can never sit above line 1, so the two rules in the last row take the `-file` form. On a Dockerfile without a `FROM`, `no-root-user` points at the last `USER`, or at the first instruction when the file sets none, and `require-labels` points at the first instruction; a comment above that line silences them, and when it is line 1, use the `-file` form. A final stage that runs as root because of an `ONBUILD USER` in a stage it builds on reports at the `ONBUILD` line, so the comment sits above that instruction.
 
 ### In a Compose file
 
