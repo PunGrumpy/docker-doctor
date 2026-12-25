@@ -6,7 +6,7 @@ description: >-
   How multi-stage Docker builds keep compilers and build tools out of your production image and cut image size dramatically.
 ---
 
-A single-stage Dockerfile ships everything the build needed: compilers, dev dependencies, source code, package-manager caches. None of that runs in production — it just rides along in every pull. This rule suggests splitting build and runtime into separate stages when a Dockerfile shows build activity but only one `FROM`. The commands it takes for a build are `npm run build`, `pnpm run build`, `yarn build`, `bun run build`, `cargo build`, `go build`, `make` and `cmake`.
+A single-stage Dockerfile ships everything the build needed: compilers, dev dependencies, source code, package-manager caches. None of that runs in production — it just rides along in every pull. This rule suggests splitting build and runtime into separate stages when a Dockerfile shows build activity but only one `FROM`. The commands it takes for a build are `npm run build`, `pnpm run build`, `pnpm build`, `yarn build`, `bun run build`, `cargo build`, `go build`, `make` and `cmake`. A script such as `build:prod` counts, `build-info` and `make --version` do not.
 
 ## What the rule catches
 

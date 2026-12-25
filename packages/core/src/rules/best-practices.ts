@@ -1,4 +1,5 @@
 import { parseCopyArgs } from "../parsers/add-args";
+import { splitBuildKitWords } from "../parsers/buildkit-words";
 import { parseExecForm } from "../parsers/exec-form";
 import {
   collectGlobalArgDefaults,
@@ -6,9 +7,17 @@ import {
   parseFromArgs,
   resolveFromVariables,
 } from "../parsers/image-ref";
-import { runCommandWords, runShellText } from "../parsers/run-commands";
-import { maskQuotedText } from "../parsers/shell-quotes";
+import { stringCommands } from "../parsers/printed-commands";
+import {
+  baseName,
+  readRunScript,
+  runCommandWords,
+  runExecForm,
+} from "../parsers/run-commands";
+import { readShellScript } from "../parsers/shell-script";
 import { splitShellWords } from "../parsers/shell-words";
+import { visitWithVariables } from "../parsers/stage-variables";
+import type { StageVariables } from "../parsers/stage-variables";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -18,12 +27,11 @@ import type {
 } from "../types/index";
 import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
 import {
-  hasAptGetInstall,
-  hasAptGetUpdate,
-  hasAptInstall,
-  hasAptUpdate,
-  hasAptUpgrade,
+  isApt,
+  packageOptionWidth,
+  readPackageCommands,
 } from "./package-managers";
+import type { PackageCommand } from "./package-managers";
 
 const BEST_PRACTICES = "Best Practices" satisfies RuleCategory;
 
@@ -70,6 +78,9 @@ const AUTO_EXTRACT_SUFFIXES = [
   ".tar.gz",
   ".tgz",
   ".tar.bz2",
+  ".tb2",
+  ".tz2",
+  ".taz",
   ".tbz2",
   ".tbz",
   ".tar.xz",
@@ -85,6 +96,15 @@ const TRAILING_VARIABLE = /\$\w+$/u;
 // The variable may hold an archive suffix.
 const endsInVariable = (src: string): boolean =>
   TRAILING_VARIABLE.test(src) || (src.endsWith("}") && src.includes("${"));
+
+// `rootfs.tar.*` and `rootfs.t?z` match archives of any compression.
+const mayMatchArchive = (src: string): boolean => {
+  const name = src.slice(src.lastIndexOf("/") + 1);
+  const glob = Math.max(...["*", "?", "["].map((it) => name.lastIndexOf(it)));
+  const head = name.slice(0, Math.max(0, glob));
+
+  return head.includes(".tar") || head.endsWith(".t");
+};
 
 const isPlainCopy = (inst: DockerfileInstruction): boolean => {
   const { flags, operands } = parseCopyArgs(inst.heredocHeader ?? inst.args);
@@ -109,6 +129,7 @@ const isPlainCopy = (inst: DockerfileInstruction): boolean => {
       return (
         !unpack ||
         (!endsInVariable(src) &&
+          !mayMatchArchive(lower) &&
           !AUTO_EXTRACT_SUFFIXES.some((suffix) => lower.endsWith(suffix)))
       );
     })
@@ -194,44 +215,93 @@ export const requireLabels: DockerfileRule = {
   message: "Add LABEL metadata to images",
 };
 
+// The commands of apt that read the package lists which an update fetched.
+const LIST_READERS = new Set([
+  "build-dep",
+  "dist-upgrade",
+  "download",
+  "dselect-upgrade",
+  "full-upgrade",
+  "install",
+  "reinstall",
+  "satisfy",
+  "source",
+  "upgrade",
+]);
+
+const aptCommands = (commands: string[][]): PackageCommand[] =>
+  readPackageCommands(commands).filter((command) => isApt(command));
+
+// `apt-get install --update`, or `-yU`, fetches the lists before it installs.
+const APT_UPDATE_OPTION_RE = /^(?:--update|-[A-TV-Za-z]*U[A-Za-z]*)$/u;
+
+const updatesFirst = ({ words }: PackageCommand): boolean =>
+  words.some((word) => APT_UPDATE_OPTION_RE.test(word));
+
+const isAptUpdate = (command: PackageCommand): boolean =>
+  command.verb === "update" || updatesFirst(command);
+
+type AptIssue = "install" | "update";
+
+// Which half of an update and an install in one RUN is missing. The rule is
+// about apt-get, so only an apt-get half starts a report. The other half may be
+// written as `apt`, as the build cache docs do.
+const missingAptHalf = (inst: DockerfileInstruction): AptIssue | undefined => {
+  const { hasFunction } = readRunScript(inst);
+  const run = aptCommands(runCommandWords(inst));
+  const all = [...run, ...aptCommands(stringCommands(inst))];
+
+  const aptGet = all.filter(({ manager }) => manager === "apt-get");
+
+  // Any command that reads the lists uses the fresh ones, so the update is not
+  // left alone in the layer.
+  if (
+    aptGet.some(({ verb }) => verb === "update") &&
+    !all.some(({ verb }) => LIST_READERS.has(verb))
+  ) {
+    return "install";
+  }
+
+  if (
+    !aptGet.some(
+      (command) => command.verb === "install" && !updatesFirst(command)
+    )
+  ) {
+    return undefined;
+  }
+
+  const update = run.findIndex(isAptUpdate);
+  const install = run.findLastIndex(({ verb }) => verb === "install");
+
+  // No order is known for a command in a string or in a function.
+  const isInOrder =
+    hasFunction || update === -1 || install === -1 || update < install;
+
+  return isInOrder && all.some(isAptUpdate) ? undefined : "update";
+};
+
 export const combineAptUpdateInstall: DockerfileRule = {
   category: BEST_PRACTICES,
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
 
     for (const inst of instructions) {
-      if (inst.instruction === "RUN") {
-        // The rule is about apt-get, so only an apt-get half starts a report.
-        // The other half may be written as `apt`, as the build cache docs do.
-        const script = runShellText(inst);
-        const hasUpdate = hasAptGetUpdate(script);
-        const hasInstall = hasAptGetInstall(script);
+      const missing =
+        inst.instruction === "RUN" ? missingAptHalf(inst) : undefined;
 
-        // An upgrade in the same RUN uses the fresh lists, so the update
-        // is not left alone in the layer.
-        if (hasUpdate && !hasAptInstall(script) && !hasAptUpgrade(script)) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              "RUN apt-get update used without apt-get install in the same instruction. This can cause caching issues and build failures.",
-              this.help,
-              inst.line
-            )
-          );
-        } else if (hasInstall && !hasAptUpdate(script)) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              "RUN apt-get install used without apt-get update in the same instruction. Always combine them to ensure up-to-date package installation.",
-              this.help,
-              inst.line
-            )
-          );
-        }
+      if (missing !== undefined) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            missing === "install"
+              ? "RUN apt-get update used without apt-get install in the same instruction. This can cause caching issues and build failures."
+              : "RUN apt-get install used without apt-get update in the same instruction. Always combine them to ensure up-to-date package installation.",
+            this.help,
+            inst.line
+          )
+        );
       }
     }
 
@@ -244,86 +314,23 @@ export const combineAptUpdateInstall: DockerfileRule = {
 };
 
 // An actual pipefail setting: the option must appear adjacent to its flag
-// (`-o pipefail`, `-euo pipefail`, repeated `-o errexit -o pipefail`, or a
-// shell invoked with `-o pipefail`). Matching the flag directly (rather than
-// a shell name) also works inside joined exec-form argv, and cannot backtrack
-// pathologically. Known limitation: the word inside quotes (e.g.
-// `echo "set -o pipefail" >> .bashrc`) still matches.
+// (`-o pipefail`, `-euo pipefail` or a repeated `-o errexit -o pipefail`).
 export const PIPEFAIL_SETTING_RE = /(?:^|\s)-[A-Za-z]*o\s+pipefail\b/u;
-
-const HAS_PIPE_RE = /(?<!\|)\|(?!\|)/u;
-
-// Shell text where a `|` is not a pipe:
-// - A backslash escapes the next character, so `s/a\|b/c/` holds no pipe.
-// - `$(( ))` and `${ }` hold arithmetic and parameter words.
-// - A `case` pattern list ends in `)` and follows `in` or a `;;` terminator,
-//   so the bar in `x86_64|amd64)` separates alternatives. `$(a|b)` has no such
-//   lead, so it still reads as a pipe.
-const ESCAPED_CHAR_RE = /\\[\s\S]/gu;
-
-const CASE_PATTERN_RE = /(?:(?<![\w-])in\s|;;&?|;&)\s*\(?[^\s()&;]+\)/gu;
-
-interface ExpansionSpan {
-  close: string;
-  depth: number;
-  open: string;
-  start: string;
-}
-
-const EXPANSION_SPANS: readonly ExpansionSpan[] = [
-  { close: ")", depth: 2, open: "(", start: "$((" },
-  { close: "}", depth: 1, open: "{", start: "${" },
-];
-
-// Replaces each balanced span with a space. An unterminated span runs to the
-// end of the text.
-const blankSpans = (text: string, span: ExpansionSpan): string => {
-  let result = "";
-  let index = 0;
-  let found = text.indexOf(span.start, index);
-
-  while (found !== -1) {
-    result += text.slice(index, found);
-    let { depth } = span;
-    index = found + span.start.length;
-
-    while (index < text.length && depth > 0) {
-      if (text[index] === span.open) {
-        depth += 1;
-      } else if (text[index] === span.close) {
-        depth -= 1;
-      }
-
-      index += 1;
-    }
-
-    result += " ";
-    found = text.indexOf(span.start, index);
-  }
-
-  return result + text.slice(index);
-};
-
-const withoutNonPipeBars = (text: string): string => {
-  let result = text.replace(ESCAPED_CHAR_RE, " ");
-
-  for (const span of EXPANSION_SPANS) {
-    result = blankSpans(result, span);
-  }
-
-  return result.replace(CASE_PATTERN_RE, " ");
-};
-
-// A single `&` that is not `&&` and not part of a redirection (`2>&1`,
-// `&>file`, `<&3`) starts a background job.
-const BACKGROUND_RE = /(?<![&<>|])&(?![&>])/u;
 
 // The shell runs each part of a pipeline and each background job in a
 // subshell, so `exec` there replaces the subshell and /bin/sh stays PID 1.
 const runsInSubshell = (args: string): boolean => {
-  const text = withoutNonPipeBars(maskQuotedText(args));
+  let depth = 0;
 
-  return HAS_PIPE_RE.test(text) || BACKGROUND_RE.test(text);
+  return readShellScript(args).events.some(({ kind }) => {
+    if (kind === "open") {
+      depth += 1;
+    } else if (kind === "close") {
+      depth -= 1;
+    }
+
+    return depth === 0 && (kind === "pipe" || kind === "background");
+  });
 };
 
 const ENV_ASSIGNMENT_RE = /^[A-Za-z_]\w*=/u;
@@ -434,13 +441,32 @@ export const useExecForm: DockerfileRule = {
   message: "Use exec form for CMD and ENTRYPOINT",
 };
 
-const runsCd = (inst: DockerfileInstruction): boolean =>
-  runCommandWords(inst, ["cd"]).some(([command]) => command === "cd");
+const isShellForm = (inst: DockerfileInstruction): boolean =>
+  runExecForm(inst) === null;
+
+// `cd ..`, `cd -`, `cd /` and a bare `cd`.
+const LEAVING_CD_RE = /^(?:\/|-|~|\$HOME|\$OLDPWD|\.\.(?:\/\.\.)*\/?)$/u;
+
+// Whether a `cd` still holds where the RUN ends. The one in a `( )` ends with it,
+// and `cd src && make && cd ..` goes back.
+const runsCd = (inst: DockerfileInstruction): boolean => {
+  const targets = readRunScript(inst).commands.flatMap(
+    ({ isInSubshell, words: [program, ...args] }) =>
+      program === "cd" && !isInSubshell
+        ? [args.find((arg) => arg === "-" || !arg.startsWith("-")) ?? "~"]
+        : []
+  );
+
+  return (
+    targets.length === 1 ||
+    (targets.length > 1 && !LEAVING_CD_RE.test(targets.at(-1) ?? ""))
+  );
+};
 
 // SHELL takes exec form; joined, its argv is the prefix every shell-form RUN
 // is wrapped in (e.g. /bin/bash -o pipefail -c). Any other spelling is
 // rejected by Docker, so it cannot be enabling pipefail.
-const shellDirectiveEnablesPipefail = (args: string): boolean => {
+const enablesPipefail = (args: string): boolean => {
   const argv = parseExecForm(args);
 
   return argv !== null && PIPEFAIL_SETTING_RE.test(argv.join(" "));
@@ -452,7 +478,7 @@ const EXE_SUFFIX_RE = /\.exe$/u;
 
 // cmd and PowerShell have no `pipefail`, so a pipe under them cannot be made
 // safe that way. The program is argv[0], whatever its directory or case.
-const shellDirectiveIsNonPosix = (args: string): boolean => {
+const isWindowsShell = (args: string): boolean => {
   const program = parseExecForm(args)?.[0];
 
   if (program === undefined) {
@@ -466,36 +492,65 @@ const shellDirectiveIsNonPosix = (args: string): boolean => {
   return NON_POSIX_SHELLS.has(name);
 };
 
-// True when a RUN pipes without pipefail. SHELL only applies to shell-form
-// RUN; exec-form RUN runs its own argv directly, so check the argv for
-// pipefail instead. Exec-form argv elements arrive already unquoted, so a
-// pipe inside them is a real pipe; shell-form text is masked so a `|` inside
-// a quoted argument (grep -E "foo|bar") does not read as a pipeline.
+const PIPEFAIL_SETTERS_RE = /^(?:set|shopt|(?:.*\/)?(?:ba|da|a|z|mk|k)?sh)$/u;
+
+const setsPipefail = (words: string[]): boolean =>
+  PIPEFAIL_SETTERS_RE.test(words[0] ?? "") &&
+  PIPEFAIL_SETTING_RE.test(words.join(" "));
+
+// Whether the SHELL in effect leaves nothing to report about a pipe.
+const isShellSafe = (shell: string | null): boolean =>
+  shell !== null && (enablesPipefail(shell) || isWindowsShell(shell));
+
+// `set -o | grep pipefail` asks whether the shell knows the option.
+const listsShellOptions = (words: string[]): boolean =>
+  words.join(" ") === "set -o";
+
+// Nothing is lost when one of these stands in front of a pipe, as in
+// `echo "$SUM  app.tgz" | sha256sum -c -`, because they do not fail.
+const PRINTERS = new Set(["echo", "printf"]);
+
+const isPrinter = ([program = ""]: string[]): boolean =>
+  PRINTERS.has(baseName(program));
+
+// Whether a RUN has a pipe where pipefail is not on yet. A `( )` or a `$( )`
+// starts with the options of the shell around it and leaves them as they are. A
+// `bash -c` starts with its own.
 const pipesWithoutPipefail = (
-  args: string,
-  shellHasPipefail: boolean,
-  shellIsNonPosix: boolean
+  inst: DockerfileInstruction,
+  shellHasPipefail: boolean
 ): boolean => {
-  const execArgv = parseExecForm(args);
+  const outer: boolean[] = [];
+  let hasPipefail = shellHasPipefail;
+  let before = false;
+  // Of the command right in front. None behind a `)`.
+  let words: string[] = [];
 
-  if (execArgv === null && shellIsNonPosix) {
-    return false;
+  for (const event of readRunScript(inst).events) {
+    if (event.kind === "command") {
+      ({ words } = event);
+      before = hasPipefail;
+      hasPipefail ||= setsPipefail(words);
+    } else if (event.kind === "shell") {
+      words = [];
+      outer.push(before);
+      hasPipefail = setsPipefail(event.words);
+    } else if (event.kind === "open") {
+      outer.push(hasPipefail);
+    } else if (event.kind === "close") {
+      words = [];
+      hasPipefail = outer.pop() ?? shellHasPipefail;
+    } else if (
+      event.kind === "pipe" &&
+      !hasPipefail &&
+      !listsShellOptions(words) &&
+      !isPrinter(words)
+    ) {
+      return true;
+    }
   }
 
-  const pipeText = withoutNonPipeBars(
-    execArgv === null ? maskQuotedText(args) : execArgv.join(" ")
-  );
-
-  if (!HAS_PIPE_RE.test(pipeText)) {
-    return false;
-  }
-
-  const pipefailConfigured =
-    execArgv === null
-      ? shellHasPipefail || PIPEFAIL_SETTING_RE.test(args)
-      : PIPEFAIL_SETTING_RE.test(execArgv.join(" "));
-
-  return !pipefailConfigured;
+  return false;
 };
 
 export const usePipefail: DockerfileRule = {
@@ -506,11 +561,7 @@ export const usePipefail: DockerfileRule = {
     for (const { inst, shell } of withShellInEffect(instructions)) {
       if (
         inst.instruction === "RUN" &&
-        pipesWithoutPipefail(
-          runShellText(inst),
-          shell !== null && shellDirectiveEnablesPipefail(shell),
-          shell !== null && shellDirectiveIsNonPosix(shell)
-        )
+        pipesWithoutPipefail(inst, isShellForm(inst) && isShellSafe(shell))
       ) {
         diagnostics.push(
           createDiagnostic(
@@ -537,36 +588,60 @@ export const usePipefail: DockerfileRule = {
 // is how a path with spaces is written: `WORKDIR "/my app"`.
 const SURROUNDING_QUOTES_RE = /^(?<quote>["'])(?<inner>.*)\k<quote>$/u;
 
+const ABSOLUTE_PATH_RE = /^(?:[/\\]|[A-Za-z]:)/u;
+
+// A path of Windows, whose separator BuildKit's lexer would read as an escape.
+const WINDOWS_PATH_RE = /^(?:\\|[A-Za-z]:)/u;
+
+// The path without its quotes, which may stand around a part of it only:
+// `"${APP_HOME}"/data`. Undefined when a part of it is not known.
+const workdirPath = (
+  written: string,
+  variables: StageVariables
+): string | undefined => {
+  const text =
+    splitBuildKitWords(written, false)
+      ?.map((word) => word.text)
+      .join(" ") ?? written;
+
+  const path = variables.expand(text);
+
+  return path === "" || path.startsWith("$") ? undefined : path;
+};
+
 export const absoluteWorkdir: DockerfileRule = {
   category: BEST_PRACTICES,
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
 
-    for (const inst of instructions) {
-      if (inst.instruction === "WORKDIR") {
-        const trimmed = inst.args.trim();
+    visitWithVariables(instructions, (inst, variables) => {
+      const written = inst.args.trim();
 
-        const path =
-          SURROUNDING_QUOTES_RE.exec(trimmed)?.groups?.inner ?? trimmed;
-
-        const isAbsolute = /^(?:\/|\\|\$|[a-zA-Z]:)/u.test(path);
-
-        if (!isAbsolute) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              `WORKDIR specifies a relative path '${path}'. For clarity and reliability, always use absolute paths.`,
-              this.help,
-              inst.line
-            )
-          );
-        }
+      if (inst.instruction !== "WORKDIR" || WINDOWS_PATH_RE.test(written)) {
+        return;
       }
-    }
 
-    return diagnostics;
+      const path = workdirPath(written, variables);
+
+      if (path !== undefined && !ABSOLUTE_PATH_RE.test(path)) {
+        const shown =
+          SURROUNDING_QUOTES_RE.exec(written)?.groups?.inner ?? written;
+
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `WORKDIR specifies a relative path '${shown}'. For clarity and reliability, always use absolute paths.`,
+            this.help,
+            inst.line
+          )
+        );
+      }
+    });
+
+    // The visit goes from stage to stage, and a report follows the file.
+    return diagnostics.toSorted((a, b) => (a.line ?? 0) - (b.line ?? 0));
   },
   defaultSeverity: "warning",
   help: "Always specify absolute paths for WORKDIR instructions (e.g. `WORKDIR /app`).",
@@ -582,12 +657,7 @@ export const avoidRunCd: DockerfileRule = {
     for (const inst of instructions) {
       // Exec-form RUN ["sh", "-c", "cd /app && make"] is intentionally not
       // flagged: this rule is about shell-form layering.
-      if (
-        inst.instruction === "RUN" &&
-        (inst.heredocHeader !== undefined ||
-          parseExecForm(inst.args) === null) &&
-        runsCd(inst)
-      ) {
+      if (inst.instruction === "RUN" && isShellForm(inst) && runsCd(inst)) {
         diagnostics.push(
           createDiagnostic(
             file,
@@ -609,13 +679,11 @@ export const avoidRunCd: DockerfileRule = {
   message: "Avoid changing directories with cd in RUN",
 };
 
-// The subcommand is optional, so that a name and its options are read past at
-// once. A line that repeats the name inside its options would otherwise be
-// read to its end from each of them.
-const PACKAGE_LIST_STARTS = [
-  /(?<![\w-])(?:apt-get|yum|dnf)(?:\s+-[^\s;&|]+)*(?<subcommand>\s+install\b)?/gu,
-  /(?<![\w-])apk(?:\s+-[^\s;&|]+)*(?<subcommand>\s+add\b)?/gu,
-];
+const PACKAGE_MANAGER_RE =
+  /(?<![\w-])(?:apk|apt(?:-get)?|dnf5?|microdnf|yum)(?!\S)/gu;
+
+// Every other manager of the pattern installs with `install`.
+const APK_INSTALL_VERB = "add";
 
 const SHELL_SEPARATOR_RE = /[;|]|&&/u;
 
@@ -643,58 +711,30 @@ const UNCONTINUED_NEWLINE_RE = /\r\n(?<!\\[ \t]*\r\n)|\n(?<!\\[ \t]*\n)/u;
 // A backslash at the end of a shell comment does not continue it.
 const COMMENT_LINE_RE = /^[ \t]*#.*$/gmu;
 
-// Options whose value is the next word, as listed in apt-get(8), apk(8) and
-// apk-add(8). `apk add --virtual .build-deps gcc` names a group, not a
-// package.
-const APT_GET_VALUE_OPTIONS = new Set([
-  "-a",
-  "--host-architecture",
-  "-c",
-  "--config-file",
-  "-o",
-  "--option",
-  "-P",
-  "--build-profiles",
-  "-t",
-  "--target-release",
-  "--default-release",
-  "--with-source",
-]);
+// `$PHP` in `$PHP-cli`, or the whole of `$PACKAGES`.
+const LEADING_EXPANSION_RE = /^\$(?:\w+|\{[^}]*\})/u;
 
-const APK_VALUE_OPTIONS = new Set([
-  "--arch",
-  "--cache-dir",
-  "--cache-max-age",
-  "--keys-dir",
-  "-p",
-  "--root",
-  "--repositories-file",
-  "-X",
-  "--repository",
-  "--repository-config",
-  "--timeout",
-  "-t",
-  "--virtual",
-]);
+const SUBSTITUTION_START_RE = /\$\(|\u0060/u;
+const SUBSTITUTION_EDGE_RE = /\$\(|[()\u0060]/gu;
 
-const NO_VALUE_OPTIONS = new Set<string>();
+// How many substitutions are open behind a word, as in `$(cat list.txt)`. The
+// names that one prints are not known.
+const openSubstitutions = (word: string, open: number): number => {
+  let depth = open;
 
-const valueOptionsFor = (command: string): Set<string> => {
-  if (command.startsWith("apt-get")) {
-    return APT_GET_VALUE_OPTIONS;
+  for (const [edge] of word.matchAll(SUBSTITUTION_EDGE_RE)) {
+    const isClosing = edge === ")" || (edge === "`" && depth > 0);
+
+    depth = Math.max(0, depth + (isClosing ? -1 : 1));
   }
 
-  if (command.startsWith("apk")) {
-    return APK_VALUE_OPTIONS;
-  }
-
-  return NO_VALUE_OPTIONS;
+  return depth;
 };
 
 interface PackageList {
   names: string[];
   spansLines: boolean;
-  /** Where the list ends, counted from the install verb. */
+  /** Where the list ends, counted from the name of the manager. */
   end: number;
 }
 
@@ -703,25 +743,38 @@ const LIST_END_RES = [SHELL_SEPARATOR_RE, REDIRECT_RE, TEMPLATE_TAG_RE];
 // The words after the install verb up to the next shell separator or template
 // tag, minus options, their values and continuation backslashes. Everything
 // past that point is not part of the list, or is not known.
-const readPackageList = (verb: string, rest: string): PackageList => {
+const readPackageList = (manager: string, rest: string): PackageList => {
+  const installVerb = manager === "apk" ? APK_INSTALL_VERB : "install";
   const names: string[] = [];
-  const valueOptions = valueOptionsFor(verb);
   let firstIndex = 0;
   let lastIndex = 0;
   let end = rest.length;
-  let isOptionValue = false;
+  let optionValues = 0;
+  let depth = 0;
+  let isInstall = false;
 
   for (const { 0: word, index } of rest.matchAll(WORD_RE)) {
-    if (LIST_END_RES.some((regex) => regex.test(word))) {
+    const wasOpen = depth > 0;
+    const isOption = optionValues === 0 && word.startsWith("-");
+    const isVerb = !isInstall && !isOption && optionValues === 0;
+
+    if (
+      (isVerb && word !== installVerb) ||
+      (!wasOpen && LIST_END_RES.some((regex) => regex.test(word)))
+    ) {
       end = index;
       break;
     }
 
-    if (isOptionValue) {
-      isOptionValue = false;
-    } else if (word.startsWith("-")) {
-      isOptionValue = valueOptions.has(word);
-    } else {
+    depth = openSubstitutions(word, depth);
+
+    if (optionValues > 0) {
+      optionValues -= 1;
+    } else if (isOption) {
+      optionValues = packageOptionWidth(manager, word) - 1;
+    } else if (isVerb) {
+      isInstall = true;
+    } else if (!wasOpen && !SUBSTITUTION_START_RE.test(word)) {
       if (names.length === 0) {
         firstIndex = index;
       }
@@ -745,10 +798,20 @@ const readPackageList = (verb: string, rest: string): PackageList => {
 
 // The default comparator orders by code unit, so the verdict does not depend
 // on the machine's locale.
+//
+// `$PACKAGES` has no known place among the names, but `$PHP-cli` stands before
+// `$PHP-fpm`.
 const isSorted = (names: string[]): boolean => {
-  const sorted = names.toSorted();
+  const lastNames = new Map<string, string>();
 
-  return names.every((name, index) => name === sorted[index]);
+  return names.every((name) => {
+    const prefix = LEADING_EXPANSION_RE.exec(name)?.[0] ?? "";
+    const last = lastNames.get(prefix);
+
+    lastNames.set(prefix, name);
+
+    return last === undefined || last <= name;
+  });
 };
 
 const hasUnsortedMultilineList = (raw: string): boolean => {
@@ -759,18 +822,12 @@ const hasUnsortedMultilineList = (raw: string): boolean => {
   for (const command of commands) {
     let listEnd = 0;
 
-    const starts = PACKAGE_LIST_STARTS.flatMap((pattern) =>
-      [...command.matchAll(pattern)].filter(
-        ({ groups }) => groups?.subcommand !== undefined
-      )
-    ).toSorted((a, b) => a.index - b.index);
-
-    for (const { 0: verb, index } of starts) {
-      // An install verb among the words of a list is read once, which keeps
-      // the scan linear.
+    for (const { 0: name, index } of command.matchAll(PACKAGE_MANAGER_RE)) {
+      // A manager among the words of a list is read once, which keeps the scan
+      // linear.
       if (index >= listEnd) {
-        const start = index + verb.length;
-        const list = readPackageList(verb, command.slice(start));
+        const start = index + name.length;
+        const list = readPackageList(name, command.slice(start));
 
         if (list.spansLines && !isSorted(list.names)) {
           return true;
@@ -892,7 +949,7 @@ const readUseraddOptions = (words: string[]): UseraddOptions => {
 // has none.
 const useraddWritesLoginLogs = (inst: DockerfileInstruction): boolean =>
   inst.args.includes("useradd") &&
-  runCommandWords(inst, ["useradd"]).some(([command, ...words]) => {
+  runCommandWords(inst).some(([command, ...words]) => {
     if (command === undefined || !USERADD_COMMAND_RE.test(command)) {
       return false;
     }

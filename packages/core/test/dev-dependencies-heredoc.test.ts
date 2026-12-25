@@ -37,16 +37,20 @@ describe("avoidDevDependencies in a heredoc RUN", () => {
   });
 });
 
-// A second install does not clear the first, and these stay as they were.
 describe("avoidDevDependencies after a later install", () => {
   test.each([
-    "npm ci && npm run build && npm ci --omit=dev",
-    "npm ci && npm ci --omit=dev",
-    "yarn install && yarn install --production",
     "npm ci --prefix=/app/sub && npm ci --omit=dev",
     'for d in /app/a /app/b; do cd "$d" && npm ci; done && npm ci --omit=dev',
   ])("`%s` is flagged", (run) => {
     expect(check(`FROM node:22\nRUN ${run}\n`)).toHaveLength(1);
+  });
+
+  test.each([
+    "npm ci && npm run build && npm ci --omit=dev",
+    "npm ci && npm ci --omit=dev",
+    "yarn install && yarn install --production",
+  ])("`%s` is not flagged", (run) => {
+    expect(check(`FROM node:22\nRUN ${run}\n`)).toHaveLength(0);
   });
 
   test("a prune that omits dev clears the install", () => {

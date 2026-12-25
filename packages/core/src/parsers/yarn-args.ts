@@ -1,8 +1,8 @@
 // `yarn --version` and friends print something instead of installing.
 const INFO_FLAGS = new Set(["--version", "-v", "--help", "-h"]);
 
-// Yarn 1's global options that take a value as their own next word.
-const VALUE_FLAGS = new Set([
+/** Yarn 1's global options that take a value as their own next word. */
+export const YARN_VALUE_FLAGS: ReadonlySet<string> = new Set([
   "--cache-folder",
   "--cwd",
   "--global-folder",
@@ -29,6 +29,6 @@ export const isDefaultYarnInstall = (args: string[]): boolean => {
   return options.every(
     (option, index) =>
       (option.startsWith("-") && !INFO_FLAGS.has(option)) ||
-      VALUE_FLAGS.has(options[index - 1])
+      YARN_VALUE_FLAGS.has(options[index - 1])
   );
 };

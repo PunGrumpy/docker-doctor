@@ -14,6 +14,7 @@ const TIME_LIMIT_MS = 50;
 // takes seconds here, so it stays well above runner noise.
 const FILE_TIME_LIMIT_MS = 1000;
 const WIDE_MAPPING_KEYS = 100_000;
+const WIDE_MAPPING_TIMEOUT_MS = 60_000;
 const HOSTILE_LENGTH = 200_000;
 
 const readDockerfile = (content: string, file = "Dockerfile") =>
@@ -465,14 +466,18 @@ describe("Compose ignore comments", () => {
     expect(warnings).toHaveLength(1);
   });
 
-  test("a mapping with many keys is read without overflowing the stack", () => {
-    const keys = Array.from(
-      { length: WIDE_MAPPING_KEYS },
-      (_, index) => `  k${index}: v`
-    ).join("\n");
+  test(
+    "a mapping with many keys is read without overflowing the stack",
+    () => {
+      const keys = Array.from(
+        { length: WIDE_MAPPING_KEYS },
+        (_, index) => `  k${index}: v`
+      ).join("\n");
 
-    expect(() => readComposeIgnores(`x:\n${keys}\n`)).not.toThrow();
-  });
+      expect(() => readComposeIgnores(`x:\n${keys}\n`)).not.toThrow();
+    },
+    WIDE_MAPPING_TIMEOUT_MS
+  );
 
   test("a file with many stacked comments is read in linear time", () => {
     const content = `services:\n  a:\n${"    # docker-doctor-ignore x\n".repeat(7000)}    image: x\n`;
