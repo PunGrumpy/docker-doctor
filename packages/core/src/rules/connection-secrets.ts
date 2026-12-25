@@ -230,6 +230,20 @@ const findGoSecret = (text: string): SecretPlace[] => {
     : [];
 };
 
+const ORACLE_RE =
+  /jdbc:oracle:[a-z\d]{1,9}:[^\s/:@]{1,128}\/(?<password>[^\s@]{1,256})@/giu;
+
+// `jdbc:oracle:thin:app/hunter2@//db:1521/app`.
+const findOracleSecrets = (text: string): SecretPlace[] =>
+  findMatches(text, ORACLE_RE).flatMap(({ 0: match, groups, index }) => {
+    const { password = "" } = groups ?? {};
+    const end = index + match.length - 1;
+
+    return isLiteralPassword(password)
+      ? [{ end, start: end - password.length }]
+      : [];
+  });
+
 /**
  * The secrets that a value holds under names of its own, whatever the key of the
  * variable is: in a connection string (`Server=db;Password=...`), a query
@@ -246,4 +260,5 @@ export const findConnectionSecrets = (
         ...findJsonPairs(text),
         ...findAuthorizations(text),
         ...findGoSecret(text),
+        ...findOracleSecrets(text),
       ];
