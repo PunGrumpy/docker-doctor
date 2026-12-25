@@ -18,7 +18,7 @@ const SECRET_NAMES = [
   ["clientSecret", "apiToken", "dbPassword", "openaiApiKey", "privateKey"],
   ["app.jwt.secret", "spring.redis.token", "spring.datasource.password"],
   ["Jwt__Key", "App__Client__Secret", "Smtp__Password", "X-API-KEY"],
-  ["GPG_PASSPHRASE", "SSH_KEY_PASSPHRASE", "PASSPHRASE"],
+  ["GPG_PASSPHRASE", "SSH_KEY_PASSPHRASE", "PASSPHRASE", "VAULT_SECRET_ID"],
   ["AUTHTOKEN", "ACCESSTOKEN", "CLIENTSECRET", "OPENAIAPIKEY", "APP_KEY"],
   ["npm_config_//registry.test/:_authToken"],
 ].flat();
@@ -32,6 +32,8 @@ const OTHER_NAMES = [
   ["MAX_TOKENS", "MAX_ACCESS_TOKENS", "maxTokens", "TOKENS", "API_TOKENS_DIR"],
   ["clientSecretFile", "app.jwt.secret.path", "Jwt__Key__Path"],
   ["oAuthClientId", "authButton", "app.auth.mode", "PUBLIC_API_KEYS"],
+  ["ACCESS_TOKEN_LIFETIME", "AUTH_CLIENT_ID", "MONGO_AUTH_SOURCE", "AUTH_DB"],
+  ["GF_AUTH_ANONYMOUS_ORG_ROLE", "PASSWORD_ENCRYPTION", "SECRET_KEY_REF"],
   ["PUSHER_APP_KEY", "PRIMARY_KEYS", "SESSION_KEY", "HTTP2", "MD5"],
 ].flat();
 

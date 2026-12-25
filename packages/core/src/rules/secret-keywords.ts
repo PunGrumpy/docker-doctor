@@ -138,23 +138,47 @@ const SETTING_WORDS = [
   "arn",
   "audience",
   "backend",
+  "client_id",
+  "database",
+  "db",
   "domain",
+  "encryption",
   "endpoint",
   "engine",
+  "field",
   "format",
   "hasher",
+  "helper",
   "host",
   "hostname",
+  "image",
   "interval",
   "issuer",
   "iterations",
+  "level",
+  "lifetime",
+  "location",
+  "manager",
+  "namespace",
+  "permissions",
+  "plugin",
   "port",
   "prefix",
+  "providers",
   "realm",
+  "ref",
   "region",
+  "replicas",
+  "retries",
+  "role",
   "rounds",
+  "scheme",
   "scope",
   "scopes",
+  "server",
+  "service",
+  "source",
+  "store",
   "strategy",
 ] as const;
 
@@ -311,8 +335,8 @@ const withoutEscapedDollars = (text: string): string =>
 export const isMaskedSecretValue = (value: string): boolean =>
   isLiteralText(withoutEscapedDollars(withoutQuotesAndDefault(value)));
 
-// `<password>`, `{{password}}` and `{password}` are slots for a value.
-const SLOT_RE = /^(?:<[^<>]*>|\{\{.*\}\}|\{%.*%\}|\{[A-Za-z_]*\})$/su;
+// `<password>`, `{{password}}`, `{password}` and `{0}` are slots for a value.
+const SLOT_RE = /^(?:<[^<>]*>|\{\{.*\}\}|\{%.*%\}|\{\w*\})$/su;
 const DOLLARS_RE = /^\$+$/u;
 
 const EXEMPT_VALUES = [
@@ -415,9 +439,10 @@ export const isSecretPair = (key: string, value: string): boolean =>
 export const URL_USERINFO_RE =
   /(?<![a-z0-9+.-])[0-9+.-]*[a-z][a-z0-9+.-]*:\/\/(?<userinfo>[^\s/?#]+)@/giu;
 
-// A password that is a template slot holds no literal: `#{pw}`, `{{pw}}`, `<pw>`,
-// `%s` and `%(pw)s`.
-const PASSWORD_PLACEHOLDER_RE = /#\{|\{\{|%s|%\(|^<[^<>]*>$/u;
+// A password that is a template slot holds no literal: `#{pw}`, `{{pw}}`, `{pw}`,
+// `[pw]`, `<pw>`, `%s` and `%(pw)s`.
+const PASSWORD_PLACEHOLDER_RE =
+  /#\{|\{\{|%s|%\(|^(?:<[^<>]*>|\[\w*\]|\{\w*\})$/u;
 
 // `*_FILE` names a path that holds the value.
 const FILE_POINTER_KEY_RE = /[_-]file$/iu;
