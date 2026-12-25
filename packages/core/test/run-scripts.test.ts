@@ -188,6 +188,7 @@ describe("a heredoc inside of a script", () => {
       ["cat <<IN", "# x \\", "IN", "a | b", "IN"],
       ["ls # don't <<IN", "# it's a | b"],
       ["shopt -s extglob", "ls @(#'a|b'|c)"],
+      [`echo "\${x:-it's a | b}"`],
     ].map((lines) => [lines])
   )("is a text: %j", (lines) => {
     expect(pipeFindings(inScript(...lines))).toBe(0);
@@ -219,6 +220,9 @@ describe("a heredoc inside of a script", () => {
       ["for ((i=1<<2; i<9; i++)); do ls; done", "a | b"],
       ["((i <<= 1))", "a | b"],
       ["a[1<<2]=3", "a | b"],
+      [`echo "\${x:-it's ready}"`, "a | b", "echo 'c'"],
+      [`echo "\${x:+\${y[0]?it's}}"`, "a | b # don't"],
+      [`echo "\${x%'"'*}"`, "a | b"],
     ].map((lines) => [lines])
   )("hides nothing else: %j", (lines) => {
     expect(pipeFindings(inScript(...lines))).toBe(1);

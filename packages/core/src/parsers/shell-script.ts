@@ -72,7 +72,7 @@ interface CommandFrame {
   words: string[];
 }
 
-type TextKind = "arithmetic" | "array" | "group" | "parameter";
+type TextKind = "arithmetic" | "array" | "default" | "group" | "parameter";
 
 // Text inside a word, up to the character that ends it. `depth` counts the
 // brackets that are still open.
@@ -150,8 +150,10 @@ const TEST_END = "]]";
 const PLAIN_RE = /[^\s"#$&'();<>\\`|]+/uy;
 const PLAIN_IN_STRING_RE = /[^"$\\`]+/uy;
 const PLAIN_IN_PARAMETER_RE = /[^"$'\\`}]+/uy;
+const PLAIN_IN_DEFAULT_RE = /[^"$\\`}]+/uy;
 const PLAIN_IN_BRACKETS_RE = /[^"$'()\\`]+/uy;
 const PLAIN_IN_ARRAY_RE = /[^\s"$'()\\`]+/uy;
+const DEFAULT_START_RE = /\$\{!?(?:\w+|[!#$*?@-])(?:\[[^\]"$`]*\])?:?[-+=?]/uy;
 const ARRAY_BLANKS_RE = /\s(?:\s|\\\r?\n)*/uy;
 const CONTINUATION_RE = /\\\r?\n/uy;
 const COMMENT_RE = /[^\n]*/uy;
@@ -385,11 +387,22 @@ const openOutput = (
   openCommand(lexer, close);
 };
 
+// In a string, an apostrophe in the default value of a variable is a character as any
+// other one: `"${GREETING:-it's ready}"`. It quotes in a pattern: `"${NAME%'"'*}"`.
+const isDefaultInString = (lexer: Lexer): boolean => {
+  const kind = lexer.frames.at(-1)?.kind;
+
+  return (
+    (kind === "string" || kind === "default") &&
+    lengthAt(lexer, DEFAULT_START_RE) > 0
+  );
+};
+
 const readDollar = (lexer: Lexer): void => {
   const { at, text } = lexer;
 
   if (text.startsWith("${", at)) {
-    openText(lexer, "parameter", 2, 1);
+    openText(lexer, isDefaultInString(lexer) ? "default" : "parameter", 2, 1);
   } else if (isArithmetic(lexer, at + 1)) {
     openText(lexer, "arithmetic", 3, 2);
   } else if (text[at + 1] === "(") {
@@ -462,6 +475,7 @@ const readInString = (lexer: Lexer): void => {
 const PLAIN_RES: Record<TextKind, RegExp> = {
   arithmetic: PLAIN_IN_BRACKETS_RE,
   array: PLAIN_IN_ARRAY_RE,
+  default: PLAIN_IN_DEFAULT_RE,
   group: PLAIN_IN_BRACKETS_RE,
   parameter: PLAIN_IN_PARAMETER_RE,
 };
