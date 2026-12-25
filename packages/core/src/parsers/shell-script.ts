@@ -815,14 +815,13 @@ const skipHeredocs = (lexer: Lexer): void => {
 };
 
 const readBlank = (lexer: Lexer, char: string): void => {
-  const frame = currentCommand(lexer);
+  // This word can be the `]]` that ends a test, or the `[[` that starts it.
+  endWord(lexer);
   lexer.at += 1;
 
-  if (char === "\n" && !frame.isTest) {
+  if (char === "\n" && !currentCommand(lexer).isTest) {
     endCommand(lexer);
     skipHeredocs(lexer);
-  } else {
-    endWord(lexer);
   }
 };
 

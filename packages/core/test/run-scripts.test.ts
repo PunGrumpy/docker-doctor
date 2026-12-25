@@ -162,6 +162,19 @@ describe("use-pipefail reads a RUN as a shell does", () => {
 const inScript = (...lines: string[]): string =>
   ["<<END", ...lines, "END"].join("\n");
 
+test.each(["[[ -d /srv ]]", "[[\n-d /srv ]]", "if [[ -d /srv ]]\nthen :; fi"])(
+  "the line behind %j starts a command of its own",
+  (script) => {
+    expect(
+      findings(
+        useraddNoLogInit,
+        BASH,
+        `RUN ${inScript(script, "useradd -u 123456 app")}`
+      )
+    ).toBe(1);
+  }
+);
+
 describe("a heredoc inside of a script", () => {
   test.each(
     [
