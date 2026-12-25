@@ -150,7 +150,7 @@ export const requireLabels: DockerfileRule = {
     const argDefaults = collectGlobalArgDefaults(instructions);
     const namedStages = new Map<string, { hasLabel: boolean }>();
     let current = { hasLabel: false };
-    let fromLine = 1;
+    let fromLine = instructions[0]?.line ?? 1;
 
     for (const inst of instructions) {
       if (inst.instruction === "LABEL") {
@@ -605,13 +605,21 @@ export const avoidRunCd: DockerfileRule = {
   message: "Avoid changing directories with cd in RUN",
 };
 
-const PACKAGE_LIST_START_RE =
-  /(?<![\w-])(?:(?:apt-get|yum|dnf)(?:\s+-\S+)*\s+install|apk\s+add)\b/gu;
+// The subcommand is optional, so that a name and its options are read past at
+// once. A line that repeats the name inside its options would otherwise be
+// read to its end from each of them.
+const PACKAGE_LIST_STARTS = [
+  /(?<![\w-])(?:apt-get|yum|dnf)(?:\s+-[^\s;&|]+)*(?<subcommand>\s+install\b)?/gu,
+  /(?<![\w-])apk(?:\s+-[^\s;&|]+)*(?<subcommand>\s+add\b)?/gu,
+];
 
 const SHELL_SEPARATOR_RE = /[;|]|&&/u;
 
 // `>/dev/null`, `2>&1` and `&>log` end a list of packages.
 const REDIRECT_RE = /^(?:\d*|&)[<>]/u;
+
+// Nothing here knows which packages `{{ packages }}` or `{% if dev %}` gives.
+const TEMPLATE_TAG_RE = /\{\{|\{%|^\{#/u;
 
 // A word, except the lone backslash that continues a line.
 const WORD_RE = /(?!\\(?:\s|$))\S+/gu;
@@ -686,9 +694,11 @@ interface PackageList {
   end: number;
 }
 
-// The words after the install verb up to the next shell separator, minus
-// options, their values and continuation backslashes. Everything past that
-// point belongs to another command, so it is not part of the list.
+const LIST_END_RES = [SHELL_SEPARATOR_RE, REDIRECT_RE, TEMPLATE_TAG_RE];
+
+// The words after the install verb up to the next shell separator or template
+// tag, minus options, their values and continuation backslashes. Everything
+// past that point is not part of the list, or is not known.
 const readPackageList = (verb: string, rest: string): PackageList => {
   const names: string[] = [];
   const valueOptions = valueOptionsFor(verb);
@@ -698,7 +708,7 @@ const readPackageList = (verb: string, rest: string): PackageList => {
   let isOptionValue = false;
 
   for (const { 0: word, index } of rest.matchAll(WORD_RE)) {
-    if (SHELL_SEPARATOR_RE.test(word) || REDIRECT_RE.test(word)) {
+    if (LIST_END_RES.some((regex) => regex.test(word))) {
       end = index;
       break;
     }
@@ -745,7 +755,13 @@ const hasUnsortedMultilineList = (raw: string): boolean => {
   for (const command of commands) {
     let listEnd = 0;
 
-    for (const { 0: verb, index } of command.matchAll(PACKAGE_LIST_START_RE)) {
+    const starts = PACKAGE_LIST_STARTS.flatMap((pattern) =>
+      [...command.matchAll(pattern)].filter(
+        ({ groups }) => groups?.subcommand !== undefined
+      )
+    ).toSorted((a, b) => a.index - b.index);
+
+    for (const { 0: verb, index } of starts) {
       // An install verb among the words of a list is read once, which keeps
       // the scan linear.
       if (index >= listEnd) {
@@ -770,27 +786,17 @@ export const sortMultilineArgs: DockerfileRule = {
     const diagnostics: Diagnostic[] = [];
 
     for (const inst of instructions) {
-      if (inst.instruction === "RUN") {
-        const { raw } = inst;
-
-        const isPackageInstall =
-          hasAptGetInstall(raw) ||
-          raw.includes("apk add") ||
-          raw.includes("yum install") ||
-          raw.includes("dnf install");
-
-        if (isPackageInstall && hasUnsortedMultilineList(raw)) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              "Multi-line package arguments are not sorted alphanumerically. Keeping them sorted makes maintenance easier and prevents duplicates.",
-              this.help,
-              inst.line
-            )
-          );
-        }
+      if (inst.instruction === "RUN" && hasUnsortedMultilineList(inst.raw)) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            "Multi-line package arguments are not sorted alphanumerically. Keeping them sorted makes maintenance easier and prevents duplicates.",
+            this.help,
+            inst.line
+          )
+        );
       }
     }
 

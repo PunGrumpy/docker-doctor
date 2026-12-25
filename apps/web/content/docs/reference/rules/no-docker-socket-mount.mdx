@@ -22,7 +22,7 @@ Scanning this file reports:
 
 ```text
 ✖ ERROR [docker-doctor/no-docker-socket-mount]
-  Service 'mcp-gateway' bind-mounts the Docker socket. Anything running in this container can control the Docker daemon: start privileged containers, read every volume, and escape to the host.
+  Service 'mcp-gateway' bind-mounts the Docker socket at '/var/run/docker.sock'. Anything running in this container can control the Docker daemon: start privileged containers, read every volume, and escape to the host.
 ```
 
 ## Why it matters

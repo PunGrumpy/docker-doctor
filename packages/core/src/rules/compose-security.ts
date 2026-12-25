@@ -5,6 +5,7 @@ import {
   isComposeSequence,
   isComposeString,
 } from "../parsers/compose-value";
+import { hasText } from "../text";
 import type {
   ComposeMapping,
   ComposeRule,
@@ -250,6 +251,11 @@ export const noWeakenedConfinement: ComposeRule = {
 const MCP_GATEWAY_SOCKET_HELP =
   "The MCP gateway starts a container for each MCP server through this socket, so a read-only socket proxy cannot serve it. Docker's static mode avoids the mount. Run each MCP server as its own Compose service and start the gateway with `--static=true`, as in Docker's compose-static example (https://github.com/docker/mcp-gateway/tree/main/examples/compose-static). Docker marks static mode as experimental.";
 
+// A service can mount one host path twice on a line, or through one merge key.
+// The path in the container tells those mounts apart.
+const mountPlace = ({ target }: VolumeMount): string =>
+  hasText(target) ? ` at '${target}'` : "";
+
 export const noDockerSocketMount: ComposeRule = {
   category: "Compose",
   check(composeContent, file, context) {
@@ -288,12 +294,13 @@ export const noDockerSocketMount: ComposeRule = {
           continue;
         }
 
-        let message = `Service ${label} bind-mounts the Docker socket. Anything running in this container can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
+        const place = mountPlace(mount);
+        let message = `Service ${label} bind-mounts the Docker socket${place}. Anything running in this container can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
 
         if (kind === "directory") {
-          message = `Service ${label} bind-mounts '${mount.source}', which contains the Docker socket. A read-only mount still lets the container connect to it, so anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
+          message = `Service ${label} bind-mounts '${mount.source}'${place}, which contains the Docker socket. A read-only mount still lets the container connect to it, so anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
         } else if (proxyRisk !== undefined) {
-          message = `Service ${label} bind-mounts the Docker socket, and its socket proxy ${proxyRisk}. The exemption for read-only socket proxies does not apply.`;
+          message = `Service ${label} bind-mounts the Docker socket${place}, and its socket proxy ${proxyRisk}. The exemption for read-only socket proxies does not apply.`;
         }
 
         diagnostics.push(
@@ -484,10 +491,8 @@ const broadVolumes = (
 };
 
 // The host path of a writable bind mount outside the project, or null.
-const writableHostPath = (volume: ComposeValue): string | null => {
-  const mount = volumeMount(volume);
-
-  if (!mount || mount.readOnly || dockerSocketMount(mount) !== undefined) {
+const writableHostPath = (mount: VolumeMount): string | null => {
+  if (mount.readOnly || dockerSocketMount(mount) !== undefined) {
     return null;
   }
 
@@ -527,7 +532,7 @@ export const noBroadBindMount: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `Service ${label} bind-mounts '${broad.source}', ${broad.reason}. Everything under it is readable by the container, and a writable mount is the foothold for VM-escape bugs.`,
+              `Service ${label} bind-mounts '${broad.source}', ${broad.reason}. Everything under it is readable by the container${mountPlace(mount)}, and a writable mount is the foothold for VM-escape bugs.`,
               this.help,
               context?.locate?.([...path, "volumes", index])
             )
@@ -570,7 +575,13 @@ export const preferReadOnlyBindMount: ComposeRule = {
       }
 
       for (const [index, volume] of volumes.entries()) {
-        const source = writableHostPath(volume);
+        const mount = volumeMount(volume);
+
+        if (!mount) {
+          continue;
+        }
+
+        const source = writableHostPath(mount);
 
         if (source !== null) {
           diagnostics.push(
@@ -578,7 +589,7 @@ export const preferReadOnlyBindMount: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `Service ${label} bind-mounts host path '${source}' read-write. A writable host mount lets the container change files outside the project, and is the foothold for VM-escape bugs.`,
+              `Service ${label} bind-mounts host path '${source}' read-write${mountPlace(mount)}. A writable host mount lets the container change files outside the project, and is the foothold for VM-escape bugs.`,
               this.help,
               context?.locate?.([...path, "volumes", index])
             )

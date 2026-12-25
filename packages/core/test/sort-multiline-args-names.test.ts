@@ -139,6 +139,35 @@ describe("sort-multiline-args compares package names without versions", () => {
   });
 });
 
+describe("sort-multiline-args reads a list up to a template tag", () => {
+  test.each([
+    [
+      "a condition below a package",
+      [
+        "RUN yum -y install deltarpm \\",
+        '{% elif item.image in ["centos:8"] %}',
+      ],
+    ],
+    [
+      "a list of packages from a variable",
+      [`${APT} \\`, "  git \\", "  {{ packages }} \\", "  curl"],
+    ],
+    [
+      "a version inside a name",
+      [`${APT} \\`, "  python{{ version }}-dev \\", "  curl"],
+    ],
+    ["a comment", [`${APT} \\`, "  git \\", "  {# editors #} \\", "  curl"]],
+  ])("and %s is clean", (_name, run) => {
+    expect(reports(run)).toBe(false);
+  });
+
+  test("and reports the packages in front of it", () => {
+    const run = [`${APT} \\`, "  git \\", "  curl \\", "  {{ packages }}"];
+
+    expect(reports(run)).toBe(true);
+  });
+});
+
 test("a backslash with no space before it is not part of a name", () => {
   expect(reports([`${APT} \\`, "  python3\\", "  python3-pip"])).toBe(false);
 });
@@ -149,6 +178,15 @@ test("sort-multiline-args reads 200,000 characters of installs in linear time", 
   reports([`RUN ${"apt-get install \\\n".repeat(11_000)}curl`]);
   reports([`RUN ${"apk add b;".repeat(20_000)}`]);
   reports([`${APT} curl && printf x ${"--apt-get ".repeat(20_000)}`]);
+
+  expect(performance.now() - start).toBeLessThan(1000);
+});
+
+test("sort-multiline-args reads a manager's name in 40,000 options in linear time", () => {
+  const start = performance.now();
+
+  reports([`RUN x yum${" -,yum".repeat(40_000)}`]);
+  reports([`RUN x apk${" -,apk".repeat(40_000)}`]);
 
   expect(performance.now() - start).toBeLessThan(1000);
 });

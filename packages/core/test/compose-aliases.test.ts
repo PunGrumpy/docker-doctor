@@ -1,10 +1,13 @@
 import { describe, expect, test } from "bun:test";
 
 import { ParseError } from "../src/errors";
+import { readComposeIgnores } from "../src/parsers/compose-ignores";
 import {
   createComposeLocator,
   readComposeFile,
 } from "../src/parsers/compose-parser";
+import { applyIgnores } from "../src/runners/apply-ignores";
+import { runComposeRules } from "../src/runners/compose-runner";
 
 // Service `s<i>` defines `environment: &e<i>` and `x-more` uses each anchor
 // once, so the file holds `count` distinct aliases.
@@ -337,5 +340,83 @@ describe("Compose aliases", () => {
     expect(performance.now() - start).toBeLessThan(1000);
     expect(lines[0]).toBe(5);
     expect(lines[999]).toBe(4001);
+  });
+});
+
+// The generated documents of yaml-to-js.test.ts hold no case that tells the
+// two orders apart.
+test("the earlier source of a merge list wins behind another merge too", () => {
+  const { document } = readComposeFile(
+    [
+      "x-a: &a { privileged: true }",
+      "x-b: &b { privileged: false }",
+      "x-c: &c",
+      "  <<: [*a, *b]",
+      "services:",
+      "  direct:",
+      "    <<: [*a, *b]",
+      "  behind:",
+      "    <<: *c",
+      "",
+    ].join("\n"),
+    "compose.yaml"
+  );
+
+  expect(document).toMatchObject({
+    services: { behind: { privileged: true }, direct: { privileged: true } },
+  });
+});
+
+const writeService = (...lines: string[]) =>
+  [
+    "x-names: [&web web, &flag privileged, &token API_TOKEN]",
+    "services:",
+    "  *web :",
+    "    image: nginx:1.27.3",
+    ...lines.map((line) => `    ${line}`),
+    "",
+  ].join("\n");
+
+describe("a finding under a key that an alias names", () => {
+  const FILE = "compose.yaml";
+
+  const linesOf = (yaml: string) =>
+    applyIgnores(
+      runComposeRules(
+        readComposeFile(yaml, FILE).document,
+        FILE,
+        undefined,
+        undefined,
+        createComposeLocator(yaml)
+      ),
+      new Map([[FILE, readComposeIgnores(yaml)]])
+    ).diagnostics.map(({ line, rule }) => [
+      line,
+      rule.replace("docker-doctor/", ""),
+    ]);
+
+  test("has the line of that key", () => {
+    const lines = linesOf(
+      writeService(
+        "privileged: false",
+        "*flag : true",
+        "environment:",
+        "  *token : hunter2hunter2"
+      )
+    );
+
+    expect(lines).toContainEqual([6, "no-privileged-service"]);
+    expect(lines).toContainEqual([8, "no-plaintext-secrets"]);
+  });
+
+  test("is silenced by a comment above that key", () => {
+    const rules = linesOf(
+      writeService(
+        "# docker-doctor-ignore no-privileged-service",
+        "*flag : true"
+      )
+    ).map(([, rule]) => rule);
+
+    expect(rules).not.toContain("no-privileged-service");
   });
 });
