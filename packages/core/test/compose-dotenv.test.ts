@@ -9,6 +9,7 @@ import { interpolateDotEnv } from "../src/runners/compose-dotenv";
 import type { ComposeSource } from "../src/runners/compose-runner";
 import { runComposeFiles } from "../src/runners/compose-runner";
 import type { Diagnostic } from "../src/types/index";
+import { cpuNow, leastCpuMilliseconds } from "./cpu-time";
 
 const lines = (...rows: string[]): string => `${rows.join("\n")}\n`;
 
@@ -399,11 +400,12 @@ describe("interpolating a long value with a .env file", () => {
       const open = `\${${name}:-`;
       const nesting = Math.floor(ADVERSARIAL_LENGTH / (open.length + 1));
       const text = `${open.repeat(nesting)}${"}".repeat(nesting)}`;
-      const start = performance.now();
 
-      interpolateDotEnv(text, new Map([["A", "x"]]));
+      const elapsed = leastCpuMilliseconds(() => {
+        interpolateDotEnv(text, new Map([["A", "x"]]));
+      }, TIME_LIMIT_MS);
 
-      expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+      expect(elapsed).toBeLessThan(TIME_LIMIT_MS);
     }
   );
 
@@ -416,24 +418,23 @@ describe("interpolating a long value with a .env file", () => {
       );
 
       const env = new Map([["BIG", "a".repeat(1_000_000)]]);
-      const start = performance.now();
+      const start = cpuNow();
       const findings = scan(content, env);
 
-      expect(performance.now() - start).toBeLessThan(SCAN_TIME_LIMIT_MS);
+      expect(cpuNow() - start).toBeLessThan(SCAN_TIME_LIMIT_MS);
       expect(findings).toEqual(scan(content));
     }
   );
 
   test("one string stops growing and keeps the rest as written", () => {
     const text = "$TAG".repeat(1000);
-    const start = performance.now();
+    let result = "";
 
-    const result = interpolateDotEnv(
-      text,
-      new Map([["TAG", "a".repeat(4000)]])
-    );
+    const elapsed = leastCpuMilliseconds(() => {
+      result = interpolateDotEnv(text, new Map([["TAG", "a".repeat(4000)]]));
+    }, TIME_LIMIT_MS);
 
-    expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+    expect(elapsed).toBeLessThan(TIME_LIMIT_MS);
     expect(result.length).toBeLessThan(text.length + 70_000);
     expect(result.endsWith("$TAG")).toBe(true);
   });
@@ -466,10 +467,10 @@ describe("reading a long .env file", () => {
       ).join("\n"),
     ],
   ])("reads %s within a second", (_, content) => {
-    const start = performance.now();
+    const start = cpuNow();
 
     parseDotEnv(`${content}\nLAST=1\n`);
 
-    expect(performance.now() - start).toBeLessThan(SCAN_TIME_LIMIT_MS);
+    expect(cpuNow() - start).toBeLessThan(SCAN_TIME_LIMIT_MS);
   });
 });

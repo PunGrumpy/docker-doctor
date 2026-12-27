@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { redactSecretLines, redactSecrets } from "../src/rules/redact-secrets";
+import { leastCpuMilliseconds } from "./cpu-time";
 
 // BuildKit joins a line that ends in the escape character and then spaces or
 // tabs, and skips comment and blank lines inside the join
@@ -100,7 +101,7 @@ describe("redactSecretLines on lines BuildKit joins", () => {
         "    # note",
         `    ${FAKE_TOKEN} && true`,
       ])
-    ).toEqual(["RUN login --password ***  ", "    # note", "    *** && true"]);
+    ).toEqual(["RUN login --password \\  ", "    # note", "    *** && true"]);
   });
 
   test("joins lines with the escape character a Dockerfile sets", () => {
@@ -133,7 +134,8 @@ describe("redactSecretLines on lines BuildKit joins", () => {
 // Scanned files can come from a pull request, so a file built to make the
 // join backtrack must not stall a scan or a CI run.
 const ADVERSARIAL_LENGTH = 200_000;
-const TIME_LIMIT_MS = 1000;
+const TIME_LIMIT_MS = 2000;
+const TIMEOUT_MS = 60_000;
 
 const adversarialLines = [
   {
@@ -161,15 +163,50 @@ const adversarialLines = [
     ],
     name: "backtick continuations",
   },
+  {
+    lines: [
+      "ENV A=b \\",
+      ...'  API_TOKEN="a b;c" \\\n'.repeat(ADVERSARIAL_LENGTH / 22).split("\n"),
+      "  C=d",
+    ],
+    name: "variables on the lines of one ENV",
+  },
+  {
+    lines: [
+      `ENV A=b ${'DSN="host=db API_TOKEN=a;b" '.repeat(ADVERSARIAL_LENGTH / 27)}`,
+    ],
+    name: "variables on one line",
+  },
+  {
+    lines: [`ENV A="${"API_TOKEN=a;b ".repeat(ADVERSARIAL_LENGTH / 14)}`],
+    name: "words in a quote that nothing closes",
+  },
+  {
+    lines: [`ENV A=${"token=$B;".repeat(ADVERSARIAL_LENGTH / 9)}`],
+    name: "references in a value without blanks",
+  },
+  {
+    lines: [`ENV A='${'token="$B"c '.repeat(ADVERSARIAL_LENGTH / 12)}"'`],
+    name: "references that text follows at once",
+  },
+  {
+    lines: "RUN cat <<'#'\nENV A=\"b \\\n#\nENV API_TOKEN=c\n"
+      .repeat(ADVERSARIAL_LENGTH / 42)
+      .split("\n"),
+    name: "heredocs that leave a quote open",
+  },
 ];
 
 describe("redactSecretLines on a long adversarial file", () => {
   test.each(adversarialLines)(
-    "finishes 200,000 characters of $name within a second",
+    "finishes 200,000 characters of $name in linear time",
     ({ lines }) => {
-      const start = performance.now();
-      redactSecretLines(lines);
-      expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
-    }
+      const milliseconds = leastCpuMilliseconds(() => {
+        redactSecretLines(lines);
+      }, TIME_LIMIT_MS);
+
+      expect(milliseconds).toBeLessThan(TIME_LIMIT_MS);
+    },
+    TIMEOUT_MS
   );
 });

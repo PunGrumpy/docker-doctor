@@ -123,13 +123,13 @@ describe("no-add-remote with a source a build argument holds", () => {
     "ARG URL=https://example.com/c.tgz\nFROM alpine:3.20\nARG URL\nADD $URL /c/",
     `FROM alpine:3.20\nADD \${URL:-https://example.com/c.tgz} /c/`,
     `FROM alpine:3.20\nARG HOST=example.com\nARG URL=https://\${HOST}/c.tgz\nADD $URL /c/`,
+    `FROM alpine:3.20 AS fetch\nARG URL=https://example.com/c.tgz\nFROM fetch\nADD \${URL} /c/`,
   ])("reports %p", (dockerfile) => {
     expect(messages(dockerfile)).toHaveLength(1);
   });
 
   test.each([
     `ARG URL=https://example.com/c.tgz\nFROM alpine:3.20\nADD \${URL} /c/`,
-    `FROM alpine:3.20 AS fetch\nARG URL=https://example.com/c.tgz\nFROM fetch\nADD \${URL} /c/`,
     `FROM alpine:3.20\nARG REPO=https://github.com/org/repo.git#eb6279e0ad8a10003718656c6867539bd9426ad8\nADD \${REPO} /src/`,
     `FROM alpine:3.20\nARG URL=https://example.com/c.tgz\nONBUILD ADD \${URL} /c/`,
     `FROM alpine:3.20\nONBUILD ARG URL=https://example.com/c.tgz\nADD \${URL} /c/`,

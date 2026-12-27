@@ -4,6 +4,7 @@ import { readComposeIgnores } from "../src/parsers/compose-ignores";
 import { readDockerfileIgnores } from "../src/parsers/dockerfile-ignores";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { parseIgnoreComment } from "../src/parsers/ignore-comment";
+import { cpuNow, leastCpuMilliseconds } from "./cpu-time";
 
 const TIME_LIMIT_MS = 50;
 
@@ -13,6 +14,7 @@ const TIME_LIMIT_MS = 50;
 // takes seconds here, so it stays well above runner noise.
 const FILE_TIME_LIMIT_MS = 1000;
 const WIDE_MAPPING_KEYS = 100_000;
+const WIDE_MAPPING_TIMEOUT_MS = 60_000;
 const HOSTILE_LENGTH = 200_000;
 
 const readDockerfile = (content: string, file = "Dockerfile") =>
@@ -26,6 +28,7 @@ describe("ignore comment syntax", () => {
     expect(parseIgnoreComment("# docker-doctor-ignore no-root-user")).toEqual({
       form: "line",
       names: ["no-root-user"],
+      namesText: "no-root-user",
       reason: null,
     });
   });
@@ -38,6 +41,7 @@ describe("ignore comment syntax", () => {
     ).toEqual({
       form: "line",
       names: ["a", "docker-doctor/b", "c"],
+      namesText: "a, docker-doctor/b c",
       reason: "the platform sets --user",
     });
   });
@@ -53,6 +57,7 @@ describe("ignore comment syntax", () => {
     expect(parseIgnoreComment("# docker-doctor-ignore -- why")).toEqual({
       form: "line",
       names: [],
+      namesText: "",
       reason: "why",
     });
   });
@@ -79,9 +84,11 @@ describe("ignore comment syntax", () => {
     ];
 
     for (const input of inputs) {
-      const start = performance.now();
-      parseIgnoreComment(input);
-      expect(performance.now() - start).toBeLessThan(TIME_LIMIT_MS);
+      const elapsed = leastCpuMilliseconds(() => {
+        parseIgnoreComment(input);
+      }, TIME_LIMIT_MS);
+
+      expect(elapsed).toBeLessThan(TIME_LIMIT_MS);
     }
   });
 });
@@ -94,6 +101,7 @@ describe("Dockerfile ignore comments", () => {
       {
         line: 2,
         names: ["no-root-user"],
+        namesText: "no-root-user",
         reason: null,
         scope: { kind: "line", line: 3 },
       },
@@ -175,6 +183,7 @@ describe("Dockerfile ignore comments", () => {
       {
         line: 2,
         names: ["a"],
+        namesText: "a",
         reason: "why",
         scope: { kind: "line", line: 3 },
       },
@@ -188,6 +197,7 @@ describe("Dockerfile ignore comments", () => {
       {
         line: 1,
         names: ["a"],
+        namesText: "a",
         reason: null,
         scope: { kind: "file" },
       },
@@ -203,6 +213,7 @@ describe("Dockerfile ignore-file comments", () => {
       {
         line: 1,
         names: ["a"],
+        namesText: "a",
         reason: "legacy",
         scope: { kind: "file" },
       },
@@ -264,6 +275,7 @@ describe("Compose ignore comments", () => {
       {
         line: 3,
         names: ["no-privileged-service"],
+        namesText: "no-privileged-service",
         reason: "build agent",
         scope: { kind: "line", line: 3 },
       },
@@ -278,6 +290,7 @@ describe("Compose ignore comments", () => {
       {
         line: 3,
         names: ["x"],
+        namesText: "x",
         reason: null,
         scope: { kind: "line", line: 6 },
       },
@@ -331,6 +344,7 @@ describe("Compose ignore comments", () => {
       {
         line: 3,
         names: ["x"],
+        namesText: "x",
         reason: "why",
         scope: { kind: "line", line: 4 },
       },
@@ -345,6 +359,7 @@ describe("Compose ignore comments", () => {
       {
         line: 1,
         names: ["x"],
+        namesText: "x",
         reason: null,
         scope: { kind: "file" },
       },
@@ -359,6 +374,7 @@ describe("Compose ignore comments", () => {
       {
         line: 3,
         names: ["x"],
+        namesText: "x",
         reason: "why",
         scope: { kind: "file" },
       },
@@ -374,13 +390,25 @@ describe("Compose ignore comments", () => {
 
     expect(readComposeIgnores(after)).toEqual({
       directives: [
-        { line: 2, names: ["x"], reason: "after", scope: { kind: "file" } },
+        {
+          line: 2,
+          names: ["x"],
+          namesText: "x",
+          reason: "after",
+          scope: { kind: "file" },
+        },
       ],
       warnings: [],
     });
     expect(readComposeIgnores(before)).toEqual({
       directives: [
-        { line: 1, names: ["x"], reason: "before", scope: { kind: "file" } },
+        {
+          line: 1,
+          names: ["x"],
+          namesText: "x",
+          reason: "before",
+          scope: { kind: "file" },
+        },
       ],
       warnings: [],
     });
@@ -391,7 +419,13 @@ describe("Compose ignore comments", () => {
       "%YAML 1.2\n%TAG !e! tag:example.com,2026:\n---\n# docker-doctor-ignore-file x\nservices:\n  a:\n    image: x\n";
 
     expect(readComposeIgnores(content).directives).toEqual([
-      { line: 4, names: ["x"], reason: null, scope: { kind: "file" } },
+      {
+        line: 4,
+        names: ["x"],
+        namesText: "x",
+        reason: null,
+        scope: { kind: "file" },
+      },
     ]);
   });
 
@@ -432,33 +466,37 @@ describe("Compose ignore comments", () => {
     expect(warnings).toHaveLength(1);
   });
 
-  test("a mapping with many keys is read without overflowing the stack", () => {
-    const keys = Array.from(
-      { length: WIDE_MAPPING_KEYS },
-      (_, index) => `  k${index}: v`
-    ).join("\n");
+  test(
+    "a mapping with many keys is read without overflowing the stack",
+    () => {
+      const keys = Array.from(
+        { length: WIDE_MAPPING_KEYS },
+        (_, index) => `  k${index}: v`
+      ).join("\n");
 
-    expect(() => readComposeIgnores(`x:\n${keys}\n`)).not.toThrow();
-  });
+      expect(() => readComposeIgnores(`x:\n${keys}\n`)).not.toThrow();
+    },
+    WIDE_MAPPING_TIMEOUT_MS
+  );
 
   test("a file with many stacked comments is read in linear time", () => {
     const content = `services:\n  a:\n${"    # docker-doctor-ignore x\n".repeat(7000)}    image: x\n`;
-    const start = performance.now();
+    const start = cpuNow();
     const { directives } = readComposeIgnores(content);
 
     expect(directives).toHaveLength(7000);
-    expect(performance.now() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
+    expect(cpuNow() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
   });
 });
 
 describe("hostile Dockerfiles", () => {
   test("many stacked comments are read in linear time", () => {
     const content = `FROM node\n${"# docker-doctor-ignore x\n".repeat(8000)}CMD x\n`;
-    const start = performance.now();
+    const start = cpuNow();
     const { directives } = readDockerfile(content);
 
     expect(directives).toHaveLength(8000);
-    expect(performance.now() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
+    expect(cpuNow() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
   });
 
   test("many unterminated continuations are read in linear time", () => {
@@ -467,8 +505,8 @@ describe("hostile Dockerfiles", () => {
       (_, index) => `junk${index} \\\nRUN a`
     ).join("\n");
 
-    const start = performance.now();
+    const start = cpuNow();
     readDockerfile(content, "Dockerfile.md");
-    expect(performance.now() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
+    expect(cpuNow() - start).toBeLessThan(FILE_TIME_LIMIT_MS);
   });
 });

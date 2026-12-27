@@ -4,6 +4,7 @@ import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { resolveFromVariables } from "../src/parsers/image-ref";
 import { preferSlimBase } from "../src/rules/image-size";
 import { pinImageVersion } from "../src/rules/security";
+import { cpuNow } from "./cpu-time";
 
 const checkPin = (dockerfile: string) =>
   pinImageVersion.check(parseDockerfile(dockerfile), "Dockerfile");
@@ -125,10 +126,10 @@ describe("pin-image-version with a global build argument default", () => {
     const UNCLOSED_REFERENCES = 40_000;
     const BUDGET_MS = 1000;
     const base = "${a-".repeat(UNCLOSED_REFERENCES);
-    const startedAt = performance.now();
+    const startedAt = cpuNow();
 
     expect(resolveFromVariables(base, new Map())).toBe(base);
-    expect(performance.now() - startedAt).toBeLessThan(BUDGET_MS);
+    expect(cpuNow() - startedAt).toBeLessThan(BUDGET_MS);
   });
 
   test("reads several defaults on one ARG line", () => {
