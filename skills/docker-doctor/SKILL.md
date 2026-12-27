@@ -14,7 +14,7 @@ Pass `--no-config` when you scan a repository the user did not author. A JavaScr
 
 Save a report before you touch anything, outside the project. After your change, scan again with `--baseline` pointing at it. The second scan fails only on findings the saved report does not have.
 
-Run `mktemp -d` once and put the path it prints in place of `<tmp>` in every command. Another agent on this machine would overwrite a fixed name.
+Run `mktemp -d` once and put the path it prints in place of `<tmp>` in every command.
 
 ```bash
 npx @docker-doctor/cli@latest . --json > "<tmp>/before.json"   # BEFORE editing, findings are expected; stop if analysis fails
@@ -27,24 +27,16 @@ If you have already edited, save the first report from the commit before your ch
 rm -rf "<tmp>/base" && mkdir "<tmp>/base" && git archive -o "<tmp>/base.tar" HEAD && tar -xf "<tmp>/base.tar" -C "<tmp>/base" && (cd "<tmp>/base" && npx @docker-doctor/cli@latest . --json > "<tmp>/before.json"); echo "exit=$?"; rm -rf "<tmp>/base" "<tmp>/base.tar"
 ```
 
-That copy lacks the user's uncommitted edits, an untracked `.env`, `node_modules`, submodules, and any gitignored or `export-ignore` file, so findings that come from them look new although you did not add them. When the project has a Docker file or `.env` like that, when there is no commit (`exit=128`), or when stderr says `Failed to load config file`, make a full copy instead:
+That report cannot see the user's uncommitted edits, an untracked `.env`, `node_modules`, submodules, or gitignored or `export-ignore` files. A new finding in a file or line you did not edit may come from one of those. Unless your edit caused it, do not fix it or call it yours. Tell the user which findings those are and why they may be older.
 
-```bash
-rm -rf "<tmp>/base" && cp -R . "<tmp>/base"
-```
+When there is no commit (`exit=128`), or stderr says `Failed to load config file`, you have no first report. Then scan once after your change with `npx @docker-doctor/cli@latest . --verbose`, and tell the user that the findings could not be split into old and new.
 
-Undo your own edits in `<tmp>/base`, not in the project. Then scan the copy:
-
-```bash
-(cd "<tmp>/base" && npx @docker-doctor/cli@latest . --json > "<tmp>/before.json"); echo "exit=$?"; rm -rf "<tmp>/base"
-```
-
-Findings match by their path from the scanned directory, so scan the same directory of the project both times, or every finding looks new. Never redirect the second scan into the file you pass to `--baseline`. The shell empties that file before docker-doctor reads it.
+Findings match by their path from the scanned directory, so scan the same directory of the project both times, or every finding looks new. Never redirect the second scan into the file you pass to `--baseline`.
 
 The CLI scans the whole project, so the second report lists every finding. Read it in this order:
 
 1. **Exit code.** `0` means your change added no finding of any severity. `1` means it added at least one, or the saved report could not be used, and stderr says which. If stderr says `unknown option '--fail-on'` or `unknown option '--baseline'`, the CLI predates the flag. Then save a plain `--json` report after your change too, and count `diagnostics[]` by `rule` and `file` in both. A pair with more findings after your change is a regression. Skip steps 2 and 3, which need the newer CLI. `2` means a file could not be read or parsed, so the scan is incomplete and nothing else is comparable. Fix the file named on stderr, then scan again.
-2. **New findings.** `baseline.new` counts them, and each has `"new": true` in `diagnostics[]`. Fix every one before committing, even when the score did not move. A finding on an instruction or Compose entry you edited counts as new even if it was there before, because its fingerprint covers that text. Fix it or tell the user it was already there. `baseline.resolved` counts the findings your change fixed.
+2. **New findings.** `baseline.new` counts them, and each has `"new": true` in `diagnostics[]`. Fix every one before committing, even when the score did not move, except the older ones described above. A finding on an instruction or Compose entry you edited counts as new even if it was there before, because its fingerprint covers that text. Fix it or tell the user it was already there. `baseline.resolved` counts the findings your change fixed.
 3. **Suppressed findings.** `--baseline` never looks at `suppressed[]`. An ignore comment moves a finding out of `diagnostics`, so list the suppressed findings that are new since the saved report. Any entry is a regression. A Docker Sandbox may have no `node`. The Docker Doctor kit ships one at `/opt/docker-doctor/node`.
 
 ```bash

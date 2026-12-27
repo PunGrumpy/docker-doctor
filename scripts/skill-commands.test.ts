@@ -32,11 +32,13 @@ const doctor = {
   after: only(skill, /^(?<command>npx .*--baseline.*)$/gmu),
   badConfig: only(skill, /stderr says `(?<command>Failed [^`]+)`/gu),
   before: only(skill, /^(?<command>npx .*before\.json") .*BEFORE editing/gmu),
-  copy: only(skill, /^(?<command>.*cp -R .*)$/gmu),
   directory: only(skill, MAKES_DIRECTORY),
   fromCommit: only(skill, /^(?<command>.*git archive -o .*)$/gmu),
-  fromCopy: only(skill, /^(?<command>\(cd "<tmp>\/base" .*)$/gmu),
   noCommit: only(skill, /there is no commit \(`(?<command>[^`]+)`\)/gu),
+  plain: only(
+    skill,
+    /scan once after your change with `(?<command>npx [^`]+)`/gu
+  ),
   suppressed: only(skill, /^(?<command>node -e .*)$/gmu),
 };
 
@@ -227,7 +229,7 @@ describe("the docker-doctor skill's regression check", () => {
     ["no repository", "true"],
     ["no commit", "git init -q ."],
   ])(
-    "compares with a full copy when there is %s, twice",
+    "scans once without a first report when there is %s, twice",
     (_, setUp) => {
       withWorkspace(doctor.directory, ({ reports, run, write }) => {
         run(setUp);
@@ -236,17 +238,14 @@ describe("the docker-doctor skill's regression check", () => {
           write(RELATIVE_WORKDIR);
 
           expect(run(doctor.fromCommit)).toContain(doctor.noCommit);
-          expect(run(doctor.copy)).toBe("");
-
-          fs.writeFileSync(path.join(reports, "base/Dockerfile"), DOCKERFILE);
-
-          expect(run(doctor.fromCopy)).toBe("exit=0");
-          expect(fs.readdirSync(reports)).not.toContain("base");
-          expect(run(doctor.after)).toBe("exit=1");
+          expect(fs.readdirSync(reports)).toEqual([]);
+          expect(run(doctor.plain)).toContain("docker-doctor/absolute-workdir");
 
           write(AS_NODE);
 
-          expect(run(doctor.after)).toBe("exit=0");
+          expect(run(doctor.plain)).not.toContain(
+            "docker-doctor/absolute-workdir"
+          );
         });
       });
     },
@@ -297,9 +296,9 @@ describe("the docker-doctor skill's regression check", () => {
       },
     ],
   ])(
-    "blames the agent for %s from the last commit, and not from a full copy",
+    "counts %s as new, because the last commit cannot show it",
     (_, saved, committed, uncommitted) => {
-      withWorkspace(doctor.directory, ({ project, reports, run, write }) => {
+      withWorkspace(doctor.directory, ({ project, run, write }) => {
         const add = (files: Record<string, string>): void => {
           for (const [file, content] of Object.entries(files)) {
             fs.mkdirSync(path.dirname(path.join(project, file)), {
@@ -319,24 +318,16 @@ describe("the docker-doctor skill's regression check", () => {
 
         expect(run(doctor.after)).toContain("exit=1");
 
-        run(doctor.copy);
-        fs.writeFileSync(path.join(reports, "base/Dockerfile"), DOCKERFILE);
-        run(doctor.fromCopy);
-
-        expect(run(doctor.after)).toBe("exit=0");
-
-        write(RELATIVE_WORKDIR);
-
-        expect(run(doctor.after)).toBe("exit=1");
+        expect(run(doctor.plain)).not.toContain(doctor.badConfig);
       });
     },
     TIMEOUT_MS
   );
 
-  // Only words can hold this. The agent undoes its edits by hand.
-  test("undoes the agent's edits in the copy, not in the project", () => {
+  // Only words can hold this. The agent decides whose finding it is.
+  test("tells the user about a finding the last commit could not show", () => {
     expect(skill).toContain(
-      "Undo your own edits in `<tmp>/base`, not in the project."
+      "A new finding in a file or line you did not edit may come from one of those. Unless your edit caused it, do not fix it or call it yours. Tell the user which findings those are and why they may be older."
     );
   });
 });
