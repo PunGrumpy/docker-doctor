@@ -79,7 +79,7 @@ const WORD_NUMBERS: ReadonlyMap<string, number> = new Map([
   ["ninety", 90],
 ]);
 
-const parseNumberWord = (word: string): number | undefined => {
+export const parseNumberWord = (word: string): number | undefined => {
   const normalized = word.toLowerCase();
   const direct = WORD_NUMBERS.get(normalized);
 
