@@ -1,58 +1,45 @@
+import { toTriggerInstruction } from "../parsers/onbuild-trigger";
 import { allDockerfileRules } from "../rules/index";
 import { onbuildTriggerRules } from "../rules/security";
 import type {
+  Diagnostic,
+  DockerfileBuild,
   DockerfileDirectives,
   DockerfileInstruction,
-  Diagnostic,
+  DockerfileRule,
   RuleSeverity,
 } from "../types/index";
 import { isAnalyzableDockerfile } from "./analyzable";
 import { resolveSeverity } from "./resolve-severity";
 
-const TRIGGER_RE = /^(?<inst>[A-Za-z]+)\s+(?<args>\S[\s\S]*)$/u;
-
-// Each `ONBUILD <INSTRUCTION> <args>` followed by its trigger as an
-// instruction of its own, on the same line. A heredoc trigger keeps its
-// header so rules read the body as data, as they do for `ADD <<EOF`.
+// Each `ONBUILD <INSTRUCTION> <args>` followed by its trigger.
 const withOnbuildTriggers = (
   instructions: DockerfileInstruction[]
 ): DockerfileInstruction[] =>
   instructions.flatMap((inst) => {
-    const groups =
-      inst.instruction === "ONBUILD"
-        ? TRIGGER_RE.exec(inst.args.trim())?.groups
-        : undefined;
+    const trigger = toTriggerInstruction(inst);
 
-    if (groups === undefined) {
-      return [inst];
-    }
-
-    const trigger: DockerfileInstruction = {
-      args: groups.args,
-      instruction: groups.inst.toUpperCase(),
-      line: inst.line,
-      raw: inst.raw,
-    };
-
-    const heredocHeader =
-      inst.heredocHeader === undefined
-        ? undefined
-        : TRIGGER_RE.exec(inst.heredocHeader.trim())?.groups?.args;
-
-    if (heredocHeader !== undefined) {
-      trigger.heredocHeader = heredocHeader;
-    }
-
-    return [inst, trigger];
+    return trigger === null ? [inst] : [inst, trigger];
   });
 
-export const runDockerfileRules = (
-  instructions: DockerfileInstruction[],
-  file: string,
-  projectFiles: string[],
-  rulesConfig?: Record<string, RuleSeverity>,
-  categoriesConfig?: Record<string, RuleSeverity>,
-  directives?: DockerfileDirectives
+export interface RuleSettings {
+  categoriesConfig?: Record<string, RuleSeverity>;
+  rulesConfig?: Record<string, RuleSeverity>;
+}
+
+/** One Dockerfile, and what a scan knows about it. */
+interface DockerfileCheck {
+  build?: DockerfileBuild;
+  directives?: DockerfileDirectives;
+  file: string;
+  instructions: DockerfileInstruction[];
+  projectFiles?: string[];
+}
+
+export const checkDockerfile = (
+  { build, directives, file, instructions, projectFiles }: DockerfileCheck,
+  { categoriesConfig, rulesConfig }: RuleSettings,
+  rules: readonly DockerfileRule[] = allDockerfileRules
 ): Diagnostic[] => {
   // A file with no instructions (empty, comment-only, a stub) has nothing
   // to check. Whole-file rules such as no-root-user would otherwise report
@@ -64,7 +51,7 @@ export const runDockerfileRules = (
   const diagnostics: Diagnostic[] = [];
   const withTriggers = withOnbuildTriggers(instructions);
 
-  for (const rule of allDockerfileRules) {
+  for (const rule of rules) {
     const severity = resolveSeverity(rule, rulesConfig, categoriesConfig);
 
     if (severity === "off") {
@@ -77,10 +64,7 @@ export const runDockerfileRules = (
     const ruleDiagnostics = rule.check(
       onbuildTriggerRules.has(rule) ? withTriggers : instructions,
       file,
-      {
-        directives,
-        projectFiles,
-      }
+      { build, directives, projectFiles }
     );
 
     for (const diag of ruleDiagnostics) {
@@ -96,3 +80,16 @@ export const runDockerfileRules = (
 
   return diagnostics;
 };
+
+export const runDockerfileRules = (
+  instructions: DockerfileInstruction[],
+  file: string,
+  projectFiles: string[],
+  rulesConfig?: Record<string, RuleSeverity>,
+  categoriesConfig?: Record<string, RuleSeverity>,
+  directives?: DockerfileDirectives
+): Diagnostic[] =>
+  checkDockerfile(
+    { directives, file, instructions, projectFiles },
+    { categoriesConfig, rulesConfig }
+  );

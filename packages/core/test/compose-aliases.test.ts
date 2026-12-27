@@ -1,10 +1,14 @@
 import { describe, expect, test } from "bun:test";
 
 import { ParseError } from "../src/errors";
+import { readComposeIgnores } from "../src/parsers/compose-ignores";
 import {
   createComposeLocator,
   readComposeFile,
 } from "../src/parsers/compose-parser";
+import { applyIgnores } from "../src/runners/apply-ignores";
+import { runComposeRules } from "../src/runners/compose-runner";
+import { cpuNow } from "./cpu-time";
 
 // Service `s<i>` defines `environment: &e<i>` and `x-more` uses each anchor
 // once, so the file holds `count` distinct aliases.
@@ -101,6 +105,38 @@ const expandedValues = (keys: number, services: number): number => {
   return 1 + (1 + anchor) + (1 + 1 + services * service);
 };
 
+const CYCLES: [string, string[], string][] = [
+  ["in a list", ["x-a: &a [k, *a]"], "line 1, column 13"],
+  ["in a mapping", ["x-a: &a {k: *a}"], "line 1, column 13"],
+  ["deeper down", ["x-a: &a {k: {j: [*a]}}"], "line 1, column 18"],
+  ["through a second anchor", ["x-a: &a [&b [*a], *b]"], "line 1, column 14"],
+  [
+    "behind an anchor that was used before",
+    ["x-a: &a [k]", "x-b: &a [*a]"],
+    "line 2, column 10",
+  ],
+  ["in a merge key", ["x-a: &a", "  k:", "    <<: *a"], "line 3, column 9"],
+  [
+    "in a list a merge key names",
+    ["x-a: &a", "  k: &s [*a]", "  <<: *s"],
+    "line 2, column 10",
+  ],
+  [
+    "in a volume of a file with two documents",
+    [
+      "services:",
+      "  web:",
+      "    volumes:",
+      "      - &a {type: bind, source: /etc, target: /x, y: *a}",
+      "---",
+      "services:",
+      "  web:",
+      "    volumes: [/etc:/y]",
+    ],
+    "line 4, column 54",
+  ],
+];
+
 describe("Compose aliases", () => {
   test.each([100, 1000])(
     "an anchor merged into %d services parses, as Compose accepts it",
@@ -128,12 +164,12 @@ describe("Compose aliases", () => {
     ["nine levels of nine aliases", 9, 9],
     ["an expansion past the largest number", 1100, 2],
   ])("a chain of anchors with %s is refused quickly", (_name, depth, width) => {
-    const start = performance.now();
+    const start = cpuNow();
 
     expect(() =>
       readComposeFile(anchorChain(depth, width), "compose.yaml")
     ).toThrow(ParseError);
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(cpuNow() - start).toBeLessThan(1000);
   });
 
   // compose-go puts the mapping in place of `<<: *common` before go-yaml
@@ -210,52 +246,28 @@ describe("Compose aliases", () => {
     expect(() => readComposeFile(content, "compose.yaml")).not.toThrow();
   });
 
-  test("a merge key that merges a mapping into itself is refused", () => {
-    const content = [
-      "x-base: &base",
-      "  nested:",
-      "    <<: *base",
-      "services:",
-      "  web:",
-      "    image: nginx:1.27.3",
-      "",
-    ].join("\n");
+  // `docker compose config` 2.40.3 refuses each of these.
+  test.each(CYCLES)(
+    "an alias to a value that contains it is refused: %s",
+    (_name, lines, place) => {
+      expect(() =>
+        readComposeFile(`${lines.join("\n")}\n`, "compose.yaml")
+      ).toThrow(
+        new ParseError({
+          file: "compose.yaml",
+          message: `An alias refers to a value that contains it at ${place}`,
+        })
+      );
+    }
+  );
 
-    expect(() => readComposeFile(content, "compose.yaml")).toThrow(
-      "A merge key merges a mapping into itself"
+  test("an alias to itself in a value that !reset drops is accepted", () => {
+    const { document } = readComposeFile(
+      "x-a: !reset &a [*a]\nservices: {}\n",
+      "compose.yaml"
     );
-  });
 
-  test("a merge through a sequence anchor back into its own mapping is refused", () => {
-    const content = [
-      "x-a: &a",
-      "  k: &s [*a]",
-      "  <<: *s",
-      "services:",
-      "  web:",
-      "    image: nginx:1.27.3",
-      "",
-    ].join("\n");
-
-    expect(() => readComposeFile(content, "compose.yaml")).toThrow(
-      "A merge key merges a mapping into itself"
-    );
-  });
-
-  test("a sequence that holds an alias to itself still parses", () => {
-    const content = [
-      "services:",
-      "  web:",
-      "    image: nginx:1.27.3",
-      "    command: &self [echo, *self]",
-      "",
-    ].join("\n");
-
-    const { document } = readComposeFile(content, "compose.yaml");
-
-    expect(document).toMatchObject({
-      services: { web: { image: "nginx:1.27.3" } },
-    });
+    expect(document).toEqual({ services: {} });
   });
 
   // go-yaml binds an alias to the anchor written last before it when it reads
@@ -316,10 +328,10 @@ describe("Compose aliases", () => {
   // 5 to 10 times slower than a laptop.
   test("a file with a thousand distinct aliases parses in linear time", () => {
     const content = distinctAliases(1000);
-    const start = performance.now();
+    const start = cpuNow();
     const { document } = readComposeFile(content, "compose.yaml");
 
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(cpuNow() - start).toBeLessThan(1000);
     expect(document).toMatchObject({
       "x-more": { m0: { A: "1" }, m999: { A: "1" } },
     });
@@ -327,15 +339,93 @@ describe("Compose aliases", () => {
 
   test("the locator follows a thousand distinct aliases in linear time", () => {
     const content = distinctAliases(1000);
-    const start = performance.now();
+    const start = cpuNow();
     const locate = createComposeLocator(content);
 
     const lines = Array.from({ length: 1000 }, (_, index) =>
       locate(["x-more", `m${index}`, "A"])
     );
 
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(cpuNow() - start).toBeLessThan(1000);
     expect(lines[0]).toBe(5);
     expect(lines[999]).toBe(4001);
+  });
+});
+
+// The generated documents of yaml-to-js.test.ts hold no case that tells the
+// two orders apart.
+test("the earlier source of a merge list wins behind another merge too", () => {
+  const { document } = readComposeFile(
+    [
+      "x-a: &a { privileged: true }",
+      "x-b: &b { privileged: false }",
+      "x-c: &c",
+      "  <<: [*a, *b]",
+      "services:",
+      "  direct:",
+      "    <<: [*a, *b]",
+      "  behind:",
+      "    <<: *c",
+      "",
+    ].join("\n"),
+    "compose.yaml"
+  );
+
+  expect(document).toMatchObject({
+    services: { behind: { privileged: true }, direct: { privileged: true } },
+  });
+});
+
+const writeService = (...lines: string[]) =>
+  [
+    "x-names: [&web web, &flag privileged, &token API_TOKEN]",
+    "services:",
+    "  *web :",
+    "    image: nginx:1.27.3",
+    ...lines.map((line) => `    ${line}`),
+    "",
+  ].join("\n");
+
+describe("a finding under a key that an alias names", () => {
+  const FILE = "compose.yaml";
+
+  const linesOf = (yaml: string) =>
+    applyIgnores(
+      runComposeRules(
+        readComposeFile(yaml, FILE).document,
+        FILE,
+        undefined,
+        undefined,
+        createComposeLocator(yaml)
+      ),
+      new Map([[FILE, readComposeIgnores(yaml)]])
+    ).diagnostics.map(({ line, rule }) => [
+      line,
+      rule.replace("docker-doctor/", ""),
+    ]);
+
+  test("has the line of that key", () => {
+    const lines = linesOf(
+      writeService(
+        "privileged: false",
+        "*flag : true",
+        "environment:",
+        "  *token : hunter2hunter2"
+      )
+    );
+
+    expect(lines).toContainEqual([6, "no-privileged-service"]);
+    expect(lines).toContainEqual([8, "no-plaintext-secrets"]);
+  });
+
+  test("is silenced by a comment above that key", () => {
+    const rules = linesOf(
+      writeService(
+        "# docker-doctor-ignore no-privileged-service",
+        "*flag : true"
+      )
+    ).map(([, rule]) => rule);
+
+    expect(rules).not.toContain("no-privileged-service");
   });
 });

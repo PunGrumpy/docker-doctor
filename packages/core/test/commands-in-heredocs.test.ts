@@ -27,14 +27,24 @@ describe("avoid-run-cd", () => {
     "for d in a b; do cd /$d; done",
     "cd /app && npm ci",
     "npm ci; cd /app",
-    "(cd /src && make)",
-    "echo $(cd /src && pwd)",
+    'bash -c "cd /src && make"',
+    "(cd /src && make) && cd /app",
+    "cd /src && make && cd /app",
+    "cd ..",
     "--mount=type=cache,target=/root/.cache cd /app && make",
   ])("RUN %s is reported", (run) => {
     expect(runCdLines(`RUN ${run}`)).toEqual([2]);
   });
 
   test.each([
+    "(cd /src && make)",
+    "echo $(cd /src && pwd)",
+    "cd src && make && cd ..",
+    "cd src/lib && make && cd ../.. && rm -rf src",
+    "cd /src && make; cd -",
+    "cd /src && make; cd",
+    "cd /src && make && cd / && rm -rf /src",
+    'cd /src && make && cd "$OLDPWD"',
     "apk add cd-tool",
     'echo "cd /x"',
     "echo cd",

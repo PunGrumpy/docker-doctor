@@ -288,6 +288,19 @@ const LONG_SYNTAX_COMPOSE = [
   "        x-password: hunter2",
 ].join("\n");
 
+// The finding about API_TOKEN in a file with a secret under each of the aliases.
+const fingerprintBehindAlias = (...anchors: string[]): string | undefined =>
+  scanCompose(
+    [
+      "x-names: [&a API_TOKEN, &b DB_TOKEN]",
+      "services:",
+      "  web:",
+      "    image: nginx:1.27",
+      "    environment:",
+      ...anchors.map((anchor) => `      *${anchor} : hunter2hunter2`),
+    ].join("\n")
+  ).find(({ message }) => message.includes("'API_TOKEN'"))?.fingerprint;
+
 const scanComposeWithIgnores = (content: string): FingerprintedDiagnostic[] => {
   const { diagnostics, suppressed } = applyIgnores(
     scanCompose(content),
@@ -323,6 +336,13 @@ describe("fingerprintDiagnostics on a Compose file", () => {
       expect(before).toHaveLength(1);
       expect(fingerprintsOf(scanCompose(inserted), rule)).toEqual(before);
     }
+  });
+
+  test("keeps the fingerprint of a key that an alias names when one is added above it", () => {
+    const before = fingerprintBehindAlias("a");
+
+    expect(before).toBeDefined();
+    expect(fingerprintBehindAlias("b", "a")).toBe(before);
   });
 
   test("changes the fingerprint when the service it points at is renamed", () => {
