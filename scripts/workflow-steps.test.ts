@@ -288,6 +288,86 @@ describe.skipIf(process.platform !== "linux")("Kit Push", () => {
   });
 });
 
+interface YamlFields {
+  jobs?: unknown;
+  on?: unknown;
+  "persist-credentials"?: unknown;
+  run?: unknown;
+  runs?: unknown;
+  steps?: unknown;
+  uses?: unknown;
+  with?: unknown;
+}
+
+const isFields = (value: unknown): value is YamlFields =>
+  typeof value === "object" && value !== null;
+
+const readYaml = (source: string): YamlFields => {
+  const parsed: unknown = Bun.YAML.parse(source);
+
+  if (!isFields(parsed)) {
+    throw new Error("the YAML is not a map");
+  }
+
+  return parsed;
+};
+
+// GitHub takes one event, a list of events, or a map from events to filters.
+const triggersOf = (source: string): string[] => {
+  const workflow = readYaml(source);
+
+  if (Array.isArray(workflow.on)) {
+    return workflow.on.map(String);
+  }
+
+  return isFields(workflow.on)
+    ? Object.keys(workflow.on)
+    : [String(workflow.on)];
+};
+
+// These run with our secrets on an event that a fork can cause.
+const FORK_TRIGGERS = new Set(["pull_request_target", "workflow_run"]);
+
+const forkTriggers = (source: string): string[] =>
+  triggersOf(source).filter((trigger) => FORK_TRIGGERS.has(trigger));
+
+// The steps of an action are under `runs`, those of a workflow under each job.
+const stepsOf = (source: string): YamlFields[] => {
+  const file = readYaml(source);
+
+  const jobs = isFields(file.jobs)
+    ? Object.values<unknown>({ ...file.jobs })
+    : [];
+
+  return [file.runs, ...jobs]
+    .filter(isFields)
+    .flatMap(({ steps }) =>
+      Array.isArray(steps) ? steps.filter(isFields) : []
+    );
+};
+
+const keepsToken = ({ uses, with: inputs }: YamlFields): boolean =>
+  String(uses).startsWith("actions/checkout@") &&
+  !(isFields(inputs) && String(inputs["persist-credentials"]) === "false");
+
+// How many checkouts of a file leave the job token in the git config.
+const TOKEN_CHECKOUTS = new Map([
+  // The tag job pushes the release tags.
+  ["action-tag.yml", 1],
+  // The React Doctor action fetches the base commit from origin.
+  ["react-doctor.yml", 1],
+]);
+
+// A runner that takes a package from npm and runs it. An escaped backtick in
+// front means that the script only prints the command.
+const PACKAGE_RUN_RE =
+  /(?<!\\`)\b(?:bun x|bunx|npx)\s+(?:-\S+\s+)*(?<spec>[^\s;]+)/gu;
+
+const packagesRunBy = ({ run: script }: YamlFields): string[] =>
+  [...String(script).matchAll(PACKAGE_RUN_RE)].map(
+    ({ groups }) => groups?.spec ?? ""
+  );
+
 describe("every workflow and the action", () => {
   const files = [
     path.join(ROOT, "action.yml"),
@@ -332,9 +412,30 @@ describe("every workflow and the action", () => {
   });
 
   test.each(files)("%s never gives a fork our token", (_, lines) => {
-    const keys = new Set(lines.map((line) => line.trim()));
+    expect(forkTriggers(lines.join("\n"))).toEqual([]);
+  });
 
-    expect(keys).not.toContain("pull_request_target:");
-    expect(keys).not.toContain("workflow_run:");
+  test.each([
+    "on: pull_request_target",
+    "on: [push, pull_request_target]",
+    "on:\n  - push\n  - workflow_run",
+    "on:\n  pull_request_target:\n    branches: [main]",
+    'on: { "workflow_run": { workflows: [CI] } }',
+  ])("a fork trigger is found in %j", (source) => {
+    expect(forkTriggers(source)).toHaveLength(1);
+  });
+
+  test.each(files)("%s checks out without keeping the token", (file, lines) => {
+    const kept = stepsOf(lines.join("\n")).filter(keepsToken);
+
+    expect(kept).toHaveLength(TOKEN_CHECKOUTS.get(file) ?? 0);
+  });
+
+  test.each(files)("%s runs npm packages at an exact version", (_, lines) => {
+    const loose = stepsOf(lines.join("\n"))
+      .flatMap(packagesRunBy)
+      .filter((spec) => !/@\d+\.\d+\.\d+$/u.test(spec));
+
+    expect(loose).toEqual([]);
   });
 });
