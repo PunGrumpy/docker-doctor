@@ -399,6 +399,18 @@ describe("createIgnoreMatcher", () => {
     expect(createIgnoreMatcher(["??.yaml"])("\u{1F433}.yaml")).toBe(false);
   });
 
+  test.each([
+    ["a*a", "a"],
+    ["ab**bc", "abc"],
+    ["a/**/b", "a/xb"],
+    ["*b*", "ab/c"],
+    ["**/a*", "a/b"],
+    ["a*/b", "a/c/b"],
+    ["a?", "a/"],
+  ])("%s does not match %s", (pattern, path) => {
+    expect(createIgnoreMatcher([pattern])(path)).toBe(false);
+  });
+
   test("repeated **/ segments still match a long path they cover", () => {
     const isIgnored = createIgnoreMatcher(["**/**/**/**/**/**/x/y/z"]);
 

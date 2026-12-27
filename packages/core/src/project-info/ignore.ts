@@ -39,17 +39,25 @@ const partEnds = (
   starts: readonly number[]
 ): number[] => {
   if (part.startsWith("**/")) {
-    const ends = new Set(starts);
+    const ends: number[] = [];
+    let next = 0;
 
     for (
       let slash = path.indexOf("/", starts[0]);
       slash !== -1;
       slash = path.indexOf("/", slash + 1)
     ) {
-      ends.add(slash + 1);
+      while (next < starts.length && starts[next] <= slash) {
+        ends.push(starts[next]);
+        next += 1;
+      }
+
+      if (starts[next] !== slash + 1) {
+        ends.push(slash + 1);
+      }
     }
 
-    return [...ends].toSorted((left, right) => left - right);
+    return [...ends, ...starts.slice(next)];
   }
 
   if (part === "**") {
@@ -75,6 +83,38 @@ const partEnds = (
   );
 };
 
+// Whether the last part of the glob can reach the end of the path. When any
+// place can, the greatest one can.
+const reachesEnd = (
+  part: string | undefined,
+  path: string,
+  places: readonly number[]
+): boolean => {
+  const last = places.at(-1);
+
+  if (last === undefined) {
+    return false;
+  }
+
+  if (part === "**") {
+    return true;
+  }
+
+  if (part === "*") {
+    return last > path.lastIndexOf("/");
+  }
+
+  return part === undefined
+    ? last === path.length
+    : partEnds(part, path, places).at(-1) === path.length;
+};
+
+const WILDCARD_RE = /[*?]/u;
+
+const isLiteral = (part: string): boolean => !WILDCARD_RE.test(part);
+
+const literalOf = (part = ""): string => (isLiteral(part) ? part : "");
+
 /**
  * Compiles one glob pattern from `ignore.files` to a predicate over
  * POSIX-style relative paths. Supported syntax is the subset the docs
@@ -83,28 +123,46 @@ const partEnds = (
  * Brace expansion and character classes are not supported.
  *
  * It keeps every place the pattern can have reached. A RegExp tries them one
- * after the other, and `*a*a*a*a*b` took it seconds on one long name.
+ * after the other, and `*a*a*a*a*b` took it seconds on one long name. Most
+ * paths lack a text that the pattern names, so that is looked at first.
  */
 const compileGlob = (pattern: string): ((path: string) => boolean) => {
-  const parts = pattern.match(GLOB_PART_RE) ?? [];
+  const parts: string[] = pattern.match(GLOB_PART_RE) ?? [];
+  const suffix = literalOf(parts.at(-1));
+
+  if (suffix !== "") {
+    parts.pop();
+  }
+
+  const lastPart = parts.pop();
+  const prefix = literalOf(parts[0]);
+  const texts = parts.slice(1).filter(isLiteral);
 
   return (path) => {
+    if (
+      !path.endsWith(suffix) ||
+      !path.startsWith(prefix) ||
+      !texts.every((text) => path.includes(text))
+    ) {
+      return false;
+    }
+
+    const rest = path.slice(0, path.length - suffix.length);
     let places = [0];
 
     for (const part of parts) {
-      places = partEnds(part, path, places);
+      places = partEnds(part, rest, places);
 
       if (places.length === 0) {
         return false;
       }
     }
 
-    return places.at(-1) === path.length;
+    return reachesEnd(lastPart, rest, places);
   };
 };
 
 const LEADING_ROOT_RE = /^(?:\.?\/)+/u;
-const WILDCARD_RE = /[*?]/u;
 
 /**
  * Returns the globs one `ignore.files` entry stands for, accepting the
