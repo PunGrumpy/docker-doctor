@@ -116,7 +116,10 @@ const COMPOSE_NAMES = [
 
 const DOCKERFILE_NAMES = ["Dockerfile", "a/Dockerfile"];
 
-// A directory is read in the order its files arrive.
+// Many services can build one Dockerfile. The message names the first of them, and
+// `discover` sorts the files, so a scan always names the same one.
+const BUILD_NAME = /(?<=This is the build of )service '[^']*' of [\w./-]+/u;
+
 const reorderFiles: Search = (random) => {
   const files = COMPOSE_NAMES.flatMap((file) => {
     if (random.chance(0.4)) {
@@ -156,7 +159,9 @@ const reorderFiles: Search = (random) => {
       }).values(),
     ]
       .flat()
-      .map(describeFinding)
+      .map((finding) =>
+        describeFinding(finding).replace(BUILD_NAME, "a service")
+      )
       .toSorted();
 
   const before = run(files, dockerfiles).join("\n");
