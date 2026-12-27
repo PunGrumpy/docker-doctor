@@ -354,8 +354,6 @@ const keepsToken = ({ uses, with: inputs }: YamlFields): boolean =>
 const TOKEN_CHECKOUTS = new Map([
   // The tag job pushes the release tags.
   ["action-tag.yml", 1],
-  // The React Doctor action fetches the base commit from origin.
-  ["react-doctor.yml", 1],
 ]);
 
 // A runner that takes a package from npm and runs it. An escaped backtick in
