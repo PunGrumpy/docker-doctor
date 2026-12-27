@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
 
+import { createRandom } from "../packages/core/test/random";
 import { syncCliPin, syncKitDescriptor, syncKitDocs } from "./sync-kit-spec";
 
 const ROOT = path.join(import.meta.dir, "..");
@@ -25,6 +26,7 @@ const CI_GUIDE = path.join(
 
 const CLI_MANIFEST = path.join(ROOT, "packages/docker-doctor/package.json");
 const KIT_MANIFEST = path.join(ROOT, "kits/docker-doctor/package.json");
+const CONTEXT_COMMAND = /run `docker-doctor(?<args>[^`]*)`/u;
 const MANIFEST_VERSION = /^ {2}"version": "(?<version>[^"]+)",$/mu;
 
 const changedLines = (before: string, after: string): string[] => {
@@ -141,4 +143,80 @@ test("the committed kit descriptor and docs match kits/docker-doctor/package.jso
 
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
+});
+
+const syncAll = (
+  [spec, docs, pin]: [string, string, string],
+  kitVersion: string,
+  cliVersion: string
+): [string, string, string] => [
+  syncKitDescriptor(spec, { cliVersion, kitVersion }),
+  syncKitDocs(docs, kitVersion),
+  syncCliPin(pin, cliVersion),
+];
+
+test("a second sync changes nothing, and a later sync wins", () => {
+  const descriptor = fs.readFileSync(DESCRIPTOR, "utf-8");
+  const readme = fs.readFileSync(KIT_README, "utf-8");
+  const guide = fs.readFileSync(CI_GUIDE, "utf-8");
+
+  for (let seed = 1; seed <= 200; seed += 1) {
+    const random = createRandom(seed);
+    const digit = (): number => Math.floor(random() * 30);
+
+    // From 1.0.0 up, so no version is the last v2 kit, which never moves.
+    const version = (): string => {
+      const release = `${digit() + 1}.${digit()}.${digit()}`;
+
+      return random() < 0.3 ? `${release}-beta.${digit()}` : release;
+    };
+
+    const [kit, cli] = [version(), version()];
+    const source: [string, string, string] = [descriptor, readme, guide];
+    const direct = syncAll(source, kit, cli);
+    const later = syncAll(syncAll(source, version(), version()), kit, cli);
+
+    expect({ seed, synced: syncAll(direct, kit, cli) }).toEqual({
+      seed,
+      synced: direct,
+    });
+
+    expect({ seed, synced: later }).toEqual({ seed, synced: direct });
+  }
+});
+
+const scanKit = (args: string[]): string =>
+  Bun.spawnSync(
+    [
+      process.execPath,
+      path.join(ROOT, "packages/docker-doctor/src/cli.ts"),
+      ...args,
+    ],
+    {
+      cwd: path.join(ROOT, "kits/docker-doctor"),
+      env: { NO_COLOR: "1", PATH: process.env.PATH ?? "" },
+    }
+  ).stdout.toString();
+
+test("the kit's own recipe has no finding", () => {
+  expect(JSON.parse(scanKit([".", "--json"]))).toMatchObject({
+    analyzedFiles: 1,
+    diagnostics: [],
+    failures: [],
+  });
+});
+
+test("the command in the kit's agent instructions prints each finding", () => {
+  const context = fs.readFileSync(
+    path.join(ROOT, "kits/docker-doctor/docker-doctor-context.md"),
+    "utf-8"
+  );
+
+  const args = CONTEXT_COMMAND.exec(context)?.groups?.args ?? "";
+
+  // Ignore comments do not count here, so the recipe has two findings.
+  const output = scanKit([...args.split(" ").filter(Boolean), "--no-config"]);
+
+  expect(output).toContain("docker-doctor/require-labels");
+  expect(output).toContain("Help:");
 });

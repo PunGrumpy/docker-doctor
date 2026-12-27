@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { createRandom } from "../packages/core/test/random";
 import { sanitizeMessage as sanitizeCliMessage } from "../packages/docker-doctor/src/agents/sanitize";
 import {
   main,
@@ -13,7 +14,6 @@ import {
   renderReport,
   safeLabel,
   sanitizeProse,
-  sanitizeText,
   summaryMarker,
 } from "./render-github-action-comment.mjs";
 
@@ -246,8 +246,8 @@ describe("gate and commit status", () => {
 
     expect(notice).toContain("Invalid `blocking` input");
     // The value sits in a code span its own backticks cannot close.
-    expect(notice).toContain("`@team ");
-    expect(notice).not.toContain("`a`");
+    expect(notice).toContain("``@team [x](https://e.x) `a` zzz");
+    expect(notice).toContain("z…``.");
     expect(notice).not.toContain("z".repeat(100));
     expect(outputs["status-description"]).not.toContain("\n");
     expect(outputs["status-description"].length).toBeLessThanOrEqual(140);
@@ -410,6 +410,230 @@ describe("reports with no score", () => {
   });
 });
 
+// Pieces that mean something to markdown, HTML, the table or GitHub, and the
+// shapes a broken report has in place of a string.
+const PIECES = [
+  "\\",
+  "|",
+  "[",
+  "](//x.test)",
+  "`",
+  "``",
+  "```math",
+  "*",
+  "**",
+  "__",
+  "~~",
+  "$",
+  "$$",
+  "$A$",
+  "$(a)",
+  "<img src=x>",
+  "</details>",
+  "-->",
+  "&lt;",
+  "&#36;",
+  "@a",
+  "#1",
+  "GH-1",
+  "https://x.test",
+  "www.x.test",
+  "o/r",
+  "/pull/1",
+  ":",
+  ":bug:",
+  "abcdef1",
+  "CVE-2021-44228",
+  "GHSA-jfh8-c2jp-5v3q",
+  "\uD800",
+  "\u202E",
+  "\n",
+  "\n\n# ",
+  " ",
+  " ",
+  "a",
+  "Dockerfile",
+];
+
+const NOT_STRINGS = [
+  null,
+  7,
+  { toString: null },
+  [{ toString: null }],
+  [],
+  true,
+  undefined,
+];
+
+const SEVERITIES = ["error", "warning", "info", "constructor", null];
+const LINES = [1, 40, 0, -1, null, "1](//x.test)", undefined];
+
+const pick = <Item>(random: () => number, items: readonly Item[]): Item =>
+  items[Math.floor(random() * items.length)];
+
+const hostileText = (random: () => number): string =>
+  Array.from({ length: 1 + Math.floor(random() * 6) }, () =>
+    pick(random, PIECES)
+  ).join("");
+
+const hostileValue = (random: () => number) =>
+  random() < 0.1 ? pick(random, NOT_STRINGS) : hostileText(random);
+
+const hostileReport = (random: () => number): string =>
+  JSON.stringify({
+    ...makeReport(),
+    diagnostics: Array.from({ length: 3 }, () =>
+      random() < 0.05
+        ? pick(random, NOT_STRINGS)
+        : {
+            file: hostileValue(random),
+            line: pick(random, LINES),
+            message: hostileValue(random),
+            rule: hostileValue(random),
+            severity: pick(random, SEVERITIES),
+          }
+    ),
+    failures: [
+      { file: hostileValue(random), message: hostileValue(random) },
+      1,
+    ],
+    project: {
+      composeFiles: [hostileValue(random)],
+      dockerfiles: [hostileValue(random)],
+    },
+    timestamp: random() < 0.5 ? makeReport().timestamp : hostileValue(random),
+  });
+
+const CELL_COUNT = 4;
+
+// A code span, a backslash escape or an entity, whichever comes first, the way
+// markdown reads them. A longer run of backticks opens no code span.
+const TOKEN_RE =
+  /\\(?<escaped>[\\`*_~|[\]])|(?<!`)(?<fence>`{1,80})(?!`)(?<code>.+?)(?<!`)\k<fence>(?!`)|&(?<entity>lt|amp);/gu;
+
+interface Token {
+  isCode: boolean;
+  text: string;
+}
+
+const readToken = (match: RegExpExecArray): Token => {
+  const { code, entity, escaped } = match.groups ?? {};
+
+  if (code !== undefined) {
+    const isPadded = /^ .* $/u.test(code) && code.trim() !== "";
+
+    return { isCode: true, text: isPadded ? code.slice(1, -1) : code };
+  }
+
+  return { isCode: false, text: escaped ?? (entity === "lt" ? "<" : "&") };
+};
+
+const replaceTokens = (
+  source: string,
+  toText: (token: Token) => string
+): string => {
+  let result = "";
+  let end = 0;
+
+  for (const match of source.matchAll(TOKEN_RE)) {
+    result += source.slice(end, match.index) + toText(readToken(match));
+    end = match.index + match[0].length;
+  }
+
+  return result + source.slice(end);
+};
+
+// The text a reader sees once GitHub renders the markdown.
+const shownText = (source: string): string =>
+  replaceTokens(source, ({ text }) => text);
+
+// A literal character is parked in the private use area, so markdown does not
+// read it and what GitHub does with the finished text can still be checked.
+const PARK_OFFSET = 0xe0_00;
+
+const park = (source: string): string =>
+  replaceTokens(source, ({ isCode, text }) =>
+    isCode
+      ? " "
+      : String.fromCodePoint(PARK_OFFSET + (text.codePointAt(0) ?? 0))
+  );
+
+const unpark = (text: string): string =>
+  text.replaceAll(/[\uE000-\uE07F]/gu, (char) =>
+    String.fromCodePoint((char.codePointAt(0) ?? 0) - PARK_OFFSET)
+  );
+
+// Every shape that GitHub turned into something else outside code when its
+// markdown API was asked (mode gfm, 2026-12-28). It works on the text that
+// markdown leaves, so an escape or an entity stopped none of them, and a code
+// span stopped all. CI does not ask again, so this list is taken on trust.
+const GITHUB_READS = {
+  advisory: /cve-\d{4}-\d{4,}|ghsa(?:-[\da-z]{4}){3}/iu,
+  commit: /\b[\da-f]{7,40}\b/u,
+  emoji: /:[\w+-]+:/u,
+  math: /\$/u,
+  mention: /@/u,
+  reference: /#\d|gh-\d|\/(?:pull|issues|discussions)\/\d/iu,
+  url: /:\/\/|www\./iu,
+};
+
+const readByGithub = (text: string): string | undefined =>
+  Object.entries(GITHUB_READS).find(([, re]) => re.test(text))?.[0];
+
+const backticks = (count: number): string => "`".repeat(count);
+
+// What the renderer itself writes, once code spans and escapes are gone.
+const OWN_MARKDOWN = [
+  /!?\[[^[\]]*\]\(https:\/\/(?:github\.com|docker-doctor\.vercel\.app)[^()\s]*\)/gu,
+  /^<!-- docker-doctor:summary -->$/gu,
+  /^<\/?details(?: open)?>$/gu,
+  /^<summary>\d+ issues?<\/summary>$/gu,
+  /<relative-time datetime="[^"<>]*">[^<]*<\/relative-time>/gu,
+  /^<sub>Scanned by <a href="[^"<>]*">Docker Doctor<\/a> for commit <code>\w*<\/code>\.<\/sub>$/gu,
+  /\*\*(?:Score:|\d+ files? could not be analyzed\.| )\*\*/gu,
+  /^\| :---.*/gu,
+];
+
+// Takes a line apart the way GitHub does: code spans and escapes first, then
+// the renderer's own links and tags. Anything left that markdown or GitHub
+// reads came from the report.
+const liveSyntax = (line: string): string | undefined => {
+  let rest = park(line);
+
+  for (const own of OWN_MARKDOWN) {
+    rest = rest.replaceAll(own, " ");
+  }
+
+  return /[`[\]*~<_]/u.test(rest) ? "markdown" : readByGithub(unpark(rest));
+};
+
+const brokenStructure = (report: string): string | undefined => {
+  const parsed = readReportText(report);
+
+  if (parsed === null) {
+    return "the report was refused";
+  }
+
+  const { body } = renderReport(
+    readContext({
+      DOCTOR_HEAD_SHA: "abcdef1234567",
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_REPOSITORY: "o/r",
+    }),
+    parsed
+  );
+
+  const lines = body.split("\n");
+
+  // GitHub splits a row on every pipe that has no backslash before it.
+  const split = lines.find(
+    (line) =>
+      line.startsWith("|") && line.split(/(?<!\\)\|/u).length !== CELL_COUNT + 2
+  );
+
+  return split ?? lines.find((line) => liveSyntax(line) !== undefined);
+};
+
 describe("untrusted report fields", () => {
   test("a forged score and label never reach the comment or outputs", () => {
     // readReportText already rejects a string score; renderReport must not
@@ -449,9 +673,9 @@ describe("untrusted report fields", () => {
     expect(readReportText(JSON.stringify(schema3))?.failures).toEqual([]);
   });
 
-  test("sanitizeText neutralizes markdown, HTML and control characters", () => {
-    const sanitized = sanitizeText("a`b|c<d[e]f\ng\u001B[2Kh");
-    expect(sanitized).toBe("a'b\\|c&lt;d\\[e\\]f g \\[2Kh");
+  test("sanitizeProse neutralizes markdown, HTML and control characters", () => {
+    const sanitized = sanitizeProse("a`b|c<d[e]f\ng\u001B[2Kh");
+    expect(sanitized).toBe("a\\`b\\|c&lt;d\\[e\\]f g \\[2Kh");
   });
 
   // Written as escapes because the characters are invisible in an editor.
@@ -471,9 +695,9 @@ describe("untrusted report fields", () => {
   ];
 
   test.each(invisibleSamples)(
-    "sanitizeText and the CLI sanitizer both turn %p into a space",
+    "sanitizeProse and the CLI sanitizer both turn %p into a space",
     (char) => {
-      expect(sanitizeText(`a${char}b`)).toBe("a b");
+      expect(sanitizeProse(`a${char}b`)).toBe("a b");
       expect(sanitizeCliMessage(`a${char}b`)).toBe("a b");
     }
   );
@@ -514,7 +738,9 @@ describe("untrusted report fields", () => {
   });
 
   test("sanitizeProse escapes markdown outside the code spans", () => {
-    expect(sanitizeProse("a`b [c] <d> @e`f")).toBe("a'b \\[c\\] &lt;d> `@e'f`");
+    expect(sanitizeProse("a`b [c] <d> @e`f")).toBe(
+      "a\\`b \\[c\\] &lt;d> ``@e`f``"
+    );
   });
 
   test("a message cannot mention, reference or link from the comment", () => {
@@ -557,21 +783,298 @@ describe("untrusted report fields", () => {
     );
   });
 
+  test.each([
+    [
+      String.raw`run \[click\](//x.test)`,
+      String.raw`run \\\[click\\\](//x.test)`,
+    ],
+    [String.raw`grep 'a\|b'`, String.raw`grep 'a\\\|b'`],
+    ["rm __init__.py *.a*", String.raw`rm \_\_init\_\_.py \*.a\*`],
+    ["~~x~~ &lt; `y`", "\\~\\~x\\~\\~ &amp;lt; \\`y\\`"],
+  ])(
+    "a message keeps every character it was written with: %s",
+    (raw, shown) => {
+      expect(sanitizeProse(raw)).toBe(shown);
+    }
+  );
+
+  test("a file name is shown as written in the table and in a finding", () => {
+    const file = "app/[id]|<b>/Dockerfile";
+
+    const { body } = render(
+      {},
+      makeReport({
+        diagnostics: [{ ...diagnostic("warning"), file }],
+        project: { composeFiles: [], dockerfiles: [file] },
+      })
+    );
+
+    expect(body).toContain("| [`app/[id]\\|<b>/Dockerfile`](");
+    expect(body).toContain("**`app/[id]|<b>/Dockerfile`**");
+    expect(body).toContain(" [`app/[id]|<b>/Dockerfile:1`](");
+  });
+
+  test("spaces at both ends of a file name stay in its code span", () => {
+    const file = " a.dockerfile ";
+
+    const { body } = render(
+      {},
+      makeReport({ project: { composeFiles: [], dockerfiles: [file] } })
+    );
+
+    // Markdown takes one space off each end of a code span.
+    expect(body).toContain("| [`  a.dockerfile  `](");
+  });
+
+  test("a file name of spaces around a no-break space keeps its spaces", () => {
+    const file = " \u00A0 ";
+
+    const { body } = render(
+      {},
+      makeReport({ project: { composeFiles: [], dockerfiles: [file] } })
+    );
+
+    expect(body).toContain("| [`  \u00A0  `](");
+  });
+
+  test("no report breaks out of the table, a link or a code span", () => {
+    for (let seed = 1; seed <= 2000; seed += 1) {
+      const problem = brokenStructure(hostileReport(createRandom(seed)));
+
+      expect(problem, `seed ${seed}`).toBeUndefined();
+    }
+  });
+
+  test("no message or file name reads differently in the comment", () => {
+    for (let seed = 1; seed <= 2000; seed += 1) {
+      const text = hostileText(createRandom(seed));
+      const written = text.replaceAll(/[\n\u202E]+/gu, " ");
+
+      expect(shownText(sanitizeProse(text)), `seed ${seed}`).toBe(written);
+
+      const { body } = render(
+        {},
+        makeReport({ diagnostics: [{ ...diagnostic("info"), file: text }] })
+      );
+
+      const heading = body.split("\n").find((line) => line.startsWith("**`"));
+
+      expect(shownText(heading ?? ""), `seed ${seed}`).toBe(
+        `**${written.replaceAll(/\p{Surrogate}/gu, "\uFFFD")}**`
+      );
+    }
+  });
+
+  // GitHub's markdown API turned something in each of these into a formula, an
+  // emoji or a link, and left it alone in the form expected here.
+  test.each([
+    "$BAR$",
+    '"/srv/my $A$:/data"',
+    "rm $(a) $(b)",
+    "$$BAR$$",
+    "&#36;BAR&#36;",
+    ":bug:",
+    ":white_check_mark:",
+    ":octocat:",
+    ":cn:latest",
+    "bbdcf19",
+    "(bbdcf1954cc935d2e47d18c0c4ebab0587359727)",
+    "CVE-2021-44228",
+    "xCVE-2021-44228",
+    "GHSA-jfh8-c2jp-5v3q",
+    "GH-1",
+    "cli/cliGH-1",
+    "github.com/cli/cli/pull/1",
+    "cli/cli/issues/1",
+    "/discussions/1",
+  ])("%s is shown in code, where GitHub reads nothing", (text) => {
+    const words = text.split(" ").map((word) => {
+      const isRead = readByGithub(word.replaceAll("&#36;", "$")) !== undefined;
+
+      return isRead ? `\`${word}\`` : word;
+    });
+
+    expect(words.join(" ")).toContain("`");
+    expect(sanitizeProse(text)).toBe(words.join(" "));
+  });
+
+  test("a backtick is shown as a backtick", () => {
+    expect(sanitizeProse("run `x` now")).toBe("run \\`x\\` now");
+    expect(sanitizeProse("$`a`$")).toBe("``$`a`$``");
+    expect(sanitizeProse("`$A")).toBe("`` `$A ``");
+  });
+
+  // GitHub opened a code span on 80 backticks and not on 81.
+  test("no code span needs a fence longer than GitHub reads", () => {
+    expect(sanitizeProse(`$${backticks(79)}x`)).toBe(
+      `${backticks(80)}$${backticks(79)}x${backticks(80)}`
+    );
+    expect(sanitizeProse(`$${backticks(80)}x`)).toBe(`\`$${"'".repeat(80)}x\``);
+  });
+
+  test("the scanned directory is shown as written", () => {
+    const { body } = render(
+      { DOCTOR_DIRECTORY: "app/[id]_a" },
+      makeReport({ project: { composeFiles: [], dockerfiles: [] } })
+    );
+
+    expect(body).toContain("Compose files in `app/[id]_a`.");
+  });
+
+  test("a message cut inside an emoji ends before it", () => {
+    const { body } = render(
+      {},
+      makeReport({
+        diagnostics: [
+          { ...diagnostic("info"), message: `${"a".repeat(179)}\u{1F41B} b` },
+        ],
+      })
+    );
+
+    expect(body).toContain(` ${"a".repeat(179)}… `);
+  });
+
+  test("a message cut inside a flag ends before it", () => {
+    const { body } = render(
+      {},
+      makeReport({
+        diagnostics: [
+          {
+            ...diagnostic("info"),
+            message: `${"a".repeat(178)}\u{1F1FA}\u{1F1F8} b`,
+          },
+        ],
+      })
+    );
+
+    expect(body).toContain(` ${"a".repeat(178)}… `);
+  });
+
   test("safeLabel keeps only the known score buckets", () => {
     expect(safeLabel("Good ✅")).toBe("Good");
     expect(safeLabel("Bogus")).toBe("");
   });
 });
 
-// Returns the message part of the one finding line in the comment.
+// The message part of the one finding line in the comment, as a reader sees it.
 const shownFinding = (message: string): string | undefined => {
   const { body } = render(
     {},
     makeReport({ diagnostics: [{ ...diagnostic("warning"), message }] })
   );
 
-  return /^- .*?#L1\) (?<shown>.*) `no-root-user`$/mu.exec(body)?.groups?.shown;
+  const shown = /^- .*?#L1\) (?<shown>.*) `no-root-user`$/mu.exec(body)?.groups
+    ?.shown;
+
+  return shown === undefined ? undefined : shownText(shown);
 };
+
+const ODD_VALUES = [...NOT_STRINGS, "\uD800", "", -1];
+
+type OddValue = (typeof ODD_VALUES)[number];
+
+const HEALTHY_REPORT = {
+  ...makeReport(),
+  diagnostics: [diagnostic("error"), diagnostic("warning")],
+  failures: [HEREDOC_FAILURE],
+};
+
+const withFinding = (finding: Record<string, OddValue>) => ({
+  ...HEALTHY_REPORT,
+  diagnostics: [{ ...diagnostic("error"), ...finding }, diagnostic("warning")],
+});
+
+const withFailure = (failure: Record<string, OddValue>) => ({
+  ...HEALTHY_REPORT,
+  failures: [{ ...HEREDOC_FAILURE, ...failure }],
+});
+
+// Runs the step as the action does and returns the comment it wrote.
+const runMain = (report: string): string => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-render-"));
+
+  try {
+    const reportFile = path.join(temp, "report.json");
+    fs.writeFileSync(reportFile, report);
+    main(readContext({ DOCTOR_REPORT_FILE: reportFile, RUNNER_TEMP: temp }));
+
+    return fs.readFileSync(
+      path.join(temp, "docker-doctor-comment.md"),
+      "utf-8"
+    );
+  } finally {
+    fs.rmSync(temp, { force: true, recursive: true });
+  }
+};
+
+describe("a report with one odd field", () => {
+  test.each([
+    [
+      "a finding",
+      (odd: OddValue) => ({
+        ...HEALTHY_REPORT,
+        diagnostics: [odd, diagnostic("warning")],
+      }),
+    ],
+    ["the file of a finding", (odd: OddValue) => withFinding({ file: odd })],
+    ["the line of a finding", (odd: OddValue) => withFinding({ line: odd })],
+    [
+      "the message of a finding",
+      (odd: OddValue) => withFinding({ message: odd }),
+    ],
+    ["the rule of a finding", (odd: OddValue) => withFinding({ rule: odd })],
+    [
+      "the severity of a finding",
+      (odd: OddValue) => withFinding({ severity: odd }),
+    ],
+    [
+      "the failures list",
+      (odd: OddValue) => ({ ...HEALTHY_REPORT, failures: odd }),
+    ],
+    ["a failure", (odd: OddValue) => ({ ...HEALTHY_REPORT, failures: [odd] })],
+    ["the file of a failure", (odd: OddValue) => withFailure({ file: odd })],
+    [
+      "the message of a failure",
+      (odd: OddValue) => withFailure({ message: odd }),
+    ],
+    [
+      "a Dockerfile name",
+      (odd: OddValue) => ({
+        ...HEALTHY_REPORT,
+        project: { composeFiles: [], dockerfiles: [odd] },
+      }),
+    ],
+    [
+      "a Compose file name",
+      (odd: OddValue) => ({
+        ...HEALTHY_REPORT,
+        project: { composeFiles: [odd], dockerfiles: [] },
+      }),
+    ],
+    [
+      "the timestamp",
+      (odd: OddValue) => ({ ...HEALTHY_REPORT, timestamp: odd }),
+    ],
+  ])("still shows the rest when %s is odd", (_, withOdd) => {
+    for (const odd of ODD_VALUES) {
+      const comment = runMain(JSON.stringify(withOdd(odd)));
+
+      expect(comment).toContain("<summary>2 issues</summary>");
+      expect(comment).toContain("A warning finding.");
+    }
+  });
+
+  test.each(["diagnostics", "label", "project", "score"])(
+    "still writes a comment when %s is odd",
+    (field) => {
+      for (const odd of ODD_VALUES) {
+        expect(
+          runMain(JSON.stringify({ ...HEALTHY_REPORT, [field]: odd }))
+        ).toStartWith("<!-- docker-doctor:summary -->\n");
+      }
+    }
+  );
+});
 
 describe("the first sentence of a message", () => {
   const ORDER_LAYERS_TAIL = "This invalidates the cache on any code changes.";

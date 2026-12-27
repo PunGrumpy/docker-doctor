@@ -49,6 +49,8 @@ RUN --network=none set -eu; \
 
 # Copying from `verify`, not `overlay`, is what makes BuildKit run the
 # checks. A stage the final image does not depend on is never built.
+# docker-doctor-ignore no-root-user -- sbx merges these files into the agent's image and starts nothing from this one
+# docker-doctor-ignore require-labels -- docker-doctor.yaml holds the source URL and the license
 FROM scratch
 COPY --from=verify /opt/docker-doctor /opt/docker-doctor
 COPY --from=verify /usr/local/bin/docker-doctor /usr/local/bin/docker-doctor
