@@ -214,6 +214,10 @@ test.each(LONG_FILES)(
       count(`RUN ${file}`);
     });
 
-    expect(milliseconds).toBeLessThan(3000);
-  }
+    expect(
+      milliseconds,
+      "The rule in src/rules/dev-dependencies.ts takes too long on this file. Look for a step that reads all earlier commands again for each command."
+    ).toBeLessThan(3000);
+  },
+  60_000
 );
