@@ -826,6 +826,17 @@ describe("untrusted report fields", () => {
     expect(body).toContain("| [`  a.dockerfile  `](");
   });
 
+  test("a file name of spaces around a no-break space keeps its spaces", () => {
+    const file = " \u00A0 ";
+
+    const { body } = render(
+      {},
+      makeReport({ project: { composeFiles: [], dockerfiles: [file] } })
+    );
+
+    expect(body).toContain("| [`  \u00A0  `](");
+  });
+
   test("no report breaks out of the table, a link or a code span", () => {
     for (let seed = 1; seed <= 2000; seed += 1) {
       const problem = brokenStructure(hostileReport(createRandom(seed)));
@@ -921,6 +932,22 @@ describe("untrusted report fields", () => {
     );
 
     expect(body).toContain(` ${"a".repeat(179)}… `);
+  });
+
+  test("a message cut inside a flag ends before it", () => {
+    const { body } = render(
+      {},
+      makeReport({
+        diagnostics: [
+          {
+            ...diagnostic("info"),
+            message: `${"a".repeat(178)}\u{1F1FA}\u{1F1F8} b`,
+          },
+        ],
+      })
+    );
+
+    expect(body).toContain(` ${"a".repeat(178)}… `);
   });
 
   test("safeLabel keeps only the known score buckets", () => {

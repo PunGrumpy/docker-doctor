@@ -135,13 +135,29 @@ const INVISIBLE_CHARS_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{E0000}-\u{E007F}]+/gu;
 const stripInvisible = (value) =>
   String(value).replaceAll(INVISIBLE_CHARS_RE, " ");
 
-// Counts UTF-16 units, and leaves out the first half of a surrogate pair at
-// the cut, which would print as a replacement character.
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+// Counts UTF-16 units and cuts between graphemes, so a flag or a joined emoji
+// is shown whole or not at all. Half of a surrogate pair that the input
+// already held at the cut would print as a replacement character.
 /** @type {(text: string, maxLength: number) => string} */
-const truncate = (text, maxLength) =>
-  text.length > maxLength
-    ? `${text.slice(0, maxLength).replace(/\p{Surrogate}$/u, "")}…`
-    : text;
+const truncate = (text, maxLength) => {
+  if (text.length <= maxLength) {
+    return text;
+  }
+
+  let kept = "";
+
+  for (const { segment } of GRAPHEMES.segment(text)) {
+    if (kept.length + segment.length > maxLength) {
+      break;
+    }
+
+    kept += segment;
+  }
+
+  return `${kept.replace(/\p{Surrogate}$/u, "")}…`;
+};
 
 // Neutralizes markdown and HTML structure. The backslash is in the list
 // because a message that already holds `\[` would otherwise come out as `\\[`,
@@ -205,7 +221,7 @@ const codeSpan = (value) => {
   const fence = fenceFor(text);
 
   const needsPadding =
-    /^`|`$/u.test(text) || (/^ .* $/u.test(text) && text.trim() !== "");
+    /^`|`$/u.test(text) || (/^ .* $/u.test(text) && /[^ ]/u.test(text));
 
   return needsPadding ? `${fence} ${text} ${fence}` : fence + text + fence;
 };
