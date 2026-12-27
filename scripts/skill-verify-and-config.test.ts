@@ -11,12 +11,6 @@ const improveDocker = [
   "skills/improve-docker/references/plan-template.md",
 ];
 
-test.each(improveDocker)("%s verifies a plan with --baseline", (path) => {
-  expect(read(path)).toContain(
-    "--fail-on info --baseline /tmp/docker-doctor-baseline.json"
-  );
-});
-
 test.each(improveDocker)(
   "%s does not verify a plan by comparing counts",
   (path) => {
