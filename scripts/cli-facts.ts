@@ -1,46 +1,59 @@
 /** What the CLI has and does, read from its help and from real scans. */
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 import { loadConfig } from "../packages/core/src/index";
-import { readRepoFile, ROOT } from "./docs-text";
+import { ROOT } from "./docs-text";
 
-const CLI_SOURCE = "packages/docker-doctor/src";
+const folder = mkdtempSync(path.join(tmpdir(), "docker-doctor-docs-"));
+
+export const removeProjects = (): void => {
+  rmSync(folder, { force: true, recursive: true });
+};
+
+const makeProject = (files: Readonly<Record<string, string>>): string => {
+  const dir = mkdtempSync(path.join(folder, "project-"));
+
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(path.join(dir, name), content);
+  }
+
+  return dir;
+};
+
+const home = path.join(folder, "home");
+
+mkdirSync(home);
 
 interface CliRun {
   readonly exitCode: number;
-  readonly stderr: string;
   readonly stdout: string;
 }
 
 /** Runs the CLI from source with a home folder and a PATH of its own. */
 const runCli = async (args: readonly string[]): Promise<CliRun> => {
   const child = Bun.spawn(
-    [process.execPath, path.join(ROOT, CLI_SOURCE, "cli.ts"), ...args],
+    [
+      process.execPath,
+      path.join(ROOT, "packages/docker-doctor/src/cli.ts"),
+      ...args,
+    ],
     {
       cwd: ROOT,
-      env: { HOME: tmpdir(), NO_COLOR: "1", PATH: "" },
-      stderr: "pipe",
+      env: { HOME: home, NO_COLOR: "1", PATH: "", TMPDIR: folder },
+      stderr: "ignore",
       stdin: "ignore",
       stdout: "pipe",
     }
   );
 
-  const [exitCode, stderr, stdout] = await Promise.all([
+  const [exitCode, stdout] = await Promise.all([
     child.exited,
-    new Response(child.stderr).text(),
     new Response(child.stdout).text(),
   ]);
 
-  return { exitCode, stderr, stdout };
+  return { exitCode, stdout };
 };
 
 export interface CliOption {
@@ -52,8 +65,6 @@ export interface CliOption {
 }
 
 export interface CliCommand {
-  /** The default of each argument that has one. */
-  readonly argumentDefaults: ReadonlyMap<string, string>;
   readonly options: readonly CliOption[];
   readonly subcommands: readonly string[];
 }
@@ -67,9 +78,6 @@ const helpSection = (help: string, title: string): string[] => {
   // Commander wraps a long description onto lines with a deeper indent.
   return body.replaceAll(/\n {3,}/gu, " ").split("\n");
 };
-
-const defaultIn = (line: string): string | undefined =>
-  /\bdefault: "(?<value>[^"]*)"\)/u.exec(line)?.groups?.value;
 
 const valueCount = (value: string | undefined): CliOption["value"] => {
   if (value === undefined) {
@@ -90,7 +98,7 @@ const parseOption = (line: string): CliOption[] => {
           choices: [
             ...(choices?.groups?.list ?? "").matchAll(/"(?<name>[^"]*)"/gu),
           ].map(({ groups }) => groups?.name ?? ""),
-          fallback: defaultIn(line),
+          fallback: /\bdefault: "(?<value>[^"]*)"\)/u.exec(line)?.groups?.value,
           long,
           short,
           value: valueCount(value),
@@ -98,20 +106,11 @@ const parseOption = (line: string): CliOption[] => {
       ];
 };
 
-const firstWord = (line: string): string => line.trim().split(" ")[0] ?? "";
-
-export const parseHelp = (help: string): CliCommand => ({
-  argumentDefaults: new Map(
-    helpSection(help, "Arguments").flatMap((line) => {
-      const fallback = defaultIn(line);
-
-      return fallback === undefined ? [] : [[firstWord(line), fallback]];
-    })
-  ),
+const parseHelp = (help: string): CliCommand => ({
   options: helpSection(help, "Options").flatMap(parseOption),
   subcommands: helpSection(help, "Commands")
-    .map(firstWord)
-    .filter((name) => name !== "" && name !== "help"),
+    .map((line) => line.trim().split(" ")[0] ?? "")
+    .filter((name) => name !== ""),
 });
 
 const readCommands = async (
@@ -121,212 +120,68 @@ const readCommands = async (
   const command = parseHelp(stdout);
 
   const nested = await Promise.all(
-    command.subcommands.map(
-      async (name) => await readCommands([...words, name])
-    )
+    command.subcommands
+      .filter((name) => name !== "help")
+      .map(async (name) => await readCommands([...words, name]))
   );
 
   return [[words.join(" "), command], ...nested.flat()];
 };
 
-/** Each command by its name, with "" for the scan. */
-export const CLI_COMMANDS: ReadonlyMap<string, CliCommand> = new Map(
-  await readCommands([])
-);
+type Project = Readonly<Record<string, string>>;
 
-const folder = mkdtempSync(path.join(tmpdir(), "docker-doctor-docs-"));
+/** A config that gets this signal while the scan loads it. */
+const signalConfig = (signal: string) => ({
+  "docker-doctor.config.mjs": `process.kill(process.pid, "${signal}");
+await new Promise((resolve) => { setTimeout(resolve, 20_000); });
+`,
+});
 
-// A config imports the package, which a checkout has not built.
-const packageDir = path.join(folder, "node_modules/@docker-doctor/cli");
+const readExitCodes = async (): Promise<number[]> => {
+  const projects: readonly Project[] = [
+    {},
+    { Dockerfile: "FROM node:22\nENV DB_PASSWORD=example\n" },
+    { Dockerfile: "FROM node:22\nUSR root\n" },
+    signalConfig("SIGINT"),
+    signalConfig("SIGTERM"),
+  ];
 
-mkdirSync(packageDir, { recursive: true });
-
-writeFileSync(
-  path.join(packageDir, "index.ts"),
-  `export * from ${JSON.stringify(path.join(ROOT, "packages/docker-doctor/src/index.ts"))};\n`
-);
-
-export const removeProjects = (): void => {
-  rmSync(folder, { force: true, recursive: true });
-};
-
-type ProjectFiles = Readonly<Record<string, string>>;
-
-const makeProject = (files: ProjectFiles): string => {
-  const dir = mkdtempSync(path.join(folder, "project-"));
-
-  for (const [name, content] of Object.entries(files)) {
-    writeFileSync(path.join(dir, name), content);
-  }
-
-  return dir;
-};
-
-/** Runs `create` once for each key, so a page is not scanned twice. */
-const memoize = <Value>(): ((
-  key: string,
-  create: () => Promise<Value>
-) => Promise<Value>) => {
-  const values = new Map<string, Promise<Value>>();
-
-  return async (key, create) => {
-    const value = values.get(key) ?? create();
-    values.set(key, value);
-
-    return await value;
-  };
-};
-
-const scanOnce = memoize<CliRun>();
-
-/** Scans a folder. */
-const scanFolder = async (
-  dir: string,
-  flags: readonly string[]
-): Promise<CliRun> =>
-  await scanOnce(
-    JSON.stringify([dir, flags]),
-    async () => await runCli([dir, ...flags])
+  const runs = await Promise.all(
+    projects.map(async (files) => await runCli([makeProject(files)]))
   );
 
-/** Scans a folder of the repository. */
-export const scanFixture = async (
-  dir: string,
-  flags: readonly string[] = []
-): Promise<CliRun> => await scanFolder(path.join(ROOT, dir), flags);
-
-const projects = new Map<string, string>();
-
-/** Scans a new folder with these files. */
-export const scan = async (
-  files: ProjectFiles,
-  flags: readonly string[] = []
-): Promise<CliRun> => {
-  const key = JSON.stringify(files);
-  const dir = projects.get(key) ?? makeProject(files);
-  projects.set(key, dir);
-
-  return await scanFolder(dir, flags);
+  return runs.map(({ exitCode }) => exitCode);
 };
 
-interface LoadedConfig {
-  readonly keys: readonly string[];
-  readonly problem: string | null;
-  readonly warnings: readonly string[];
-}
+const [commands, exitCodes] = await Promise.all([
+  readCommands([]),
+  readExitCodes(),
+]);
 
-const loadOnce = memoize<LoadedConfig>();
+/** Each command by its name, with "" for the scan. */
+export const CLI_COMMANDS: ReadonlyMap<string, CliCommand> = new Map(commands);
 
-/** What the CLI says about a config file. The folder reads as `/repo`. */
-export const readConfig = async (
-  name: string,
+/**
+ * The exit codes of real scans: of nothing, of a finding, of a file that does
+ * not parse, and of a scan that is interrupted and one that is ended.
+ */
+export const EXIT_CODES: ReadonlySet<number> = new Set(exitCodes);
+
+/** What the CLI says against a JSON or YAML config. It only parses these. */
+export const configProblems = async (
+  extension: "json" | "yaml",
   code: string
-): Promise<LoadedConfig> =>
-  await loadOnce(JSON.stringify([name, code]), async () => {
-    const dir = makeProject({ [name]: code });
-    const warnings: string[] = [];
+): Promise<string[]> => {
+  const dir = makeProject({ [`docker-doctor.config.${extension}`]: code });
+  const problems: string[] = [];
 
-    try {
-      const config = await loadConfig(dir, undefined, (message) => {
-        warnings.push(message.replaceAll(dir, "/repo"));
-      });
-
-      return { keys: Object.keys(config), problem: null, warnings };
-    } catch (error: unknown) {
-      return {
-        keys: [],
-        problem: String(error).replaceAll(dir, "/repo"),
-        warnings,
-      };
-    }
-  });
-
-const CONFIG_EXTENSIONS = [
-  "cjs",
-  "cts",
-  "js",
-  "json",
-  "json5",
-  "jsonc",
-  "mjs",
-  "mts",
-  "toml",
-  "ts",
-  "yaml",
-  "yml",
-];
-
-const nameBrokenConfig = async (dir: string): Promise<string | undefined> => {
   try {
-    await loadConfig(dir);
-
-    return undefined;
-  } catch (error: unknown) {
-    return /(?<name>docker-doctor\.config\.\w+|package\.json)\b/u.exec(
-      String(error)
-    )?.groups?.name;
-  }
-};
-
-// Every file is broken, so the error names the one that was picked. Without
-// that file, the next error names the next one.
-const pickConfigs = async (dir: string): Promise<string[]> => {
-  const name = await nameBrokenConfig(dir);
-
-  if (name === undefined || !existsSync(path.join(dir, name))) {
-    return [];
-  }
-
-  rmSync(path.join(dir, name));
-
-  return [name, ...(await pickConfigs(dir))];
-};
-
-const orderOnce = memoize<readonly string[]>();
-
-/** The names of the config files, in the order the CLI looks for them. */
-export const readConfigOrder = async (): Promise<readonly string[]> =>
-  await orderOnce("", async () => {
-    const names = CONFIG_EXTENSIONS.map(
-      (extension) => [`docker-doctor.config.${extension}`, "{ broken"] as const
-    );
-
-    return await pickConfigs(
-      makeProject({
-        ...Object.fromEntries(names),
-        "package.json": '{ "dockerDoctor": [] }',
-      })
-    );
-  });
-
-/** The exit code of a scan that could not parse a file. */
-export const readIncompleteExitCode = async (): Promise<number> => {
-  const { exitCode } = await scan({ Dockerfile: "FROM node:22\nUSR root\n" });
-
-  return exitCode;
-};
-
-const EXIT_CODE_RE = /(?:\bexit\(|exitCode = |_EXIT_CODE = )(?<code>\d+)/gu;
-
-const namedExitCodes = (): number[] =>
-  readdirSync(path.join(ROOT, CLI_SOURCE), { recursive: true })
-    .map(String)
-    .filter((file) => file.endsWith(".ts"))
-    .flatMap((file) => [
-      ...readRepoFile(path.join(CLI_SOURCE, file)).matchAll(EXIT_CODE_RE),
-    ])
-    .map(({ groups }) => Number(groups?.code));
-
-const codesOnce = memoize<ReadonlySet<number>>();
-
-/** The codes the source of the CLI names, and the ones its scans return. */
-export const readExitCodes = async (): Promise<ReadonlySet<number>> =>
-  await codesOnce("", async () => {
-    const incomplete = await readIncompleteExitCode();
-
-    const { exitCode: failed } = await scan({
-      Dockerfile: "FROM node:22\nENV DB_PASSWORD=example\n",
+    await loadConfig(dir, undefined, (message) => {
+      problems.push(message);
     });
+  } catch (error: unknown) {
+    problems.push(error instanceof Error ? error.message : String(error));
+  }
 
-    return new Set([0, failed, incomplete, ...namedExitCodes()]);
-  });
+  return problems.map((problem) => problem.replaceAll(`${dir}/`, ""));
+};

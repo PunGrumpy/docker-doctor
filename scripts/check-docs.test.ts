@@ -1,72 +1,47 @@
 import { afterAll, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import path from "node:path";
 
-import { checkDoc } from "./check-docs";
+import { checkDocs } from "./check-docs";
 import { removeProjects } from "./cli-facts";
 import type { DocsEdit } from "./docs-edits";
 import { HONEST_EDITS, WRONG_EDITS } from "./docs-edits";
-import type { Doc } from "./docs-text";
-import { readDocs } from "./docs-text";
-
-// A scan starts the CLI, on a machine that may be busy.
-const TIMEOUT_MS = 30_000;
+import { readDocs, ROOT } from "./docs-text";
 
 const docs = readDocs();
 
 afterAll(removeProjects);
 
-test.each(docs.map((doc) => [doc.file, doc] as const))(
-  "%s says what the code says",
-  async (_file, doc) => {
-    expect(await checkDoc(doc, docs)).toEqual([]);
-  },
-  TIMEOUT_MS
-);
+test("the docs say what the code says", async () => {
+  expect(await checkDocs(docs)).toEqual([]);
+});
 
-/**
- * The page after the edit. An edit is tried in place while the page still has
- * the text it replaces, and always on its own, so rewording a page neither
- * breaks a case nor empties it.
- */
-const editedPages = ({
+/** The problems of a copy of the docs that has the edit. */
+const problemsAfter = async ({
   file,
+  isWholePage = false,
   now,
-  page,
-  standalone = now,
   was,
-}: DocsEdit): Doc[] => {
-  const text = docs.find((doc) => doc.file === file)?.text ?? "";
-  const alone = { file, text: page ?? `${text}\n\n${standalone}\n` };
+}: DocsEdit): Promise<string[]> => {
+  const old = docs.find((doc) => doc.file === file)?.text ?? "";
 
-  return was !== undefined && text.includes(was)
-    ? [{ file, text: text.replace(was, () => now) }, alone]
-    : [alone];
+  // A page can lose the text that an edit replaces. The edit then goes to its end.
+  const isReplaced = was !== undefined && old.includes(was);
+  const kept = isWholePage ? "" : old;
+  const text = isReplaced ? old.replace(was, () => now) : `${kept}\n\n${now}\n`;
+
+  return await checkDocs([
+    ...docs.filter((doc) => doc.file !== file),
+    { file, text },
+  ]);
 };
-
-/** The problems of each page after the edit, on it or on a page that links to it. */
-const problemsAfter = async (edit: DocsEdit): Promise<string[][]> =>
-  await Promise.all(
-    editedPages(edit).map(async (changed) => {
-      const edited = docs.map((doc) =>
-        doc.file === changed.file ? changed : doc
-      );
-
-      const problems = await Promise.all(
-        edited.map(async (doc) => await checkDoc(doc, edited))
-      );
-
-      return problems.flat();
-    })
-  );
 
 describe("an honest edit", () => {
   test.each(HONEST_EDITS.map((edit) => [edit.name, edit] as const))(
     "stays green: %s",
     async (_name, edit) => {
-      const problems = await problemsAfter(edit);
-
-      expect(problems.flat()).toEqual([]);
-    },
-    TIMEOUT_MS
+      expect(await problemsAfter(edit)).toEqual([]);
+    }
   );
 });
 
@@ -74,10 +49,78 @@ describe("a wrong fact", () => {
   test.each(WRONG_EDITS.map((edit) => [edit.name, edit] as const))(
     "turns red: %s",
     async (_name, { problem, ...edit }) => {
-      for (const problems of await problemsAfter(edit)) {
-        expect(problems.join("\n")).toContain(problem);
-      }
-    },
-    TIMEOUT_MS
+      const problems = await problemsAfter(edit);
+
+      expect(problems.join("\n")).toContain(problem);
+    }
   );
+
+  test("is reported at its own line", async () => {
+    const page = "apps/web/content/docs/reference/cli.mdx";
+
+    const text = [
+      "```bash",
+      "docker-doctor .",
+      "docker-doctor . \\",
+      "  --strict",
+      "cat docker-doctor/no-rule",
+      "docker-doctor rules explain docker-doctor/no-rule",
+      "```",
+      "",
+      "| Input | Default |",
+      "| --- | --- |",
+      "| `version` | `latest` |",
+      "| `comment` | `false` |",
+      "",
+      "```yaml",
+      "# yaml-language-server: $schema=https://docker-doctor.vercel.app/schema.json",
+      "rules:",
+      '  "docker-doctor/no-root-user": fatal',
+      "```",
+      "",
+      "One line,",
+      "and [a link](#100%) on the next.",
+    ].join("\n");
+
+    const guide = "apps/web/content/docs/guides/github-actions.mdx";
+    const edited = docs.filter(({ file }) => file !== page && file !== guide);
+    const problems = await checkDocs([...edited, { file: guide, text }]);
+
+    const own = problems
+      .filter((problem) => problem.startsWith(`${guide}:`))
+      .map((problem) => problem.slice(guide.length + 1).split(":", 1)[0]);
+
+    expect(own.toSorted()).toEqual([
+      "11",
+      "11",
+      "11",
+      "11",
+      "12",
+      "17",
+      "21",
+      "3",
+      "6",
+    ]);
+  });
+});
+
+test("a link reads neither a folder nor a file outside the repository", async () => {
+  const folder = mkdtempSync(path.join(ROOT, "node_modules/docs-"));
+  const link = `node_modules/${path.basename(folder)}`;
+
+  try {
+    mkdirSync(path.join(folder, "folder.md"));
+    symlinkSync(path.dirname(ROOT), path.join(folder, "outside"));
+
+    const problems = await problemsAfter({
+      file: "README.md",
+      name: "links",
+      now: `[a folder](${link}/folder.md#a) and [outside](${link}/outside#a)`,
+    });
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toEndWith("/outside#a leads out of the repository");
+  } finally {
+    rmSync(folder, { force: true, recursive: true });
+  }
 });
