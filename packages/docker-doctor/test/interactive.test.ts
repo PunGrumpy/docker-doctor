@@ -599,6 +599,53 @@ const runInTempProject = async (
   }
 };
 
+describe("a run in the background", () => {
+  test(
+    "prints its report, asks nothing and is not stopped",
+    async () => {
+      let output = "";
+      const ended = Promise.withResolvers<null>();
+
+      const proc = Bun.spawn(
+        [
+          "bash",
+          "-c",
+          `set -m; node "$CLI" "$PROJECT" & wait $!; echo "ended with $?"`,
+        ],
+        {
+          env: {
+            ...BASE_ENV,
+            ...STILL_ENV,
+            CLI,
+            PROJECT: fixture("with-error"),
+            TERM: "xterm-256color",
+          },
+          terminal: {
+            cols: TERMINAL_COLUMNS,
+            data: (_terminal, data) => {
+              output += decoder.decode(data, { stream: true });
+            },
+            exit: () => {
+              ended.resolve(null);
+            },
+            rows: TERMINAL_ROWS,
+          },
+          timeout: RUN_TIMEOUT_MS,
+        }
+      );
+
+      await proc.exited;
+      await ended.promise;
+      proc.terminal?.close();
+
+      expect(output).toMatch(SCORE_BOX);
+      expect(output).not.toMatch(WORKFLOW_PROMPT);
+      expect(output).toContain("ended with 1");
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
 describe("a rough hand at the questions", () => {
   test(
     "10 kB pasted at the first question writes nothing and starts no agent",

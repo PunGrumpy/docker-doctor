@@ -53,6 +53,7 @@ import {
 } from "./agents/sanitize";
 import { readBaseline } from "./baseline";
 import type { SavedBaseline } from "./baseline";
+import { isInForeground } from "./foreground";
 import { formatTerminal } from "./formatters/terminal";
 import { runPostScanSteps } from "./post-scan";
 import { PromptClosedError } from "./prompt-closed-error";
@@ -532,11 +533,13 @@ const CI_OFF_VALUES = new Set(["", "0", "false"]);
 const isDumbTerminal = (): boolean => process.env.TERM === "dumb";
 
 // A CI runner can allocate a terminal, but nobody is there to answer.
+const isCI = (): boolean => !CI_OFF_VALUES.has(process.env.CI ?? "");
+
+const isInteractive = (): boolean =>
+  process.stdout.isTTY && process.stdin.isTTY && !isDumbTerminal();
+
 const canAskQuestions = (): boolean =>
-  !isDumbTerminal() &&
-  process.stdout.isTTY &&
-  process.stdin.isTTY &&
-  CI_OFF_VALUES.has(process.env.CI ?? "");
+  isInteractive() && !isCI() && isInForeground();
 
 const writeTerminalReport = async (
   scan: ScanOutcome,
