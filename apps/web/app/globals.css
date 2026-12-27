@@ -4,6 +4,27 @@
 
 @custom-variant dark (&:is(.dark *));
 
+/* Text painted before Geist arrives should keep its lines when Geist replaces
+   it. Each size-adjust is the one that left the fewest paragraphs, list items
+   and headings of ten pages with another number of lines at four widths. The
+   ascent and descent are Geist's, divided by it. */
+@font-face {
+  font-family: "Geist Fallback";
+  src: local("Arial"), local("Liberation Sans");
+  size-adjust: 102.5%;
+  ascent-override: 98.05%;
+  descent-override: 28.78%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "Geist Fallback Android";
+  src: local("Roboto"), local("Roboto-Regular");
+  size-adjust: 103%;
+  ascent-override: 97.57%;
+  descent-override: 28.64%;
+  line-gap-override: 0%;
+}
+
 @theme inline {
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
