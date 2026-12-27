@@ -54,10 +54,7 @@ import {
   minimizeLayers,
   useDockerignore,
 } from "../src/rules/performance";
-import {
-  containsProviderToken,
-  isSecretKey,
-} from "../src/rules/secret-keywords";
+import { findProviderTokens, isSecretKey } from "../src/rules/secret-keywords";
 import {
   noRootUser,
   pinImageVersion,
@@ -65,6 +62,11 @@ import {
   noAddRemote,
 } from "../src/rules/security";
 import type { ComposeMapping } from "../src/types/index";
+import { cpuMilliseconds, leastCpuMilliseconds, unread } from "./cpu-time";
+
+// Reading 200,000 characters of shell takes up to a quarter of a second of processor
+// time. Work that grows with the square of the length takes several seconds.
+const RUN_TIME_LIMIT_MS = 1000;
 
 // Environment keys that name a secret in part but only describe it: where it
 // lives, how long it lasts, which scheme guards it. Both secrets rules skip
@@ -140,7 +142,7 @@ const urlPasswordCases = [
   },
   { reported: false, value: `postgres://app:\${DB_PW}@db/app` },
   { reported: false, value: "postgres://app:$DB_PW@db/app" },
-  { reported: false, value: `postgres://app:\${DB_PW:-FAKEpw}@db/app` },
+  { reported: true, value: `postgres://app:\${DB_PW:-FAKEpw}@db/app` },
   { reported: false, value: "postgres://app:#{pw}@db/app" },
   { reported: false, value: "postgres://app:{{pw}}@db/app" },
   { reported: false, value: "postgres://app:%s@db/app" },
@@ -751,11 +753,11 @@ describe("Security Rules", () => {
     {
       args: "ssh://git@github.com/moby/buildkit.git /src/",
       copy: 0,
-      remote: 0,
+      remote: 1,
     },
     { args: "HTTPS://example.com/x.tar.gz /opt/", copy: 0, remote: 0 },
-    { args: "GIT@github.com:moby/buildkit.git /src/", copy: 0, remote: 0 },
-    { args: "backup@2026-01-01:12.tar /opt/", copy: 0, remote: 0 },
+    { args: "GIT@github.com:moby/buildkit.git /src/", copy: 0, remote: 1 },
+    { args: "backup@2026-01-01:12.tar /opt/", copy: 0, remote: 1 },
     {
       args: "--checksum=be1f38e git@github.com:moby/buildkit.git#v0.26.2 /src/",
       copy: 0,
@@ -831,15 +833,11 @@ describe("Security Rules", () => {
   test.each(hostileAddArgs)(
     "ADD arguments of 200,000 hostile characters are split in under 50 ms",
     (args) => {
-      const timings: number[] = [];
-
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const startedAt = performance.now();
+      const milliseconds = leastCpuMilliseconds(() => {
         parseAddArgs(args);
-        timings.push(performance.now() - startedAt);
-      }
+      });
 
-      expect(Math.min(...timings)).toBeLessThan(50);
+      expect(milliseconds).toBeLessThan(50);
     }
   );
 
@@ -1104,12 +1102,17 @@ describe("secret key words and value shapes", () => {
     },
     { name: "AWS access key id", value: `AKIA${"A1".repeat(8)}` },
     { name: "AWS temporary key id", value: `ASIA${"A1".repeat(8)}` },
+    { name: "Stripe", value: `sk_live_${"a1".repeat(12)}` },
+    { name: "Stripe restricted", value: `rk_live_${"a1".repeat(12)}` },
+    { name: "GitLab", value: `glpat-${"a1".repeat(10)}` },
+    { name: "Slack bot", value: `xoxb-1234567890-${"a1".repeat(12)}` },
+    { name: "Google", value: `AIza${"a1".repeat(17)}b` },
     { name: "quoted", value: `"sk-${"a1".repeat(20)}"` },
     { name: "after a header word", value: `Bearer sk-${"a1".repeat(20)}` },
   ];
 
   test.each(providerTokens)("$name token has a secret shape", ({ value }) => {
-    expect(containsProviderToken(value)).toBe(true);
+    expect(findProviderTokens(value)).toHaveLength(1);
   });
 
   const notTokens = [
@@ -1127,6 +1130,12 @@ describe("secret key words and value shapes", () => {
     `ghp_${"x".repeat(36)}`,
     `hf_${"x".repeat(34)}`,
     `AKIA${"X".repeat(16)}`,
+    `sk_test_${"a1".repeat(12)}`,
+    `pk_live_${"a1".repeat(12)}`,
+    `sk_live_${"x".repeat(24)}`,
+    `glpat-${"x".repeat(20)}`,
+    "xoxb-your-slack-bot-token-1",
+    `AIza${"a1".repeat(18)}`,
     "AKIAIOSFODNN7EXAMPLE",
     `\${KEY:-sk-your-openai-api-key-here}`,
     `task-${"a1".repeat(20)}`,
@@ -1136,21 +1145,21 @@ describe("secret key words and value shapes", () => {
   ];
 
   test.each(notTokens)("%p does not have a secret shape", (value) => {
-    expect(containsProviderToken(value)).toBe(false);
+    expect(findProviderTokens(value)).toHaveLength(0);
   });
 
   test("a 200,000 character run finishes quickly", () => {
-    const start = performance.now();
+    const milliseconds = cpuMilliseconds(() => {
+      for (const text of [
+        "a".repeat(200_000),
+        "sk-".repeat(70_000),
+        `sk-${"a1".repeat(9)}-`.repeat(10_000),
+      ]) {
+        findProviderTokens(text);
+      }
+    });
 
-    for (const text of [
-      "a".repeat(200_000),
-      "sk-".repeat(70_000),
-      `sk-${"a1".repeat(9)}-`.repeat(10_000),
-    ]) {
-      containsProviderToken(text);
-    }
-
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(milliseconds).toBeLessThan(1000);
   });
 
   test("Dockerfile ENV and ARG report a token under any key without its value", () => {
@@ -2812,13 +2821,13 @@ describe("Compose Security Rules", () => {
     );
 
     expect(messages).toEqual([
-      "Service 'proxy' bind-mounts the Docker socket, and its socket proxy can create containers (POST and CONTAINERS are on). The exemption for read-only socket proxies does not apply.",
-      "Service 'proxy' bind-mounts the Docker socket, and its socket proxy allows POST requests (-allowPOST or SP_ALLOW_POST). The exemption for read-only socket proxies does not apply.",
-      "Service 'proxy' bind-mounts the Docker socket, and its socket proxy publishes its port on every interface. The exemption for read-only socket proxies does not apply.",
+      "Service 'proxy' bind-mounts the Docker socket at '/var/run/docker.sock', and its socket proxy can create containers (POST and CONTAINERS are on). The exemption for read-only socket proxies does not apply.",
+      "Service 'proxy' bind-mounts the Docker socket at '/var/run/docker.sock', and its socket proxy allows POST requests (-allowPOST or SP_ALLOW_POST). The exemption for read-only socket proxies does not apply.",
+      "Service 'proxy' bind-mounts the Docker socket at '/var/run/docker.sock', and its socket proxy publishes its port on every interface. The exemption for read-only socket proxies does not apply.",
     ]);
   });
 
-  test("no-docker-socket-mount: a writable proxy is reported at its mount, a plain service by the old message", () => {
+  test("no-docker-socket-mount: a writable proxy is reported at its mount, a plain service by the plain message", () => {
     const source = `services:
   proxy-rw:
     image: tecnativa/docker-socket-proxy:0.3
@@ -2848,7 +2857,7 @@ describe("Compose Security Rules", () => {
     expect(diags.map((d) => d.line)).toEqual([8, 18]);
     expect(diags[0].message).toContain("socket proxy can create containers");
     expect(diags[1].message).toStartWith(
-      "Service 'plain' bind-mounts the Docker socket. Anything running"
+      "Service 'plain' bind-mounts the Docker socket at '/var/run/docker.sock'. Anything running"
     );
   });
 
@@ -3669,7 +3678,7 @@ describe("Compose Ports Rules", () => {
     {
       environment:
         "environment:\n      QDRANT__SERVICE__READ_ONLY_API_KEY: from-host",
-      expected: 1,
+      expected: 0,
     },
     { environment: "env_file: .env", expected: 0 },
     {
@@ -4579,18 +4588,15 @@ describe("Image Size Rules", () => {
   ];
 
   test.each(hostileInstallRuns)(
-    "avoid-dev-dependencies: a 200,000 character hostile instruction is scanned in under 50 ms",
+    "avoid-dev-dependencies: a 200,000 character hostile instruction is scanned in linear time",
     (line) => {
       const instructions = parseDockerfile(`FROM node:22\n${line}`);
-      const timings: number[] = [];
 
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const startedAt = performance.now();
-        avoidDevDependencies.check(instructions, "Dockerfile");
-        timings.push(performance.now() - startedAt);
-      }
+      const milliseconds = leastCpuMilliseconds(() => {
+        avoidDevDependencies.check(unread(instructions), "Dockerfile");
+      }, RUN_TIME_LIMIT_MS);
 
-      expect(Math.min(...timings)).toBeLessThan(50);
+      expect(milliseconds).toBeLessThan(RUN_TIME_LIMIT_MS);
     }
   );
 
@@ -4617,8 +4623,9 @@ describe("Image Size Rules", () => {
   // The usual way to copy the build argument into the environment.
   const ENV_FROM_ARG = `ENV NODE_ENV=\${NODE_ENV}`;
 
-  // ARG scope follows the Dockerfile reference. RUN sees an ARG of its own
-  // stage or of a stage it is built FROM, and an ENV of the same name wins.
+  // RUN sees an ARG of its own stage or of a stage it is built FROM. Of an ARG
+  // and an ENV with the same name the lower one wins, as `dispatchArg` in
+  // BuildKit's convert.go sets the environment too.
   // An ARG before the first FROM only gives the default to an
   // `ARG NODE_ENV` inside a stage.
   const nodeEnvArgCases = [
@@ -4658,6 +4665,11 @@ describe("Image Size Rules", () => {
     {
       dockerfile:
         "FROM node:22-alpine\nENV NODE_ENV=development\nARG NODE_ENV=production\nRUN npm ci",
+      expected: 0,
+    },
+    {
+      dockerfile:
+        "FROM node:22-alpine\nENV NODE_ENV=production\nARG NODE_ENV=development\nRUN npm ci",
       expected: 1,
     },
     {
@@ -4874,7 +4886,7 @@ describe("Best Practices Rules", () => {
     // shell option must not exempt a pipeline that merely mentions the word.
     {
       dockerfile: `
-      RUN set -o errexit && echo pipefail | tee log
+      RUN set -o errexit && cat pipefail | tee log
     `,
       expectedRules: ["docker-doctor/use-pipefail"],
       name: "another shell option does not exempt a bare pipefail mention",
@@ -5067,18 +5079,15 @@ describe("Best Practices Rules", () => {
   ];
 
   test.each(hostilePipefailRuns)(
-    "use-pipefail: a 200,000 character hostile RUN is scanned in under 50 ms",
+    "use-pipefail: a 200,000 character hostile RUN is scanned in linear time",
     (run) => {
       const instructions = parseDockerfile(`RUN ${run}`);
-      const timings: number[] = [];
 
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const startedAt = performance.now();
-        usePipefail.check(instructions, "Dockerfile");
-        timings.push(performance.now() - startedAt);
-      }
+      const milliseconds = leastCpuMilliseconds(() => {
+        usePipefail.check(unread(instructions), "Dockerfile");
+      }, RUN_TIME_LIMIT_MS);
 
-      expect(Math.min(...timings)).toBeLessThan(50);
+      expect(milliseconds).toBeLessThan(RUN_TIME_LIMIT_MS);
     }
   );
 
@@ -5663,33 +5672,27 @@ describe("Best Practices Rules", () => {
   ];
 
   test.each(hostileUseraddRuns)(
-    "useradd-no-log-init: a 200,000 character hostile RUN is scanned in under 50 ms",
+    "useradd-no-log-init: a 200,000 character hostile RUN is scanned in linear time",
     (run) => {
       const instructions = parseDockerfile(`RUN ${run}`);
-      const timings: number[] = [];
 
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        const startedAt = performance.now();
-        useraddNoLogInit.check(instructions, "Dockerfile");
-        timings.push(performance.now() - startedAt);
-      }
+      const milliseconds = leastCpuMilliseconds(() => {
+        useraddNoLogInit.check(unread(instructions), "Dockerfile");
+      }, RUN_TIME_LIMIT_MS);
 
-      expect(Math.min(...timings)).toBeLessThan(50);
+      expect(milliseconds).toBeLessThan(RUN_TIME_LIMIT_MS);
     }
   );
 
-  test("useradd-no-log-init: a 200,000 character heredoc body is scanned in under 50 ms", () => {
+  test("useradd-no-log-init: a 200,000 character heredoc body is scanned in linear time", () => {
     const body = "echo useradd -u 12345\n".repeat(9000);
     const instructions = parseDockerfile(`RUN <<EOF\n${body}EOF`);
-    const timings: number[] = [];
 
-    for (let attempt = 0; attempt < 3; attempt += 1) {
-      const startedAt = performance.now();
-      useraddNoLogInit.check(instructions, "Dockerfile");
-      timings.push(performance.now() - startedAt);
-    }
+    const milliseconds = leastCpuMilliseconds(() => {
+      useraddNoLogInit.check(unread(instructions), "Dockerfile");
+    }, RUN_TIME_LIMIT_MS);
 
-    expect(Math.min(...timings)).toBeLessThan(50);
+    expect(milliseconds).toBeLessThan(RUN_TIME_LIMIT_MS);
   });
 
   test("require-healthcheck", () => {

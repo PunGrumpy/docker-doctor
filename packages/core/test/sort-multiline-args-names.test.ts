@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { sortMultilineArgs } from "../src/rules/best-practices";
+import { cpuNow } from "./cpu-time";
 
 const reports = (run: readonly string[]): boolean =>
   sortMultilineArgs.check(
@@ -139,27 +140,101 @@ describe("sort-multiline-args compares package names without versions", () => {
   });
 });
 
+describe("sort-multiline-args reads a list up to a template tag", () => {
+  test.each([
+    [
+      "a condition below a package",
+      [
+        "RUN yum -y install deltarpm \\",
+        '{% elif item.image in ["centos:8"] %}',
+      ],
+    ],
+    [
+      "a list of packages from a variable",
+      [`${APT} \\`, "  git \\", "  {{ packages }} \\", "  curl"],
+    ],
+    [
+      "a version inside a name",
+      [`${APT} \\`, "  python{{ version }}-dev \\", "  curl"],
+    ],
+    ["a comment", [`${APT} \\`, "  git \\", "  {# editors #} \\", "  curl"]],
+  ])("and %s is clean", (_name, run) => {
+    expect(reports(run)).toBe(false);
+  });
+
+  test("and reports the packages in front of it", () => {
+    const run = [`${APT} \\`, "  git \\", "  curl \\", "  {{ packages }}"];
+
+    expect(reports(run)).toBe(true);
+  });
+});
+
 test("a backslash with no space before it is not part of a name", () => {
   expect(reports([`${APT} \\`, "  python3\\", "  python3-pip"])).toBe(false);
 });
 
 test("sort-multiline-args reads 200,000 characters of installs in linear time", () => {
-  const start = performance.now();
+  const start = cpuNow();
 
   reports([`RUN ${"apt-get install \\\n".repeat(11_000)}curl`]);
   reports([`RUN ${"apk add b;".repeat(20_000)}`]);
   reports([`${APT} curl && printf x ${"--apt-get ".repeat(20_000)}`]);
 
-  expect(performance.now() - start).toBeLessThan(1000);
+  expect(cpuNow() - start).toBeLessThan(1000);
+});
+
+test("sort-multiline-args reads a manager's name in 40,000 options in linear time", () => {
+  const start = cpuNow();
+
+  reports([`RUN x yum${" -,yum".repeat(40_000)}`]);
+  reports([`RUN x apk${" -,apk".repeat(40_000)}`]);
+
+  expect(cpuNow() - start).toBeLessThan(1000);
 });
 
 test("sort-multiline-args reads a 200,000 character list in linear time", () => {
   const run = [`${APT} \\`, `${"curl=1 \\\n".repeat(22_000)}curl`];
 
-  const start = performance.now();
+  const start = cpuNow();
   const reported = reports(run);
-  const elapsed = performance.now() - start;
+  const elapsed = cpuNow() - start;
 
   expect(reported).toBe(false);
   expect(elapsed).toBeLessThan(1000);
+});
+
+describe("sort-multiline-args reads the install command of each manager", () => {
+  const MANAGERS = [
+    "apt install -y",
+    "apt-get install -t bookworm-backports -y",
+    "apt-get -o Acquire::Retries=3 install",
+    "apk --no-cache add --virtual .z-deps",
+    "apk add -t .z-deps",
+    "dnf install -y --enablerepo powertools",
+    "dnf5 --setopt install_weak_deps=False install",
+    "microdnf install -y",
+    "yum install -y --disablerepo zzz",
+  ];
+
+  test.each(MANAGERS)("%s", (command) => {
+    expect(reports([`RUN ${command} \\`, "  curl \\", "  git"])).toBe(false);
+    expect(reports([`RUN ${command} \\`, "  git \\", "  curl"])).toBe(true);
+  });
+
+  test.each(["$PACKAGES", `\${PACKAGES}`, "$(cat list.txt)", "`cat a | b`"])(
+    "and does not know the names of %s",
+    (names) => {
+      expect(
+        reports([`${APT} \\`, "  curl \\", "  git \\", `  ${names}`])
+      ).toBe(false);
+      expect(
+        reports([`${APT} \\`, `  ${names} \\`, "  git \\", "  curl"])
+      ).toBe(true);
+    }
+  );
+
+  test("but compares the names that share a variable", () => {
+    expect(reports([`${APT} \\`, "  $PHP-fpm \\", "  $PHP-cli"])).toBe(true);
+    expect(reports([`${APT} \\`, "  $PHP-cli \\", "  $PHP-fpm"])).toBe(false);
+  });
 });

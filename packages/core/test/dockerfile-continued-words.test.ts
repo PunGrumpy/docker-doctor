@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import type { DockerfileInstruction } from "../src/types/index";
+import { createRandom } from "./random";
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
 
@@ -100,16 +101,6 @@ const FILES = [
   ],
 ];
 
-const random = (seed: number): (() => number) => {
-  let state = seed;
-
-  return () => {
-    state = (state * 1_103_515_245 + 12_345) % 2_147_483_648;
-
-    return state / 2_147_483_648;
-  };
-};
-
 // What may stand between the escape character and the rest of the word.
 const BREAKS = [
   "\\\n",
@@ -123,7 +114,7 @@ const BREAKS = [
 describe("a line broken at any character", () => {
   test("reads the same instructions and gives the same findings", () => {
     for (let seed = 1; seed <= 500; seed += 1) {
-      const next = random(seed);
+      const next = createRandom(seed);
 
       const pick = <T>(items: readonly T[]): T =>
         items[Math.floor(next() * items.length)];
