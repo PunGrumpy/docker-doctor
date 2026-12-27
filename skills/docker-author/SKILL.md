@@ -6,7 +6,7 @@ version: "1.0.0"
 
 # Docker Author
 
-Write Dockerfiles and Compose files that pass a `docker-doctor` scan on the first try. Every default below maps to a rule the scanner enforces — this skill front-loads them so the generated file starts at a high health score instead of being fixed afterward.
+Write Dockerfiles and Compose files that pass a `docker-doctor` scan on the first try.
 
 **The loop:** author → `npx @docker-doctor/cli@latest . --verbose` → fix anything flagged → aim for `Excellent 🏆` (score ≥ 90). Don't hand back a Dockerfile you haven't scanned.
 
@@ -16,19 +16,19 @@ Apply these when authoring. If you deviate, say why.
 
 | Default | Rule it satisfies |
 | --- | --- |
-| **Multi-stage build** — a `build`/`deps` stage separate from the slim runtime stage | `use-multi-stage`, `avoid-dev-dependencies` |
+| **Multi-stage build** — a `build`/`deps` stage separate from the slim runtime stage, which installs only production dependencies (`npm ci --omit=dev`) | `use-multi-stage`, `avoid-dev-dependencies` |
 | **Pin the base image** to a concrete tag (never `latest`, never bare) — prefer digest for reproducibility | `pin-image-version` |
 | **Slim/alpine/distroless runtime base** (e.g. `node:22-alpine`, `python:3.12-slim`), or a Docker Hardened Image (see below) | `prefer-slim-base` |
-| **Run as non-root** — create a user and `USER node` / `USER 1000` before `CMD` | `no-root-user`, `useradd-no-log-init` |
+| **Run as non-root** — create a user and `USER node` / `USER 1000` before `CMD`; pass `--no-log-init` to `useradd` with a large UID | `no-root-user`, `useradd-no-log-init` |
 | **No secrets in `ENV`/`ARG`** — pass at runtime or use `RUN --mount=type=secret` | `no-secrets-in-env` |
 | **Official BuildKit frontend and sandboxed `RUN`s** (`# syntax=docker/dockerfile:1`, no `--security=insecure` or `--network=host`) | `no-unsafe-build-features` |
 | **`COPY` not `ADD`** (except local tar auto-extract); `ADD` a remote URL only with `--checksum` | `prefer-copy-over-add`, `no-add-remote` |
 | **Cache-friendly layer order** — copy manifests + install deps _before_ copying source | `order-layers` |
-| **One `RUN` per logical step**, `&&`-chained; `apt-get update && apt-get install` in the same layer | `minimize-layers`, `combine-apt-update-install`, `avoid-run-cd` |
-| **Clean package caches in the same layer** (`rm -rf /var/lib/apt/lists/*`, `--no-cache`, `npm ci --omit=dev`) | `clean-package-cache` |
+| **One `RUN` per logical step**, `&&`-chained; `apt-get update && apt-get install` in the same layer | `minimize-layers`, `combine-apt-update-install` |
+| **Clean package caches in the same layer** (`rm -rf /var/lib/apt/lists/*`, `apk add --no-cache`, `pip install --no-cache-dir`) | `clean-package-cache` |
 | **`SHELL ["/bin/bash", "-o", "pipefail", "-c"]`** before piped `RUN`s on Debian or Ubuntu bases, whose `/bin/sh` is dash | `use-pipefail` |
 | **`SHELL ["/bin/sh", "-o", "pipefail", "-c"]`** before piped `RUN`s on Alpine, which has no bash; its BusyBox `sh` supports `pipefail` | `use-pipefail` |
-| **Absolute `WORKDIR`** (e.g. `/app`), set once | `absolute-workdir` |
+| **Absolute `WORKDIR`** (e.g. `/app`), not `cd` in a `RUN` | `absolute-workdir`, `avoid-run-cd` |
 | **Exec-form `CMD`/`ENTRYPOINT`** — JSON array, so signals propagate | `use-exec-form` |
 | **`HEALTHCHECK`** for long-running services | `require-healthcheck` |
 | **OCI `LABEL`s** (`org.opencontainers.image.source`, `.title`, …) | `require-labels` |
@@ -97,6 +97,6 @@ CMD ["node", "dist/server.js"]
 npx @docker-doctor/cli@latest . --verbose
 ```
 
-Fix every `ERROR`, then `WARN`. If a flagged rule genuinely doesn't apply, don't silently ignore it — either explain the trade-off or configure it (see the `docker-doctor` skill's `references/explain.md`). Inside this repo, run `bun packages/docker-doctor/src/cli.ts .` instead of `npx`.
+Fix every `ERROR`, then `WARN`. If a flagged rule genuinely doesn't apply, leave the finding and explain the trade-off. Change the config or add an ignore comment only when the user asks (see the `docker-doctor` skill).
 
 If a Docker daemon is available, also run `docker build --check .`. It runs Docker's own [build checks](https://docs.docker.com/build/checks/), such as stage name casing and undefined variables, without building the image.
