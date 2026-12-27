@@ -30,7 +30,7 @@ jobs:
       - uses: PunGrumpy/docker-doctor@v1
 ```
 
-That's the whole setup. The action is advisory by default — it reports findings on every pull request but never fails the check, so it won't red-X a teammate's PR on day one. The concurrency group cancels the scan of an older push when a new one arrives, so a stale result never lands in the comment last.
+That's the whole setup. The action is advisory by default — it reports findings on every pull request but they never fail the check, so it won't red-X a teammate's PR on day one. The concurrency group cancels the scan of an older push when a new one arrives, so a stale result never lands in the comment last.
 
 The action needs no git credentials, so the checkout does not keep the job token in the git config for the steps that run after it.
 
@@ -46,7 +46,7 @@ Every pull request gets one sticky comment that updates in place on each push:
 
 See a live comment on [this pull request](https://github.com/PunGrumpy/docker-doctor/pull/38).
 
-The same summary is mirrored to the workflow's job summary. GitHub limits a comment to 65,536 characters. On a repository with hundreds of Docker files, the comment lists fewer files and refers you to the job summary, which always has the full table. Add a `push` trigger (`push: branches: [main]`) alongside `pull_request` if you also want scans of your default branch visible there. Pushes never fail the check either way.
+The same summary is mirrored to the workflow's job summary. GitHub limits a comment to 65,536 characters. On a repository with hundreds of Docker files, the comment lists fewer files and refers you to the job summary, which always has the full table. Add a `push` trigger (`push: branches: [main]`) alongside `pull_request` if you also want scans of your default branch visible there. On a push the job passes whatever the scan reports. The [commit status](#commit-status) can still be `error`.
 
 On a pull request from a fork, GitHub gives the workflow a read-only token. The action then skips the comment and the commit status with a warning. The job summary and the `blocking` gate still run.
 
@@ -113,7 +113,7 @@ When your team trusts the signal, raise `blocking`:
 
 Four rules always hold:
 
-- Only `pull_request` events can fail. Pushes to your default branch are health snapshots — findings never turn them red.
+- The gate only fails `pull_request` events. On a push the job passes whatever the scan reports, and findings never turn the commit status red.
 - On pull requests, a scan that crashes without producing a report fails the check regardless of `blocking`, so a broken setup can't silently pass. On pushes it stays advisory, like every other result.
 - On pull requests, a `blocking` value other than `none`, `warning` or `error` fails the check and names the value, so a typo such as `errors` can't turn the gate off. On pushes the job still passes and the commit status is `error`. Case and surrounding spaces don't matter.
 - A scan that could not analyze one of the discovered files (the CLI exits `2`) fails the pull request check regardless of `blocking`. The summary marks those files **Unanalyzed**, so a broken Dockerfile can't pass as clean. The parser's message and any config warnings are in the workflow log, in the **Docker Doctor CLI output** group.
