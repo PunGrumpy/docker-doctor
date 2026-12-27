@@ -787,6 +787,7 @@ const exitOnSignals = (): void => {
   for (const [signal, exitCode] of [
     ["SIGHUP", 129],
     ["SIGINT", 130],
+    ["SIGQUIT", 131],
     ["SIGTERM", 143],
   ] as const) {
     process.on(signal, () => {

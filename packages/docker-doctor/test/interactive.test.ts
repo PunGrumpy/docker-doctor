@@ -652,6 +652,7 @@ describe("a rough hand at the questions", () => {
   test.each([
     ["SIGHUP", 129],
     ["SIGINT", 130],
+    ["SIGQUIT", 131],
     ["SIGTERM", 143],
   ] as const)(
     "%s at the install question shows the cursor and exits %i",
