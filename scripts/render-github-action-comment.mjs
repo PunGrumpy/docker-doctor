@@ -138,8 +138,7 @@ const stripInvisible = (value) =>
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
 // Counts UTF-16 units and cuts between graphemes, so a flag or a joined emoji
-// is shown whole or not at all. Half of a surrogate pair that the input
-// already held at the cut would print as a replacement character.
+// is shown whole or not at all.
 /** @type {(text: string, maxLength: number) => string} */
 const truncate = (text, maxLength) => {
   if (text.length <= maxLength) {
@@ -156,7 +155,7 @@ const truncate = (text, maxLength) => {
     kept += segment;
   }
 
-  return `${kept.replace(/\p{Surrogate}$/u, "")}…`;
+  return `${kept}…`;
 };
 
 // Neutralizes markdown and HTML structure. The backslash is in the list
