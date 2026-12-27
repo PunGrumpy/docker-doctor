@@ -187,14 +187,6 @@ export const Leaderboard = ({
   const [active, setActive] = useState<LeaderboardEntry | null>(null);
   const [visible, setVisible] = useState(false);
 
-  if (entries.length === 0) {
-    return (
-      <p className="text-muted-foreground mt-8 text-sm">
-        No projects scanned yet.
-      </p>
-    );
-  }
-
   const activate = (entry: LeaderboardEntry) => {
     setActive(entry);
     setVisible(true);
