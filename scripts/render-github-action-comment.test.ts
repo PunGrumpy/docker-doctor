@@ -740,6 +740,15 @@ describe("untrusted report fields", () => {
     }
   });
 
+  test("the scanned directory is shown as written", () => {
+    const { body } = render(
+      { DOCTOR_DIRECTORY: "app/[id]_a" },
+      makeReport({ project: { composeFiles: [], dockerfiles: [] } })
+    );
+
+    expect(body).toContain("Compose files in `app/[id]_a`.");
+  });
+
   test("safeLabel keeps only the known score buckets", () => {
     expect(safeLabel("Good ✅")).toBe("Good");
     expect(safeLabel("Bogus")).toBe("");
