@@ -12,10 +12,10 @@ A read-only senior advisor for Docker infrastructure. It uses `docker-doctor` as
 
 ## Phase 1 — Recon
 
-Scan from the project root and save the report outside the project. Every plan verifies against this file. For an untrusted checkout, add `--no-config` here and in every plan.
+Scan from the project root and save the report outside the project, in the directory `mktemp -d` prints, shown here as `<tmp>`. For an untrusted checkout, add `--no-config`.
 
 ```bash
-npx @docker-doctor/cli@latest . --json > /tmp/docker-doctor-baseline.json; echo "exit=$?"
+npx @docker-doctor/cli@latest . --json > "<tmp>/baseline.json"; echo "exit=$?"
 ```
 
 Group diagnostics by category and record the exit code and score. Treat failures as unknown. A scan without analyzed files has no baseline.
@@ -34,13 +34,6 @@ Read [references/audit.md](references/audit.md) and assess across all five categ
 
 Create `plans/` and write one file per opportunity using [references/plan-template.md](references/plan-template.md). Each plan must be **self-contained** — an executing agent should need nothing but the plan and the repo. Pull the concrete fix from the diagnostic's `help` text or `npx @docker-doctor/cli@latest rules explain <full-rule-key>`.
 
-Every plan's verification step is mechanical. After the change, scan again from the same directory with `--baseline` pointing at the saved report, and write the second report to a different file:
-
-```bash
-npx @docker-doctor/cli@latest . --json --fail-on info --baseline /tmp/docker-doctor-baseline.json > /tmp/docker-doctor-after.json; echo "exit=$?"
-node -e 'const [before, after] = process.argv.slice(1).map((f) => require(f)); const left = new Set([...after.diagnostics, ...after.suppressed].map((d) => d.fingerprint)); console.log(before.diagnostics.filter((d) => !left.has(d.fingerprint)).map((d) => d.rule + " " + d.file + ":" + d.line));' /tmp/docker-doctor-baseline.json /tmp/docker-doctor-after.json
-```
-
-The scan must exit `0` and `baseline.new` must be `0`. The second command lists the findings the change resolved, and every finding the plan targets must be in it. A finding moved to `suppressed` by an ignore comment is not resolved. A finding on an instruction or Compose entry the change edited counts as new even if it was there before, because its fingerprint covers that text. Fix it or say in the plan's result that it was already there. Do not compare per-rule counts. A change that fixes a finding in one file and adds the same finding in another keeps every count, but `--baseline` reports it as new. Exit `2` means a file could not be analyzed, so the reports cannot be compared. Fix that file and scan again first. The score averages over every analyzed file, so treat it as a coarse signal and never as the pass condition.
+Copy the template's Verify section whole and name the targeted findings in it. For an untrusted checkout, also add `--no-config` to both of its scans. It scans before and after the change with `--baseline`, so it passes on two facts: no new finding, and every targeted finding resolved. Do not compare per-rule counts. A change that fixes a finding in one file and adds the same finding in another keeps every count. The score averages over every analyzed file, so treat it as a coarse signal and never as the pass condition.
 
 End with a short `plans/README.md` index: findings by priority, the baseline score, and the target score once all plans are applied.
