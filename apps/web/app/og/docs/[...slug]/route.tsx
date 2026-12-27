@@ -48,11 +48,15 @@ const renderDocImage = async (
       {/* pt-[240px] anchors the block to the top, so the title starts at the
           same height whatever the description wraps to. */}
       <div tw="flex flex-col absolute h-full w-full justify-start left-0 px-[91px] pt-[240px] pb-[86px]">
+        {/* Satori shrinks text unless told not to, and a title that is shorter
+            than its lines has the description drawn over it. At 78px the
+            longest rule name with a one-line title still fits. */}
         <div
           style={{
+            flexShrink: 0,
             textWrap: "balance",
           }}
-          tw="text-[84px] text-[#171613] tracking-tight flex leading-[1.1] mb-4"
+          tw="text-[78px] text-[#171613] tracking-tight flex leading-[1.1] mb-4"
         >
           {title}
         </div>
