@@ -20,7 +20,7 @@ Unless you pass `--config <path>`, docker-doctor looks for the first of these, i
 
 If none of these exist, docker-doctor runs with its built-in defaults.
 
-The `.ts` form relies on Node.js importing TypeScript directly, which it does by default from 22.18 on. That version is the CLI's supported floor. On an older runtime docker-doctor exits with a message pointing here, so use the YAML or JSON form instead.
+The CLI needs Node.js 22.18 or later. From that version on, Node.js imports TypeScript directly by default, which the `.ts` form relies on. On an older runtime docker-doctor exits with a message pointing here, so use the YAML or JSON form instead.
 
 When your `package.json` sets `"type": "commonjs"`, as `npm init -y` does, Node.js reads a `.ts` config as CommonJS and rejects `export default`, so name the file `docker-doctor.config.mts`.
 
