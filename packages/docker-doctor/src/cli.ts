@@ -1304,13 +1304,13 @@ program
 
     for (const installed of result.installed) {
       console.log(
-        `  ${chalk.green("✔")} ${skills.agentDisplayName(installed.agent)} → ${installed.path}`
+        `  ${chalk.green("✔")} ${skills.agentDisplayName(installed.agent)} → ${sanitizeTerminalLine(installed.path)}`
       );
     }
 
     for (const failed of result.failed) {
       console.error(
-        `  ${chalk.red("✖")} ${skills.agentDisplayName(failed.agent)}: ${failed.error}`
+        `  ${chalk.red("✖")} ${skills.agentDisplayName(failed.agent)}: ${sanitizeTerminalLine(failed.error)}`
       );
     }
 
