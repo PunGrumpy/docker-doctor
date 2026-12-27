@@ -17,26 +17,26 @@ Save a report before you touch anything, outside the project. After your change,
 Run `mktemp -d` once and put the path it prints in place of `<tmp>` in every command. Another agent on this machine would overwrite a fixed name.
 
 ```bash
-npx @docker-doctor/cli@latest . --json > <tmp>/before.json   # BEFORE editing, findings are expected; stop if analysis fails
-npx @docker-doctor/cli@latest . --json --fail-on info --baseline <tmp>/before.json > <tmp>/after.json; echo "exit=$?"   # AFTER editing
+npx @docker-doctor/cli@latest . --json > "<tmp>/before.json"   # BEFORE editing, findings are expected; stop if analysis fails
+npx @docker-doctor/cli@latest . --json --fail-on info --baseline "<tmp>/before.json" > "<tmp>/after.json"; echo "exit=$?"   # AFTER editing
 ```
 
 If you have already edited, save the first report from the commit before your change instead, here `HEAD`:
 
 ```bash
-rm -rf <tmp>/base && mkdir <tmp>/base && git archive -o <tmp>/base.tar HEAD && tar -xf <tmp>/base.tar -C <tmp>/base && (cd <tmp>/base && npx @docker-doctor/cli@latest . --json > <tmp>/before.json); echo "exit=$?"; rm -rf <tmp>/base <tmp>/base.tar
+rm -rf "<tmp>/base" && mkdir "<tmp>/base" && git archive -o "<tmp>/base.tar" HEAD && tar -xf "<tmp>/base.tar" -C "<tmp>/base" && (cd "<tmp>/base" && npx @docker-doctor/cli@latest . --json > "<tmp>/before.json"); echo "exit=$?"; rm -rf "<tmp>/base" "<tmp>/base.tar"
 ```
 
 That copy lacks the user's uncommitted edits, an untracked `.env`, `node_modules`, submodules, and any gitignored or `export-ignore` file, so findings that come from them look new although you did not add them. When the project has a Docker file or `.env` like that, when there is no commit (`exit=128`), or when stderr says `Failed to load config file`, make a full copy instead:
 
 ```bash
-rm -rf <tmp>/base && cp -R . <tmp>/base
+rm -rf "<tmp>/base" && cp -R . "<tmp>/base"
 ```
 
 Undo your own edits in `<tmp>/base`, not in the project. Then scan the copy:
 
 ```bash
-(cd <tmp>/base && npx @docker-doctor/cli@latest . --json > <tmp>/before.json); echo "exit=$?"; rm -rf <tmp>/base
+(cd "<tmp>/base" && npx @docker-doctor/cli@latest . --json > "<tmp>/before.json"); echo "exit=$?"; rm -rf "<tmp>/base"
 ```
 
 Findings match by their path from the scanned directory, so scan the same directory of the project both times, or every finding looks new. Never redirect the second scan into the file you pass to `--baseline`. The shell empties that file before docker-doctor reads it.
@@ -48,7 +48,7 @@ The CLI scans the whole project, so the second report lists every finding. Read 
 3. **Suppressed findings.** `--baseline` never looks at `suppressed[]`. An ignore comment moves a finding out of `diagnostics`, so list the suppressed findings that are new since the saved report. Any entry is a regression. A Docker Sandbox may have no `node`. The Docker Doctor kit ships one at `/opt/docker-doctor/node`.
 
 ```bash
-node -e 'const [before, after] = process.argv.slice(1).map((f) => require(f)); const old = new Set(before.suppressed.map((d) => d.fingerprint)); console.log(after.suppressed.filter((d) => !old.has(d.fingerprint)));' <tmp>/before.json <tmp>/after.json
+node -e 'const [before, after] = process.argv.slice(1).map((f) => require(f)); const old = new Set(before.suppressed.map((d) => d.fingerprint)); console.log(after.suppressed.filter((d) => !old.has(d.fingerprint)));' "<tmp>/before.json" "<tmp>/after.json"
 ```
 
 4. **Score.** A coarse signal only. It averages the penalty over every analyzed file, so a new error in one file of a large project can leave the score almost unchanged. Never accept a change because the score held.

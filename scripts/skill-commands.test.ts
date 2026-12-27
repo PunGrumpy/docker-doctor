@@ -31,11 +31,11 @@ const MAKES_DIRECTORY =
 const doctor = {
   after: only(skill, /^(?<command>npx .*--baseline.*)$/gmu),
   badConfig: only(skill, /stderr says `(?<command>Failed [^`]+)`/gu),
-  before: only(skill, /^(?<command>npx .*before\.json) .*BEFORE editing/gmu),
+  before: only(skill, /^(?<command>npx .*before\.json") .*BEFORE editing/gmu),
   copy: only(skill, /^(?<command>.*cp -R .*)$/gmu),
   directory: only(skill, MAKES_DIRECTORY),
   fromCommit: only(skill, /^(?<command>.*git archive -o .*)$/gmu),
-  fromCopy: only(skill, /^(?<command>\(cd <tmp>\/base .*)$/gmu),
+  fromCopy: only(skill, /^(?<command>\(cd "<tmp>\/base" .*)$/gmu),
   noCommit: only(skill, /there is no commit \(`(?<command>[^`]+)`\)/gu),
   suppressed: only(skill, /^(?<command>node -e .*)$/gmu),
 };
@@ -111,13 +111,15 @@ const COMMIT =
 // GIT_INDEX_FILE, which would point the test's `git` at this repository.
 const withWorkspace = (
   makeDirectory: string,
-  check: (workspace: Workspace) => void
+  check: (workspace: Workspace) => void,
+  tempName = "tmp"
 ): void => {
-  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-skill-"));
-  const project = path.join(temp, "project");
-  const home = path.join(temp, "home");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-skill-"));
+  const temp = path.join(root, tempName);
+  const project = path.join(root, "project");
+  const home = path.join(root, "home");
 
-  for (const directory of [project, home]) {
+  for (const directory of [temp, project, home]) {
     fs.mkdirSync(directory);
   }
 
@@ -155,7 +157,7 @@ const withWorkspace = (
       },
     });
   } finally {
-    fs.rmSync(temp, { force: true, recursive: true });
+    fs.rmSync(root, { force: true, recursive: true });
   }
 };
 
@@ -392,6 +394,58 @@ test(
 
       expect(fs.existsSync(ran)).toBe(true);
     });
+  },
+  TIMEOUT_MS
+);
+
+test(
+  "every command stays in its directory when the temp path has a space",
+  () => {
+    withWorkspace(
+      doctor.directory,
+      ({ project, reports, run, write }) => {
+        // An unquoted `<tmp>/base` splits into this folder and a second path.
+        const [beforeSpace = ""] = reports.split(" ");
+        const kept = path.join(beforeSpace, "kept");
+
+        expect(beforeSpace).not.toBe(reports);
+
+        fs.mkdirSync(beforeSpace);
+        fs.writeFileSync(kept, "");
+        write(DOCKERFILE);
+        run(COMMIT);
+
+        for (const { after, before } of [
+          { after: doctor.after, before: doctor.fromCommit },
+          doctor,
+          planned,
+        ]) {
+          write(DOCKERFILE);
+          run(before);
+
+          expect(fs.existsSync(kept)).toBe(true);
+
+          write(AS_NODE);
+
+          expect(run(after)).toBe("exit=0");
+        }
+
+        expect(run(doctor.suppressed)).toBe("[]");
+        expect(run(planned.resolved)).toContain("docker-doctor/no-root-user");
+        expect(run(recon.scan)).toBe("exit=0");
+        expect(fs.readdirSync(reports).toSorted()).toEqual([
+          "after.json",
+          "baseline.json",
+          "before.json",
+        ]);
+        expect(fs.readdirSync(beforeSpace)).toEqual(["kept"]);
+        expect(fs.readdirSync(project).toSorted()).toEqual([
+          ".git",
+          "Dockerfile",
+        ]);
+      },
+      "with space"
+    );
   },
   TIMEOUT_MS
 );

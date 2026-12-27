@@ -15,7 +15,7 @@ A read-only senior advisor for Docker infrastructure. It uses `docker-doctor` as
 Scan from the project root and save the report outside the project, in the directory `mktemp -d` prints, shown here as `<tmp>`. For an untrusted checkout, add `--no-config`.
 
 ```bash
-npx @docker-doctor/cli@latest . --json > <tmp>/baseline.json; echo "exit=$?"
+npx @docker-doctor/cli@latest . --json > "<tmp>/baseline.json"; echo "exit=$?"
 ```
 
 Group diagnostics by category and record the exit code and score. Treat failures as unknown. A scan without analyzed files has no baseline.
