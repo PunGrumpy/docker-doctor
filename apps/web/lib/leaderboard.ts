@@ -57,19 +57,30 @@ const isLeaderboardData = (body: ResultsBody): body is LeaderboardData =>
 const isTransient = (status: number): boolean =>
   status >= 500 || status === TOO_MANY_REQUESTS;
 
-const requestResults = async (): Promise<Response> =>
-  await fetch(RESULTS_URL, {
+interface ResultsResponse {
+  ok: boolean;
+  status: number;
+  text: string;
+}
+
+const requestResults = async (): Promise<ResultsResponse> => {
+  const res = await fetch(RESULTS_URL, {
     next: { revalidate: REVALIDATE_SECONDS },
     // Without a signal, React answers a repeated fetch in one render with the
     // first response, so a retry would only see the same 503.
     signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
   });
 
+  // The connection can still drop inside the body, so reading it belongs to
+  // the attempt.
+  return { ok: res.ok, status: res.status, text: await res.text() };
+};
+
 // The build prerenders this page, so one 503 from GitHub fails the deploy of
 // the whole site.
 const fetchResults = async (
   retryDelays: readonly number[] = RETRY_DELAYS_MS
-): Promise<Response> => {
+): Promise<ResultsResponse> => {
   const [delay, ...laterDelays] = retryDelays;
 
   if (delay === undefined) {
@@ -98,7 +109,7 @@ export const getLeaderboard = async (): Promise<LeaderboardData> => {
     throw new Error(`Failed to fetch leaderboard results: ${res.status}`);
   }
 
-  const body: unknown = await res.json();
+  const body: unknown = JSON.parse(res.text);
   const schemaVersion = isResultsBody(body) ? body.schemaVersion : undefined;
 
   if (schemaVersion !== RESULTS_SCHEMA_VERSION) {

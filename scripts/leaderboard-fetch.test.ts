@@ -29,6 +29,19 @@ test("a dropped connection does not fail the page", async () => {
   expect(await getLeaderboard()).toEqual(RESULTS);
 });
 
+test("a connection that drops inside the body does not fail the page", async () => {
+  const body = new ReadableStream({
+    start: (controller) => {
+      controller.error(new TypeError("terminated"));
+    },
+  });
+
+  fetchSpy.mockResolvedValueOnce(new Response(body));
+  fetchSpy.mockResolvedValueOnce(Response.json(RESULTS));
+
+  expect(await getLeaderboard()).toEqual(RESULTS);
+});
+
 test("a missing results file fails at once", async () => {
   fetchSpy.mockResolvedValue(new Response(null, { status: 404 }));
 
