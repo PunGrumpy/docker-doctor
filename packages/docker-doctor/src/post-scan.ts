@@ -17,13 +17,9 @@ import type {
   agentDisplayName,
   installSkillForAgents,
 } from "./agents/skill-install";
-import {
-  askConfirm,
-  askSelect,
-  discardPendingInput,
-  PromptClosedError,
-} from "./prompts";
-import type { PromptIO } from "./prompts";
+import { PromptClosedError } from "./prompt-closed-error";
+import { askConfirm, askSelect } from "./prompts";
+import type { QuestionTerminal } from "./question-terminal";
 import {
   scaffoldActionWorkflow,
   WORKFLOW_RELATIVE_PATH,
@@ -76,9 +72,8 @@ const DEFAULT_ACTIONS: PostScanActions = {
 // prompt for any other agent. Only reached when the scan found something.
 const runAgentHandoff = async (
   context: PostScanContext,
-  actions: PostScanActions,
-  io?: PromptIO,
-  quiet?: () => Promise<void>
+  terminal: QuestionTerminal,
+  actions: PostScanActions
 ): Promise<void> => {
   const skills = await actions.loadSkillInstall();
 
@@ -102,13 +97,10 @@ const runAgentHandoff = async (
   const skipIndex = options.length - 1;
   const clipboardIndex = options.length - 2;
 
-  await discardPendingInput(io, quiet);
-
   const choice = await askSelect(
     "What would you like to do next?",
     options,
-    0,
-    io
+    terminal
   );
 
   if (choice === skipIndex) {
@@ -144,12 +136,9 @@ const runAgentHandoff = async (
 
   const agentId = launchable[choice];
 
-  await discardPendingInput(io, quiet);
-
   const confirmedLaunch = await askConfirm(
     `Launch ${AGENT_BINARIES[agentId]} with ${AGENT_AUTO_FLAGS[agentId].join(" ")} in ${sanitizeTerminalLine(context.rootDir)}? It will edit files without asking for approval.`,
-    false,
-    io
+    terminal
   );
 
   if (!confirmedLaunch) {
@@ -157,6 +146,9 @@ const runAgentHandoff = async (
 
     return;
   }
+
+  // The agent gets the terminal as it was before this command.
+  await terminal.close();
 
   const installResult = await skills.installSkillForAgents([agentId], {
     projectRoot: context.rootDir,
@@ -183,31 +175,23 @@ const runAgentHandoff = async (
 // the process exit code.
 export const runPostScanSteps = async (
   context: PostScanContext,
-  actions: PostScanActions = DEFAULT_ACTIONS,
-  io?: PromptIO,
-  quiet?: () => Promise<void>
+  terminal: QuestionTerminal,
+  actions: PostScanActions = DEFAULT_ACTIONS
 ): Promise<boolean> => {
   try {
-    await discardPendingInput(io, quiet);
-
     const addGhActions = await askConfirm(
       "Add Docker Doctor to GitHub Actions?",
-      false,
-      io
+      terminal
     );
 
     if (addGhActions) {
       const status = await actions.scaffoldActionWorkflow({
         actionRef: ACTION_REF,
-        confirmOverwrite: async () => {
-          await discardPendingInput(io, quiet);
-
-          return await askConfirm(
+        confirmOverwrite: async () =>
+          await askConfirm(
             `A ${WORKFLOW_RELATIVE_PATH} already exists. Overwrite it?`,
-            false,
-            io
-          );
-        },
+            terminal
+          ),
         rootDir: context.rootDir,
       });
 
@@ -232,7 +216,7 @@ export const runPostScanSteps = async (
       return true;
     }
 
-    await runAgentHandoff(context, actions, io, quiet);
+    await runAgentHandoff(context, terminal, actions);
 
     return true;
   } catch (error: unknown) {

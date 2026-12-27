@@ -55,11 +55,9 @@ import { readBaseline } from "./baseline";
 import type { SavedBaseline } from "./baseline";
 import { formatTerminal } from "./formatters/terminal";
 import { runPostScanSteps } from "./post-scan";
-import {
-  askMultiSelect,
-  discardPendingInput,
-  PromptClosedError,
-} from "./prompts";
+import { PromptClosedError } from "./prompt-closed-error";
+import { askMultiSelect } from "./prompts";
+import { QuestionTerminal } from "./question-terminal";
 import {
   CLEAR_TO_LINE_END,
   HIDE_CURSOR,
@@ -521,6 +519,8 @@ interface OutputOptions {
   failOn: FailOn;
   json?: boolean;
   score?: boolean;
+  // Null when there is nobody to ask.
+  terminal: QuestionTerminal | null;
   verbose?: boolean;
 }
 
@@ -541,7 +541,7 @@ const canAskQuestions = (): boolean =>
 const writeTerminalReport = async (
   scan: ScanOutcome,
   { label, score }: { label: string; score: number },
-  { baseline, verbose }: OutputOptions,
+  { baseline, terminal, verbose }: OutputOptions,
   exitCode: number,
   failing: readonly Diagnostic[]
 ): Promise<number> => {
@@ -576,22 +576,25 @@ const writeTerminalReport = async (
 
   let wizardOk = true;
 
-  if (canAskQuestions()) {
-    wizardOk = await runPostScanSteps({
-      diagnostics,
-      ignoredConfig,
-      report: toJsonReport({
-        analyzedFiles: scan.analyzedFileCount,
-        baseline: baseline?.fingerprints ?? null,
+  if (terminal !== null) {
+    wizardOk = await runPostScanSteps(
+      {
         diagnostics,
-        failures,
-        label,
-        project,
-        score,
-        suppressed: scan.suppressed,
-      }),
-      rootDir,
-    });
+        ignoredConfig,
+        report: toJsonReport({
+          analyzedFiles: scan.analyzedFileCount,
+          baseline: baseline?.fingerprints ?? null,
+          diagnostics,
+          failures,
+          label,
+          project,
+          score,
+          suppressed: scan.suppressed,
+        }),
+        rootDir,
+      },
+      terminal
+    );
   }
 
   return wizardOk ? exitCode : Math.max(POST_SCAN_FAILURE_EXIT_CODE, exitCode);
@@ -862,6 +865,9 @@ program
     process.on("exit", restoreCursor);
     exitOnSignals();
 
+    const terminal =
+      !isSilent && canAskQuestions() ? new QuestionTerminal() : null;
+
     try {
       if (configFlags.size > 1) {
         console.error(
@@ -1011,7 +1017,7 @@ program
             scannedFileCount,
             suppressed,
           },
-          { ...options, baseline }
+          { ...options, baseline, terminal }
         );
       } finally {
         if (spinnerInterval !== null) {
@@ -1028,6 +1034,8 @@ program
       // Set the code rather than exiting: a pending stdout write (a piped
       // --json report) must still be allowed to flush.
       process.exitCode = 1;
+    } finally {
+      await terminal?.close();
     }
   });
 
@@ -1041,7 +1049,8 @@ const CURATED_INSTALL_AGENTS: SkillAgentType[] = [
 ];
 
 const resolveInstallAgents = async (
-  requested: string[] | undefined
+  requested: string[] | undefined,
+  terminal: QuestionTerminal | null
 ): Promise<SkillAgentType[] | null> => {
   const {
     agentDisplayName,
@@ -1067,7 +1076,7 @@ const resolveInstallAgents = async (
     return requested.filter((agent) => isSkillAgentType(agent));
   }
 
-  if (!canAskQuestions()) {
+  if (terminal === null) {
     console.error(
       "Non-interactive run: pass --agent <id...> (e.g. --agent claude-code cursor)."
     );
@@ -1080,15 +1089,14 @@ const resolveInstallAgents = async (
   const choices = [...new Set([...detected, ...CURATED_INSTALL_AGENTS])];
   const detectedSet = new Set<SkillAgentType>(detected);
 
-  await discardPendingInput();
-
   try {
     const picked = await askMultiSelect(
       "Which coding agents should get the docker-doctor skill?",
       choices.map((agent) => ({
         label: agentDisplayName(agent),
         selected: detectedSet.has(agent),
-      }))
+      })),
+      terminal
     );
 
     return picked.map((i) => choices[i]);
@@ -1119,10 +1127,16 @@ program
   .action(async (options: { agent?: string[]; global?: boolean }) => {
     exitOnSignals();
 
+    const terminal =
+      options.agent === undefined && canAskQuestions()
+        ? new QuestionTerminal()
+        : null;
+
     const skills = await loadSkillInstall();
     const source = skills.getSkillSourceDirectory();
 
     if (source === null) {
+      await terminal?.close();
       console.error(
         "Bundled skill not found — this looks like a broken installation."
       );
@@ -1131,7 +1145,8 @@ program
       return;
     }
 
-    const agents = await resolveInstallAgents(options.agent);
+    const agents = await resolveInstallAgents(options.agent, terminal);
+    await terminal?.close();
 
     if (agents === null) {
       process.exitCode = 1;

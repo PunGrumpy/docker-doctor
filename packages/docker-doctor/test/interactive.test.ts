@@ -43,24 +43,73 @@ const COLOR_SEQUENCE = new RegExp(`${ESCAPE}\\[[\\d;]*m`, "u");
 
 const decoder = new TextDecoder();
 
-interface Reply {
-  keys: string;
-  when: RegExp;
+// Each key is sent on its own, once its text shows and the terminal has
+// answered for everything drawn so far.
+interface Step {
+  readonly keys?: readonly string[];
+  readonly signal?: NodeJS.Signals;
+  readonly when: RegExp;
 }
+
+const CURSOR_QUERY = new RegExp(
+  `\\r(?:${ESCAPE}\\[(?<right>\\d+)C)?${ESCAPE}\\[6n`,
+  "gu"
+);
+
+// The part of a terminal that Bun's does not have: it says where the cursor
+// is. Returns what to call after each piece of output.
+const createResponder = (steps: readonly Step[]) => {
+  const pending = steps.flatMap(({ keys = [""], signal: name, when }) =>
+    keys.map((key) => ({ key, name, when }))
+  );
+
+  let answered = 0;
+
+  return (output: string, proc: Bun.Subprocess): void => {
+    const queries = [...output.matchAll(CURSOR_QUERY)].slice(answered);
+
+    if (queries.length === 0) {
+      return;
+    }
+
+    answered += queries.length;
+
+    for (const query of queries) {
+      proc.terminal?.write(
+        `${ESCAPE}[1;${Number(query.groups?.right ?? 0) + 1}R`
+      );
+    }
+
+    const [next] = pending;
+
+    if (!next?.when.test(output)) {
+      return;
+    }
+
+    pending.shift();
+
+    if (next.name === undefined) {
+      proc.terminal?.write(next.key);
+    } else {
+      proc.kill(next.name);
+    }
+  };
+};
 
 // The handoff prompt after the report waits for a key press, so a run that
 // does not answer it never exits by itself. Stop it once the output the test
 // needs has arrived. A test that answers every prompt passes "exit" instead,
-// to let the CLI finish. The replies are sent in order, each once.
+// to let the CLI finish. The steps are taken in order, each once.
 const runOnTerminal = async (
   args: string[],
   until: RegExp | "exit",
   env: Record<string, string> = {},
-  replies: Reply[] = []
+  steps: readonly Step[] = []
 ): Promise<string> => {
   let output = "";
-  const pending = [...replies];
   const matched = Promise.withResolvers<boolean>();
+
+  const respond = createResponder(steps);
 
   const proc = Bun.spawn(["node", CLI, ...args], {
     env: { ...BASE_ENV, ...STILL_ENV, ...env },
@@ -69,12 +118,7 @@ const runOnTerminal = async (
       data: (_terminal, data) => {
         output += decoder.decode(data, { stream: true });
 
-        const [next] = pending;
-
-        if (next !== undefined && next.when.test(output)) {
-          pending.shift();
-          proc.terminal?.write(next.keys);
-        }
+        respond(output, proc);
 
         if (until !== "exit" && until.test(output)) {
           matched.resolve(true);
@@ -289,7 +333,7 @@ const FAKE_AGENT =
 
 // Picks Claude Code in the menu and answers the launch question. The home
 // and the project are temporary, so no real skill directory is touched.
-const answerLaunchPrompt = async (keys: string) => {
+const answerLaunchPrompt = async (keys: readonly string[]) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-launch-"));
 
   try {
@@ -316,8 +360,8 @@ const answerLaunchPrompt = async (keys: string) => {
         PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
       },
       [
-        { keys: "\r", when: WORKFLOW_PROMPT },
-        { keys: "\r", when: HANDOFF_MENU },
+        { keys: ["\r"], when: WORKFLOW_PROMPT },
+        { keys: ["\r"], when: HANDOFF_MENU },
         { keys, when: LAUNCH_PROMPT },
       ]
     );
@@ -360,7 +404,7 @@ describe("agent handoff", () => {
             HOME: home,
             PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
           },
-          [{ keys: "\r", when: WORKFLOW_PROMPT }]
+          [{ keys: ["\r"], when: WORKFLOW_PROMPT }]
         );
 
         expect(output).toContain("What would you like to do next?");
@@ -393,7 +437,7 @@ describe("agent handoff", () => {
           [fixture("with-error"), "--no-config"],
           /Skip/u,
           { CLAUDE_CONFIG_DIR: "", CODEX_HOME: "", HOME: home, PATH: bin },
-          [{ keys: "\r", when: WORKFLOW_PROMPT }]
+          [{ keys: ["\r"], when: WORKFLOW_PROMPT }]
         );
 
         expect(output).toContain("Copy prompt to clipboard");
@@ -433,7 +477,7 @@ describe("agent handoff", () => {
             HOME: home,
             PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
           },
-          [{ keys: "\r", when: WORKFLOW_PROMPT }]
+          [{ keys: ["\r"], when: WORKFLOW_PROMPT }]
         );
 
         expect(output).toContain("What would you like to do next?");
@@ -448,8 +492,8 @@ describe("agent handoff", () => {
   );
 
   test.each([
-    ["n", "n\r"],
-    ["Enter alone", "\r"],
+    ["n", ["n", "\r"]],
+    ["Enter alone", ["\r"]],
   ])(
     "%s at the launch question prints the prompt and starts no agent",
     async (_answer, keys) => {
@@ -466,7 +510,7 @@ describe("agent handoff", () => {
   test(
     "y at the launch question starts the agent with the prompt",
     async () => {
-      const { launched, output } = await answerLaunchPrompt("y\r");
+      const { launched, output } = await answerLaunchPrompt(["y", "\r"]);
 
       expect(output).toMatch(LAUNCH_PROMPT);
       expect(output).not.toContain("Agent prompt");
@@ -483,12 +527,6 @@ describe("agent handoff", () => {
 const CURSOR_STATE = new RegExp(`${ESCAPE}\\[\\?25(?<state>[hl])`, "gu");
 const INSTALL_QUESTION = /enter to confirm/u;
 const PASTED_YES = `${ESCAPE}[200~${"y\rlorem ipsum\r".repeat(700)}${ESCAPE}[201~`;
-
-interface Step {
-  readonly keys?: string;
-  readonly signal?: NodeJS.Signals;
-  readonly when: RegExp;
-}
 
 // Runs the CLI in a temporary home and project, with every agent it could
 // launch replaced by a fake one, and takes each step once its text shows.
@@ -516,8 +554,9 @@ const runInTempProject = async (
     }
 
     const filesBefore = fs.readdirSync(project);
-    const pending = [...steps];
     let output = "";
+
+    const respond = createResponder(steps);
 
     const proc = Bun.spawn(["node", CLI, ...args], {
       cwd: project,
@@ -534,20 +573,9 @@ const runInTempProject = async (
       },
       terminal: {
         cols: columns,
-        data: (terminal, data) => {
+        data: (_terminal, data) => {
           output += decoder.decode(data, { stream: true });
-
-          const [next] = pending;
-
-          if (next?.when.test(output)) {
-            pending.shift();
-
-            if (next.signal === undefined) {
-              terminal.write(next.keys ?? "");
-            } else {
-              proc.kill(next.signal);
-            }
-          }
+          respond(output, proc);
         },
         rows: TERMINAL_ROWS,
       },
@@ -578,8 +606,8 @@ describe("a rough hand at the questions", () => {
       const { exitCode, newFiles } = await runInTempProject(
         ["."],
         [
-          { keys: `${PASTED_YES}\r`, when: WORKFLOW_PROMPT },
-          { keys: "k\r", when: /Skip/u },
+          { keys: [`${PASTED_YES}\r`, "\r"], when: WORKFLOW_PROMPT },
+          { keys: ["k", "\r"], when: /Skip/u },
         ]
       );
 
@@ -594,7 +622,7 @@ describe("a rough hand at the questions", () => {
     async () => {
       const { cursorShown, exitCode, newFiles } = await runInTempProject(
         ["."],
-        [{ keys: "\u0004", when: WORKFLOW_PROMPT }]
+        [{ keys: ["\u0004"], when: WORKFLOW_PROMPT }]
       );
 
       expect({ cursorShown, exitCode, newFiles }).toEqual({
@@ -611,7 +639,7 @@ describe("a rough hand at the questions", () => {
     async () => {
       const { exitCode, newFiles, output } = await runInTempProject(
         ["install"],
-        [{ keys: "\u0004", when: INSTALL_QUESTION }]
+        [{ keys: ["\u0004"], when: INSTALL_QUESTION }]
       );
 
       expect(newFiles).toEqual([]);
@@ -647,7 +675,7 @@ describe("a rough hand at the questions", () => {
     async () => {
       const { output } = await runInTempProject(
         ["."],
-        [{ keys: "\u0004", when: WORKFLOW_PROMPT }],
+        [{ keys: ["\u0004"], when: WORKFLOW_PROMPT }],
         { NO_ANIMATION: "" },
         40
       );
