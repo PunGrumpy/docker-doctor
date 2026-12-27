@@ -47,7 +47,7 @@ const renderDocImage = async (
       />
       {/* pt-[240px] anchors the block to the top, so the title starts at the
           same height whatever the description wraps to. */}
-      <div tw="flex flex-col absolute h-full w-full justify-start left-[91px] pr-[50px] pt-[240px] pb-[86px]">
+      <div tw="flex flex-col absolute h-full w-full justify-start left-0 px-[91px] pt-[240px] pb-[86px]">
         <div
           style={{
             textWrap: "balance",
