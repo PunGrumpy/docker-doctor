@@ -21,7 +21,7 @@ export default defineConfig({
     "packages/videos/src/lib/remocn-ui",
   ],
   jsPlugins: jsPlugins.jsPlugins,
-  options: { typeAware: true },
+  options: { reportUnusedDisableDirectives: "error", typeAware: true },
   overrides: [
     {
       files: [
