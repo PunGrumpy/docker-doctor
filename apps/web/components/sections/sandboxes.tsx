@@ -12,7 +12,7 @@ const CLEAN_SCORE = 100;
 
 interface Step {
   readonly detail: ReactNode;
-  // Below lg the gallery is a fixed 600px tall, so the panel shows labels
+  // Below lg the gallery is a fixed 640px tall, so the panel shows labels
   // only, except where the detail is the point.
   readonly detailWhenNarrow?: true;
   readonly id: string;

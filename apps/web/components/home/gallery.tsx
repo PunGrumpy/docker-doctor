@@ -130,7 +130,7 @@ export const Gallery = ({ children }: { readonly children: ReactNode }) => {
   }, []);
 
   return (
-    <div className="relative h-[600px] min-w-0 lg:h-full">
+    <div className="relative h-[640px] min-w-0 lg:h-full">
       <section
         aria-label="Docker Doctor at work"
         className="no-scrollbar relative flex h-full snap-x snap-proximity gap-1.5 overflow-x-auto rounded-xl"

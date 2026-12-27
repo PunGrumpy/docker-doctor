@@ -13,7 +13,7 @@ export const InstallPill = () => {
   return (
     <button
       aria-label={`Copy the install command, ${INSTALL_COMMAND}`}
-      className="bg-foreground text-background inline-flex h-[42px] items-center gap-2 rounded-full px-4 text-base tracking-[-0.01em] whitespace-nowrap transition-transform duration-[140ms] ease-[var(--ease-out)] select-none active:scale-[0.97]"
+      className="bg-foreground text-background inline-flex h-[42px] items-center gap-2 rounded-full px-3.5 text-base tracking-[-0.01em] whitespace-nowrap transition-transform duration-[140ms] ease-[var(--ease-out)] select-none active:scale-[0.97] sm:px-4"
       data-track="install_command_copied"
       onClick={() => {
         void copy();

@@ -497,9 +497,9 @@ const Score = ({ clock }: { readonly clock: Clock }) => {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="flex min-h-10 items-end justify-between gap-3">
+      <div className="flex min-h-10 items-end justify-between gap-1">
         {score ? (
-          <p className="flex items-baseline gap-1.5">
+          <p className="flex items-baseline gap-1.5 whitespace-nowrap">
             <span className="text-foreground text-[40px] leading-none tracking-[-0.03em] tabular-nums">
               {score.shown}
             </span>
