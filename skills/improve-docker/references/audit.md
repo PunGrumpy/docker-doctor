@@ -31,7 +31,3 @@ Assess every discovered Dockerfile and Compose file across these five categories
 - Networks & isolation — services on scoped networks, not all on the project's `<project>_default` network that Compose creates and joins every service to.
 - Named volumes vs bind mounts for stateful data.
 - Healthcheck definitions that `depends_on: condition: service_healthy` can actually key off.
-
----
-
-**Leverage reminder:** severity from the scanner is _not_ priority. Rank each confirmed finding by impact ÷ effort. A public-facing image running as root (`no-root-user`, one-line fix) outranks shaving megabytes off an internal image.
