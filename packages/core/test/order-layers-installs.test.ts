@@ -38,6 +38,8 @@ describe("order-layers: install commands after COPY . .", () => {
     "{ go mod download; }",
     "env CI=1 npm i",
     "sudo pip3 install flask",
+    "/usr/local/bin/pip3 install flask",
+    "/usr/bin/env npm i",
     '["pip3", "install", "flask"]',
     "yarn --network-timeout 100000",
     "yarn --cwd app --frozen-lockfile",
@@ -71,6 +73,15 @@ describe("order-layers: install commands after COPY . .", () => {
     "cat <<EOF > /setup.sh\ncd /app; npm i\nEOF",
   ])("RUN %s is not reported", (run) => {
     expect(afterCopy(run)).toHaveLength(0);
+  });
+
+  test("a note behind a command is no part of it", () => {
+    expect(afterCopy("pip install --no-deps . # the app itself")).toEqual([]);
+    expect(afterCopy("true # and not npm ci")).toEqual([]);
+    expect(afterCopy("npm ci # from the lockfile")).toHaveLength(1);
+    expect(afterCopy("echo '# deps' && npm ci")).toHaveLength(1);
+    expect(afterCopy('["sh", "-c", "# deps\\nnpm ci"]')).toHaveLength(1);
+    expect(afterCopy("<<EOF\n# deps\nnpm ci\nEOF")).toHaveLength(1);
   });
 
   test.each([

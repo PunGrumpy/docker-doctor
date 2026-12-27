@@ -8,7 +8,12 @@ import {
   runText,
   splitAtSeparators,
 } from "../parsers/printed-commands";
-import { runCommandWords } from "../parsers/run-commands";
+import {
+  baseName,
+  runCommandWords,
+  runExecForm,
+} from "../parsers/run-commands";
+import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellWords } from "../parsers/shell-words";
 import { visitWithVariables } from "../parsers/stage-variables";
 import type { StageVariables } from "../parsers/stage-variables";
@@ -47,6 +52,7 @@ const LEADING_INSTALL_RE =
   /^(?:pip3 install|npm i|go mod download|bundle install)(?: |$)/u;
 
 const PIP_INSTALL_RE = /pip\s+install(?<pipArgs>.*)/isu;
+const NOTE_RE = /(?<!\S)#/u;
 const NO_DEPS_FLAGS = new Set(["--no-deps", "--no-dependencies"]);
 const WHITESPACE_RE = /\s+/u;
 const WHITESPACE_RUNS_RE = /\s+/gu;
@@ -92,10 +98,24 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 // `.`, `..`, `./pkg`, `../pkg` and `/app`, each with optional `[extras]`.
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
+// The text of a RUN up to a `#` that starts a word. Each line of a heredoc has a
+// note of its own, and `args` no longer says where a line ends.
+const withoutNote = (inst: DockerfileInstruction): string => {
+  const text = runText(inst);
+
+  if (inst.heredocHeader !== undefined || runExecForm(inst) !== null) {
+    return text;
+  }
+
+  const note = maskQuotedText(text).search(NOTE_RE);
+
+  return note === -1 ? text : text.slice(0, note);
+};
+
 // The text commands of a RUN. A heredoc keeps all, because `args` joins its lines
 // and the next command may follow an `echo` there.
 const shellCommands = (inst: DockerfileInstruction): string[] =>
-  onlyPrints(inst) ? [] : splitAtSeparators(runText(inst));
+  onlyPrints(inst) ? [] : splitAtSeparators(withoutNote(inst));
 
 // An install from a local store, which `pnpm fetch` or `pip wheel` has filled in a
 // layer above the copy. A `$(…)` in it may run another command.
@@ -190,6 +210,13 @@ const installsOnlyPipTooling = (words: string[] | undefined): boolean => {
   );
 };
 
+// The words of each command, with `make` for `/usr/bin/make`.
+const commandWords = (inst: DockerfileInstruction): string[][] =>
+  runCommandWords(inst).map(([program = "", ...words]) => [
+    baseName(program),
+    ...words,
+  ]);
+
 // Whether the RUN is a pip install of something other than pip's own tooling.
 // Only that fills the cached layer a later `pip install .` reuses: an upgrade
 // of pip installs no dependency, and `npm ci` caches nothing for Python.
@@ -199,7 +226,7 @@ const installsPipDependencies = (inst: DockerfileInstruction): boolean =>
       PIP_INSTALL_RE.test(command) &&
       !installsOnlyPipTooling(pipInstallWords(command))
   ) ||
-  runCommandWords(inst)
+  commandWords(inst)
     .map(pip3InstallWords)
     .some((words) => words !== undefined && !installsOnlyPipTooling(words));
 
@@ -265,7 +292,7 @@ const refetchesPackages = (
       !isOfflineText(command) &&
       !installsOnlyTheProject(pipInstallWords(command), dependenciesInstalled)
   ) ||
-  runCommandWords(inst).some(
+  commandWords(inst).some(
     (words) =>
       startsWithInstall(words) &&
       !isOffline(words) &&
@@ -308,7 +335,7 @@ const runsBuildTool = ([command, ...args]: string[]): boolean =>
 // exec-form make has never been reported, so that stays as it was.
 const runsBuild = (inst: DockerfileInstruction): boolean =>
   shellCommands(inst).some((command) => BUILD_SCRIPT_RE.test(command)) ||
-  runCommandWords(inst).some(
+  commandWords(inst).some(
     (words) =>
       runsBuildScript(words) ||
       (runsBuildTool(words) && (words[0] === "go" || isShellForm(inst)))
