@@ -40,11 +40,12 @@ import {
   findRuleByName,
   isAnalyzableCompose,
   isAnalyzableDockerfile,
+  closestMatch,
   toJsonReport,
 } from "@docker-doctor/core";
 import type { SkillAgentType } from "agent-install";
 import chalk from "chalk";
-import { Command, Option } from "commander";
+import { Command, InvalidArgumentError, Option } from "commander";
 
 import packageJson from "../package.json" with { type: "json" };
 import { copyToClipboard } from "./agents/clipboard";
@@ -550,7 +551,7 @@ const runRulesEngine = async (
       rulesConfig,
     },
     (message) => {
-      printWarning(`Warning: ${message}`);
+      printWarning(`Warning: ${sanitizeTerminalLine(message)}`);
     }
   );
 
@@ -635,7 +636,7 @@ const reportScanFailures = (
 };
 
 const noFilesFoundMessage = (rootDir: string): string =>
-  `No Dockerfiles or Compose files found in ${rootDir}`;
+  `No Dockerfiles or Compose files found in ${sanitizeTerminalLine(rootDir)}`;
 
 const noScoreMessage = (scannedFileCount: number): string => {
   const fileWord = scannedFileCount === 1 ? "file" : "files";
@@ -651,7 +652,7 @@ const printNothingAnalyzed = (
 ): void => {
   console.log(`\n${chalk.yellow("⚠")} ${noScoreMessage(scannedFileCount)}.`);
   console.log(
-    `  A Dockerfile needs at least one instruction. A Compose file needs a service, a top-level models entry or a version key.`
+    `  A Dockerfile needs at least one instruction. A Compose file needs something the rules check, such as a service.`
   );
 
   if (failureCount > 0) {
@@ -956,7 +957,31 @@ program
   // Without this, a scan flag after a subcommand is accepted and ignored, as
   // in `rules list --json`.
   .enablePositionalOptions()
+  .configureOutput({
+    outputError: (message, write) => {
+      write(sanitizeTerminalText(message));
+    },
+  })
+  .hook("preAction", () => {
+    try {
+      process.cwd();
+    } catch {
+      program.error(
+        "error: the current directory no longer exists. Change to another one and run docker-doctor again."
+      );
+    }
+  })
   .showHelpAfterError("(add --help for additional information)");
+
+// A script passes an empty value when its variable is not set. Taking that as
+// "no value" would scan another directory, or drop the config, without a word.
+const rejectEmpty = (value: string): string => {
+  if (value === "") {
+    throw new InvalidArgumentError("The value is empty.");
+  }
+
+  return value;
+};
 
 interface ScanOptions {
   baseline?: string;
@@ -980,11 +1005,11 @@ program.on("option:no-config", () => {
 });
 
 program
-  .argument("[dir]", "directory to scan", ".")
+  .argument("[dir]", "directory to scan", rejectEmpty, ".")
   .option("-v, --verbose", "show verbose diagnostics description", false)
   .option("-s, --score", "only output numeric health score", false)
   .option("-j, --json", "output results as JSON report", false)
-  .option("-c, --config <path>", "custom config file path")
+  .option("-c, --config <path>", "custom config file path", rejectEmpty)
   .addOption(
     new Option(
       "--fail-on <severity>",
@@ -995,7 +1020,8 @@ program
   )
   .option(
     "--baseline <report.json>",
-    "a saved --json report; only findings it does not have can fail the scan"
+    "a saved --json report; only findings it does not have can fail the scan",
+    rejectEmpty
   )
   .option(
     "--no-config",
@@ -1046,7 +1072,7 @@ program
       );
 
       if (scanTargetProblem !== null) {
-        console.error(`Error: ${scanTargetProblem}`);
+        console.error(`Error: ${sanitizeTerminalLine(scanTargetProblem)}`);
         process.exitCode = 1;
 
         return;
@@ -1091,8 +1117,10 @@ program
           // stay machine-readable.
           const configPath = await resolveConfigPath(options.config, rootDir);
 
+          // A key the repository wrote can hold a line break, and what comes
+          // after it would read as a message of its own.
           config = await loadConfig(rootDir, configPath, (message) => {
-            printWarning(`Warning: ${message}`);
+            printWarning(`Warning: ${sanitizeTerminalLine(message)}`);
           });
         }
 
@@ -1215,7 +1243,14 @@ const resolveInstallAgents = async (
     const invalid = requested.filter((agent) => !isSkillAgentType(agent));
 
     if (invalid.length > 0) {
-      console.error(`Unknown agent id(s): ${invalid.join(", ")}`);
+      const suggestion = closestMatch(invalid[0], getSkillAgentTypes());
+
+      const hint =
+        suggestion === undefined ? "" : `. Did you mean ${suggestion}?`;
+
+      console.error(
+        `Unknown agent id(s): ${sanitizeTerminalLine(invalid.join(", "))}${hint}`
+      );
       console.error(
         `Valid ids: ${getSkillAgentTypes()
           .filter((agent) => agent !== "universal")
@@ -1349,7 +1384,17 @@ rules
     const rule = findRuleByName(ruleKey);
 
     if (!rule) {
-      console.error(`Rule '${ruleKey}' not found.`);
+      const suggestion = closestMatch(
+        ruleKey,
+        allRules.flatMap(({ key }) => [key, key.slice(key.indexOf("/") + 1)])
+      );
+
+      const hint =
+        suggestion === undefined ? "" : ` Did you mean ${suggestion}?`;
+
+      console.error(
+        `Rule '${sanitizeTerminalLine(ruleKey)}' not found.${hint} Run docker-doctor rules list to see every rule.`
+      );
       process.exitCode = 1;
 
       return;
@@ -1375,7 +1420,7 @@ const scanCommandHint = describeScanCommand(
   )
 );
 
-if (scanCommandHint !== null && !existsSync(path.resolve(cliArguments[0]))) {
+if (scanCommandHint !== null && !existsSync(cliArguments[0])) {
   console.error(`Error: ${scanCommandHint}`);
   process.exitCode = 1;
 } else {
