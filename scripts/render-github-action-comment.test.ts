@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { createRandom } from "../packages/core/test/random";
 import { sanitizeMessage as sanitizeCliMessage } from "../packages/docker-doctor/src/agents/sanitize";
 import {
   main,
@@ -13,7 +14,6 @@ import {
   renderReport,
   safeLabel,
   sanitizeProse,
-  sanitizeText,
   summaryMarker,
 } from "./render-github-action-comment.mjs";
 
@@ -410,6 +410,126 @@ describe("reports with no score", () => {
   });
 });
 
+// Pieces that mean something to markdown, HTML or the table, and the shapes a
+// broken report has in place of a string.
+const PIECES = [
+  "\\",
+  "|",
+  "[",
+  "](//x.test)",
+  "`",
+  "``",
+  "*",
+  "**",
+  "__",
+  "~~",
+  "$",
+  "<img src=x>",
+  "</details>",
+  "-->",
+  "&lt;",
+  "@a",
+  "#1",
+  "https://x.test",
+  "\n",
+  "\n\n# ",
+  " ",
+  "a",
+  "Dockerfile",
+];
+
+const NOT_STRINGS = [null, 7, {}, [], true, undefined];
+const SEVERITIES = ["error", "warning", "info", "constructor", null];
+const LINES = [1, 40, 0, -1, null, "1](//x.test)", undefined];
+
+const pick = <Item>(random: () => number, items: readonly Item[]): Item =>
+  items[Math.floor(random() * items.length)];
+
+const hostileValue = (random: () => number) =>
+  random() < 0.1
+    ? pick(random, NOT_STRINGS)
+    : Array.from({ length: 1 + Math.floor(random() * 6) }, () =>
+        pick(random, PIECES)
+      ).join("");
+
+const hostileReport = (random: () => number): string =>
+  JSON.stringify({
+    ...makeReport(),
+    diagnostics: Array.from({ length: 3 }, () =>
+      random() < 0.05
+        ? pick(random, NOT_STRINGS)
+        : {
+            file: hostileValue(random),
+            line: pick(random, LINES),
+            message: hostileValue(random),
+            rule: hostileValue(random),
+            severity: pick(random, SEVERITIES),
+          }
+    ),
+    failures: [
+      { file: hostileValue(random), message: hostileValue(random) },
+      1,
+    ],
+    project: {
+      composeFiles: [hostileValue(random)],
+      dockerfiles: [hostileValue(random)],
+    },
+  });
+
+const CELL_COUNT = 4;
+
+// What the renderer itself writes, taken out in this order.
+const OWN_MARKDOWN = [
+  /(?<!\\)`[^`]+`/gu,
+  /\\[\\*_~$|[\]]/gu,
+  /!?\[[^[\]]*\]\(https:\/\/(?:github\.com|docker-doctor\.vercel\.app)[^()\s]*\)/gu,
+  /<!-- docker-doctor:summary -->/gu,
+  /<\/?(?:details|summary|sub|a|code|relative-time)(?: open)?>/gu,
+  /<(?:a href|relative-time datetime)="[^"<>]*">/gu,
+  /\*\*(?:Score:|\d+ files? could not be analyzed\.)?\*\*/gu,
+  /^\| :---.*/gu,
+];
+
+// Takes the comment apart the way GitHub does: code spans first, then
+// backslash escapes, then the renderer's own links and tags. Anything left that
+// markdown reads came from the report.
+const brokenStructure = (report: string): string | undefined => {
+  const parsed = readReportText(report);
+
+  if (parsed === null) {
+    return "the report was refused";
+  }
+
+  const { body } = renderReport(
+    readContext({
+      DOCTOR_HEAD_SHA: "abcdef1234567",
+      GITHUB_EVENT_NAME: "pull_request",
+      GITHUB_REPOSITORY: "o/r",
+    }),
+    parsed
+  );
+
+  const lines = body.split("\n");
+
+  // GitHub splits a row on every pipe that has no backslash before it.
+  const split = lines.find(
+    (line) =>
+      line.startsWith("|") && line.split(/(?<!\\)\|/u).length !== CELL_COUNT + 2
+  );
+
+  const live = lines.find((line) => {
+    let rest = line;
+
+    for (const own of OWN_MARKDOWN) {
+      rest = rest.replaceAll(own, "");
+    }
+
+    return /[`[\]*~<$@]|__|https?:/u.test(rest);
+  });
+
+  return split ?? live;
+};
+
 describe("untrusted report fields", () => {
   test("a forged score and label never reach the comment or outputs", () => {
     // readReportText already rejects a string score; renderReport must not
@@ -449,8 +569,8 @@ describe("untrusted report fields", () => {
     expect(readReportText(JSON.stringify(schema3))?.failures).toEqual([]);
   });
 
-  test("sanitizeText neutralizes markdown, HTML and control characters", () => {
-    const sanitized = sanitizeText("a`b|c<d[e]f\ng\u001B[2Kh");
+  test("sanitizeProse neutralizes markdown, HTML and control characters", () => {
+    const sanitized = sanitizeProse("a`b|c<d[e]f\ng\u001B[2Kh");
     expect(sanitized).toBe("a'b\\|c&lt;d\\[e\\]f g \\[2Kh");
   });
 
@@ -471,9 +591,9 @@ describe("untrusted report fields", () => {
   ];
 
   test.each(invisibleSamples)(
-    "sanitizeText and the CLI sanitizer both turn %p into a space",
+    "sanitizeProse and the CLI sanitizer both turn %p into a space",
     (char) => {
-      expect(sanitizeText(`a${char}b`)).toBe("a b");
+      expect(sanitizeProse(`a${char}b`)).toBe("a b");
       expect(sanitizeCliMessage(`a${char}b`)).toBe("a b");
     }
   );
@@ -557,20 +677,64 @@ describe("untrusted report fields", () => {
     );
   });
 
+  test.each([
+    [
+      String.raw`run \[click\](//x.test)`,
+      String.raw`run \\\[click\\\](//x.test)`,
+    ],
+    [String.raw`grep 'a\|b'`, String.raw`grep 'a\\\|b'`],
+    ["rm __init__.py *.a*", String.raw`rm \_\_init\_\_.py \*.a\*`],
+    ["$BAR$ ~~x~~ &lt;", String.raw`\$BAR\$ \~\~x\~\~ &amp;lt;`],
+  ])(
+    "a message keeps every character it was written with: %s",
+    (raw, shown) => {
+      expect(sanitizeProse(raw)).toBe(shown);
+    }
+  );
+
+  test("a file name is shown as written in the table and in a finding", () => {
+    const file = "app/[id]|<b>/Dockerfile";
+
+    const { body } = render(
+      {},
+      makeReport({
+        diagnostics: [{ ...diagnostic("warning"), file }],
+        project: { composeFiles: [], dockerfiles: [file] },
+      })
+    );
+
+    expect(body).toContain("| [`app/[id]\\|<b>/Dockerfile`](");
+    expect(body).toContain("**`app/[id]|<b>/Dockerfile`**");
+    expect(body).toContain(" [`app/[id]|<b>/Dockerfile:1`](");
+  });
+
+  test("no report breaks out of the table, a link or a code span", () => {
+    for (let seed = 1; seed <= 2000; seed += 1) {
+      const problem = brokenStructure(hostileReport(createRandom(seed)));
+
+      expect(problem, `seed ${seed}`).toBeUndefined();
+    }
+  });
+
   test("safeLabel keeps only the known score buckets", () => {
     expect(safeLabel("Good ✅")).toBe("Good");
     expect(safeLabel("Bogus")).toBe("");
   });
 });
 
-// Returns the message part of the one finding line in the comment.
+const ESCAPED_RE = /\\(?<char>[\\*_~$|[\]])/gu;
+
+// Returns the message part of the one finding line in the comment, the way it
+// reads once GitHub renders the backslash escapes.
 const shownFinding = (message: string): string | undefined => {
   const { body } = render(
     {},
     makeReport({ diagnostics: [{ ...diagnostic("warning"), message }] })
   );
 
-  return /^- .*?#L1\) (?<shown>.*) `no-root-user`$/mu.exec(body)?.groups?.shown;
+  return /^- .*?#L1\) (?<shown>.*) `no-root-user`$/mu
+    .exec(body)
+    ?.groups?.shown.replaceAll(ESCAPED_RE, "$<char>");
 };
 
 describe("the first sentence of a message", () => {

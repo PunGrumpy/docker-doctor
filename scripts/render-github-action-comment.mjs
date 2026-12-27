@@ -135,18 +135,16 @@ const INVISIBLE_CHARS_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{E0000}-\u{E007F}]+/gu;
 const stripInvisible = (value) =>
   String(value).replaceAll(INVISIBLE_CHARS_RE, " ");
 
-// Neutralizes markdown and HTML structure.
+// Neutralizes markdown and HTML structure. The backslash is in the list
+// because a message that already holds `\[` would otherwise come out as `\\[`,
+// an escaped backslash and a live bracket.
 /** @type {(text: string) => string} */
 const escapeMarkdown = (text) =>
   text
     .replaceAll("`", "'")
-    .replaceAll("|", "\\|")
+    .replaceAll(/&(?=#?\w+;)/gu, "&amp;")
     .replaceAll("<", "&lt;")
-    .replaceAll("[", "\\[")
-    .replaceAll("]", "\\]");
-
-/** @type {(value: unknown) => string} */
-export const sanitizeText = (value) => escapeMarkdown(stripInvisible(value));
+    .replaceAll(/[\\*_~$|[\]]/gu, String.raw`\$&`);
 
 // GitHub turns @user, @org/team, #123, GH-123 and bare URLs into mentions,
 // references and links everywhere except inside code. HTML entities and
@@ -158,11 +156,13 @@ export const sanitizeText = (value) => escapeMarkdown(stripInvisible(value));
 const WORD_SPLIT_RE = /(?<space>\s+)/u;
 const LINKABLE_WORD_RE = /[@#]|:\/\/|www\.|\bgh-\d/iu;
 
-/** @type {(text: string) => string} */
-const codeSpan = (text) => `\`${text.replaceAll("`", "'")}\``;
+/** @type {(value: unknown) => string} */
+const codeSpan = (value) =>
+  `\`${stripInvisible(value).replaceAll("`", "'") || " "}\``;
 
-/** @type {(word: string) => string} */
-const cellCodeSpan = (word) => codeSpan(word.replaceAll("|", "\\|"));
+/** @type {(value: unknown) => string} */
+const cellCodeSpan = (value) =>
+  codeSpan(String(value).replaceAll("|", String.raw`\|`));
 
 /** @type {(toCode: (word: string) => string) => (value: unknown) => string} */
 const proseWith = (toCode) => (value) =>
@@ -311,13 +311,21 @@ const isValidProject = (project) =>
 
 /**
  * @param {unknown} parsed The parsed report file.
- * @returns {parsed is Omit<Report, "failures"> & { failures?: unknown }} Whether the renderer can read it.
+ * @returns {parsed is { diagnostics: unknown[]; failures?: unknown; label: unknown; project: ReportProject; score: unknown; timestamp: string }} Whether the renderer can read it.
  */
 const isValidReport = (parsed) =>
   isObject(parsed) &&
   Array.isArray(parsed.diagnostics) &&
   hasValidScore(parsed) &&
   isValidProject(parsed.project);
+
+/** @type {(entry: Record<string, unknown>, field: string) => string} */
+const textField = (entry, field) => {
+  /** @type {unknown} */
+  const value = entry[field] ?? "";
+
+  return String(value);
+};
 
 // Reports from CLIs older than schema 4 have no `failures`; they render as
 // complete unless the exit status says otherwise. Entries are coerced rather
@@ -330,13 +338,30 @@ const normalizeFailures = (failures) => {
   return entries.map((failure) => {
     /** @type {Record<string, unknown>} */
     const entry = isObject(failure) ? failure : {};
-    /** @type {unknown} */
-    const file = entry.file ?? "";
-    /** @type {unknown} */
-    const message = entry.message ?? "";
 
-    return { file: String(file), message: String(message) };
+    return {
+      file: textField(entry, "file"),
+      message: textField(entry, "message"),
+    };
   });
+};
+
+// A finding is coerced for the same reason. Dropping one would lower the
+// counts the gate reads. The line goes into a link, so it must be a number.
+/** @type {(diagnostic: unknown) => ReportDiagnostic} */
+const normalizeDiagnostic = (diagnostic) => {
+  /** @type {Record<string, unknown>} */
+  const entry = isObject(diagnostic) ? diagnostic : {};
+  const line = Number(entry.line);
+  const severity = String(entry.severity);
+
+  return {
+    file: textField(entry, "file"),
+    line: Number.isSafeInteger(line) && line > 0 ? line : undefined,
+    message: textField(entry, "message"),
+    rule: textField(entry, "rule"),
+    severity: Object.hasOwn(SEVERITY_RANK, severity) ? severity : "info",
+  };
 };
 
 /** @type {(text: string) => Report | null} */
@@ -349,7 +374,15 @@ export const readReportText = (text) => {
       return null;
     }
 
-    return { ...parsed, failures: normalizeFailures(parsed.failures) };
+    return {
+      ...parsed,
+      diagnostics: parsed.diagnostics.map(normalizeDiagnostic),
+      failures: normalizeFailures(parsed.failures),
+      project: {
+        composeFiles: parsed.project.composeFiles.map(String),
+        dockerfiles: parsed.project.dockerfiles.map(String),
+      },
+    };
   } catch {
     return null;
   }
@@ -421,10 +454,8 @@ const shortMessage = (message) => {
   return `${firstSentence.slice(0, MAX_MESSAGE_LENGTH)}…`;
 };
 
-/** @type {(ctx: ActionContext, label: string, file: string, line?: number) => string} */
-const fileLink = (ctx, label, file, line) => {
-  const code = `\`${sanitizeText(label)}\``;
-
+/** @type {(ctx: ActionContext, code: string, file: string, line?: number) => string} */
+const fileLink = (ctx, code, file, line) => {
   if (!ctx.inRepository) {
     return code;
   }
@@ -496,7 +527,7 @@ const countSummary = (diagnostics) => {
  * ) => { markdown: string; worst: number }}
  */
 const fileRow = (ctx, { diagnostics, failureMessage, file, updated }) => {
-  const link = fileLink(ctx, file, file);
+  const link = fileLink(ctx, cellCodeSpan(file), file);
 
   // A file the CLI could not parse has no diagnostics, which would otherwise
   // make it look clean.
@@ -605,7 +636,7 @@ const findingLine = (ctx, diagnostic) => {
 
   const rule = diagnostic.rule.replace(/^docker-doctor\//u, "");
 
-  return `- ${ICON_BY_SEVERITY[diagnostic.severity] ?? "•"} ${fileLink(ctx, location, diagnostic.file, diagnostic.line)} ${sanitizeProse(shortMessage(diagnostic.message))} \`${sanitizeText(rule)}\``;
+  return `- ${ICON_BY_SEVERITY[diagnostic.severity] ?? "•"} ${fileLink(ctx, codeSpan(location), diagnostic.file, diagnostic.line)} ${sanitizeProse(shortMessage(diagnostic.message))} ${codeSpan(rule)}`;
 };
 
 /** @type {(ctx: ActionContext, report: Report, hasErrors: boolean) => string[]} */
@@ -621,7 +652,7 @@ const findingsSection = (ctx, report, hasErrors) => {
 
   const groups = [...byFile.entries()].map(
     ([file, diagnostics]) =>
-      `**\`${sanitizeText(file)}\`**\n${diagnostics.map((d) => findingLine(ctx, d)).join("\n")}`
+      `**${codeSpan(file)}**\n${diagnostics.map((d) => findingLine(ctx, d)).join("\n")}`
   );
 
   const overflow = sorted.length - MAX_FINDING_LINES;
@@ -833,7 +864,7 @@ export const renderReport = (
 
   if (scannedFiles === 0) {
     lines.push(
-      `**Docker Doctor** found no Dockerfiles or Compose files in \`${sanitizeText(ctx.scanDirectory)}\`.`
+      `**Docker Doctor** found no Dockerfiles or Compose files in ${codeSpan(ctx.scanDirectory)}.`
     );
   } else {
     lines.push(
