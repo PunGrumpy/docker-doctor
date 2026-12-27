@@ -48,7 +48,7 @@ const AGENT_STEPS: readonly Step[] = [
     id: "scan",
     label: (
       <>
-        Runs <code className="font-mono">docker-doctor</code>
+        Runs <code className="font-mono">docker-doctor . --verbose</code>
       </>
     ),
   },
