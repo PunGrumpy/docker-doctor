@@ -4,6 +4,14 @@ import { isBuiltin } from "node:module";
 import path from "node:path";
 
 import cliManifest from "../packages/docker-doctor/package.json" with { type: "json" };
+import { splitDoc } from "./docs-text";
+import {
+  COMMANDS,
+  commandsOf,
+  isExact,
+  packageOf,
+  packagesRunBy,
+} from "./shell-commands";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const FIXTURES = "packages/docker-doctor/test/fixtures/";
@@ -15,21 +23,38 @@ const SHEBANG = /^#!.*/u;
 const LOCAL_SPECIFIER =
   /^(?:[#./]|@\/|@docker-doctor\/docker-doctor\/|[a-z][\w+.-]*:|bun$)/u;
 
-// Bun leaves out what an import only takes as a type. Without the word `type`
-// it reads the same line as an import of a value.
-const IMPORT_HEAD_RE = /^(?:import|export)\s[^"'`;=()]*\bfrom(?=\s*["'])/gmu;
+const COMMENT = String.raw`\/\*[\s\S]*?\*\/`;
+const STRING = String.raw`"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'`;
+const SPECIFIER = String.raw`["'](?<specifier>[^"'\n]+)["']`;
 
-const TYPE_WORD_RE = /\btype\s+(?!as\b|from\b|,)/gu;
+// Bun leaves out what an import only takes as a type, so these are read here. A
+// comment, a template, a regular expression and a string come first or last in
+// the pattern to be passed over whole, with any import that stands in them.
+const TYPE_IMPORT_RE = new RegExp(
+  [
+    String.raw`(?:^[ \t]*\/\/\/\s*<reference\s+types\s*=\s*|(?<![\w$.])(?:import\s*\(\s*|(?:import|export)\s(?:\/\/.*|${COMMENT}|[^"'\x60;=()/])*?\bfrom\s*))${SPECIFIER}`,
+    String.raw`\/\/.*`,
+    COMMENT,
+    String.raw`\x60(?:\\[\s\S]|[^\\\x60])*\x60`,
+    String.raw`(?<=(?:^|[(,=:[!&|?{};>]|\breturn)\s*)\/(?![*/])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\[\n])+\/`,
+    STRING,
+  ].join("|"),
+  "gmu"
+);
 
-const CSS_COMMENT_RE = /\/\*[\s\S]*?\*\//gu;
-
-const CSS_IMPORT_RE =
-  /@(?:import|plugin|reference)\s+(?:url\()?["']?(?<specifier>[^"'()\s;]+)/gu;
-
-const MDX_FENCE_RE = /^```/mu;
+const CSS_IMPORT_RE = new RegExp(
+  [
+    COMMENT,
+    String.raw`@(?:import|plugin|reference)\s+(?<url>url\(\s*)?["']?(?<specifier>[^"'()\s;]+)`,
+    STRING,
+  ].join("|"),
+  "gu"
+);
 
 const MDX_IMPORT_RE =
   /^(?:import|export)\s(?:[^"'`;=()]*\bfrom\s*)?["'](?<specifier>[^"']+)["']/gmu;
+
+const PRE_RE = /<pre[\s>][\s\S]*?<\/pre>/gu;
 
 // One line of bun.lock is one package. The registry gives an exact version
 // and a hash. A git or tarball source has a URL where the version goes.
@@ -61,19 +86,22 @@ const LOADED_BY = new Map([
   ["shiki", "fumadocs-core, as a peer"],
 ]);
 
-// Commands that do not have the name of their package.
-const COMMANDS = new Map([
-  ["@changesets/cli", "changeset"],
-  ["@remotion/cli", "remotion"],
-  ["typescript", "tsc"],
-]);
-
-const PACKAGE_OF_COMMAND = new Map(
-  [...COMMANDS].map(([name, command]) => [command, name])
+// What every runner has: the builtins of the shell, then its programs.
+const SYSTEM_COMMANDS = new Set(
+  [
+    ". : [ [[ alias bg break builtin case cd command continue declare echo eval",
+    "exec exit export false fg for getopts hash jobs kill let local popd printf",
+    "pushd pwd read readonly return select set shift shopt source test times trap",
+    "true type ulimit umask unalias unset wait",
+    "awk base64 basename bash cat chmod chown cmp comm cp curl cut date dd df diff",
+    "dirname docker du env expr file find gh git grep gunzip gzip head hostname id",
+    "jq ln ls make mkdir mktemp mv nice nohup openssl paste perl ps python3",
+    "readlink realpath rm rmdir rsync sed seq sh sha256sum shasum sleep sort split",
+    "ssh stat sudo tail tar tee time timeout touch tr uname uniq unzip wc wget",
+    "which whoami xargs xxd yes zip",
+    "bun bunx corepack node npm npx",
+  ].flatMap((line) => line.split(" "))
 );
-
-// Commands of the machine, which no package brings.
-const SYSTEM_COMMANDS = new Set(["bun", "git"]);
 
 interface JsonFields {
   dependencies?: unknown;
@@ -143,26 +171,37 @@ const packageName = (specifier: string): string =>
     .join("/");
 
 const specifiersOf = (text: string, pattern: RegExp): string[] =>
-  [...text.matchAll(pattern)].map(({ groups }) => groups?.specifier ?? "");
+  [...text.matchAll(pattern)].flatMap(({ groups }) => groups?.specifier ?? []);
 
-const moduleSpecifiers = (file: string, text: string): string[] =>
-  new Bun.Transpiler({ loader: file.endsWith("x") ? "tsx" : "ts" })
-    .scanImports(text.replace(SHEBANG, ""))
-    .map((found) => found.path);
+// `url("a.css")` names a file. So does a word that is one next to the page.
+const cssSpecifiers = (file: string, text: string): string[] =>
+  [...text.matchAll(CSS_IMPORT_RE)].flatMap(({ groups }) => {
+    const { specifier, url } = groups ?? {};
+
+    const isFile =
+      specifier === undefined ||
+      (url !== undefined && /^[^/]+\.css$/u.test(specifier)) ||
+      existsSync(path.join(ROOT, path.dirname(file), specifier));
+
+    return isFile ? [] : [specifier];
+  });
 
 const importSpecifiers = (file: string, text: string): string[] => {
   if (file.endsWith(".css")) {
-    return specifiersOf(text.replaceAll(CSS_COMMENT_RE, ""), CSS_IMPORT_RE);
+    return cssSpecifiers(file, text);
   }
 
   if (file.endsWith(".mdx")) {
-    // Every second part is a code sample.
-    const page = text.split(MDX_FENCE_RE).filter((_, index) => index % 2 === 0);
+    const page = splitDoc(text.replaceAll(PRE_RE, "")).blocks;
 
-    return specifiersOf(page.join(""), MDX_IMPORT_RE);
+    return page.flatMap((block) => specifiersOf(block.text, MDX_IMPORT_RE));
   }
 
-  return MODULE_FILE.test(file) ? moduleSpecifiers(file, text) : [];
+  return MODULE_FILE.test(file)
+    ? new Bun.Transpiler({ loader: file.endsWith("x") ? "tsx" : "ts" })
+        .scanImports(text.replace(SHEBANG, ""))
+        .map((found) => found.path)
+    : [];
 };
 
 const toPackages = (specifiers: string[]): string[] => {
@@ -183,13 +222,9 @@ const typePackages = (file: string, text: string): string[] => {
     return [];
   }
 
-  const asValues = text.replaceAll(IMPORT_HEAD_RE, (head) =>
-    head.replaceAll(TYPE_WORD_RE, "")
-  );
-
   const values = importedPackages(file, text);
 
-  return toPackages(moduleSpecifiers(file, asValues)).filter(
+  return toPackages(specifiersOf(text, TYPE_IMPORT_RE)).filter(
     (name) => !values.includes(name)
   );
 };
@@ -214,24 +249,57 @@ const undeclaredPackages = (
   ];
 };
 
-const scriptWords = (manifest: JsonFields): string[] =>
-  isJsonObject(manifest.scripts)
-    ? Object.values(manifest.scripts)
-        .filter(isString)
-        .flatMap((script) => script.split(" "))
+const scriptsOf = ({ scripts }: JsonFields): [name: string, text: string][] =>
+  isJsonObject(scripts)
+    ? Object.entries<unknown>({ ...scripts }).flatMap(([name, text]) =>
+        isString(text) ? [[name, text]] : []
+      )
     : [];
 
-// The packages whose commands the scripts run.
-const scriptPackages = ({ scripts }: JsonFields): string[] =>
-  isJsonObject(scripts)
-    ? Object.values(scripts)
-        .filter(isString)
-        .flatMap((script) => script.split("&&"))
-        .map((command) => command.trim().replace(/^(?:\w+=\S*\s+)+/u, ""))
-        .map((command) => command.split(" ")[0])
-        .filter((command) => !SYSTEM_COMMANDS.has(command))
-        .map((command) => PACKAGE_OF_COMMAND.get(command) ?? command)
-    : [];
+const scriptWords = (manifest: JsonFields): string[] =>
+  scriptsOf(manifest).flatMap(([, text]) => commandsOf(text).flat());
+
+// The packages whose commands a script runs. A path is a file of the repository,
+// and a word with a `$` is not known here.
+const scriptPackages = (script: string): string[] =>
+  commandsOf(script)
+    .flatMap((words) => {
+      const run = packagesRunBy(words).filter((spec) => !isExact(spec));
+
+      return run.length > 0 ? run : words.slice(0, 1);
+    })
+    .filter((word) => !(SYSTEM_COMMANDS.has(word) || /^[^@]*[/$]/u.test(word)))
+    .map(packageOf);
+
+// `a.ts:3`, at the first line that holds one of the texts.
+const placeOf = (file: string, ...texts: string[]): string => {
+  const line = readText(file)
+    .split("\n")
+    .findIndex((content) => texts.some((text) => content.includes(text)));
+
+  return line === -1 ? file : `${file}:${line + 1}`;
+};
+
+const keyPlace = (file: string, key: string): string =>
+  placeOf(file, `"${key}":`);
+
+const importPlace = (file: string, name: string): string =>
+  placeOf(
+    file,
+    ...['"', "'", "("].flatMap((start) =>
+      ['"', "'", ")", "/"].map((end) => start + name + end)
+    )
+  );
+
+const undeclaredCommands = (manifest: JsonFields): [string, string][] => {
+  const declared = declaredPackages(manifest);
+
+  return scriptsOf(manifest).flatMap(([script, text]) =>
+    scriptPackages(text)
+      .filter((name) => !declared.includes(name))
+      .map((name): [string, string] => [script, name])
+  );
+};
 
 const isNamedIn = (name: string, sources: string[]): boolean =>
   ['"', "'"].some((quote) =>
@@ -266,14 +334,15 @@ test("bun.lock takes every package from the registry, with a hash", () => {
 });
 
 describe.each(workspaces)("the dependencies of %s", (workspace) => {
-  const manifest = readJson(path.join(workspace, "package.json"));
-  const declared = declaredPackages(manifest);
+  const manifestFile = path.join(workspace, "package.json");
+  const manifest = readJson(manifestFile);
   const files = filesOf(workspace);
 
   test("every package it imports is in its package.json", () => {
     const undeclared = files.flatMap((file) =>
       undeclaredPackages(manifest, file, readText(file)).map(
-        (name) => `${file} imports ${name}`
+        (name) =>
+          `${importPlace(file, name)} imports ${name}. Add it to ${manifestFile}.`
       )
     );
 
@@ -281,10 +350,12 @@ describe.each(workspaces)("the dependencies of %s", (workspace) => {
   });
 
   test("every command its scripts run is in its package.json", () => {
-    expect(
-      scriptPackages(manifest).filter((name) => !declared.includes(name)),
-      "Declare the package, or add the command to COMMANDS or SYSTEM_COMMANDS."
-    ).toEqual([]);
+    const undeclared = undeclaredCommands(manifest).map(
+      ([script, name]) =>
+        `${keyPlace(manifestFile, script)}, script "${script}" runs ${name}. Add its package to ${manifestFile}. If the package has another name, add both to COMMANDS in scripts/shell-commands.ts. If every machine has the command, add it to SYSTEM_COMMANDS.`
+    );
+
+    expect(undeclared).toEqual([]);
   });
 
   test("every package in its package.json is used", () => {
@@ -293,25 +364,57 @@ describe.each(workspaces)("the dependencies of %s", (workspace) => {
       .filter((file) => !file.endsWith(".mdx"))
       .map(readText);
 
-    const imported = new Set(
-      files.flatMap((file) => importedPackages(file, readText(file)))
-    );
+    const imported = files.flatMap((file) => {
+      const text = readText(file);
 
+      return [...importedPackages(file, text), ...typePackages(file, text)];
+    });
+
+    const used = new Set([...imported, ...imported.map(typesPackage)]);
     const commands = scriptWords(manifest);
 
-    const unused = declared.filter(
-      (name) =>
-        !LOADED_BY.has(name) &&
-        !commands.includes(COMMANDS.get(name) ?? name) &&
-        !imported.has(name) &&
-        !isNamedIn(name, sources)
-    );
+    const unused = declaredPackages(manifest)
+      .filter(
+        (name) =>
+          !LOADED_BY.has(name) &&
+          !commands.includes(COMMANDS.get(name) ?? name) &&
+          !used.has(name) &&
+          !isNamedIn(name, sources)
+      )
+      .map(
+        (name) =>
+          `${keyPlace(manifestFile, name)} declares ${name}, which nothing here uses. Remove it, or add it to LOADED_BY with what loads it.`
+      );
 
-    expect(
-      unused,
-      "Remove the package, or add it to LOADED_BY with what loads it."
-    ).toEqual([]);
+    expect(unused).toEqual([]);
   });
+});
+
+test.each([
+  ["foo --all", ["foo"]],
+  ["tsc && foo", ["typescript", "foo"]],
+  ["tsc ; foo", ["typescript", "foo"]],
+  ["tsc || foo", ["typescript", "foo"]],
+  ["tsc | foo", ["typescript", "foo"]],
+  ["(tsc)", ["typescript"]],
+  ["NODE_OPTIONS='--a --b' tsc", ["typescript"]],
+  ["A=1 B=2 foo", ["foo"]],
+  ["npx tsc", ["typescript"]],
+  ["bunx foo", ["foo"]],
+  ["bun x foo@latest", ["foo@latest"]],
+  ["bunx @a/b", ["@a/b"]],
+  ["npx foo@1.2.3", []],
+  ["node scripts/a.mjs", []],
+  ["rm -rf dist && cd src && echo foo", []],
+  ["test -d dist || exit 1", []],
+  ["./x.sh", []],
+  ["scripts/x.sh foo", []],
+  ["bun run foo", []],
+  ["A=1", []],
+])("the script %j needs %j", (script, packages) => {
+  expect(undeclaredCommands({ scripts: { a: script } })).toEqual(
+    packages.map((name) => ["a", name])
+  );
 });
 
 describe("the packages a file imports", () => {
@@ -324,12 +427,23 @@ describe("the packages a file imports", () => {
     ["a.tsx", 'export type { A } from "pad";'],
     ["a.ts", 'import { a } from "pad";'],
     ["a.ts", 'await import("pad");'],
+    ["a.ts", 'export type B = import("pad").A;'],
+    ["a.ts", "let b: Map<string, import('pad/types').A>;"],
+    ["a.ts", '/// <reference types="pad" />\nexport {};'],
+    ["a.d.ts", 'declare module "x" {\n  import type { A } from "pad";\n}'],
+    ["a.d.ts", 'declare module "x" {\n  export { A } from "pad";\n}'],
+    ["a.ts", 'import type {\n  // it\'s one\n  A,\n} from "pad";'],
+    ["a.ts", 'const a = /[`"/]/u;\nimport type { A } from "pad";'],
     ["a.css", '@import "pad";'],
+    ["a.css", '@import "pad/a.css";'],
+    ["a.css", 'a { content: "x"; }\n@import "pad";'],
     ["a.css", "@import url(pad/a.css) layer(base);"],
     ["a.css", '@plugin "pad";'],
     ["a.mdx", '---\ntitle: A\n---\n\nimport { A } from "pad";\n\n<A />'],
     ["a.mdx", 'import {\n  A,\n} from "pad";'],
     ["a.mdx", 'import "pad";'],
+    ["a.mdx", '~~~ts\na\n~~~\n\nimport "pad";'],
+    ["a.mdx", '{/* a */}\n\n<pre>a</pre>\n\nimport "pad";'],
   ])("%s: %j needs pad", (file, text) => {
     expect(undeclaredPackages({}, file, text)).toEqual(["pad"]);
 
@@ -347,10 +461,22 @@ describe("the packages a file imports", () => {
     ["a.ts", 'import "./b"; import "#b"; import "node:fs"; import "bun:test";'],
     ["a.ts", 'await import("https://example.com/a.js");'],
     ["a.ts", 'const text = `\nimport type { A } from "pad";\n`;'],
+    ["a.ts", 'const text = `\n  import type { A } from "pad";\n`;'],
+    ["a.ts", "const text = 'import(\"pad\")';"],
+    ["a.ts", '/**\n  import type { A } from "pad";\n*/\n// import("pad")'],
+    ["a.ts", 'const text = `\n/// <reference types="pad" />\n`;'],
     ["a.ts", 'import { a } from "own/b";'],
     ["a.css", '@import "./b.css"; @import "https://example.com/a.css";'],
     ["a.css", '/* @import "pad"; */'],
+    ["a.css", '@import url("pad.css");'],
+    ["a.css", 'a::before { content: "@import x"; }'],
+    ["apps/web/app/a.css", '@import "globals.css";'],
     ["a.mdx", '```ts\nimport { a } from "pad";\n```'],
+    ["a.mdx", '~~~ts\nimport { a } from "pad";\n~~~'],
+    ["a.mdx", '````md\n```ts\nimport { a } from "pad";\n```\n````'],
+    ["a.mdx", '- a\n\n  ```ts\nimport { a } from "pad";\n  ```'],
+    ["a.mdx", '{/*\nimport { a } from "pad";\n*/}'],
+    ["a.mdx", '<pre>\nimport { a } from "pad";\n</pre>'],
     ["a.mdx", 'Write `import "pad"` first.'],
   ])("%s: %j needs none", (file, text) => {
     expect(undeclaredPackages({ name: "own" }, file, text)).toEqual([]);
