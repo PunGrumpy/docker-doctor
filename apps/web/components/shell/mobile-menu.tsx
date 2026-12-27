@@ -9,20 +9,30 @@ import { useEffect, useRef } from "react";
 import { Logo } from "@/components/logo";
 import { SiteNav } from "@/components/shell/site-nav";
 
-// Closes the dialog when its backdrop is clicked. Returns the cleanup, which
-// also lets the page scroll again.
-const closeOnBackdropClick = (dialog: HTMLDialogElement): (() => void) => {
-  const onBackdropClick = (event: MouseEvent) => {
-    if (event.target === dialog) {
+// The browser opens and closes the dialog from these attributes, so the menu
+// works before the page hydrates and with JavaScript off. The click handlers
+// cover browsers without them. React has no types for them yet.
+const OPEN_COMMAND = { command: "show-modal", commandfor: "site-menu" };
+const CLOSE_COMMAND = { command: "close", commandfor: "site-menu" };
+
+// A click on the backdrop closes the dialog. So does a link to the page the
+// reader is on, which never changes the pathname. Returns the cleanup.
+const closeOnClick = (dialog: HTMLDialogElement): (() => void) => {
+  const onClick = ({ target }: MouseEvent) => {
+    const link = target instanceof Element ? target.closest("a") : null;
+
+    if (
+      target === dialog ||
+      link?.getAttribute("href") === window.location.pathname
+    ) {
       dialog.close();
     }
   };
 
-  dialog.addEventListener("click", onBackdropClick);
+  dialog.addEventListener("click", onClick);
 
   return () => {
-    dialog.removeEventListener("click", onBackdropClick);
-    document.body.style.overflow = "";
+    dialog.removeEventListener("click", onClick);
   };
 };
 
@@ -45,50 +55,63 @@ export const MobileMenu = ({ tree }: MobileMenuProps) => {
     dialogRef.current?.close();
   }, [pathname]);
 
-  // Close when the backdrop (the dialog element itself, outside the panel) is
-  // clicked. Attached natively so it stays off a non-interactive JSX handler.
+  // Attached natively so it stays off a non-interactive JSX handler.
   useEffect(() => {
     const dialog = dialogRef.current;
 
-    return dialog ? closeOnBackdropClick(dialog) : undefined;
+    return dialog ? closeOnClick(dialog) : undefined;
   }, []);
 
   const openMenu = () => {
-    dialogRef.current?.showModal();
-    document.body.style.overflow = "hidden";
+    const dialog = dialogRef.current;
+
+    dialog?.showModal();
+    dialog
+      ?.querySelector('a[aria-current="page"]')
+      ?.scrollIntoView({ block: "center" });
   };
 
   const closeMenu = () => dialogRef.current?.close();
 
   return (
-    <div className="bg-background sticky top-0 z-30 flex h-14 items-center justify-between px-5 lg:hidden">
-      <Link aria-label="Docker Doctor home" href="/">
-        <Logo aria-hidden="true" className="size-8" />
-      </Link>
+    <>
+      <header className="bg-background sticky top-0 z-30 flex h-14 items-center justify-between px-5 lg:hidden">
+        <Link
+          aria-label="Docker Doctor home"
+          className="relative after:absolute after:-inset-1"
+          href="/"
+        >
+          <Logo aria-hidden="true" className="size-8" />
+        </Link>
 
-      <button
-        aria-controls="site-menu"
-        aria-haspopup="dialog"
-        aria-label="Open menu"
-        className="text-muted-foreground hover:text-foreground relative -me-2 flex size-10 items-center justify-center rounded-full transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97]"
-        onClick={openMenu}
-        type="button"
-      >
-        <Menu aria-hidden="true" className="size-5" />
-      </button>
+        <button
+          aria-controls="site-menu"
+          aria-haspopup="dialog"
+          aria-label="Open menu"
+          className="text-muted-foreground hover:text-foreground relative -me-2 flex size-10 items-center justify-center rounded-full transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97]"
+          onClick={openMenu}
+          type="button"
+          {...OPEN_COMMAND}
+        >
+          <Menu aria-hidden="true" className="size-5" />
+        </button>
+      </header>
 
+      {/* Outside the bar, which is hidden from lg up. A modal inside it would
+          vanish when the screen turns, with the page still inert behind it. */}
       <dialog
         aria-label="Site menu"
         className="bg-background text-foreground shadow-custom fixed inset-y-0 inset-s-auto inset-e-0 z-50 m-0 h-dvh max-h-dvh w-[min(19rem,85vw)] max-w-none transition-[transform,overlay,display] transition-discrete duration-250 ease-[var(--ease-drawer)] backdrop:bg-black/40 backdrop:opacity-0 backdrop:transition-[opacity,overlay,display] backdrop:transition-discrete backdrop:duration-250 backdrop:ease-[var(--ease-drawer)] open:translate-x-0 open:duration-350 open:backdrop:opacity-100 open:backdrop:duration-350 motion-reduce:transition-none motion-reduce:backdrop:transition-none ltr:translate-x-full rtl:-translate-x-full starting:open:backdrop:opacity-0 starting:open:ltr:translate-x-full starting:open:rtl:-translate-x-full"
         id="site-menu"
-        onClose={() => {
-          document.body.style.overflow = "";
-        }}
         ref={dialogRef}
       >
         <div className="flex h-full flex-col">
           <div className="flex h-14 shrink-0 items-center justify-between px-5">
-            <Link aria-label="Docker Doctor home" href="/">
+            <Link
+              aria-label="Docker Doctor home"
+              className="relative after:absolute after:-inset-1"
+              href="/"
+            >
               <Logo aria-hidden="true" className="size-8" />
             </Link>
             <button
@@ -96,6 +119,7 @@ export const MobileMenu = ({ tree }: MobileMenuProps) => {
               className="text-muted-foreground hover:text-foreground relative -me-2 flex size-10 items-center justify-center rounded-full transition-[color,scale] duration-150 ease-[var(--ease-out)] active:scale-[0.97]"
               onClick={closeMenu}
               type="button"
+              {...CLOSE_COMMAND}
             >
               <X aria-hidden="true" className="size-5" />
             </button>
@@ -105,6 +129,6 @@ export const MobileMenu = ({ tree }: MobileMenuProps) => {
           </div>
         </div>
       </dialog>
-    </div>
+    </>
   );
 };

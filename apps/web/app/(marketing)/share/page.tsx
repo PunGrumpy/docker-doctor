@@ -6,6 +6,7 @@ import { PageTitle } from "@/components/shell/page-title";
 import { getPageMetadata } from "@/lib/page-metadata";
 import {
   getScoreData,
+  getShareDescription,
   getSharePath,
   parseCountQuery,
   parseScoreQuery,
@@ -33,7 +34,13 @@ export const generateMetadata = async (
   const errors = parseCountQuery(params.e ?? null);
 
   const title = `Docker Doctor Score: ${scoreVal}/100 (${label})`;
-  const description = `This project scored ${scoreVal}/100 on Docker Doctor static analysis. Issues found: ${errors} errors, ${warnings} warnings.`;
+
+  const description = getShareDescription({
+    errors,
+    score: scoreVal,
+    warnings,
+  });
+
   const ogImage = `${baseUrl}/share/og?s=${scoreVal}&e=${errors}&w=${warnings}`;
 
   return await getPageMetadata(

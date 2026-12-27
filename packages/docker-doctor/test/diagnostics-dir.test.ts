@@ -6,6 +6,7 @@ import path from "node:path";
 import type { Diagnostic, JsonReport } from "@docker-doctor/core";
 
 import { writeDiagnosticsDirectory } from "../src/agents/diagnostics-dir";
+import { pinDirectory } from "./pin-directory";
 
 const SUPPRESSED_REASON_TAIL = 1000;
 const REASON_LENGTH_CAP = 300;
@@ -297,4 +298,31 @@ describe("writeDiagnosticsDirectory", () => {
       ]);
     });
   });
+
+  // Root may remove anything, and Windows has no modes.
+  test.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "fails when a report of an earlier scan cannot be removed",
+    async () => {
+      await withTempRoot(async (root) => {
+        const directory = path.join(root, ".docker-doctor");
+        const earlier = path.join(directory, "earlier");
+        fs.mkdirSync(earlier, { recursive: true });
+        fs.writeFileSync(path.join(earlier, "no-root-user.txt"), "old");
+        fs.chmodSync(earlier, 0o500);
+        const unpin = pinDirectory(directory);
+        let failure = "";
+
+        try {
+          await writeDiagnosticsDirectory([], makeReport([]), root);
+        } catch (error: unknown) {
+          failure = String(error);
+        } finally {
+          unpin();
+          fs.chmodSync(earlier, 0o700);
+        }
+
+        expect(failure).toContain("EACCES");
+      });
+    }
+  );
 });

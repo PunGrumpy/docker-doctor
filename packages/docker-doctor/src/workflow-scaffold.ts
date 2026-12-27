@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { isWriteContained } from "./contained-path";
+import { swapFile } from "./replace-atomically";
 
 export const WORKFLOW_RELATIVE_PATH = ".github/workflows/docker-doctor.yml";
 
@@ -33,7 +34,9 @@ const selfAndAncestors = (dir: string): string[] => {
 // directory with a `.git` entry. `.git` is a directory in a normal clone and
 // a file in a worktree or submodule. Null when `dir` is not inside a
 // repository.
-const findRepositoryRoot = async (dir: string): Promise<string | null> => {
+export const findRepositoryRoot = async (
+  dir: string
+): Promise<string | null> => {
   const candidates = selfAndAncestors(dir);
 
   const hasGit = await Promise.all(
@@ -72,8 +75,7 @@ export const scaffoldActionWorkflow = async (options: {
       ? ""
       : `        with:\n          directory: ${JSON.stringify(scanDirectory)}\n`;
 
-  const workflowDir = path.join(repositoryRoot, ".github", "workflows");
-  const workflowPath = path.join(workflowDir, "docker-doctor.yml");
+  const workflowPath = path.join(repositoryRoot, WORKFLOW_RELATIVE_PATH);
 
   if (!(await isWriteContained(repositoryRoot, workflowPath))) {
     throw new Error(
@@ -111,8 +113,10 @@ jobs:
       - uses: ${options.actionRef}
 ${directoryInput}`;
 
-  await fs.mkdir(workflowDir, { recursive: true });
-  await fs.writeFile(workflowPath, workflowYaml, "utf-8");
+  if (!(await swapFile(workflowPath, workflowYaml))) {
+    // A failure here can leave the file cut short.
+    await fs.writeFile(workflowPath, workflowYaml, "utf-8");
+  }
 
   return existing ? "updated" : "created";
 };

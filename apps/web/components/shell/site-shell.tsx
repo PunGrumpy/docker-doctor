@@ -25,7 +25,7 @@ export const SiteShell = ({ children }: SiteShellProps) => {
 
       <div className="mx-auto w-full max-w-[1440px] lg:grid lg:grid-cols-[260px_minmax(0,1fr)] lg:gap-10 lg:ps-14 lg:pe-10">
         <aside className="hidden lg:block">
-          <div className="sticky top-0 h-dvh overflow-y-auto overscroll-contain pt-14 pb-10">
+          <div className="sticky top-0 h-dvh overflow-y-auto overscroll-contain pe-1 pt-14 pb-10">
             <Link
               aria-label="Docker Doctor home"
               className="ms-2.5 mb-6.5 block w-fit"
@@ -40,7 +40,7 @@ export const SiteShell = ({ children }: SiteShellProps) => {
         </aside>
 
         <main
-          className="min-w-0 px-5 pt-6 pb-16 focus:outline-none lg:px-0 lg:pt-24 lg:pb-18"
+          className="min-w-0 px-5 pt-6 pb-16 wrap-break-word focus:outline-none lg:px-0 lg:pt-24 lg:pb-18"
           id="content"
           tabIndex={-1}
         >

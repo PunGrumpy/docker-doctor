@@ -42,13 +42,15 @@ const Home = () => (
     <Gallery>
       <Panel
         caption="In the terminal"
-        className="w-[min(720px,88%)] bg-(image:--panel-azure)"
+        // The card is at the top on a phone, because a centred one jumps while
+        // the rest of its HTML is still on the way.
+        className="w-[min(720px,88%)] bg-(image:--panel-azure) max-lg:items-start max-lg:pt-4"
       >
         <TerminalDemo />
       </Panel>
       <Panel
         caption="On every pull request"
-        className="bg-foreground text-background w-[min(460px,80%)]"
+        className="bg-foreground text-background w-[min(460px,80%)] max-lg:px-4"
       >
         <ActionDemo />
       </Panel>

@@ -79,11 +79,19 @@ export const launchAgent = async (
   prompt: string,
   cwd: string
 ): Promise<boolean> => {
-  const child = spawn(
-    AGENT_BINARIES[agentId],
-    [...AGENT_AUTO_FLAGS[agentId], prompt],
-    { cwd, stdio: "inherit" }
-  );
+  let child: ChildProcess;
+
+  try {
+    child = spawn(
+      AGENT_BINARIES[agentId],
+      [...AGENT_AUTO_FLAGS[agentId], prompt],
+      { cwd, stdio: "inherit" }
+    );
+  } catch {
+    // Node throws, and emits no error, when the prompt is too long for one
+    // argument.
+    return false;
+  }
 
   const restoreSignals = handOverSignals(child);
 

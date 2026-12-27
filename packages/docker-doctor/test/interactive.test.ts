@@ -332,7 +332,10 @@ const FAKE_AGENT =
 
 // Picks Claude Code in the menu and answers the launch question. The home
 // and the project are temporary, so no real skill directory is touched.
-const answerLaunchPrompt = async (keys: readonly string[]) => {
+const answerLaunchPrompt = async (
+  keys: readonly string[],
+  prepare?: (project: string) => void
+) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-launch-"));
 
   try {
@@ -346,6 +349,7 @@ const answerLaunchPrompt = async (keys: readonly string[]) => {
     }
 
     fs.cpSync(fixture("with-error"), project, { recursive: true });
+    prepare?.(project);
 
     for (const command of AGENT_COMMANDS) {
       fs.writeFileSync(path.join(bin, command), FAKE_AGENT, { mode: 0o755 });
@@ -797,6 +801,51 @@ describe("a rough hand at the questions", () => {
       expect(output).toMatch(SCORE_BOX);
       expect(output).not.toContain(ESCAPE);
       expect(exitCode).toBe(1);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    "says that the skill was not installed before the agent starts",
+    async () => {
+      const { launched, output } = await answerLaunchPrompt(
+        ["y", "\r"],
+        (project) => {
+          fs.writeFileSync(path.join(project, ".claude"), "");
+        }
+      );
+
+      const said = output.indexOf("Could not install the docker-doctor skill");
+
+      expect(said).toBeGreaterThan(-1);
+      expect(output.indexOf("Handing off to")).toBeGreaterThan(said);
+      expect(launched?.[0]).toBe("claude");
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
+describe("a step after the scan that fails", () => {
+  test(
+    "names a folder with a line break on one line",
+    async () => {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-post-scan-"));
+
+      try {
+        const project = path.join(temp, "a\n::error::forged");
+        fs.cpSync(fixture("with-error"), project, { recursive: true });
+        fs.writeFileSync(path.join(project, ".github"), "");
+
+        const output = await runOnTerminal([project], "exit", {}, [
+          { keys: ["y", "\r"], when: WORKFLOW_PROMPT },
+        ]);
+
+        const [, reason = ""] = output.split("Post-scan step failed: ");
+
+        expect(reason.split("\n")[0]).toContain("a ::error::forged");
+      } finally {
+        fs.rmSync(temp, { force: true, recursive: true });
+      }
     },
     TEST_TIMEOUT_MS
   );

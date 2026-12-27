@@ -82,7 +82,9 @@ export const ActionDemo = () => {
                 >
                   {index + 1}
                 </span>
-                <span className="whitespace-nowrap">{line.text}</span>
+                <span className="min-w-0 [overflow-wrap:anywhere]">
+                  {line.text}
+                </span>
               </li>
             ))}
           </ol>

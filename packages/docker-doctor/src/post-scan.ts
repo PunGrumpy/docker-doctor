@@ -160,6 +160,12 @@ const runAgentHandoff = async (
     );
   }
 
+  for (const { error } of installResult?.failed ?? []) {
+    console.error(
+      `\n  ${chalk.yellow("⚠")} Could not install the docker-doctor skill for ${skills.agentDisplayName(agentId)}: ${sanitizeTerminalLine(error)}`
+    );
+  }
+
   console.log(`\n  Handing off to ${skills.agentDisplayName(agentId)}...\n`);
   const launched = await actions.launchAgent(agentId, payload, context.rootDir);
 
@@ -232,7 +238,9 @@ export const runPostScanSteps = async (
     // .docker-doctor/. Say so — a silent no-op after the user said "yes" is
     // worse than the error.
     const msg = error instanceof Error ? error.message : String(error);
-    console.error(`\n  ${chalk.yellow("⚠")} Post-scan step failed: ${msg}`);
+    console.error(
+      `\n  ${chalk.yellow("⚠")} Post-scan step failed: ${sanitizeTerminalLine(msg)}`
+    );
 
     return false;
   }

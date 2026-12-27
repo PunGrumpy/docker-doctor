@@ -1,6 +1,11 @@
 "use client";
 
-import { AnchorProvider, TOCItem, useActiveAnchor } from "fumadocs-core/toc";
+import {
+  AnchorProvider,
+  ScrollProvider,
+  TOCItem,
+  useActiveAnchor,
+} from "fumadocs-core/toc";
 import type { TableOfContents, TOCItemType } from "fumadocs-core/toc";
 import type { ComponentProps, RefObject } from "react";
 import { useEffect, useRef, useState } from "react";
@@ -102,37 +107,43 @@ const TocThumb = ({
 
 export const DocsToc = ({ toc }: DocsTocProps) => {
   const navRef = useRef<HTMLElement | null>(null);
+  const scrollerRef = useRef<HTMLDivElement | null>(null);
 
   if (toc.length === 0) {
     return null;
   }
 
   return (
-    <aside className="hidden w-56 shrink-0 xl:block">
-      <div className="sticky top-24 text-[13.5px] leading-normal tracking-[-0.01em]">
+    <div className="hidden w-56 shrink-0 xl:block">
+      <div
+        className="sticky top-24 -ms-1 max-h-[calc(100dvh-6rem)] overflow-y-auto overscroll-contain px-1 pb-10 text-[13.5px] leading-normal tracking-[-0.01em]"
+        ref={scrollerRef}
+      >
         <p className="text-muted-foreground mb-2.5" id="toc-heading">
           On this page
         </p>
         <AnchorProvider toc={toc}>
-          <nav
-            aria-labelledby="toc-heading"
-            className="relative flex flex-col border-s ps-4"
-            ref={navRef}
-          >
-            <TocThumb containerRef={navRef} />
-            {toc.map((item) => (
-              <TocLink
-                className="text-muted-foreground hover:text-foreground data-[active=true]:text-foreground py-1 transition-colors duration-150"
-                item={item}
-                key={item.url}
-                style={{
-                  paddingInlineStart: `${Math.max(0, item.depth - 2) * 0.75}rem`,
-                }}
-              />
-            ))}
-          </nav>
+          <ScrollProvider containerRef={scrollerRef}>
+            <nav
+              aria-labelledby="toc-heading"
+              className="relative flex flex-col border-s ps-4"
+              ref={navRef}
+            >
+              <TocThumb containerRef={navRef} />
+              {toc.map((item) => (
+                <TocLink
+                  className="text-muted-foreground hover:text-foreground data-[active=true]:text-foreground py-1 transition-colors duration-150"
+                  item={item}
+                  key={item.url}
+                  style={{
+                    paddingInlineStart: `${Math.max(0, item.depth - 2) * 0.75}rem`,
+                  }}
+                />
+              ))}
+            </nav>
+          </ScrollProvider>
         </AnchorProvider>
       </div>
-    </aside>
+    </div>
   );
 };

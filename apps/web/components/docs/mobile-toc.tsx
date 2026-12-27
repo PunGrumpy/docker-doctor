@@ -8,7 +8,7 @@ import type { RefObject } from "react";
 
 import { TocLink } from "@/components/docs/toc";
 
-const closeOnEscape = (
+const closeLikePopover = (
   details: HTMLDetailsElement,
   summaryRef: RefObject<HTMLElement | null>
 ): (() => void) => {
@@ -19,9 +19,17 @@ const closeOnEscape = (
     }
   };
 
+  const onPointerDown = ({ target }: PointerEvent) => {
+    if (target instanceof Node && !details.contains(target)) {
+      details.open = false;
+    }
+  };
+
   details.addEventListener("keydown", onKeyDown);
+  document.addEventListener("pointerdown", onPointerDown);
 
   return () => {
+    document.removeEventListener("pointerdown", onPointerDown);
     details.removeEventListener("keydown", onKeyDown);
   };
 };
@@ -34,12 +42,12 @@ export const DocsMobileToc = ({ toc }: DocsMobileTocProps) => {
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const summaryRef = useRef<HTMLElement>(null);
 
-  // The panel overlays content like a popover; native <details> gives
-  // Escape no meaning, so add it here.
+  // The panel overlays content like a popover; native <details>
+  // closes on neither Escape nor a press outside it, so add both here.
   useEffect(() => {
     const details = detailsRef.current;
 
-    return details ? closeOnEscape(details, summaryRef) : undefined;
+    return details ? closeLikePopover(details, summaryRef) : undefined;
   }, []);
 
   if (toc.length === 0) {

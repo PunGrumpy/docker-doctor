@@ -1,6 +1,8 @@
 import { getScoreBucket } from "@docker-doctor/core/scoring";
 import type { ScoreBucketLabel } from "@docker-doctor/core/scoring";
 
+import { pluralize } from "./utils";
+
 export interface ScoreData {
   color: string;
   label: ScoreBucketLabel;
@@ -75,3 +77,17 @@ export const getSharePath = ({ e, s, w }: ShareQuery): string => {
 
   return `/share?s=${score}&e=${errors}&w=${warnings}`;
 };
+
+interface ShareCounts {
+  readonly errors: number;
+  readonly score: number;
+  readonly warnings: number;
+}
+
+// The sentence a search result and a social card show for a shared score.
+export const getShareDescription = ({
+  errors,
+  score,
+  warnings,
+}: ShareCounts): string =>
+  `This project scored ${score}/100 on Docker Doctor static analysis. Issues found: ${pluralize(errors, "error")}, ${pluralize(warnings, "warning")}.`;

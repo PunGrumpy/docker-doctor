@@ -181,6 +181,17 @@ describe.skipIf(process.platform === "win32")("launchAgent", () => {
     );
   });
 
+  test("resolves false when the prompt is too long for an argument", async () => {
+    await withFakeAgentOnPath(
+      async (project) => {
+        const prompt = "x".repeat(3_000_000);
+
+        expect(await launchAgent("claude-code", prompt, project)).toBe(false);
+      },
+      { installAgent: true }
+    );
+  });
+
   test("keeps waiting for the agent when Ctrl-C reaches both processes", async () => {
     await withFakeAgentOnPath(
       async (project) => {
