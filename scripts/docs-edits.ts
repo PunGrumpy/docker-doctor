@@ -191,6 +191,57 @@ const HONEST_FLAGS = [
   "--scope",
 ];
 
+/** Ways to write the name of the input `config`. */
+const HONEST_INPUT_NAMES = [
+  "[`config`](/docs/reference/configuration)",
+  "[config](/docs/reference/configuration)",
+  "`config` (optional)",
+  "**`config`**, a path",
+  "config",
+];
+
+const HONEST_DEFAULTS: readonly (readonly [
+  name: string,
+  was: string,
+  cells: readonly string[],
+])[] = [
+  [
+    "config",
+    "—",
+    ["(none)", "*none*", "`none`", '`""`', "''", "(empty)", "Not set.", ""],
+  ],
+  [
+    "comment",
+    "`true`",
+    ['"true"', '`"true"`', "**`true`**", "true", "`true` (a string)"],
+  ],
+  ["blocking", "`none`", ["none"]],
+  ["version", "`latest`", ["[`latest`](https://docs.npmjs.com)"]],
+];
+
+const HONEST_INPUT_ROWS: readonly DocsEdit[] = [
+  ...HONEST_INPUT_NAMES.map((name) => ({
+    file: ACTIONS,
+    name: `the input ${name}`,
+    now: `| ${name} | — |`,
+    was: CONFIG_ROW,
+  })),
+  ...HONEST_DEFAULTS.flatMap(([name, was, cells]) =>
+    cells.map((cell) => ({
+      file: ACTIONS,
+      name: `the default ${cell} of ${name}`,
+      now: `| \`${name}\` | ${cell} |`,
+      was: `| \`${name}\` | ${was} |`,
+    }))
+  ),
+  {
+    file: ACTIONS,
+    name: "two inputs in one row",
+    now: "| `comment`, `commit-status` | `true` |",
+    was: "| `comment` | `true` |\n| `commit-status` | `true` |",
+  },
+];
+
 const HONEST_TEXTS: readonly DocsEdit[] = [
   ...editsOf(CLI, [
     [
@@ -583,6 +634,7 @@ const HONEST_TEXTS: readonly DocsEdit[] = [
 export const HONEST_EDITS: readonly DocsEdit[] = [
   ...commandsOf(CI, HONEST_COMMANDS),
   ...commandsOf(CONTRIBUTING, HONEST_MAINTAINER_COMMANDS),
+  ...HONEST_INPUT_ROWS,
   ...HONEST_TEXTS,
 ];
 
@@ -799,6 +851,11 @@ export const WRONG_EDITS: readonly WrongEdit[] = [
       'the default of comment is "true"',
       "an Action input that is said to have no default",
       table(INPUT_HEADER, "| `comment` | — |"),
+    ],
+    [
+      'the default of comment is "true"',
+      "an Action input with a wrong default in quotes",
+      table(INPUT_HEADER, '| [`comment`](#inputs) (optional) | `"false"` |'),
     ],
     [
       "the Action has no input fail-on",

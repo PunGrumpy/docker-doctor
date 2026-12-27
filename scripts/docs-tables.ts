@@ -180,26 +180,83 @@ const readAction = (key: "inputs" | "outputs"): ReadonlyMap<string, string> => {
 const INPUTS = readAction("inputs");
 const OUTPUTS = readAction("outputs");
 
-const NO_DEFAULT_RE = /^(?:[—–-]|empty|n\/a|none|unset|`""`)?$/iu;
+/**
+ * The names in a first column: the first code of the cell, and each other code
+ * that is a known name. Without code, the words of the cell take its place.
+ */
+const readNames = (
+  cell: string,
+  facts: ReadonlyMap<string, string>
+): string[] => {
+  const code = inlineCode(cell);
+
+  const [first, ...more] = (code.length > 0 ? code : [cell]).flatMap(
+    (text) => text.match(/[A-Za-z][\w-]*/gu) ?? []
+  );
+
+  return first === undefined
+    ? []
+    : [first, ...more.filter((name) => facts.has(name))];
+};
+
+const WRAPPERS = "\"'`“”‘’()*_[] ";
+
+/** The value in a cell, without the link, quotes, code or brackets around it. */
+const unwrap = (cell: string): string => {
+  const text = cell.replaceAll(/(?<=\])\([^()]*\)/gu, "");
+  let start = 0;
+  let end = text.length;
+
+  while (start < end && WRAPPERS.includes(text.charAt(start))) {
+    start += 1;
+  }
+
+  while (end > start && WRAPPERS.includes(text.charAt(end - 1))) {
+    end -= 1;
+  }
+
+  return text.slice(start, end);
+};
+
+/** The ways to write that there is no default. */
+const NO_DEFAULTS = new Set([
+  "",
+  "-",
+  "--",
+  "–",
+  "—",
+  "an empty string",
+  "empty",
+  "empty string",
+  "n/a",
+  "no default",
+  "none",
+  "not set",
+  "null",
+  "undefined",
+  "unset",
+]);
 
 /** Whether a cell gives this default. A cell in words is not compared. */
 const isDefault = (cell: string, fallback: string): boolean => {
-  if (NO_DEFAULT_RE.test(cell)) {
+  const value = unwrap(cell);
+
+  if (value === fallback) {
+    return true;
+  }
+
+  // `none` can also be the default itself, so this comes second.
+  if (NO_DEFAULTS.has(value.toLowerCase().replace(/(?<=\w)\.$/u, ""))) {
     return fallback === "";
   }
 
-  const [value, ...more] = inlineCode(cell);
-  const isOneValue = value !== undefined && cell === `\`${value}\``;
+  const code = inlineCode(cell).map(unwrap);
 
-  if (isOneValue || /^\S+$/u.test(cell)) {
-    return (value ?? cell) === fallback;
+  if (!/[\s`]/u.test(value) || code[0] === value) {
+    return false;
   }
 
-  return (
-    fallback === "" ||
-    value === undefined ||
-    [value, ...more].includes(fallback)
-  );
+  return fallback === "" || code.length === 0 || code.includes(fallback);
 };
 
 const checkActionNames = (
@@ -210,7 +267,12 @@ const checkActionNames = (
 ): Snippet[] => {
   const own = tables
     .filter((table) => hasHeader(table, title))
-    .map((table) => ({ names: listNames(table, /[a-z][\w-]*/gu), table }))
+    .map((table) => ({
+      names: table.rows.flatMap(({ cells, line }) =>
+        readNames(cells[0] ?? "", facts).map((name) => ({ line, name }))
+      ),
+      table,
+    }))
     .filter(({ names }) => isListOf(names, (name) => facts.has(name)));
 
   const names = own.flatMap((entry) => entry.names);
@@ -219,13 +281,13 @@ const checkActionNames = (
     .filter(({ table }) => hasHeader(table, title, /^Default$/iu))
     .flatMap(({ table }) => table.rows)
     .flatMap(({ cells, line }) => {
-      const [name = "", cell = ""] = cells;
-      const [input = ""] = /[a-z][\w-]*/u.exec(name) ?? [];
-      const fallback = facts.get(input);
+      const [first = "", cell = ""] = cells;
+      const [name = ""] = readNames(first, facts);
+      const fallback = facts.get(name);
 
       return fallback === undefined || isDefault(cell, fallback)
         ? []
-        : [{ line, text: `the default of ${input} is "${fallback}"` }];
+        : [{ line, text: `the default of ${name} is "${fallback}"` }];
     });
 
   return [
