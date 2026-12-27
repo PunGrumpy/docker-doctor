@@ -21,11 +21,6 @@ const UNFINISHED_IN_PASTE = new RegExp(
   "u"
 );
 
-const ONE_SEQUENCE = new RegExp(
-  `^${ESCAPE}(?:\\[[0-?]*[ -/]*[@-~]|O.|[^\\[O])$`,
-  "su"
-);
-
 export interface CursorPosition {
   readonly column: number;
   readonly row: number;
@@ -148,6 +143,7 @@ const NAMED_KEYS = new Map([
   ["\b", "backspace"],
   ["\u007F", "backspace"],
   [ESCAPE, "escape"],
+  [`${ESCAPE}${ESCAPE}`, "escape"],
   [`${ESCAPE}[A`, "up"],
   [`${ESCAPE}[B`, "down"],
   [`${ESCAPE}[C`, "right"],
@@ -162,6 +158,23 @@ const ONE_CHARACTER = /^.$/su;
 
 export const isCharacter = (key: string): boolean => ONE_CHARACTER.test(key);
 
+const ANY_SEQUENCE = new RegExp(
+  `${ESCAPE}(?:\\[[0-?]*[ -/]*[@-~]|O.|[^\\[O])`,
+  "gsu"
+);
+
+// A line feed comes only from a terminal that is not in raw mode any more.
+const CONTROL_KEY = /^[^\P{Cc}\n]$/u;
+
+// Whether it holds nothing but keys that no question has a use for, such as
+// Tab, Delete or F1, or a report that the window lost the focus.
+const isUnknown = (typed: string): boolean =>
+  CONTROL_KEY.test(typed) ||
+  (typed !== "" &&
+    typed.replaceAll(ANY_SEQUENCE, (sequence) =>
+      NAMED_KEYS.has(sequence) ? sequence : ""
+    ) === "");
+
 /**
  * The key a read stands for, or null when it holds more than one. A key that
  * writes a character is named by that character.
@@ -173,17 +186,12 @@ export const keyOf = (typed: string): string | null => {
     return named;
   }
 
-  if (ONE_SEQUENCE.test(typed)) {
+  if (isUnknown(typed)) {
     return "unknown";
   }
 
   return isCharacter(typed) ? typed : null;
 };
-
-const ANY_SEQUENCE = new RegExp(
-  `${ESCAPE}(?:\\[[0-?]*[ -/]*[@-~]|O.|[^\\[O])`,
-  "gsu"
-);
 
 // Any character but the ones that answer some question.
 const NO_ANSWER = /[^ jkny\p{Cc}]/iu;

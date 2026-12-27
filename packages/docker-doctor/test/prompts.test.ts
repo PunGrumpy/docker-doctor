@@ -101,7 +101,7 @@ describe("answering a question", () => {
     [["y", "n", ENTER], false],
     [["y", BACKSPACE, ENTER], false],
     [["y", ESCAPE], false],
-    [["y", `${ESCAPE}[3~`], false],
+    [["y", `${ESCAPE}[3~`, ENTER], false],
     [[ENTER], false],
     [[ESCAPE], false],
   ])("a yes or no question takes %j as %p", async (keys, expected) => {
@@ -435,11 +435,11 @@ describe("3. a typed no", () => {
   });
 
   test.each([`${ESCAPE}n`, `${ESCAPE}y`, `${ESCAPE}${ESCAPE}`])(
-    "%j in one read says no",
+    "%j in one read takes Yes back",
     async (keys) => {
       const { answer, fake } = await openConfirm();
 
-      await fake.hit("y", keys);
+      await fake.hit("y", keys, ENTER);
 
       expect(answer.value).toBe(false);
     }
@@ -448,7 +448,7 @@ describe("3. a typed no", () => {
   test("the start of a sequence that never ends does not get in the way", async () => {
     const { answer, fake } = await openConfirm();
 
-    await fake.hit("y", `${ESCAPE}[`, "y");
+    await fake.hit("y", `${ESCAPE}[`, "y", ENTER);
 
     expect(answer.value).toBe(false);
   });
@@ -693,6 +693,67 @@ describe("7. keys that only move", () => {
       expect(answer.value).not.toBe(true);
     }
   );
+});
+
+describe("keys that answer nothing", () => {
+  const KEYS = [
+    "\t",
+    "\u0001",
+    `${ESCAPE}[3~`,
+    `${ESCAPE}[H`,
+    `${ESCAPE}OP`,
+    // Shift-F3, which looks like a reply.
+    `${ESCAPE}[1;2R`,
+    // The window lost the focus and got it back.
+    `${ESCAPE}[O`,
+    `${ESCAPE}[O${ESCAPE}[I`,
+  ];
+
+  test.each(
+    KEYS.flatMap((key) =>
+      [openConfirm, openMenu, openAgents].map((open) => [key, open] as const)
+    )
+  )("%j leaves the question of %p open", async (key, open) => {
+    const { answer, fake } = await open();
+    const before = fake.screen();
+
+    await fake.hit(key, key);
+
+    expect(answer.value).toBe(NOT_YET);
+    expect(fake.screen()).toBe(before);
+  });
+
+  test.each(KEYS)(
+    "%j before a question is not a key too early",
+    async (key) => {
+      const { fake, terminal } = await start();
+
+      await fake.hit(key);
+      fake.press(key);
+      const answer = follow(askSelect("Next?", ["First", "Skip"], terminal));
+      await fake.readAll();
+
+      expect(fake.screen()).toBe("  ✔ Next?\n❯ First\n  Skip");
+
+      await fake.hit(ENTER);
+
+      expect(answer.value).toBe(0);
+    }
+  );
+
+  test("one right after Enter cancels it", async () => {
+    const { answer, fake } = await openConfirm();
+
+    await fake.hit("y");
+    fake.state.holdsOutput = true;
+    await fake.hit(ENTER);
+    fake.press(`${ESCAPE}[3~`);
+    fake.showHeld();
+    await fake.readAll();
+
+    expect(answer.value).toBe(NOT_YET);
+    expect(fake.screen()).toContain(SEVERAL_NOTICE);
+  });
 });
 
 const WRONG_REPLY_NOTICE =

@@ -554,6 +554,12 @@ export class QuestionTerminal {
   #drop(read: TerminalRead): void {
     const current = this.#current;
 
+    if (!read.pasted && keyOf(read.typed) === "unknown") {
+      this.#ignore(current);
+
+      return;
+    }
+
     this.#lineOpen = leavesLineOpen(read.typed, this.#lineOpen);
 
     if (current === null) {
@@ -563,6 +569,22 @@ export class QuestionTerminal {
     } else {
       const early = current.notice ?? TOO_EARLY;
       this.#refuse(current, this.#isShown() ? SEVERAL : early);
+    }
+  }
+
+  // Delete, F1 and the like answer nothing. Enter only says yes right after
+  // `y`, so they put a yes or no question back to No.
+  #ignore(current: CurrentQuestion | null): void {
+    if (current === null) {
+      return;
+    }
+
+    if (current.confirmAfter !== null) {
+      this.#refuse(current, SEVERAL);
+    } else if (current.question.takesTurns && !current.question.isSafe()) {
+      current.question.playSafe();
+      current.question.redraw(null);
+      this.#ask();
     }
   }
 
@@ -587,9 +609,11 @@ export class QuestionTerminal {
   #press(current: CurrentQuestion, key: string): void {
     if (key === "end of input") {
       this.#end(new PromptClosedError(null));
-    } else if (key === "escape" || key === "unknown") {
+    } else if (key === "escape") {
       current.question.playSafe();
       this.#finish(current);
+    } else if (key === "unknown") {
+      this.#ignore(current);
     } else if (current.confirmAfter !== null) {
       this.#refuse(current, SEVERAL);
     } else if (key === "enter") {
