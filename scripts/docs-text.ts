@@ -1,4 +1,4 @@
-/** Reads the documentation files as text: fences, prose, inline code, links. */
+/** Reads the documentation files as text: fences, prose, tables, inline code. */
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
@@ -11,61 +11,260 @@ export interface Doc {
   readonly text: string;
 }
 
-export interface Fence {
-  readonly code: string;
-  readonly lang: string;
-  /** The line of the first line of code. */
-  readonly line: number;
-}
-
 export interface Snippet {
   readonly line: number;
   readonly text: string;
 }
 
-export interface DocParts {
-  readonly fences: readonly Fence[];
-  readonly inlineCode: readonly Snippet[];
-  /** Every line outside a fence. */
-  readonly prose: readonly Snippet[];
+export interface Fence {
+  readonly code: string;
+  /** What stands behind the language, such as `title="compose.yaml"`. */
+  readonly info: string;
+  readonly lang: string;
+  /** The line of the first line of code. */
+  readonly line: number;
 }
 
-const FENCE_RE = /^\s*```(?<lang>\w*)/u;
-const INLINE_CODE_RE = /`(?<code>[^`\n]+)`/gu;
+export interface Row {
+  readonly cells: readonly string[];
+  readonly line: number;
+}
+
+export interface Table {
+  readonly header: readonly string[];
+  readonly rows: readonly Row[];
+}
+
+export interface DocParts {
+  /** The paragraphs, list items, headings and table cells. */
+  readonly blocks: readonly Snippet[];
+  readonly fences: readonly Fence[];
+  readonly headings: readonly Snippet[];
+  readonly inlineCode: readonly Snippet[];
+  readonly tables: readonly Table[];
+}
+
+const FENCE_RE =
+  /^(?<indent>[ \t]*)(?<marks>`{3,}|~{3,})(?<info>[^`~][^`]*)?$/u;
+
+const HEADING_RE = /^#{1,6} (?<title>.+)$/u;
+const LIST_ITEM_RE = /^\s*(?:[-*+]|\d+[.)]) /u;
+const TABLE_ROW_RE = /^\s*\|/u;
+
+const INLINE_CODE_RE =
+  /(?<!`)(?<ticks>`+)(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/gsu;
 
 export const readRepoFile = (file: string): string =>
   readFileSync(path.join(ROOT, file), "utf-8");
 
-export const splitDoc = (text: string): DocParts => {
+const withoutIndent = (line: string, indent: string): string =>
+  line.startsWith(indent) ? line.slice(indent.length) : line.trimStart();
+
+interface OpenFence {
+  readonly indent: string;
+  readonly info: string;
+  readonly line: number;
+  readonly lines: string[];
+  readonly marks: string;
+}
+
+const closeFence = ({ info, line, lines }: OpenFence): Fence => {
+  const [lang = ""] = info.trim().split(/[\s{]/u, 1);
+
+  return {
+    code: lines.join("\n"),
+    info: info.trim().slice(lang.length).trim(),
+    lang,
+    line,
+  };
+};
+
+interface SplitText {
+  readonly fences: Fence[];
+  readonly outside: Snippet[];
+}
+
+const splitFences = (text: string): SplitText => {
   const fences: Fence[] = [];
-  const prose: Snippet[] = [];
-  let open: { lang: string; line: number; lines: string[] } | null = null;
+  const outside: Snippet[] = [];
+  let open: OpenFence | null = null;
 
   for (const [index, line] of text.split(/\r?\n/u).entries()) {
-    const lang = FENCE_RE.exec(line)?.groups?.lang;
+    const { indent = "", info = "", marks } = FENCE_RE.exec(line)?.groups ?? {};
 
-    if (open !== null && lang !== undefined) {
-      fences.push({ ...open, code: open.lines.join("\n") });
-      open = null;
-    } else if (open !== null) {
-      open.lines.push(line);
-    } else if (lang === undefined) {
-      prose.push({ line: index + 1, text: line });
+    if (open !== null) {
+      if (marks?.startsWith(open.marks) && info.trim() === "") {
+        fences.push(closeFence(open));
+        open = null;
+      } else {
+        open.lines.push(withoutIndent(line, open.indent));
+      }
+    } else if (marks === undefined) {
+      outside.push({ line: index + 1, text: line });
     } else {
-      open = { lang, line: index + 2, lines: [] };
+      open = { indent, info, line: index + 2, lines: [], marks };
     }
   }
 
-  const inlineCode = prose.flatMap(({ line, text: content }) =>
-    [...content.matchAll(INLINE_CODE_RE)].map(({ groups }) => ({
-      line,
-      // A table cell writes `|` as `\|`.
-      text: (groups?.code ?? "").replaceAll(String.raw`\|`, "|"),
-    }))
+  return { fences, outside };
+};
+
+const splitCells = (line: string): string[] =>
+  line
+    .trim()
+    .split(/(?<!\\)\|/u)
+    .slice(1, -1)
+    .map((cell) => cell.trim().replaceAll(String.raw`\|`, "|"));
+
+const isRule = (line: string): boolean =>
+  splitCells(line).every((cell) => /^:?-+:?$/u.test(cell));
+
+const toTable = (lines: readonly Snippet[]): Table[] => {
+  const [header, rule, ...rows] = lines;
+
+  return header === undefined || rule === undefined || !isRule(rule.text)
+    ? []
+    : [
+        {
+          header: splitCells(header.text),
+          rows: rows.map(({ line, text }) => ({
+            cells: splitCells(text),
+            line,
+          })),
+        },
+      ];
+};
+
+type LineKind = "blank" | "heading" | "table" | "text";
+
+const kindOf = (line: string): LineKind => {
+  if (line.trim() === "") {
+    return "blank";
+  }
+
+  if (HEADING_RE.test(line)) {
+    return "heading";
+  }
+
+  return TABLE_ROW_RE.test(line) ? "table" : "text";
+};
+
+interface Group {
+  readonly kind: LineKind;
+  readonly lines: Snippet[];
+}
+
+/** Puts the lines of one paragraph, list item or table together. */
+const groupLines = (outside: readonly Snippet[]): Group[] => {
+  const groups: Group[] = [];
+
+  for (const snippet of outside) {
+    const kind = kindOf(snippet.text);
+    const last = groups.at(-1);
+
+    const continues =
+      last?.kind === kind &&
+      kind !== "heading" &&
+      last.lines.at(-1)?.line === snippet.line - 1 &&
+      !LIST_ITEM_RE.test(snippet.text);
+
+    if (continues) {
+      last.lines.push(snippet);
+    } else {
+      groups.push({ kind, lines: [snippet] });
+    }
+  }
+
+  return groups.filter(({ kind }) => kind !== "blank");
+};
+
+const joinLines = ({ lines }: Group): Snippet => ({
+  line: lines[0]?.line ?? 0,
+  text: lines.map(({ text }) => text).join("\n"),
+});
+
+const inlineCodeOf = ({ line, text }: Snippet): Snippet[] =>
+  [...text.matchAll(INLINE_CODE_RE)].map(({ groups, index }) => ({
+    line: line + text.slice(0, index).split("\n").length - 1,
+    text: (groups?.code ?? "").trim().replaceAll(/\s+/gu, " "),
+  }));
+
+export const splitDoc = (text: string): DocParts => {
+  const { fences, outside } = splitFences(text);
+  const groups = groupLines(outside);
+
+  const tables = groups
+    .filter(({ kind }) => kind === "table")
+    .flatMap(({ lines }) => toTable(lines));
+
+  const cells = tables.flatMap(({ rows }) =>
+    rows.flatMap(({ cells: texts, line }) =>
+      texts.map((cell) => ({ line, text: cell }))
+    )
   );
 
-  return { fences, inlineCode, prose };
+  const blocks = [
+    ...groups.filter(({ kind }) => kind !== "table").map(joinLines),
+    ...cells,
+  ];
+
+  return {
+    blocks,
+    fences,
+    headings: groups
+      .filter(({ kind }) => kind === "heading")
+      .map(joinLines)
+      .map(({ line, text: heading }) => ({
+        line,
+        text: HEADING_RE.exec(heading)?.groups?.title ?? "",
+      })),
+    inlineCode: blocks.flatMap(inlineCodeOf),
+    tables,
+  };
 };
+
+/** The text with every inline code blanked, at the same length. */
+export const maskCode = (text: string): string =>
+  text.replaceAll(INLINE_CODE_RE, (code) => "_".repeat(code.length));
+
+/** The sentences of a block. A period inside inline code ends none. */
+export const sentencesOf = (text: string): string[] => {
+  const flat = text.replaceAll("\n", " ");
+  const ends = [...maskCode(flat).matchAll(/[.!?](?=\s)/gu)];
+
+  return [0, ...ends.map(({ index }) => index + 1)].flatMap(
+    (start, index, starts) => {
+      const sentence = flat.slice(start, starts[index + 1]).trim();
+
+      return sentence === "" ? [] : [sentence];
+    }
+  );
+};
+
+/** The line of the heading that a line stands under. */
+export const sectionStart = ({ headings }: DocParts, line: number): number =>
+  headings.findLast((heading) => heading.line <= line)?.line ?? 0;
+
+export const withoutTicks = (text: string): string =>
+  text.replaceAll("`", "").trim();
+
+export const column = ({ header }: Table, title: RegExp): number =>
+  header.findIndex((cell) => title.test(cell));
+
+export const plainCell = ({ cells }: Row, index: number): string =>
+  withoutTicks(cells[index] ?? "");
+
+/** The problems of `text`, one for each match that `why` objects to. */
+export const objectTo = (
+  { line, text }: Snippet,
+  pattern: RegExp,
+  why: (groups: Record<string, string>) => string | undefined
+): Snippet[] =>
+  [...text.matchAll(pattern)].flatMap(({ groups }) => {
+    const problem = why(groups ?? {});
+
+    return problem === undefined ? [] : [{ line, text: problem }];
+  });
 
 const HAND_WRITTEN = [
   "README.md",
@@ -90,46 +289,3 @@ export const readDocs = (): Doc[] => {
     text: readRepoFile(file),
   }));
 };
-
-/** The text from a heading to the next one of the same or a higher level. */
-export const section = (text: string, heading: string): string => {
-  const lines = text.split("\n");
-  const start = lines.indexOf(heading);
-
-  if (start === -1) {
-    throw new Error(`No heading "${heading}"`);
-  }
-
-  const level = heading.indexOf(" ");
-  let inFence = false;
-
-  const length = lines.slice(start + 1).findIndex((line) => {
-    inFence = FENCE_RE.test(line) ? !inFence : inFence;
-
-    const depth = /^(?<marks>#+) /u.exec(line)?.groups?.marks?.length;
-
-    return !inFence && depth !== undefined && depth <= level;
-  });
-
-  return lines
-    .slice(start + 1, length === -1 ? undefined : start + 1 + length)
-    .join("\n");
-};
-
-/** The cells of each table row below the header, with the backticks removed. */
-export const tableRows = (text: string): string[][] =>
-  text
-    .split("\n")
-    .filter((line) => line.startsWith("| "))
-    .map((line) =>
-      line
-        .split(/(?<!\\)\|/u)
-        .slice(1, -1)
-        .map((cell) => cell.trim().replaceAll("`", ""))
-    )
-    .filter(
-      (_, index, rows) =>
-        // The header, and the dashes under it.
-        !/^:?-+:?$/u.test(rows[index]?.[0] ?? "") &&
-        !/^:?-+:?$/u.test(rows[index + 1]?.[0] ?? "")
-    );

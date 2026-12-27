@@ -1,98 +1,83 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
 
 import { checkDoc } from "./check-docs";
+import { removeProjects } from "./cli-facts";
+import type { DocsEdit } from "./docs-edits";
+import { HONEST_EDITS, WRONG_EDITS } from "./docs-edits";
+import type { Doc } from "./docs-text";
 import { readDocs } from "./docs-text";
+
+// A scan starts the CLI, on a machine that may be busy.
+const TIMEOUT_MS = 30_000;
 
 const docs = readDocs();
 
+afterAll(removeProjects);
+
 test.each(docs.map((doc) => [doc.file, doc] as const))(
-  "%s names only what the code has",
-  (_file, doc) => {
-    expect(checkDoc(doc)).toEqual([]);
-  }
+  "%s says what the code says",
+  async (_file, doc) => {
+    expect(await checkDoc(doc, docs)).toEqual([]);
+  },
+  TIMEOUT_MS
 );
 
-const bash = (command: string) => `\`\`\`bash\n${command}\n\`\`\``;
+/**
+ * The page after the edit. An edit is tried in place while the page still has
+ * the text it replaces, and always on its own, so rewording a page neither
+ * breaks a case nor empties it.
+ */
+const editedPages = ({
+  file,
+  now,
+  page,
+  standalone = now,
+  was,
+}: DocsEdit): Doc[] => {
+  const text = docs.find((doc) => doc.file === file)?.text ?? "";
+  const alone = { file, text: page ?? `${text}\n\n${standalone}\n` };
 
-describe("checkDoc", () => {
-  const FILE = "apps/web/content/docs/guides/new-guide.mdx";
+  return was !== undefined && text.includes(was)
+    ? [{ file, text: text.replace(was, () => now) }, alone]
+    : [alone];
+};
 
-  const problemsOf = (text: string, file = FILE) =>
-    checkDoc({ file, text }).map((problem) => problem.slice(`${file}:`.length));
+/** The problems of each page after the edit, on it or on a page that links to it. */
+const problemsAfter = async (edit: DocsEdit): Promise<string[][]> =>
+  await Promise.all(
+    editedPages(edit).map(async (changed) => {
+      const edited = docs.map((doc) =>
+        doc.file === changed.file ? changed : doc
+      );
 
-  test.each([
-    [
-      bash("npx @docker-doctor/cli@latest . --strict"),
-      "2: docker-doctor  has no flag --strict",
-    ],
-    [
-      bash("npx --yes @docker-doctor/cli . --fail-on warn"),
-      '2: --fail-on does not take "warn"',
-    ],
-    [bash("npx docker-doctor scan"), '2: "scan" is not a command'],
-    [
-      bash("docker-doctor . --json out.json"),
-      '2: "out.json" is an extra argument',
-    ],
-    [
-      bash("docker-doctor rules list --json"),
-      "2: docker-doctor rules list has no flag --json",
-    ],
-    [bash("docker-doctor rules explain no-root"), '2: "no-root" is not a rule'],
-    [
-      bash("docker-doctor install --agent claude cursor"),
-      '2: "claude" is not an agent id',
-    ],
-    ["Pass `--fail-on=never`.", '1: --fail-on does not take "never"'],
-    ["Pass `--quiet`.", "1: docker-doctor  has no flag --quiet"],
-    ["Set `docker-doctor/no-root`.", '1: "no-root" is not a rule'],
-    [
-      "The rule `no-root-users` reports it.",
-      '1: "no-root-users" is not a rule',
-    ],
-    [
-      "```dockerfile\n# docker-doctor-ignore no-root-user, nope -- why\n```",
-      '2: "nope" is not a rule',
-    ],
-    ["The scan exits with code `3`.", "1: the CLI never exits 3"],
-    [
-      "See [it](/docs/guides/nope).",
-      "1: the site has no page /docs/guides/nope",
-    ],
-    [
-      "See [it](/docs/reference/cli#exit-code).",
-      "1: apps/web/content/docs/reference/cli.mdx has no heading #exit-code",
-    ],
-    ["See [it](#nope).", "1: this page has no heading #nope"],
-    ["See [it](/leaderboards).", "1: the site has no page /leaderboards"],
-    [
-      "```yaml\n# $schema=https://docker-doctor.vercel.app/config.json\n```",
-      "2: the site has no page /config.json",
-    ],
-    [
-      "[kit](https://github.com/PunGrumpy/docker-doctor/tree/main/kits/nope)",
-      "1: kits/nope does not exist",
-    ],
-    ["Run `bun run docs:rule`.", '1: there is no script "docs:rule"'],
-  ])("reports the drift in %j", (text, problem) => {
-    expect(problemsOf(text)).toEqual([problem]);
-  });
+      const problems = await Promise.all(
+        edited.map(async (doc) => await checkDoc(doc, edited))
+      );
 
-  test("reports a repository path that is gone", () => {
-    expect(
-      problemsOf("Edit `scripts/nope.ts`.", ".github/CONTRIBUTING.md")
-    ).toEqual(["1: scripts/nope.ts does not exist"]);
-  });
+      return problems.flat();
+    })
+  );
 
-  test.each([
-    bash("npx --yes @docker-doctor/cli@latest . < /dev/null"),
-    bash("score=$(npx @docker-doctor/cli@latest . --score)"),
-    bash("docker-doctor . -j --fail-on none > report.json"),
-    bash("npx @docker-doctor/cli@latest rules explain <rule>"),
-    "```yaml\n- id: docker-doctor\n  name: docker-doctor\n```",
-    "A folder `packages/docker-doctor/src` and `useradd --no-log-init`.",
-    "See [it](/docs/reference/rules/no-root-user) and [all](/docs).",
-  ])("accepts %j", (text) => {
-    expect(problemsOf(text)).toEqual([]);
-  });
+describe("an honest edit", () => {
+  test.each(HONEST_EDITS.map((edit) => [edit.name, edit] as const))(
+    "stays green: %s",
+    async (_name, edit) => {
+      const problems = await problemsAfter(edit);
+
+      expect(problems.flat()).toEqual([]);
+    },
+    TIMEOUT_MS
+  );
+});
+
+describe("a wrong fact", () => {
+  test.each(WRONG_EDITS.map((edit) => [edit.name, edit] as const))(
+    "turns red: %s",
+    async (_name, { problem, ...edit }) => {
+      for (const problems of await problemsAfter(edit)) {
+        expect(problems.join("\n")).toContain(problem);
+      }
+    },
+    TIMEOUT_MS
+  );
 });
