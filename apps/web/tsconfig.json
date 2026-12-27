@@ -20,8 +20,7 @@
     ],
     "paths": {
       "@/*": ["./*"],
-      "@docker-doctor/docker-doctor/*": ["../../packages/docker-doctor/*"],
-      "collections/*": ["./.source/*"]
+      "@docker-doctor/docker-doctor/*": ["../../packages/docker-doctor/*"]
     }
   },
   "include": [

@@ -13,7 +13,7 @@ npx @docker-doctor/cli@latest [dir]
 
 | Flag | Alias | Description |
 | --- | --- | --- |
-| `--verbose` | `-v` | Show the affected file, line, an explanation, and a `Help:` fix hint for every diagnostic |
+| `--verbose` | `-v` | Show the affected file, line, a code frame, an explanation, and a `Help:` fix hint for every diagnostic; secrets are masked as `***` |
 | `--score` | `-s` | Print only the numeric health score. Prints nothing when no file was analyzed. |
 | `--json` | `-j` | Output the full report as JSON |
 | `--config <path>` | `-c` | Use a custom config file; the path is relative to the current directory (or absolute) |
@@ -22,6 +22,10 @@ npx @docker-doctor/cli@latest [dir]
 | `--no-config` |  | Skip config lookup and [inline ignore comments](/docs/reference/configuration#inline-ignore-comments), and use the defaults. Use it on a repository you did not write, because a JavaScript or TypeScript config in the scanned directory runs as code, and its comments can hide findings. Cannot be combined with `--config`. |
 | `--version` | `-V` | Print the CLI version |
 | `--help` | `-h` | Print usage for the command |
+
+## Secret masking
+
+Findings, code frames and ignore-comment warnings replace secrets with `***`. A finding's message reaches the terminal, `--json`, pull request comments and the `.docker-doctor/` report already masked. Masking covers values under secret-named keys in `ENV`, `ARG` and `LABEL`, Compose values however YAML writes them, passwords and tokens in shell and exec-form commands, and credentials written to files by `echo`, `printf` or a heredoc. Under any key, it masks a value that names its own secret, such as a connection string, a `?token=` query, a JSON `password` or an `Authorization: Bearer` header, as well as provider tokens and PEM private keys. When an `ARG` or `ENV` sets a value that a secret-named key later uses, it masks the value on both lines, also inside a `dockerfile_inline`. In `--verbose`, the code frame masks the whole file, including a value on a line below its key. A parse error never quotes the file's text; it names the line, and a Compose YAML error also the column.
 
 ## Piped / CI output
 
@@ -60,9 +64,9 @@ The second command exits `1` only for a finding at or above the `--fail-on` seve
 Findings are matched by their `fingerprint`, so adding lines above a finding or a new release rewording its message keeps it existing. What else a fingerprint covers depends on the file:
 
 - In a Dockerfile, the whole instruction at the finding's line, continuation lines included. Any edit to that instruction makes its findings new. A finding about the whole file, such as `no-root-user` or `require-healthcheck`, keeps its fingerprint until it is fixed.
-- In a Compose file, the key path at the finding's line, plus the value of a list item. Editing a list item, such as a `volumes` or `environment` entry, makes its findings new, and a comment inside the item does not. Changing the value of a key keeps them, so a `pin-service-image` finding stays existing when the image changes. Renaming a service or a key makes the findings under it new.
+- In a Compose file, the key path at the finding's line, plus the value of a list item. Editing a list item, such as a `volumes` or `environment` entry, makes its findings new, and a comment inside the item does not. Changing the value of a key keeps them, so a `pin-service-image` finding stays existing when the image changes. Renaming a service or a key makes the findings under it new. A finding on a line of a literal `dockerfile_inline` block also names the Dockerfile instruction at that line, and a finding about that whole Dockerfile, such as `no-root-user`, is named by the key path alone.
 
-Identical findings, such as two copies of one instruction, are told apart by their order in the file. If you add a copy above an existing one, the `new` flag lands on the lower one, which is the older finding.
+Identical findings on different lines, such as two copies of one instruction, are told apart by their order in the file. If you add a copy above an existing one, the `new` flag lands on the lower one, which is the older finding. A risky value written twice on one line, such as `cap_add: [ALL, ALL]`, is one finding and has one fingerprint.
 
 Scan the same directory both times, because fingerprints include each file's path from the scanned directory. Pass the same config flags, such as `--config` or `--no-config`, when you save the report and when you gate on it, because the config and ignore comments decide which findings the scan reports. Findings hidden by an ignore comment never count. A report from a release before schema 8 has no fingerprints, and docker-doctor refuses it with exit `1`. Save it again with the current release.
 
@@ -85,10 +89,12 @@ Scan the same directory both times, because fingerprints include each file's pat
 | `analyzedFiles` | How many Dockerfiles and Compose files the score covers. |
 | `baseline` | `null`, unless the scan ran with `--baseline`. Then it holds three counts: `new` findings the saved report does not have, `existing` findings it has, and `resolved` findings it has that this scan no longer finds. Each `diagnostics` entry then also has `new`, which is `true` when the saved report does not have that finding. |
 | `diagnostics` | One entry per finding, with `rule`, `category`, `severity`, `file`, `message`, `help` and `fingerprint`, plus `line` when known. `fingerprint` is a 16-character key that stays the same from scan to scan while the code the finding points at is unchanged, even when lines above it move or a new release rewords the message. |
-| `suppressed` | Findings an inline ignore comment hid. Each has the fields of a `diagnostics` entry plus `reason`, the text after `--` in the comment, or `null`. They count toward neither the score nor the exit code. See [Inline ignore comments](/docs/reference/configuration#inline-ignore-comments). |
-| `failures` | Files docker-doctor found but could not read or parse, each with its error `message`. |
+| `suppressed` | Findings an inline ignore comment hid. Each has the fields of a `diagnostics` entry plus `reason`, the text after `--` in the comment with secrets masked as `***`, or `null`. They count toward neither the score nor the exit code. See [Inline ignore comments](/docs/reference/configuration#inline-ignore-comments). |
+| `failures` | Files docker-doctor found but could not read or parse, each with its error `message`. The message never quotes the file's text; a parse error names the line, and a Compose YAML error also the column. A Compose file whose values nest more than 250 levels deep, as written or once its aliases are applied, is such a failure. |
 | `project` | The Dockerfiles, Compose files and `.dockerignore` files docker-doctor found. |
 | `timestamp` | When the scan ran, in ISO 8601. |
+
+A risky value written twice on one line, such as `cap_add: [ALL, ALL]`, `ENV TOKEN=a TOKEN=b` or a second `--network=host` on a `RUN`, is one finding in the terminal report, in `diagnostics` and in the score.
 
 `schemaVersion` changes when a field is added or removed, or when the score formula changes. Compare scores only between reports with the same version.
 

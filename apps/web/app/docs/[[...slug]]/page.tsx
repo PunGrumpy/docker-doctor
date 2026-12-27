@@ -44,18 +44,18 @@ const Page = async ({ params }: DocPageProps) => {
     notFound();
   }
 
-  const MdxContent = page.data.body;
+  const { body: MdxContent, toc } = await page.data.load();
 
   return (
     <div className="flex gap-12">
       <article className="max-w-[600px] min-w-0 flex-1">
         <PageTitle title={page.data.title}>{page.data.description}</PageTitle>
-        <DocsMobileToc toc={page.data.toc} />
+        <DocsMobileToc toc={toc} />
         <div className="mt-6">
           <MdxContent components={getMDXComponents()} />
         </div>
       </article>
-      <DocsToc toc={page.data.toc} />
+      <DocsToc toc={toc} />
     </div>
   );
 };

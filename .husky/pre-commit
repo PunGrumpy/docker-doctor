@@ -61,7 +61,7 @@ export SKIP_ENV_VALIDATION="${SKIP_ENV_VALIDATION-1}"
 #   GENERATOR_INPUTS    what docs:rules, kit:sync, licenses:sync and
 #                       check:rule-count read
 #   GENERATED_PATHS     what docs:rules, kit:sync and licenses:sync write
-GENERATOR_INPUTS="packages/core/src scripts kits/docker-doctor README.md packages/docker-doctor/README.md packages/docker-doctor/src packages/docker-doctor/package.json packages/docker-doctor/tsdown.config.ts bun.lock apps/web/content/docs apps/web/components/architecture-diagram.tsx apps/web/components/sections/sandboxes.tsx"
+GENERATOR_INPUTS="packages/core/src scripts kits/docker-doctor README.md packages/docker-doctor/README.md packages/docker-doctor/src packages/docker-doctor/package.json packages/docker-doctor/tsdown.config.ts bun.lock apps/web/content/docs apps/web/components"
 GENERATED_PATHS="apps/web/content/docs/reference/rules kits/docker-doctor/docker-doctor.yaml packages/docker-doctor/THIRD-PARTY-LICENSES.md"
 
 DIRTY="$({
