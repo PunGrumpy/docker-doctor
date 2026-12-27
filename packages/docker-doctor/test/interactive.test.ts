@@ -480,6 +480,198 @@ describe("agent handoff", () => {
   );
 });
 
+const CURSOR_STATE = new RegExp(`${ESCAPE}\\[\\?25(?<state>[hl])`, "gu");
+const INSTALL_QUESTION = /enter to confirm/u;
+const PASTED_YES = `${ESCAPE}[200~${"y\rlorem ipsum\r".repeat(700)}${ESCAPE}[201~`;
+
+interface Step {
+  readonly keys?: string;
+  readonly signal?: NodeJS.Signals;
+  readonly when: RegExp;
+}
+
+// Runs the CLI in a temporary home and project, with every agent it could
+// launch replaced by a fake one, and takes each step once its text shows.
+const runInTempProject = async (
+  args: string[],
+  steps: readonly Step[],
+  env: Record<string, string> = {},
+  columns = TERMINAL_COLUMNS
+) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-rat-"));
+
+  try {
+    const bin = path.join(temp, "bin");
+    const home = path.join(temp, "home");
+    const project = path.join(temp, "project");
+
+    for (const dir of [bin, home]) {
+      fs.mkdirSync(dir);
+    }
+
+    fs.cpSync(fixture("with-error"), project, { recursive: true });
+
+    for (const command of AGENT_COMMANDS) {
+      fs.writeFileSync(path.join(bin, command), FAKE_AGENT, { mode: 0o755 });
+    }
+
+    const filesBefore = fs.readdirSync(project);
+    const pending = [...steps];
+    let output = "";
+
+    const proc = Bun.spawn(["node", CLI, ...args], {
+      cwd: project,
+      env: {
+        ...BASE_ENV,
+        ...STILL_ENV,
+        CLAUDE_CONFIG_DIR: "",
+        CODEX_HOME: "",
+        HOME: home,
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+        TERM: "xterm-256color",
+        XDG_CONFIG_HOME: path.join(home, ".config"),
+        ...env,
+      },
+      terminal: {
+        cols: columns,
+        data: (terminal, data) => {
+          output += decoder.decode(data, { stream: true });
+
+          const [next] = pending;
+
+          if (next?.when.test(output)) {
+            pending.shift();
+
+            if (next.signal === undefined) {
+              terminal.write(next.keys ?? "");
+            } else {
+              proc.kill(next.signal);
+            }
+          }
+        },
+        rows: TERMINAL_ROWS,
+      },
+      timeout: RUN_TIMEOUT_MS,
+    });
+
+    const exitCode = await proc.exited;
+    proc.terminal?.close();
+
+    return {
+      cursorShown:
+        [...output.matchAll(CURSOR_STATE)].at(-1)?.groups?.state !== "l",
+      exitCode,
+      newFiles: fs
+        .readdirSync(project)
+        .filter((file) => !filesBefore.includes(file)),
+      output,
+    };
+  } finally {
+    fs.rmSync(temp, { force: true, recursive: true });
+  }
+};
+
+describe("a rough hand at the questions", () => {
+  test(
+    "10 kB pasted at the first question writes nothing and starts no agent",
+    async () => {
+      const { exitCode, newFiles } = await runInTempProject(
+        ["."],
+        [
+          { keys: `${PASTED_YES}\r`, when: WORKFLOW_PROMPT },
+          { keys: "k\r", when: /Skip/u },
+        ]
+      );
+
+      expect(newFiles).toEqual([]);
+      expect(exitCode).toBe(1);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    "Ctrl-D ends the questions and keeps the exit code of the scan",
+    async () => {
+      const { cursorShown, exitCode, newFiles } = await runInTempProject(
+        ["."],
+        [{ keys: "\u0004", when: WORKFLOW_PROMPT }]
+      );
+
+      expect({ cursorShown, exitCode, newFiles }).toEqual({
+        cursorShown: true,
+        exitCode: 1,
+        newFiles: [],
+      });
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    "Ctrl-D at the install question installs nothing and says so",
+    async () => {
+      const { exitCode, newFiles, output } = await runInTempProject(
+        ["install"],
+        [{ keys: "\u0004", when: INSTALL_QUESTION }]
+      );
+
+      expect(newFiles).toEqual([]);
+      expect(output).toContain("nothing was installed");
+      expect(exitCode).toBe(1);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test.each([
+    ["SIGHUP", 129],
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ] as const)(
+    "%s at the install question shows the cursor and exits %i",
+    async (signal, code) => {
+      const { cursorShown, exitCode, newFiles } = await runInTempProject(
+        ["install"],
+        [{ signal, when: INSTALL_QUESTION }]
+      );
+
+      expect({ cursorShown, exitCode, newFiles }).toEqual({
+        cursorShown: true,
+        exitCode: code,
+        newFiles: [],
+      });
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    "a terminal too narrow for the score box draws it once",
+    async () => {
+      const { output } = await runInTempProject(
+        ["."],
+        [{ keys: "\u0004", when: WORKFLOW_PROMPT }],
+        { NO_ANIMATION: "" },
+        40
+      );
+
+      expect(output.split("/ 100")).toHaveLength(2);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    "a dumb terminal gets the report, no question and no escape code",
+    async () => {
+      const { exitCode, output } = await runInTempProject(["."], [], {
+        TERM: "dumb",
+      });
+
+      expect(output).toMatch(SCORE_BOX);
+      expect(output).not.toContain(ESCAPE);
+      expect(exitCode).toBe(1);
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
 describe("warnings while the spinner runs", () => {
   test(
     "start on a clear line, not after the spinner text",

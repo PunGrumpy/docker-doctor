@@ -1,9 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import { PassThrough } from "node:stream";
 
-import { askConfirm, askMultiSelect, askSelect } from "../src/prompts";
+import {
+  askConfirm,
+  askMultiSelect,
+  askSelect,
+  discardPendingInput,
+  PromptClosedError,
+} from "../src/prompts";
 import type { PromptInput, PromptIO } from "../src/prompts";
 import { HIDE_CURSOR, SHOW_CURSOR } from "../src/terminal-control";
+import { createFakeTerminal } from "./fake-terminal";
 
 const createHarness = (isTTY: boolean) => {
   const stream = new PassThrough();
@@ -149,5 +156,145 @@ describe("TTY interactive prompts", () => {
     expect(harness.output()).toContain(SHOW_CURSOR);
     expect(harness.output().endsWith("\n")).toBe(true);
     expect(harness.stream.listenerCount("keypress")).toBe(0);
+  });
+});
+
+const LONG_QUESTION =
+  "Launch claude in /home/someone/projects/a-long-company-name? It will edit files without asking.";
+
+const count = (text: string, part: string): number =>
+  text.split(part).length - 1;
+
+const rejection = async (promise: Promise<unknown>): Promise<Error | null> => {
+  try {
+    await promise;
+
+    return null;
+  } catch (error: unknown) {
+    return error instanceof Error ? error : null;
+  }
+};
+
+// The fewest events with which a bot broke a question. See prompt-bots.test.ts.
+describe("what the bots found", () => {
+  test.each([
+    ["on its own", ["\u001B[200~y\r\u001B[201~"]],
+    ["after a press of Escape", ["\u001B\u001B", "\u001B[200~y\r\u001B[201~"]],
+    [
+      "with its marks split between reads",
+      ["\u001B[20", "0~y\r\u001B[2", "01~"],
+    ],
+  ])("a paste answers nothing, %s", async (_name, reads) => {
+    const terminal = createFakeTerminal(80);
+    const pending = askConfirm("Launch?", false, terminal.io);
+
+    for (const read of reads) {
+      terminal.stream.write(read);
+    }
+
+    terminal.type("\r");
+
+    expect(await pending).toBe(false);
+  });
+
+  test("typing after a paste still answers", async () => {
+    const terminal = createFakeTerminal(80);
+    const pending = askConfirm("Launch?", false, terminal.io);
+
+    terminal.paste("n\r");
+    terminal.type("y\r");
+
+    expect(await pending).toBe(true);
+  });
+
+  test("Ctrl-C ends a paste that never closes", async () => {
+    const terminal = createFakeTerminal(80);
+    const pending = askConfirm("Launch?", false, terminal.io);
+
+    terminal.stream.write("\u001B[200~y\r");
+    await Bun.sleep(1);
+    terminal.type("\u0003");
+
+    expect(await rejection(pending)).toEqual(new PromptClosedError("Ctrl-C"));
+    expect(terminal.state.rawMode).toBe(false);
+  });
+
+  test.each([
+    ["the input ends", ""],
+    ["Ctrl-D is pressed", "\u0004"],
+  ])("no answer is not an answer when %s", async (_name, keys) => {
+    const terminal = createFakeTerminal(80);
+
+    const pending = askMultiSelect(
+      "Agents?",
+      [{ label: "Alpha", selected: true }],
+      terminal.io
+    );
+
+    terminal.type(keys);
+    terminal.close();
+
+    expect(await rejection(pending)).toBeInstanceOf(PromptClosedError);
+    expect(terminal.state).toMatchObject({
+      cursorShown: true,
+      marksPastes: false,
+      rawMode: false,
+    });
+  });
+
+  test("a question wider than the terminal is drawn once", async () => {
+    const terminal = createFakeTerminal(30);
+    const pending = askConfirm(LONG_QUESTION, false, terminal.io);
+
+    terminal.type("jjjj\r");
+    await pending;
+
+    const screen = terminal.screen().replaceAll("\n", "");
+
+    expect(count(screen, "Launch claude")).toBe(1);
+    expect(screen).toEndWith("› No");
+  });
+
+  test("options wider than the terminal do not wrap", async () => {
+    const terminal = createFakeTerminal(20);
+
+    const pending = askSelect(
+      "Next?",
+      ["Copy prompt to clipboard", "Skip"],
+      0,
+      terminal.io
+    );
+
+    terminal.type("jj");
+    await Bun.sleep(1);
+
+    expect(terminal.screen()).toBe("  ✔ Next?\n❯ Copy prompt to …\n  Skip");
+
+    terminal.type("\r");
+    await pending;
+  });
+});
+
+describe("input from before the question", () => {
+  test("is thrown away", async () => {
+    const terminal = createFakeTerminal(80);
+
+    terminal.type("y\r");
+    await discardPendingInput(terminal.io);
+    const pending = askConfirm("Launch?", false, terminal.io);
+    terminal.type("\r");
+
+    expect(await pending).toBe(false);
+  });
+
+  test("still interrupts when it is Ctrl-C", async () => {
+    const terminal = createFakeTerminal(80);
+
+    terminal.type("\u0003");
+
+    expect(await rejection(discardPendingInput(terminal.io))).toEqual(
+      new PromptClosedError("Ctrl-C")
+    );
+    expect(terminal.state.rawMode).toBe(false);
   });
 });
