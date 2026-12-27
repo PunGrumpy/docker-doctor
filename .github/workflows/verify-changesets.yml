@@ -58,12 +58,12 @@ jobs:
           # Read each added changeset from HEAD, not the working tree, and
           # never let an empty list pass: `xargs -r grep` skips grep entirely
           # when nothing was added, and the pipeline then exits 0.
-          for changeset in $(git diff --name-only --diff-filter=A "$BASE_SHA" HEAD -- '.changeset/*.md'); do
-            if git show "HEAD:$changeset" | grep -qE '^"?@docker-doctor/cli"?:'; then
+          while IFS= read -r -d '' changeset; do
+            if git show "HEAD:$changeset" | grep -qE "^[\"']?@docker-doctor/cli[\"']?:"; then
               echo "Found a changeset for @docker-doctor/cli: $changeset"
               exit 0
             fi
-          done
+          done < <(git diff -z --name-only --diff-filter=A "$BASE_SHA" HEAD -- '.changeset/*.md')
           echo "::error::This PR changes files that ship in @docker-doctor/cli without a changeset — run \`bun run changeset\` and pick @docker-doctor/cli (minor for new behavior, patch for fixes), or add the \`skip-changeset\` label if nothing user-visible changed."
           echo "$shipped_files"
           exit 1

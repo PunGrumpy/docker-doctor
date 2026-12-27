@@ -23,13 +23,15 @@ jobs:
           - name: Check
             command: bun run check
           - name: Format
+            # Without --ignore-removal, git add stages the page of a removed
+            # rule that the generator just deleted, and git diff misses it.
             command: >-
               bun run fix &&
                 bun run docs:rules &&
                 bun run kit:sync &&
                 bun run licenses:sync &&
                 bun run check:rule-count &&
-                git add --intent-to-add -- apps/web/content/docs/reference/rules kits/docker-doctor/docker-doctor.yaml packages/docker-doctor/THIRD-PARTY-LICENSES.md &&
+                git add --intent-to-add --ignore-removal -- apps/web/content/docs/reference/rules kits/docker-doctor/docker-doctor.yaml packages/docker-doctor/THIRD-PARTY-LICENSES.md &&
                 git diff --exit-code
           - name: Typecheck
             command: bun run typecheck
@@ -38,6 +40,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Setup Node.js
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
