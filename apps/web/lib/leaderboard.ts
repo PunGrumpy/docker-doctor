@@ -1,5 +1,7 @@
 import { setTimeout } from "node:timers/promises";
 
+import { z } from "zod";
+
 const RESULTS_URL =
   "https://raw.githubusercontent.com/PunGrumpy/docker-doctor-benchmarks/main/results/leaderboard.json";
 
@@ -14,45 +16,37 @@ const ATTEMPT_TIMEOUT_MS = 10_000;
 const RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000];
 const TOO_MANY_REQUESTS = 429;
 
-export interface LeaderboardEntry {
-  commitSha: string;
-  composeFileCount: number;
-  dockerfileCount: number;
-  errorCount: number;
-  githubUrl: string;
-  infoCount: number;
-  name: string;
-  score: number;
-  scoreLabel: string;
-  slug: string;
-  warningCount: number;
-}
+const count = z.int().nonnegative();
 
-export interface LeaderboardData {
-  doctorVersion: string;
-  entries: LeaderboardEntry[];
-  generatedAt: string;
-  schemaVersion: number;
-}
+// A row with a field missing would show "undefined errors" on the page. The
+// board always lists projects, so an empty one means the scan broke. A build
+// that stops keeps the last good page online.
+const resultsSchema = z.object({
+  doctorVersion: z.string(),
+  entries: z
+    .array(
+      z.object({
+        commitSha: z.string(),
+        composeFileCount: count,
+        dockerfileCount: count,
+        errorCount: count,
+        githubUrl: z.url({ hostname: /^github\.com$/u, protocol: /^https$/u }),
+        infoCount: count,
+        name: z.string().min(1),
+        score: z.number().min(0).max(100),
+        scoreLabel: z.string(),
+        slug: z.string().min(1),
+        warningCount: count,
+      })
+    )
+    .min(1),
+  generatedAt: z.string(),
+  schemaVersion: z.literal(RESULTS_SCHEMA_VERSION),
+});
 
-interface ResultsBody {
-  doctorVersion?: unknown;
-  entries?: unknown;
-  generatedAt?: unknown;
-  schemaVersion?: unknown;
-}
+export type LeaderboardData = z.infer<typeof resultsSchema>;
 
-const isResultsBody = (value: unknown): value is ResultsBody =>
-  typeof value === "object" && value !== null;
-
-const isString = (value: unknown): value is string => typeof value === "string";
-
-// The entries themselves are not checked, as before.
-const isLeaderboardData = (body: ResultsBody): body is LeaderboardData =>
-  body.schemaVersion === RESULTS_SCHEMA_VERSION &&
-  Array.isArray(body.entries) &&
-  isString(body.doctorVersion) &&
-  isString(body.generatedAt);
+export type LeaderboardEntry = LeaderboardData["entries"][number];
 
 const isTransient = (status: number): boolean =>
   status >= 500 || status === TOO_MANY_REQUESTS;
@@ -86,7 +80,13 @@ const fetchResults = async (
   const [delay, ...laterDelays] = retryDelays;
 
   if (delay === undefined) {
-    return await requestResults();
+    try {
+      return await requestResults();
+    } catch (error) {
+      throw new Error(`Failed to fetch leaderboard results: ${String(error)}`, {
+        cause: error,
+      });
+    }
   }
 
   try {
@@ -104,6 +104,16 @@ const fetchResults = async (
   return await fetchResults(laterDelays);
 };
 
+const parseResults = (text: string) => {
+  try {
+    return resultsSchema.safeParse(JSON.parse(text));
+  } catch (error) {
+    throw new Error(`Leaderboard results are not JSON: ${String(error)}`, {
+      cause: error,
+    });
+  }
+};
+
 export const getLeaderboard = async (): Promise<LeaderboardData> => {
   const res = await fetchResults();
 
@@ -111,20 +121,13 @@ export const getLeaderboard = async (): Promise<LeaderboardData> => {
     throw new Error(`Failed to fetch leaderboard results: ${res.status}`);
   }
 
-  const body: unknown = JSON.parse(res.text);
-  const schemaVersion = isResultsBody(body) ? body.schemaVersion : undefined;
+  const results = parseResults(res.text);
 
-  if (schemaVersion !== RESULTS_SCHEMA_VERSION) {
+  if (!results.success) {
     throw new Error(
-      `Leaderboard results schemaVersion ${String(schemaVersion)} does not match expected ${RESULTS_SCHEMA_VERSION}`
+      `Leaderboard results do not match the expected shape:\n${z.prettifyError(results.error)}`
     );
   }
 
-  if (!(isResultsBody(body) && isLeaderboardData(body))) {
-    throw new Error(
-      "Leaderboard results lack doctorVersion, entries or generatedAt"
-    );
-  }
-
-  return body;
+  return results.data;
 };
