@@ -33,8 +33,6 @@ jobs:
                 git diff --exit-code
           - name: Typecheck
             command: bun run typecheck
-          - name: Test
-            command: bun run test && bun run test:scripts
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,3 +47,49 @@ jobs:
         run: bun install --frozen-lockfile
       - name: ${{ matrix.name }}
         run: ${{ matrix.command }}
+
+  # The rule engine's tests take minutes in one process. Several test files on
+  # one runner would share its CPU and trip the time limits some tests set, so
+  # each part gets its own runner.
+  test-part:
+    name: Test (${{ matrix.part }}/4)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Setup Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22.18"
+          package-manager-cache: false
+      - name: Install Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+      - name: Test
+        # bun run would drop the `--` that hands the flag to the test script.
+        run: bun x turbo run test -- --shard=${{ matrix.part }}/4
+      - name: Test the scripts
+        run: bun run test:scripts --shard=${{ matrix.part }}/4
+
+  # The ruleset of main requires a check named Test. always() matters: GitHub
+  # counts a skipped required check as passed.
+  test:
+    name: Test
+    needs: test-part
+    if: always()
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require every part to pass
+        env:
+          RESULT: ${{ needs.test-part.result }}
+        run: |
+          echo "Test parts: $RESULT"
+          [ "$RESULT" = success ]
