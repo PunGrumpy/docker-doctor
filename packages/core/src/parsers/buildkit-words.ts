@@ -34,7 +34,7 @@ interface Lexer {
 }
 
 const ESCAPE = "\\";
-const NAME_RE = /\p{Nd}+|[@*#?$!-]|[\p{L}_][\p{L}\p{Nd}_]*/uy;
+export const VARIABLE_NAME_RE = /\p{Nd}+|[@*#?$!-]|[\p{L}_][\p{L}\p{Nd}_]*/uy;
 const HEREDOC_RE = /<<[\t\r ]*/uy;
 const QUOTED_ESCAPES = new Set(['"', "$", ESCAPE]);
 
@@ -116,7 +116,7 @@ const readVariable = (lexer: Lexer): boolean => {
   lexer.at += 1;
 
   if (lexer.line[lexer.at] !== "{") {
-    addText(lexer, `$${matchAt(lexer, NAME_RE)}`, start);
+    addText(lexer, `$${matchAt(lexer, VARIABLE_NAME_RE)}`, start);
 
     return true;
   }
@@ -127,7 +127,7 @@ const readVariable = (lexer: Lexer): boolean => {
     return false;
   }
 
-  const head = `\${${matchAt(lexer, NAME_RE)}`;
+  const head = `\${${matchAt(lexer, VARIABLE_NAME_RE)}`;
   const modifier = readChar(lexer);
 
   if (modifier === "}") {

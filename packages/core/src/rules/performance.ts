@@ -1,23 +1,35 @@
 import { parseCopyArgs } from "../parsers/add-args";
+import { collectStages, shippedStages } from "../parsers/build-stages";
 import { parseExecForm } from "../parsers/exec-form";
+import { installsNodeProject, readNodeCommand } from "../parsers/node-packages";
+import { joinPaths } from "../parsers/posix-path";
+import {
+  onlyPrints,
+  runText,
+  splitAtSeparators,
+} from "../parsers/printed-commands";
 import { runCommandWords } from "../parsers/run-commands";
-import { maskQuotedText } from "../parsers/shell-quotes";
+import { splitShellWords } from "../parsers/shell-words";
+import { visitWithVariables } from "../parsers/stage-variables";
+import type { StageVariables } from "../parsers/stage-variables";
 import { isDefaultYarnInstall } from "../parsers/yarn-args";
 import type {
   Diagnostic,
   DockerfileInstruction,
   DockerfileRule,
 } from "../types/index";
-import { createDiagnostic } from "./create-diagnostic";
+import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
 
-const BUILD_SCRIPTS = [
-  "npm run build",
-  "yarn build",
-  "bun run build",
-  "cargo build",
-];
+// `npm run build-info` prints something about a build. A script such as
+// `build:prod` or `build-storybook` is one.
+const BUILD_NAME = String.raw`build(?!-(?:date|env|hash|id|info|meta|metadata|name|number|stamp|tag|time|version)(?![\w-]))`;
 
-const COPY_ALL_SOURCES = new Set([".", "", "*", "src"]);
+const BUILD_SCRIPT_RE = new RegExp(
+  String.raw`(?:npm\s+run|yarn|bun\s+run|cargo)\s+${BUILD_NAME}`,
+  "u"
+);
+
+const BUILD_NAME_RE = new RegExp(`^${BUILD_NAME}`, "u");
 
 // Matched anywhere in a command, so `sh -c "npm ci"` counts.
 const INSTALL_COMMANDS = [
@@ -34,14 +46,12 @@ const INSTALL_COMMANDS = [
 const LEADING_INSTALL_RE =
   /^(?:pip3 install|npm i|go mod download|bundle install)(?: |$)/u;
 
-const LEADING_INSTALLERS = ["pip3", "npm", "yarn", "go", "bundle"];
-
-const PIP_INSTALL_RE = /pip install(?<pipArgs>.*)/isu;
+const PIP_INSTALL_RE = /pip\s+install(?<pipArgs>.*)/isu;
 const NO_DEPS_FLAGS = new Set(["--no-deps", "--no-dependencies"]);
-const SHELL_SEPARATOR_RE = /&&|\|\||[;|]/gu;
 const WHITESPACE_RE = /\s+/u;
+const WHITESPACE_RUNS_RE = /\s+/gu;
 const QUOTE_RE = /["']/gu;
-const LEADING_DOT_SLASH_RE = /^\.\//u;
+const COMMAND_SUBSTITUTION_RE = /[<>$]\(|\u0060/u;
 
 // The manifests and lockfiles that the install commands read. `pnpm install` is
 // among those commands because it contains `npm install`.
@@ -82,27 +92,31 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 // `.`, `..`, `./pkg`, `../pkg` and `/app`, each with optional `[extras]`.
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
-// The commands of a RUN, split at `&&`, `||`, `;` and `|` outside quotes.
-const shellCommands = (args: string): string[] => {
-  const commands: string[] = [];
-  let start = 0;
+// The text commands of a RUN. A heredoc keeps all, because `args` joins its lines
+// and the next command may follow an `echo` there.
+const shellCommands = (inst: DockerfileInstruction): string[] =>
+  onlyPrints(inst) ? [] : splitAtSeparators(runText(inst));
 
-  for (const match of maskQuotedText(args).matchAll(SHELL_SEPARATOR_RE)) {
-    commands.push(args.slice(start, match.index));
-    start = match.index + match[0].length;
-  }
+// An install from a local store, which `pnpm fetch` or `pip wheel` has filled in a
+// layer above the copy. A `$(…)` in it may run another command.
+const isOffline = (words: string[]): boolean =>
+  (words.includes("--offline") && readNodeCommand(words) !== undefined) ||
+  (words.includes("--no-index") && words.includes("install"));
 
-  commands.push(args.slice(start));
-
-  return commands;
-};
+const isOfflineText = (command: string): boolean =>
+  !COMMAND_SUBSTITUTION_RE.test(command) && isOffline(splitShellWords(command));
 
 const startsWithInstall = (words: string[]): boolean =>
+  installsNodeProject(readNodeCommand(words)) ||
   (words[0] === "yarn" && isDefaultYarnInstall(words.slice(1))) ||
   LEADING_INSTALL_RE.test(words.join(" "));
 
+// Two words of a command can stand any run of blanks apart.
+const singleSpaced = (command: string): string =>
+  command.replaceAll(WHITESPACE_RUNS_RE, " ");
+
 const matchedInstallCommands = (command: string): string[] => {
-  const lowered = command.toLowerCase();
+  const lowered = singleSpaced(command).toLowerCase();
 
   return INSTALL_COMMANDS.filter((install) => lowered.includes(install));
 };
@@ -180,37 +194,64 @@ const installsOnlyPipTooling = (words: string[] | undefined): boolean => {
 // Only that fills the cached layer a later `pip install .` reuses: an upgrade
 // of pip installs no dependency, and `npm ci` caches nothing for Python.
 const installsPipDependencies = (inst: DockerfileInstruction): boolean =>
-  shellCommands(inst.args).some(
+  shellCommands(inst).some(
     (command) =>
       PIP_INSTALL_RE.test(command) &&
       !installsOnlyPipTooling(pipInstallWords(command))
   ) ||
-  runCommandWords(inst, ["pip3"])
+  runCommandWords(inst)
     .map(pip3InstallWords)
     .some((words) => words !== undefined && !installsOnlyPipTooling(words));
 
-const contextSources = (inst: DockerfileInstruction): string[] => {
+// The paths that a COPY or an ADD takes out of the build context, as BuildKit
+// reads them: from the root of the context, whatever `./`, `/` or `../` stands in
+// front. The whole context is ``. A variable has the value of a plain build.
+const contextSources = (
+  inst: DockerfileInstruction,
+  variables: StageVariables
+): string[] => {
   const { flags, operands } = parseCopyArgs(inst.heredocHeader ?? inst.args);
 
   if (flags.some((flag) => flag.startsWith("--from="))) {
     return [];
   }
 
-  return operands.slice(0, -1).filter((src) => !src.startsWith("<<"));
+  return operands.slice(0, -1).flatMap((source) => {
+    const src = variables.expand(source);
+
+    return src === "" || src.startsWith("<<")
+      ? []
+      : [joinPaths("/", src).slice(1)];
+  });
 };
+
+const isCopy = ({ instruction }: DockerfileInstruction): boolean =>
+  instruction === "COPY" || instruction === "ADD";
+
+const WHOLE_CONTEXT = new Set(["", "*"]);
 
 // A COPY or ADD of the whole build context or of `src/`. A manifest under
 // `src/` is not the source: copying it first is the order the rule asks for.
-const copiesAllSource = (inst: DockerfileInstruction): boolean =>
-  contextSources(inst).some((src) => {
-    const normalized = src.replace(LEADING_DOT_SLASH_RE, "");
+const isApplicationSource = (src: string): boolean =>
+  WHOLE_CONTEXT.has(src) ||
+  src === "src" ||
+  (src.startsWith("src/") && !isDependencyManifest(src));
 
-    return (
-      src !== "" &&
-      (COPY_ALL_SOURCES.has(normalized) ||
-        (normalized.startsWith("src/") && !isDependencyManifest(normalized)))
-    );
+// The COPYs and ADDs that take such a path out of the build context.
+const copiesOf = (
+  instructions: DockerfileInstruction[],
+  isWanted: (src: string) => boolean
+): ReadonlySet<DockerfileInstruction> => {
+  const copies = new Set<DockerfileInstruction>();
+
+  visitWithVariables(instructions, (inst, variables) => {
+    if (isCopy(inst) && contextSources(inst, variables).some(isWanted)) {
+      copies.add(inst);
+    }
   });
+
+  return copies;
+};
 
 // Whether the RUN downloads packages that the copy before it makes the build
 // fetch again.
@@ -218,14 +259,16 @@ const refetchesPackages = (
   inst: DockerfileInstruction,
   dependenciesInstalled: boolean
 ): boolean =>
-  shellCommands(inst.args).some(
+  shellCommands(inst).some(
     (command) =>
       matchedInstallCommands(command).length > 0 &&
+      !isOfflineText(command) &&
       !installsOnlyTheProject(pipInstallWords(command), dependenciesInstalled)
   ) ||
-  runCommandWords(inst, LEADING_INSTALLERS).some(
+  runCommandWords(inst).some(
     (words) =>
       startsWithInstall(words) &&
+      !isOffline(words) &&
       !installsOnlyTheProject(pip3InstallWords(words), dependenciesInstalled)
   );
 
@@ -234,15 +277,41 @@ const BUILD_TOOLS = new Set(["make", "cmake"]);
 const isShellForm = (inst: DockerfileInstruction): boolean =>
   inst.heredocHeader !== undefined || parseExecForm(inst.args) === null;
 
+const SCRIPT_VERB_MANAGERS = new Set(["pnpm", "yarn"]);
+
+// `npm --silent run build`, and `pnpm build`, where the script is the verb.
+const runsBuildScript = (words: string[]): boolean => {
+  const command = readNodeCommand(words);
+
+  if (command === undefined) {
+    return false;
+  }
+
+  const { manager, operands, verb } = command;
+
+  if (verb === "run") {
+    return BUILD_NAME_RE.test(operands[0] ?? "");
+  }
+
+  return SCRIPT_VERB_MANAGERS.has(manager) && BUILD_NAME_RE.test(verb);
+};
+
+const BUILD_TOOL_INFO_OPTIONS = new Set(["--help", "--version", "-h", "-v"]);
+
+const runsBuildTool = ([command, ...args]: string[]): boolean =>
+  (command === "go" && args[0] === "build") ||
+  (BUILD_TOOLS.has(command) &&
+    !args.some((arg) => BUILD_TOOL_INFO_OPTIONS.has(arg)));
+
 // A build script or a build tool command, whose toolchain a single-stage
 // image would ship. `apk add make` installs the tool and builds nothing. An
 // exec-form make has never been reported, so that stays as it was.
 const runsBuild = (inst: DockerfileInstruction): boolean =>
-  BUILD_SCRIPTS.some((script) => inst.args.includes(script)) ||
-  runCommandWords(inst, [...BUILD_TOOLS, "go"]).some(
-    ([command, verb]) =>
-      (command === "go" && verb === "build") ||
-      (BUILD_TOOLS.has(command) && isShellForm(inst))
+  shellCommands(inst).some((command) => BUILD_SCRIPT_RE.test(command)) ||
+  runCommandWords(inst).some(
+    (words) =>
+      runsBuildScript(words) ||
+      (runsBuildTool(words) && (words[0] === "go" || isShellForm(inst)))
   );
 
 export const useMultiStage: DockerfileRule = {
@@ -286,6 +355,7 @@ export const orderLayers: DockerfileRule = {
   category: "Performance",
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
+    const sourceCopies = copiesOf(instructions, isApplicationSource);
     let copyAllLine = -1;
     let installedBeforeCopy = false;
 
@@ -295,10 +365,7 @@ export const orderLayers: DockerfileRule = {
         installedBeforeCopy = false;
       }
 
-      const copiesSource =
-        inst.instruction === "COPY" || inst.instruction === "ADD";
-
-      if (copiesSource && copyAllLine === -1 && copiesAllSource(inst)) {
+      if (copyAllLine === -1 && sourceCopies.has(inst)) {
         copyAllLine = inst.line;
       }
 
@@ -307,11 +374,15 @@ export const orderLayers: DockerfileRule = {
           installedBeforeCopy ||= installsPipDependencies(inst);
         } else if (refetchesPackages(inst, installedBeforeCopy)) {
           diagnostics.push(
-            createDiagnostic(
+            createCommandDiagnostic(
               file,
               this.key,
               this.defaultSeverity,
-              `Running package installation command '${inst.heredocHeader ?? inst.args}' after copying application files (at line ${copyAllLine}). This invalidates the cache on any code changes.`,
+              {
+                after: ` after copying application files (at line ${copyAllLine}). This invalidates the cache on any code changes.`,
+                before: "Running package installation command",
+                command: inst.heredocHeader ?? inst.args,
+              },
               this.help,
               inst.line
             )
@@ -328,49 +399,55 @@ export const orderLayers: DockerfileRule = {
   message: "Order layers to maximize build cache utility",
 };
 
+// The line and the length of each row of RUNs with nothing between them.
+const consecutiveRuns = (
+  instructions: DockerfileInstruction[]
+): { count: number; line: number }[] => {
+  const rows: { count: number; line: number }[] = [];
+  let isInRow = false;
+
+  for (const { instruction, line } of instructions) {
+    const row = rows.at(-1);
+
+    if (instruction !== "RUN") {
+      isInRow = false;
+    } else if (isInRow && row !== undefined) {
+      row.count += 1;
+    } else {
+      rows.push({ count: 1, line });
+      isInRow = true;
+    }
+  }
+
+  return rows;
+};
+
 export const minimizeLayers: DockerfileRule = {
   category: "Performance",
   check(instructions, file) {
+    const stages = collectStages(instructions);
+
+    // A fragment with no FROM has no stage to discard.
+    const shipped =
+      stages.length === 0
+        ? [instructions]
+        : shippedStages(stages).map((stage) => stage.instructions);
+
     const diagnostics: Diagnostic[] = [];
-    let consecutiveRunCount = 0;
-    let firstRunLine = -1;
 
-    for (const inst of instructions) {
-      if (inst.instruction === "RUN") {
-        if (consecutiveRunCount === 0) {
-          firstRunLine = inst.line;
-        }
-
-        consecutiveRunCount += 1;
-      } else {
-        if (consecutiveRunCount > 2) {
-          diagnostics.push(
-            createDiagnostic(
-              file,
-              this.key,
-              this.defaultSeverity,
-              `Found ${consecutiveRunCount} consecutive RUN instructions starting at line ${firstRunLine}. Consider combining them into a single RUN layer.`,
-              this.help,
-              firstRunLine
-            )
-          );
-        }
-
-        consecutiveRunCount = 0;
+    for (const { count, line } of shipped.flatMap(consecutiveRuns)) {
+      if (count > 2) {
+        diagnostics.push(
+          createDiagnostic(
+            file,
+            this.key,
+            this.defaultSeverity,
+            `Found ${count} consecutive RUN instructions starting at line ${line}. Consider combining them into a single RUN layer.`,
+            this.help,
+            line
+          )
+        );
       }
-    }
-
-    if (consecutiveRunCount > 2) {
-      diagnostics.push(
-        createDiagnostic(
-          file,
-          this.key,
-          this.defaultSeverity,
-          `Found ${consecutiveRunCount} consecutive RUN instructions starting at line ${firstRunLine}. Consider combining them into a single RUN layer.`,
-          this.help,
-          firstRunLine
-        )
-      );
     }
 
     return diagnostics;
@@ -405,13 +482,8 @@ export const useDockerignore: DockerfileRule = {
   anchor: "file",
   category: "Performance",
   check(instructions, file, context) {
-    const hasCopyAll = instructions.some(
-      (inst) =>
-        (inst.instruction === "COPY" || inst.instruction === "ADD") &&
-        contextSources(inst).some(
-          (src) => src === "." || src === "./" || src === "*"
-        )
-    );
+    const hasCopyAll =
+      copiesOf(instructions, (src) => WHOLE_CONTEXT.has(src)).size > 0;
 
     if (
       hasCopyAll &&

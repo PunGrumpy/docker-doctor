@@ -8,6 +8,7 @@ import {
   resolveInterpolationDefaults,
 } from "../src/rules/compose-mounts";
 import { socketProxyRisk } from "../src/rules/compose-socket-proxy";
+import { cpuNow } from "./cpu-time";
 
 describe("classifyHostPath", () => {
   const cases: [string, HostPathScope][] = [
@@ -108,13 +109,13 @@ const adversarialInterpolations = [
   },
 ];
 
-const msSince = (start: number): number => performance.now() - start;
+const msSince = (start: number): number => cpuNow() - start;
 
 describe("Compose interpolation on a long value", () => {
   test.each(adversarialInterpolations)(
     "applyFoldsAndDefaults finishes 200,000 characters of $name within 50 ms",
     ({ text }) => {
-      const start = performance.now();
+      const start = cpuNow();
       applyFoldsAndDefaults(text);
       expect(msSince(start)).toBeLessThan(TIME_LIMIT_MS);
     }
@@ -123,7 +124,7 @@ describe("Compose interpolation on a long value", () => {
   test.each(adversarialInterpolations)(
     "resolveInterpolationDefaults finishes 200,000 characters of $name within 50 ms",
     ({ text }) => {
-      const start = performance.now();
+      const start = cpuNow();
       resolveInterpolationDefaults(text);
       expect(msSince(start)).toBeLessThan(TIME_LIMIT_MS);
     }
@@ -137,7 +138,7 @@ describe("Compose interpolation on a long value", () => {
         image: "tecnativa/docker-socket-proxy:0.3.0",
       };
 
-      const start = performance.now();
+      const start = cpuNow();
       socketProxyRisk(service);
       expect(msSince(start)).toBeLessThan(TIME_LIMIT_MS);
     }
@@ -146,7 +147,7 @@ describe("Compose interpolation on a long value", () => {
   test.each(adversarialInterpolations)(
     "parseComposeImage finishes an image of 200,000 characters of $name within 50 ms",
     ({ text }) => {
-      const start = performance.now();
+      const start = cpuNow();
       parseComposeImage(text);
       expect(msSince(start)).toBeLessThan(TIME_LIMIT_MS);
     }

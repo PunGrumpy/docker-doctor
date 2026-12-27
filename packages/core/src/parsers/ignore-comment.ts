@@ -10,6 +10,7 @@ const STARTS_WITH_SPACE = /^\s/u;
 export interface IgnoreComment {
   form: "file" | "line";
   names: string[];
+  namesText: string;
   reason: string | null;
 }
 
@@ -20,6 +21,9 @@ export interface IgnoreComment {
 export type IgnorePlacement =
   | { kind: "scope"; scope: IgnoreScope }
   | { kind: "refused"; message: string };
+
+export const splitNames = (text: string): string[] =>
+  text.split(NAME_SEPARATOR).filter((name) => name !== "");
 
 /**
  * Reads one comment, from its leading `#` on:
@@ -45,7 +49,7 @@ export const parseIgnoreComment = (comment: string): IgnoreComment | null => {
   }
 
   const marker = REASON_MARKER.exec(rest);
-  const namesText = marker ? rest.slice(0, marker.index) : rest;
+  const namesText = (marker ? rest.slice(0, marker.index) : rest).trim();
 
   const reason = marker
     ? rest.slice(marker.index + marker[0].length).trim()
@@ -53,7 +57,8 @@ export const parseIgnoreComment = (comment: string): IgnoreComment | null => {
 
   return {
     form,
-    names: namesText.split(NAME_SEPARATOR).filter((name) => name !== ""),
+    names: splitNames(namesText),
+    namesText,
     reason: reason === "" ? null : reason,
   };
 };
@@ -84,6 +89,7 @@ export const recordIgnore = (
     into.directives.push({
       line,
       names: comment.names,
+      namesText: comment.namesText,
       reason: comment.reason,
       scope: placement.scope,
     });

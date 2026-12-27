@@ -1,11 +1,16 @@
-import type { CST } from "yaml";
-import { LineCounter, Parser } from "yaml";
+import type { CST, Scalar } from "yaml";
+import { isNode, isPair } from "yaml";
 
-import type { FileIgnores } from "../types/index";
+import type { ComposeText, FileIgnores, IgnoreScope } from "../types/index";
+import { findKeys, isText, placeText } from "./compose-text";
+import { readDockerfileIgnores } from "./dockerfile-ignores";
+import type { YamlText } from "./go-yaml";
+import { parseComposeYaml, toYamlText } from "./go-yaml";
 import type { IgnoreComment, IgnorePlacement } from "./ignore-comment";
 import { parseIgnoreComment, recordIgnore } from "./ignore-comment";
-
-const LINE_BREAK = /\r?\n/u;
+import { inlineLineShift, readInlineOrNull } from "./inline-dockerfile";
+import { findAliasTargets, nodesOf, resolveNode } from "./yaml-to-js";
+import { parseTokens } from "./yaml-tokens";
 
 interface Branch {
   // Tokens that carry no value, where comments live.
@@ -68,17 +73,9 @@ const branchOf = (token: CST.Token): Branch => {
 // and quoted strings as plain source text, so a `#` inside either is never a
 // comment here. The walk uses a stack because a hostile file can nest without
 // limit.
-const collectComments = (
-  content: string,
-  lineCounter: LineCounter
-): CST.SourceToken[] => {
+const collectComments = (text: string): CST.SourceToken[] => {
   const comments: CST.SourceToken[] = [];
-
-  const pending = [
-    ...new Parser((offset) => {
-      lineCounter.addNewLine(offset);
-    }).parse(content),
-  ];
+  const pending = [...parseTokens(text)];
 
   for (let token = pending.pop(); token; token = pending.pop()) {
     const { children, trivia } = branchOf(token);
@@ -99,31 +96,31 @@ const collectComments = (
   return comments.toSorted((a, b) => a.offset - b.offset);
 };
 
-interface LocatedComment {
-  line: number;
-  source: string;
-  // True when other text comes before the comment on its line.
-  trailing: boolean;
-}
-
-const locateComments = (
-  content: string,
-  lineCounter: LineCounter,
+// What each line of the file holds besides its comments. Some of the line
+// breaks Compose knows start no line in an editor, so a comment can have text
+// after it here, or another comment beside it.
+const linesWithoutComments = (
+  { lineCounter, text }: YamlText,
   comments: CST.SourceToken[]
-): LocatedComment[] =>
-  comments.map(({ offset, source }) => {
-    const { line } = lineCounter.linePos(offset);
-    const lineStart = lineCounter.lineStarts[line - 1] ?? 0;
+): string[] => {
+  let kept = "";
+  let end = 0;
 
-    return {
-      line,
-      source,
-      trailing: content.slice(lineStart, offset).trim() !== "",
-    };
-  });
+  for (const { offset, source } of comments) {
+    kept += text.slice(end, offset) + " ".repeat(source.length);
+    end = offset + source.length;
+  }
+
+  kept += text.slice(end);
+
+  return lineCounter.lineStarts.map((start, index) =>
+    kept.slice(start, lineCounter.lineStarts[index + 1]).trim()
+  );
+};
 
 interface LineMap {
-  // The first line below line n that holds content, at index n.
+  // The first line below line n that holds content, at index n. The prologue of
+  // the file holds none, so a comment above it covers the line below it.
   contentAfter: (number | undefined)[];
   // The first line that holds content, not counting the document prologue.
   firstContent: number;
@@ -132,12 +129,9 @@ interface LineMap {
 // A line of the document prologue. `---` and the `%YAML` and `%TAG`
 // directives sit before the first mapping, like the comments in the top
 // block, so they must not end it.
-const PROLOGUE_LINE = /^(?:---(?:[ \t]+#.*)?|%(?:YAML|TAG)[ \t].*)$/u;
+const PROLOGUE_LINE = /^(?:---|%(?:YAML|TAG)[ \t].*)$/u;
 
-const mapContentLines = (
-  lines: string[],
-  commentOnlyLines: Set<number>
-): LineMap => {
+const mapContentLines = (lines: string[]): LineMap => {
   const contentAfter: (number | undefined)[] = [];
   let firstContent = lines.length + 1;
   let below: number | undefined;
@@ -145,9 +139,9 @@ const mapContentLines = (
   for (let line = lines.length; line >= 1; line -= 1) {
     contentAfter[line] = below;
 
-    const text = (lines[line - 1] ?? "").trim();
+    const text = lines[line - 1] ?? "";
 
-    if (text !== "" && !commentOnlyLines.has(line)) {
+    if (text !== "") {
       below = line;
 
       if (!PROLOGUE_LINE.test(text)) {
@@ -156,16 +150,30 @@ const mapContentLines = (
     }
   }
 
+  if (firstContent > lines.length) {
+    return { contentAfter: [], firstContent };
+  }
+
+  for (let line = 1; line < firstContent; line += 1) {
+    contentAfter[line] = firstContent;
+  }
+
   return { contentAfter, firstContent };
 };
 
+interface CommentPlace {
+  line: number;
+  /** The line holds other text. */
+  sharesLine: boolean;
+}
+
 const placeComment = (
   comment: IgnoreComment,
-  { line, trailing }: LocatedComment,
+  { line, sharesLine }: CommentPlace,
   { contentAfter, firstContent }: LineMap
 ): IgnorePlacement => {
   if (comment.form === "file") {
-    return !trailing && line < firstContent
+    return !sharesLine && line < firstContent
       ? { kind: "scope", scope: { kind: "file" } }
       : {
           kind: "refused",
@@ -174,7 +182,7 @@ const placeComment = (
         };
   }
 
-  const target = trailing ? line : contentAfter[line];
+  const target = sharesLine ? line : contentAfter[line];
 
   return target === undefined
     ? {
@@ -184,41 +192,111 @@ const placeComment = (
     : { kind: "scope", scope: { kind: "line", line: target } };
 };
 
-/**
- * Reads the ignore comments of one Compose file from its YAML comments.
- */
-export const readComposeIgnores = (content: string): FileIgnores => {
-  const lineCounter = new LineCounter();
+// The ignore comments inside of one text, at their lines in the Compose file.
+const readInlineIgnores = (
+  written: string,
+  place: ComposeText
+): FileIgnores => {
+  const dockerfile = readInlineOrNull(written);
 
-  const located = locateComments(
-    content,
-    lineCounter,
-    collectComments(content, lineCounter)
-  );
+  if (dockerfile === null) {
+    return { directives: [], warnings: [] };
+  }
 
-  const commentOnlyLines = new Set<number>();
+  const { instructions, text } = dockerfile;
+  const { directives, warnings } = readDockerfileIgnores(text, instructions);
+  const shift = inlineLineShift(text, place);
 
-  for (const { line, trailing } of located) {
-    if (!trailing) {
-      commentOnlyLines.add(line);
+  const lineOf = (line: number): number =>
+    shift === undefined ? place.line : line + shift;
+
+  // The Compose file goes on around the text.
+  const scopeOf = (scope: IgnoreScope): IgnoreScope =>
+    scope.kind === "line"
+      ? { kind: "line", line: lineOf(scope.line) }
+      : {
+          first: place.line,
+          kind: "lines",
+          last: lineOf(place.literalLines ?? 1),
+        };
+
+  return {
+    directives: directives.map((directive) => ({
+      ...directive,
+      line: lineOf(directive.line),
+      scope: scopeOf(directive.scope),
+    })),
+    warnings: warnings.map((warning) => ({
+      ...warning,
+      line: lineOf(warning.line),
+    })),
+  };
+};
+
+const INLINE_KEY = "dockerfile_inline";
+
+const readAllInlineIgnores = (content: string): FileIgnores[] => {
+  if (!content.includes(INLINE_KEY)) {
+    return [];
+  }
+
+  const { documents, lineCounter } = parseComposeYaml(content);
+  const keys = findKeys(documents);
+  // Services can share one text through an alias.
+  const texts = new Set<Scalar<string>>();
+
+  for (const doc of documents) {
+    const targets = findAliasTargets(doc);
+
+    for (const node of nodesOf(doc)) {
+      if (isPair(node) && isText(node.key) && node.key.value === INLINE_KEY) {
+        const text = isNode(node.value)
+          ? resolveNode(node.value, targets)
+          : undefined;
+
+        if (isText(text)) {
+          texts.add(text);
+        }
+      }
     }
   }
 
-  const lineMap = mapContentLines(content.split(LINE_BREAK), commentOnlyLines);
+  return [...texts].map((text) =>
+    readInlineIgnores(text.value, placeText(text, keys.get(text), lineCounter))
+  );
+};
+
+/**
+ * Reads the ignore comments of one Compose file from its YAML comments, and
+ * those of each Dockerfile that it holds.
+ */
+export const readComposeIgnores = (content: string): FileIgnores => {
+  const yaml = toYamlText(content);
+  const comments = collectComments(yaml.text);
+  const lines = linesWithoutComments(yaml, comments);
+  const lineMap = mapContentLines(lines);
   const ignores: FileIgnores = { directives: [], warnings: [] };
 
-  for (const site of located) {
-    const comment = parseIgnoreComment(site.source);
+  for (const { offset, source } of comments) {
+    const comment = parseIgnoreComment(source);
 
     if (comment !== null) {
+      const { line } = yaml.lineCounter.linePos(offset);
+      const place = { line, sharesLine: lines[line - 1] !== "" };
+
       recordIgnore(
         ignores,
         comment,
-        site.line,
-        placeComment(comment, site, lineMap)
+        line,
+        placeComment(comment, place, lineMap)
       );
     }
   }
 
-  return ignores;
+  const all = [ignores, ...readAllInlineIgnores(content)];
+
+  return {
+    directives: all.flatMap(({ directives }) => directives),
+    warnings: all.flatMap(({ warnings }) => warnings),
+  };
 };
