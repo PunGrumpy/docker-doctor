@@ -154,11 +154,36 @@ const clearLeftovers = (target: string): void => {
   }
 };
 
-// Keeps the blocks the file has until the new content is in them, so the old
-// content fits again when the disk is full.
+// The old copy is neither replaced nor back in its place.
+class HalfDoneError extends Error {
+  override readonly name = "HalfDoneError";
+
+  constructor(cause: unknown, message: string) {
+    super(
+      `${cause instanceof Error ? cause.message : String(cause)}. ${message}`,
+      { cause }
+    );
+  }
+}
+
+// Cuts the file only once the new content is in it, so the old content still
+// fits when the disk is full. `writeFileSync` with `r+` does not promise that:
+// Bun 1.3 cuts the file at the end of what it wrote.
 const writeInto = (file: string, content: string | Uint8Array): void => {
-  fs.writeFileSync(file, content, { flag: "r+" });
-  fs.truncateSync(file, Buffer.byteLength(content));
+  const bytes = Buffer.from(content);
+  const opened = fs.openSync(file, "r+");
+
+  try {
+    let written = 0;
+
+    while (written < bytes.length) {
+      written += fs.writeSync(opened, bytes, written);
+    }
+
+    fs.ftruncateSync(opened, bytes.length);
+  } finally {
+    fs.closeSync(opened);
+  }
 };
 
 const overwrite = (file: string, content: string | Uint8Array): void => {
@@ -178,7 +203,15 @@ const overwrite = (file: string, content: string | Uint8Array): void => {
   try {
     writeInto(file, content);
   } catch (error: unknown) {
-    writeInto(file, old);
+    try {
+      writeInto(file, old);
+    } catch {
+      throw new HalfDoneError(
+        error,
+        `${file} is only partly written. Run the command again.`
+      );
+    }
+
     throw error;
   }
 };
@@ -279,18 +312,6 @@ const rememberFile = (file: string): (() => void) => {
   };
 };
 
-// The old copy is neither replaced nor back in its place.
-class HalfDoneError extends Error {
-  override readonly name = "HalfDoneError";
-
-  constructor(cause: unknown, message: string) {
-    super(
-      `${cause instanceof Error ? cause.message : String(cause)}. ${message}`,
-      { cause }
-    );
-  }
-}
-
 const removeOthers = (
   directory: string,
   wanted: ReadonlySet<string>,
@@ -315,9 +336,10 @@ const removeOthers = (
 const withParents = (name: string): string[] =>
   name === "." ? [] : [name, ...withParents(path.dirname(name))];
 
-// Every new file is complete beside the old one before the first takes its
-// place, and a failure puts the old ones back. Only a kill in between can
-// leave some old and some new files, each of them whole.
+// Only for a directory that cannot be swapped. This promises no more than a
+// plain copy does: a failure or a kill can leave old and new files mixed, and
+// a file cut short where nothing can be written beside it. Staging the files
+// and putting the old ones back only makes that rare.
 const updateInPlace = (target: string, files: NewFiles): void => {
   const wasThere = exists(target);
   const staged: { file: string; next: StagedFile }[] = [];
@@ -349,12 +371,14 @@ const updateInPlace = (target: string, files: NewFiles): void => {
       remove(target);
     }
 
+    const cause = error instanceof HalfDoneError ? error.cause : error;
+
     throw isMixed && wasThere
       ? new HalfDoneError(
-          error,
+          cause,
           `${target} now has old and new files. Run the command again.`
         )
-      : error;
+      : cause;
   } finally {
     for (const { next } of staged) {
       next.discard();
@@ -510,9 +534,9 @@ const holdSignals = async (work: () => void): Promise<void> => {
 
 /**
  * Replaces the directory `target` with `files`. The new directory is complete
- * before it takes the place of the old one, so a run that stops or fails half
- * way leaves one whole copy. Where a directory cannot be renamed, its files
- * are replaced one by one.
+ * before it takes the place of the old one, so a failure leaves one whole
+ * copy. Only where a directory cannot be renamed are its files replaced one by
+ * one, and there a failure can leave a mix. A full disk is never a reason to.
  */
 export const replaceDirectory = async (
   target: string,

@@ -91,7 +91,12 @@ const errorOf = async (promise: Promise<unknown>): Promise<string> => {
 const OLD = { "SKILL.md": "old", "references/gone.md": "old" };
 const NEW = { "SKILL.md": "new", "references/explain.md": "new" };
 
-type FileCall = "chmodSync" | "mkdirSync" | "renameSync" | "writeFileSync";
+type FileCall =
+  | "chmodSync"
+  | "mkdirSync"
+  | "renameSync"
+  | "writeFileSync"
+  | "writeSync";
 
 interface WatchedCall {
   call: FileCall;
@@ -112,6 +117,9 @@ class CodedError extends Error {
 
 const HALF_WRITTEN = new Set(["EIO", "ENOSPC"]);
 
+const breaksOff = (error: unknown): error is CodedError =>
+  error instanceof CodedError && HALF_WRITTEN.has(error.code);
+
 // Runs `before` ahead of each of these calls that `run` makes, and lets it
 // fail them by throwing. `run` does all of its work before it first waits, so
 // the calls are watched only until it returns.
@@ -120,6 +128,7 @@ const watchCalls = async (
   run: () => Promise<void>
 ): Promise<void> => {
   const real = { ...fs };
+  const openFiles = new Map<number, string>();
   let isWatching = true;
 
   const watch = (call: FileCall, file: string, fits = false): void => {
@@ -149,17 +158,11 @@ const watchCalls = async (
       real.renameSync(from, to);
     }),
     spyOn(fs, "writeFileSync").mockImplementation((file, content, options) => {
-      const old = real.statSync(String(file), { throwIfNoEntry: false });
-
-      const fits =
-        Bun.deepEquals(options, { flag: "r+" }) &&
-        (old?.size ?? 0) >= Buffer.byteLength(content);
-
       try {
-        watch("writeFileSync", String(file), fits);
+        watch("writeFileSync", String(file));
       } catch (error: unknown) {
         // A write that breaks off has written the start by then.
-        if (error instanceof CodedError && HALF_WRITTEN.has(error.code)) {
+        if (breaksOff(error)) {
           real.writeFileSync(file, "h", options);
         }
 
@@ -168,6 +171,41 @@ const watchCalls = async (
 
       real.writeFileSync(file, content, options);
     }),
+    spyOn(fs, "openSync").mockImplementation((file, flags) => {
+      const opened = real.openSync(file, flags);
+      openFiles.set(opened, String(file));
+
+      return opened;
+    }),
+    // Only an old file is written through a descriptor. Each call writes one
+    // byte, as a write may stop short.
+    spyOn(fs, "writeSync").mockImplementation(
+      (
+        opened: number,
+        content: string | NodeJS.ArrayBufferView,
+        offset?: number | null
+      ): number => {
+        const bytes = ArrayBuffer.isView(content)
+          ? content
+          : Buffer.from(content);
+
+        try {
+          watch(
+            "writeSync",
+            openFiles.get(opened) ?? "",
+            real.fstatSync(opened).size >= bytes.byteLength
+          );
+        } catch (error: unknown) {
+          if (breaksOff(error)) {
+            real.writeSync(opened, "h");
+          }
+
+          throw error;
+        }
+
+        return real.writeSync(opened, bytes, offset ?? 0, 1);
+      }
+    ),
   ];
 
   let running: Promise<void>;
@@ -218,9 +256,11 @@ const PLACES = [
   },
   {
     name: "read-only folder",
-    refuses: ({ call, file, fits }: WatchedCall) => {
+    refuses: ({ call, file }: WatchedCall) => {
       const isInside = `${file}${path.sep}`.startsWith(target + path.sep);
-      const isAllowed = fits || (call === "mkdirSync" && isInside);
+
+      const isAllowed =
+        call === "writeSync" || (call === "mkdirSync" && isInside);
 
       return isAllowed ? null : "EACCES";
     },
@@ -248,7 +288,8 @@ const failCalls = (random: () => number) => {
 
     // Nothing can put a file back on a disk that takes no write at all, but a
     // full one takes what fits in the file.
-    const canLast = call !== "writeFileSync" || (code === "ENOSPC" && !fits);
+    const isWrite = call === "writeFileSync" || call === "writeSync";
+    const canLast = !isWrite || (code === "ENOSPC" && !fits);
 
     return lasts && call === failing && canLast;
   };
@@ -344,25 +385,79 @@ describe("when a call fails", () => {
     }
   );
 
-  test("a full disk still has room for the old content", async () => {
-    write(target, OLD);
+  // One case for each way the files get there.
+  test.each([
+    {
+      fills: ({ call }: WatchedCall) => call === "writeFileSync",
+      name: "the new copy",
+      refuses: () => null,
+    },
+    {
+      fills: ({ call, file }: WatchedCall) =>
+        call === "writeFileSync" && file.startsWith(target + path.sep),
+      name: "a file beside the old one",
+      refuses: ({ call, file }: WatchedCall) =>
+        call === "renameSync" && file === target ? "EXDEV" : null,
+    },
+    {
+      fills: ({ call, fits }: WatchedCall) => call === "writeSync" && !fits,
+      name: "the old file itself",
+      refuses: ({ call }: WatchedCall) =>
+        call === "writeFileSync" ? "EACCES" : null,
+    },
+  ])(
+    "a disk too full for $name keeps the old files",
+    async ({ fills, refuses }) => {
+      write(target, OLD);
+      let filled = 0;
+
+      const error = await errorOf(
+        watchCalls(
+          (watched) => {
+            const refused = refuses(watched);
+
+            if (refused !== null) {
+              throw new CodedError(refused, watched.call);
+            }
+
+            if (fills(watched)) {
+              filled += 1;
+              throw new CodedError("ENOSPC", watched.call);
+            }
+          },
+          async () => {
+            await replaceDirectory(target, toFiles({ "SKILL.md": "longer" }));
+          }
+        )
+      );
+
+      expect(error).toContain("ENOSPC");
+      // A full disk is no reason to try another way.
+      expect(filled).toBe(1);
+      expect(files(target)).toEqual(OLD);
+      expect(fs.readdirSync(skills)).toEqual(["docker-doctor"]);
+    }
+  );
+
+  test("says so when a file stays partly written", async () => {
+    const file = path.join(temp, "workflow.yml");
+    fs.writeFileSync(file, "old");
 
     const error = await errorOf(
       watchCalls(
-        ({ call, file, fits }) => {
-          if (call === "writeFileSync" && !fits) {
-            const isOldFile = file === path.join(target, "SKILL.md");
-            throw new CodedError(isOldFile ? "ENOSPC" : "EACCES", call);
+        ({ call }) => {
+          if (call === "writeFileSync" || call === "writeSync") {
+            throw new CodedError(call === "writeSync" ? "EIO" : "EACCES", call);
           }
         },
         async () => {
-          await replaceDirectory(target, toFiles({ "SKILL.md": "longer" }));
+          await replaceFile(file, "new");
         }
       )
     );
 
-    expect(error).toContain("ENOSPC");
-    expect(files(target)).toEqual(OLD);
+    expect(error).toContain("EIO");
+    expect(error).toContain(`${file} is only partly written.`);
   });
 
   test("says where the old files are when they cannot be put back", async () => {
