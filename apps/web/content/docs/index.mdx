@@ -45,7 +45,17 @@ Works with any project that uses Docker.
 
 ## Quick example
 
-A scan of a small project with a misordered install:
+This Dockerfile installs its packages after it copies the source:
+
+```dockerfile
+FROM node:22-slim
+WORKDIR /app
+COPY . .
+RUN npm ci
+CMD ["node", "server.js"]
+```
+
+Scan the directory that holds it:
 
 ```bash
 npx @docker-doctor/cli@latest

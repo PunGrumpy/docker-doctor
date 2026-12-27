@@ -1,54 +1,25 @@
-# Remotion video
+# Docker Doctor videos
 
-<p align="center">
-  <a href="https://github.com/remotion-dev/logo">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="https://github.com/remotion-dev/logo/raw/main/animated-logo-banner-dark.apng">
-      <img alt="Animated Remotion Logo" src="https://github.com/remotion-dev/logo/raw/main/animated-logo-banner-light.gif">
-    </picture>
-  </a>
-</p>
+[Remotion](https://www.remotion.dev/docs/the-fundamentals) compositions for the release videos.
 
-Welcome to your Remotion project!
+Install from the repository root with `bun install`, then run these commands in this folder.
 
-## Commands
-
-**Install Dependencies**
+Start the preview:
 
 ```console
-npm i
+$ bun run dev
 ```
 
-**Start Preview**
+List the compositions:
 
 ```console
-npm run dev
+$ bun x remotion compositions
 ```
 
-**Render video**
+Render one of them:
 
 ```console
-npx remotion render
+$ bun x remotion render DockerDoctor
 ```
 
-**Upgrade Remotion**
-
-```console
-npx remotion upgrade
-```
-
-## Docs
-
-Get started with Remotion by reading the [fundamentals page](https://www.remotion.dev/docs/the-fundamentals).
-
-## Help
-
-We provide help on our [Discord server](https://discord.gg/6VzzNDwUwV).
-
-## Issues
-
-Found an issue with Remotion? [File an issue here](https://github.com/remotion-dev/remotion/issues/new).
-
-## License
-
-Note that for some entities a company license is needed. [Read the terms here](https://github.com/remotion-dev/remotion/blob/main/LICENSE.md).
+Some companies need a license to use Remotion. Its [license](https://github.com/remotion-dev/remotion/blob/main/LICENSE.md) says which.
