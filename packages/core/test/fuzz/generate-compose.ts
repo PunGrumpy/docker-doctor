@@ -67,7 +67,7 @@ const COMMANDS = [
   "gateway run --verify-signatures=false",
   "--block-secrets=false --allow-unauthenticated",
   "-allowPOST=.*",
-  "server --password=hunter2hunter",
+  "server --password fakevalue1",
 ];
 
 const USERS = ["root", "0", "0:0", "1000:1000", "node"];
