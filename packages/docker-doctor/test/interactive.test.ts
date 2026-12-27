@@ -326,9 +326,9 @@ describe("prompts in CI", () => {
 const AGENT_COMMANDS = ["claude", "codex", "cursor-agent"];
 
 // Records its own name and its arguments, one per line, in the directory it
-// starts in.
+// starts in, and the mode of the terminal it gets.
 const FAKE_AGENT =
-  '#!/bin/sh\nprintf "%s\\n" "$(basename "$0")" "$@" > launched.txt\n';
+  '#!/bin/sh\nprintf "%s\\n" "$(basename "$0")" "$@" > launched.txt\nstty -a > terminal.txt\n';
 
 // Picks Claude Code in the menu and answers the launch question. The home
 // and the project are temporary, so no real skill directory is touched.
@@ -365,7 +365,10 @@ const answerLaunchPrompt = async (keys: readonly string[]) => {
       ]
     );
 
+    const mode = path.join(project, "terminal.txt");
+
     return {
+      agentTerminal: fs.existsSync(mode) ? fs.readFileSync(mode, "utf-8") : "",
       launched: fs.existsSync(marker)
         ? fs.readFileSync(marker, "utf-8").split("\n")
         : null,
@@ -509,7 +512,10 @@ describe("agent handoff", () => {
   test(
     "y at the launch question starts the agent with the prompt",
     async () => {
-      const { launched, output } = await answerLaunchPrompt(["y", "\r"]);
+      const { agentTerminal, launched, output } = await answerLaunchPrompt([
+        "y",
+        "\r",
+      ]);
 
       expect(output).toMatch(LAUNCH_PROMPT);
       expect(output).not.toContain("Agent prompt");
@@ -518,6 +524,9 @@ describe("agent handoff", () => {
         "--dangerously-skip-permissions",
       ]);
       expect(launched?.[2]).toContain("Docker Doctor issues");
+      // Raw mode shows both with a minus sign.
+      expect(agentTerminal).toMatch(/ icanon /u);
+      expect(agentTerminal).toMatch(/ echo /u);
     },
     TEST_TIMEOUT_MS
   );

@@ -2,6 +2,7 @@ import { afterAll, beforeAll, expect, mock, spyOn, test } from "bun:test";
 
 import { runPostScanSteps } from "../src/post-scan";
 import type { PostScanActions } from "../src/post-scan";
+import { askMultiSelect } from "../src/prompts";
 import { QuestionTerminal } from "../src/question-terminal";
 import { createFakeTerminal, replyFrom, settle } from "./fake-terminal";
 import type { FakeTerminal } from "./fake-terminal";
@@ -26,6 +27,8 @@ const pressAll = (fake: FakeTerminal, keys: readonly string[]): void => {
 const start = async (rootDir = "/home/someone/shop", answersQueries = true) => {
   const fake = createFakeTerminal({ answersQueries, columns: 200 });
   const done: string[] = [];
+  // What the agent finds when it starts.
+  const handedOver: object[] = [];
   const results: boolean[] = [];
 
   const note = async <T>(action: string, result: T): Promise<T> => {
@@ -37,7 +40,13 @@ const start = async (rootDir = "/home/someone/shop", answersQueries = true) => {
   const actions: PostScanActions = {
     copyToClipboard: async () => await note("clipboard", true),
     detectLaunchableAgents: () => ["claude-code"],
-    launchAgent: async () => await note("launch", true),
+    launchAgent: async () => {
+      const { cursorShown, marksPastes, rawMode } = fake.state;
+      const listeners = fake.listeners();
+      handedOver.push({ cursorShown, listeners, marksPastes, rawMode });
+
+      return await note("launch", true);
+    },
     loadSkillInstall: async () =>
       await Promise.resolve({
         agentDisplayName: () => "Claude Code",
@@ -70,6 +79,7 @@ const start = async (rootDir = "/home/someone/shop", answersQueries = true) => {
     },
     done,
     fake,
+    handedOver,
     results,
   };
 };
@@ -132,6 +142,68 @@ test("a folder name cannot redraw the launch question", async () => {
   expect(fake.state.lastQuestion).toContain(
     "in /home/someone/shop [2J and more?"
   );
+});
+
+test("the agent gets the terminal as it was before the command", async () => {
+  const { ask, fake, handedOver } = await start();
+
+  ask();
+  await fake.readAll();
+  await fake.hit(...STEPS.flatMap((step) => step.keys));
+
+  expect(handedOver).toEqual([
+    { cursorShown: true, listeners: 0, marksPastes: false, rawMode: false },
+  ]);
+});
+
+// A key held for 5 s repeats every 33 ms.
+const HELD_ENTER = Array.from({ length: 152 }, () => ENTER);
+
+// What Enter alone may set off from the menu. The files are in
+// .docker-doctor/.
+const HARMLESS = new Set(["report files", "clipboard"]);
+
+test.each(STEPS.map((step, i) => [step.question, i] as const))(
+  "Enter held down from %j on writes no workflow and starts no agent",
+  async (_question, i) => {
+    const { ask, done, fake, results } = await start();
+
+    ask();
+    await fake.readAll();
+    await fake.hit(...STEPS.slice(0, i).flatMap((step) => step.keys));
+    const doneBefore = done.length;
+    await fake.hit(...HELD_ENTER);
+
+    expect(
+      done.slice(doneBefore).filter((action) => !HARMLESS.has(action))
+    ).toEqual([]);
+    expect(results).toEqual([true]);
+  }
+);
+
+test("Enter held down at install picks only what was ticked", async () => {
+  const fake = createFakeTerminal();
+  const terminal = new QuestionTerminal(fake.io);
+  const answers: number[][] = [];
+
+  const ask = async (): Promise<void> => {
+    answers.push(
+      await askMultiSelect(
+        "Agents?",
+        ["Claude Code", "Codex", "Cursor"].map((label) => ({
+          label,
+          selected: label === "Codex",
+        })),
+        terminal
+      )
+    );
+  };
+
+  void ask();
+  await fake.readAll();
+  await fake.hit(...HELD_ENTER);
+
+  expect(answers).toEqual([[1]]);
 });
 
 test.each([
