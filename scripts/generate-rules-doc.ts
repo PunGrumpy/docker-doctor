@@ -17,6 +17,8 @@ import path from "node:path";
 import { parseCompose } from "../packages/core/src/parsers/compose-parser";
 import { parseDockerfileDirectives } from "../packages/core/src/parsers/dockerfile-directives";
 import { parseDockerfile } from "../packages/core/src/parsers/dockerfile-parser";
+import { noUnsafeComposeBuild } from "../packages/core/src/rules/compose-builds";
+import { noRootServiceUser } from "../packages/core/src/rules/compose-user";
 import {
   allComposeRules,
   allDockerfileRules,
@@ -72,6 +74,15 @@ const AUTOGEN_HEADER =
 
 const ruleSlug = (rule: RuleDefinition): string =>
   rule.key.replace("docker-doctor/", "");
+
+// Dockerfile rules that also judge the settings of a Compose service.
+const SHARED_RULE_KEYS = new Set([
+  noRootServiceUser.key,
+  noUnsafeComposeBuild.key,
+]);
+
+const isDockerfileRule = (rule: RuleDefinition): boolean =>
+  allDockerfileRules.some(({ key }) => key === rule.key);
 
 const rulesByCategory = (category: RuleCategory): RuleDefinition[] =>
   allRules.filter((rule) => rule.category === category);
@@ -169,8 +180,12 @@ const exampleDiagnostic = (
 const buildRulePage = (rule: RuleDefinition): string => {
   const content = rulePageContent[rule.key];
 
-  const appliesTo =
-    rule.category === "Compose" ? "Docker Compose files" : "Dockerfiles";
+  const appliesTo = [
+    ...(isDockerfileRule(rule) ? ["Dockerfiles"] : []),
+    ...(isDockerfileRule(rule) && !SHARED_RULE_KEYS.has(rule.key)
+      ? []
+      : ["Docker Compose files"]),
+  ].join(" and ");
 
   const diagnostic = exampleDiagnostic(
     rule,
