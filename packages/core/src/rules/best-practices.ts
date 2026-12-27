@@ -21,8 +21,8 @@ import type {
   DockerfileRule,
   RuleCategory,
 } from "../types/index";
-import { buildOptions } from "./build-options";
 import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
+import { buildOptions } from "./final-image";
 import {
   isApt,
   packageOptionWidth,

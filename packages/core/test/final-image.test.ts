@@ -103,3 +103,183 @@ ${setting}
     expect(findings.some(({ rule }) => rule.endsWith(ROOT))).toBe(isReported);
   });
 });
+
+const service = (name: string, ...settings: string[]): string =>
+  [`  ${name}:`, ...settings.map((setting) => `    ${setting}`)].join("\n");
+
+// The findings of the rule in the Dockerfile, as the CLI adds them up.
+const linesOf = (
+  rule: string,
+  dockerfile: readonly string[],
+  ...files: string[]
+): number[] => {
+  const file = "Dockerfile";
+  const instructions = parseDockerfile(dockerfile.join("\n"));
+
+  const built = runComposeFiles(
+    files.map((content, index) => ({
+      compose: readComposeFile(content, `${index}/compose.yaml`),
+      file: index === 0 ? "compose.yaml" : `${index}/compose.yaml`,
+      locate: createComposeLocator(content),
+    })),
+    { dockerfiles: new Map([[file, { instructions }]]) }
+  );
+
+  return [
+    ...runDockerfileRules(instructions, file, [file]),
+    ...(built.get(file) ?? []),
+  ].flatMap((finding) =>
+    finding.rule === `docker-doctor/${rule}` ? [finding.line ?? 0] : []
+  );
+};
+
+const project = (...services: string[]): string =>
+  ["services:", ...services, ""].join("\n");
+
+type Case = [name: string, ...files: string[]];
+
+const BUILD = "build: .";
+const COMMAND = "command: /tool";
+const RUN_TOOL = service("run", "image: acme/tool:1", COMMAND);
+const EXTENDS = "extends: { file: common.yaml, service: x }";
+
+const inlineRunsAsRoot = (...services: string[]): boolean => {
+  const content = project(...services);
+
+  const [findings = []] = runComposeFiles([
+    {
+      compose: readComposeFile(content, "compose.yaml"),
+      file: "compose.yaml",
+    },
+  ]).values();
+
+  return findings.some(({ rule }) => rule.endsWith("/no-root-user"));
+};
+
+describe("an image of files that Compose may start", () => {
+  const FILES = ["FROM scratch", "COPY tool /tool"];
+
+  const MAY_START: Case[] = [
+    ["its service", project(service("a", BUILD, COMMAND))],
+    [
+      "a service that extends another file",
+      project(service("a", BUILD, EXTENDS)),
+    ],
+    ["another file alone", project(service("a", EXTENDS))],
+    [
+      "a service that extends one of the same file, which extends another file",
+      project(service("a", BUILD, "extends: b"), service("b", EXTENDS)),
+    ],
+    [
+      "another service with its image",
+      project(service("build", BUILD, "image: acme/tool:1"), RUN_TOOL),
+    ],
+    [
+      "another service with a tag of the build",
+      project(
+        service("build", "build: { context: ., tags: [acme/tool:1] }"),
+        RUN_TOOL
+      ),
+    ],
+    ["a service with an image that nothing here builds", project(RUN_TOOL)],
+    [
+      "a service of another project",
+      project(service("build", BUILD, "image: acme/tool:1")),
+      project(RUN_TOOL),
+    ],
+    [
+      "a context that only the environment knows",
+      project(service("a", `build: \${CTX}`, COMMAND)),
+    ],
+    [
+      "a Dockerfile that only the environment knows",
+      project(
+        service("a", `build: { context: ., dockerfile: "\${F}" }`, COMMAND)
+      ),
+    ],
+    [
+      "a context outside of the scan",
+      project(service("a", "build: https://example.com/a.git", COMMAND)),
+    ],
+    [
+      "a file that is not in the scan",
+      project(service("a", "build: ./link", COMMAND)),
+    ],
+    [
+      "a step before the service",
+      project(service("a", BUILD, `pre_start: [{ ${COMMAND} }]`)),
+    ],
+    ["an included file", `include: [b.yaml]\n${project(service("a", BUILD))}`],
+    ["an included file alone", "include: [b.yaml]\n"],
+    [
+      "an addition to a service of another file",
+      project(service("a", "user: root")),
+    ],
+  ];
+
+  test.each(MAY_START)("runs as root with %s", (_name, ...files) => {
+    expect(linesOf("no-root-user", FILES, ...files)).toEqual([1]);
+  });
+
+  const STARTS_NOTHING: Case[] = [
+    ["no service"],
+    ["its service", project(service("a", BUILD))],
+    [
+      "a service that takes the command away",
+      project(service("a", BUILD, "command: null")),
+    ],
+    [
+      "another service that names no command",
+      project(service("build", BUILD), service("db", "image: postgres:17")),
+    ],
+    [
+      "a command in the image of another Dockerfile",
+      project(
+        service("build", BUILD),
+        service(
+          "b",
+          "image: acme/b:1",
+          "build: { dockerfile_inline: FROM b:1 }"
+        ),
+        service("c", "image: acme/b:1", COMMAND)
+      ),
+    ],
+    [
+      "a service that extends one of the same file",
+      project(service("a", "extends: b"), service("b", BUILD)),
+    ],
+  ];
+
+  test.each(STARTS_NOTHING)("runs nothing with %s", (_name, ...files) => {
+    expect(linesOf("no-root-user", FILES, ...files)).toEqual([]);
+  });
+
+  test("runs what a named context puts in the place of its base", () => {
+    const stages = [
+      "FROM scratch AS base",
+      "COPY a /",
+      "FROM base",
+      "COPY b /",
+    ];
+
+    const contexts =
+      "build: { context: ., additional_contexts: { base: ../base } }";
+
+    expect(
+      linesOf("no-root-user", stages, project(service("a", contexts)))
+    ).toEqual([3]);
+  });
+
+  test("can be the text of a service", () => {
+    const text = `build: { dockerfile_inline: "FROM scratch\\nCOPY a /" }`;
+
+    expect(inlineRunsAsRoot(service("a", text, "image: a:1"))).toBe(false);
+    expect(inlineRunsAsRoot(service("a", text, EXTENDS))).toBe(true);
+    expect(
+      inlineRunsAsRoot(
+        service("a", text, "image: a:1"),
+        service("b", "image: a:1", COMMAND)
+      )
+    ).toBe(true);
+  });
+});

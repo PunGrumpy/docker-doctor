@@ -108,6 +108,8 @@ export interface DockerfileRule extends RuleDefinition {
       build?: DockerfileBuild;
       directives?: DockerfileDirectives;
       projectFiles?: string[];
+      /** Undefined when no Compose file says anything about the image. */
+      use?: DockerfileUse;
     }
   ) => Diagnostic[];
 }
@@ -151,6 +153,15 @@ export interface ComposeText {
   literalLines?: number;
 }
 
+/**
+ * What the Compose files of the scan may do with the image of a Dockerfile.
+ * It counts as true when the scan cannot tell.
+ */
+export interface DockerfileUse {
+  /** Whether a container may start with a `command` or an `entrypoint`. */
+  setsCommand: boolean;
+}
+
 /** How a Compose service builds a Dockerfile. */
 export interface DockerfileBuild {
   /** Null for a value that only the environment knows. */
@@ -162,8 +173,6 @@ export interface DockerfileBuild {
    */
   contexts: ReadonlyMap<string, string | null>;
   service: string;
-  /** Whether the service says what to start, with `command` or `entrypoint`. */
-  setsCommand: boolean;
   target?: string;
 }
 

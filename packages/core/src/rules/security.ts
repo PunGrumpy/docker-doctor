@@ -28,20 +28,17 @@ import {
   resolvesToNoReference,
 } from "../parsers/image-ref";
 import type { Stage, StageWord } from "../parsers/stage-words";
-import {
-  imageBelow,
-  namesCommand,
-  resolveStages,
-} from "../parsers/stage-words";
+import { imageBelow, resolveStages } from "../parsers/stage-words";
 import { hasText } from "../text";
 import type {
   Diagnostic,
   DockerfileInstruction,
   DockerfileRule,
 } from "../types/index";
-import { buildOptions } from "./build-options";
 import { createDiagnostic } from "./create-diagnostic";
 import { readEnvFacts } from "./env-scopes";
+import type { RuleContext } from "./final-image";
+import { buildOptions, mayStart } from "./final-image";
 
 const ROOT_USER_RE = /^(?:root|[+-]?0+)$/iu;
 
@@ -80,8 +77,6 @@ const NONROOT_IMAGE_FAMILIES = [
 const defaultsToNonroot = (image: string): boolean =>
   NONROOT_IMAGE_FAMILIES.some((isFamily) => isFamily(image));
 
-type RuleContext = Parameters<DockerfileRule["check"]>[2];
-
 // The image that a named context of the build puts in the place of this one. Null for
 // one that nobody knows, and undefined when the build takes the image as written.
 const replacementOf = (
@@ -111,7 +106,7 @@ const knownImageBelow = (
 };
 
 const runsAsRoot = (stage: Stage, context: RuleContext): boolean => {
-  if (!namesCommand(stage) && context?.build?.setsCommand !== true) {
+  if (!mayStart(stage, context)) {
     return false;
   }
 
