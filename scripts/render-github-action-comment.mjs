@@ -156,9 +156,16 @@ const escapeMarkdown = (text) =>
 const WORD_SPLIT_RE = /(?<space>\s+)/u;
 const LINKABLE_WORD_RE = /[@#]|:\/\/|www\.|\bgh-\d/iu;
 
+// Markdown takes one space off each end when a code span has both, so such a
+// text gets one more.
 /** @type {(value: unknown) => string} */
-const codeSpan = (value) =>
-  `\`${stripInvisible(value).replaceAll("`", "'") || " "}\``;
+const codeSpan = (value) => {
+  const text = stripInvisible(value).replaceAll("`", "'") || " ";
+
+  return text.startsWith(" ") && text.endsWith(" ") && text.trim() !== ""
+    ? `\` ${text} \``
+    : `\`${text}\``;
+};
 
 /** @type {(value: unknown) => string} */
 const cellCodeSpan = (value) =>
@@ -319,12 +326,13 @@ const isValidReport = (parsed) =>
   hasValidScore(parsed) &&
   isValidProject(parsed.project);
 
-/** @type {(entry: Record<string, unknown>, field: string) => string} */
-const textField = (entry, field) => {
+// An object has no text to show, and String() throws on {"toString": null}.
+/** @type {(value: unknown) => string} */
+const toText = (value) => {
   /** @type {unknown} */
-  const value = entry[field] ?? "";
+  const text = isObject(value) ? "" : (value ?? "");
 
-  return String(value);
+  return String(text);
 };
 
 // Reports from CLIs older than schema 4 have no `failures`; they render as
@@ -340,8 +348,8 @@ const normalizeFailures = (failures) => {
     const entry = isObject(failure) ? failure : {};
 
     return {
-      file: textField(entry, "file"),
-      message: textField(entry, "message"),
+      file: toText(entry.file),
+      message: toText(entry.message),
     };
   });
 };
@@ -352,14 +360,14 @@ const normalizeFailures = (failures) => {
 const normalizeDiagnostic = (diagnostic) => {
   /** @type {Record<string, unknown>} */
   const entry = isObject(diagnostic) ? diagnostic : {};
-  const line = Number(entry.line);
-  const severity = String(entry.severity);
+  const line = Number(toText(entry.line));
+  const severity = toText(entry.severity);
 
   return {
-    file: textField(entry, "file"),
+    file: toText(entry.file),
     line: Number.isSafeInteger(line) && line > 0 ? line : undefined,
-    message: textField(entry, "message"),
-    rule: textField(entry, "rule"),
+    message: toText(entry.message),
+    rule: toText(entry.rule),
     severity: Object.hasOwn(SEVERITY_RANK, severity) ? severity : "info",
   };
 };
@@ -379,8 +387,8 @@ export const readReportText = (text) => {
       diagnostics: parsed.diagnostics.map(normalizeDiagnostic),
       failures: normalizeFailures(parsed.failures),
       project: {
-        composeFiles: parsed.project.composeFiles.map(String),
-        dockerfiles: parsed.project.dockerfiles.map(String),
+        composeFiles: parsed.project.composeFiles.map(toText),
+        dockerfiles: parsed.project.dockerfiles.map(toText),
       },
     };
   } catch {

@@ -438,7 +438,7 @@ const PIECES = [
   "Dockerfile",
 ];
 
-const NOT_STRINGS = [null, 7, {}, [], true, undefined];
+const NOT_STRINGS = [null, 7, { toString: null }, [], true, undefined];
 const SEVERITIES = ["error", "warning", "info", "constructor", null];
 const LINES = [1, 40, 0, -1, null, "1](//x.test)", undefined];
 
@@ -484,8 +484,10 @@ const OWN_MARKDOWN = [
   /\\[\\*_~$|[\]]/gu,
   /!?\[[^[\]]*\]\(https:\/\/(?:github\.com|docker-doctor\.vercel\.app)[^()\s]*\)/gu,
   /<!-- docker-doctor:summary -->/gu,
-  /<\/?(?:details|summary|sub|a|code|relative-time)(?: open)?>/gu,
-  /<(?:a href|relative-time datetime)="[^"<>]*">/gu,
+  /^<\/?details(?: open)?>$/gu,
+  /^<summary>\d+ issues?<\/summary>$/gu,
+  /<relative-time datetime="[^"<>]*">[^<]*<\/relative-time>/gu,
+  /^<sub>Scanned by <a href="[^"<>]*">Docker Doctor<\/a> for commit <code>\w*<\/code>\.<\/sub>$/gu,
   /\*\*(?:Score:|\d+ files? could not be analyzed\.)?\*\*/gu,
   /^\| :---.*/gu,
 ];
@@ -706,6 +708,18 @@ describe("untrusted report fields", () => {
     expect(body).toContain("| [`app/[id]\\|<b>/Dockerfile`](");
     expect(body).toContain("**`app/[id]|<b>/Dockerfile`**");
     expect(body).toContain(" [`app/[id]|<b>/Dockerfile:1`](");
+  });
+
+  test("spaces at both ends of a file name stay in its code span", () => {
+    const file = " a.dockerfile ";
+
+    const { body } = render(
+      {},
+      makeReport({ project: { composeFiles: [], dockerfiles: [file] } })
+    );
+
+    // Markdown takes one space off each end of a code span.
+    expect(body).toContain("| [`  a.dockerfile  `](");
   });
 
   test("no report breaks out of the table, a link or a code span", () => {
