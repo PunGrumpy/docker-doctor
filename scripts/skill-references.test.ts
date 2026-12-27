@@ -175,6 +175,20 @@ test("the skills that describe a scan quote only flags the scan has", () => {
   ).toEqual([]);
 });
 
+test("the docker-doctor skill names the node the kit ships", () => {
+  const [named = ""] = matches(
+    read("skills/docker-doctor/SKILL.md"),
+    /kit ships one at `(?<file>[^`]+)`/gu
+  );
+
+  const dockerfile = read("kits/docker-doctor/docker-doctor.dockerfile");
+
+  expect(matches(dockerfile, /^exec (?<file>\S+)/gmu)).toEqual([named]);
+  expect(matches(dockerfile, /^COPY --from=node \S+ (?<file>\S+)$/gmu)).toEqual(
+    [named]
+  );
+});
+
 test("the docker-author tables map each default to rules that exist", () => {
   const known = new Set(
     allRules.map(({ key }) => key.slice("docker-doctor/".length))
