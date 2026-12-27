@@ -149,3 +149,31 @@ export const fillVariables = (
  */
 export const resolveHostVariables = (text: string): string =>
   fillVariables(text, substitute, "$$");
+
+const DRIVE_PATH = /^[A-Za-z]:[\\/][^:]*$/u;
+
+/**
+ * An entry such as `HOST:CONTAINER` with each default that holds a colon in
+ * place. Compose fills in the variables before it splits an entry, so in
+ * `${BIND:-127.0.0.1:8080}:80` the default names two parts.
+ */
+export const fillSplitDefaults = (entry: string): string =>
+  entry.includes("{")
+    ? fillVariables(
+        entry,
+        (name, operator, word, written) => {
+          if (
+            operator.endsWith("-") &&
+            word.includes(":") &&
+            !DRIVE_PATH.test(word)
+          ) {
+            return word;
+          }
+
+          return operator + word === ""
+            ? written
+            : `\${${name}${operator}${word}}`;
+        },
+        "$$"
+      )
+    : entry;
