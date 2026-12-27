@@ -358,6 +358,10 @@
   .dark .shiki span {
     color: var(--shiki-dark);
   }
+  /* The theme's comment grey is 3.5:1 on the dark card. */
+  .dark .shiki span[style*="--shiki-dark:#6a737d"] {
+    color: #8b949e;
+  }
 }
 
 @layer base {
