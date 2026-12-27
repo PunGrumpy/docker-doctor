@@ -9,8 +9,9 @@ import {
   readGlobalScope,
   setEnv,
 } from "./build-scope";
+import { collectStages } from "./build-stages";
 import type { Scope, Word } from "./expand-word";
-import { isScratch, parseFromArgs, resolveFromVariables } from "./image-ref";
+import { isScratch } from "./image-ref";
 import { toTriggerInstruction } from "./onbuild-trigger";
 
 export interface StageWord {
@@ -121,56 +122,51 @@ const runInstruction = (
   }
 };
 
-const splitStages = (
+const openStage = (
+  written: Pick<OpenStage, "base" | "instructions" | "line">,
+  name?: string,
+  parent?: OpenStage
+): OpenStage => {
+  const stage: OpenStage = {
+    ...written,
+    adds: [],
+    children: [],
+    keywords: new Set(),
+    name,
+    parent,
+  };
+
+  parent?.children.push(stage);
+
+  return stage;
+};
+
+const openStages = (
   instructions: readonly DockerfileInstruction[],
-  globalScope: Scope,
   options: BuildOptions
 ): OpenStage[] => {
   const stages: OpenStage[] = [];
-  const stagesByName = new Map<string, OpenStage>();
 
-  const openStage = (line: number, base = "", name?: string): void => {
-    const parent = stagesByName.get(base.toLowerCase());
+  for (const written of collectStages(instructions, options)) {
+    const { base, from, instructions: own, name, parent } = written;
 
-    const stage: OpenStage = {
-      adds: [],
-      base,
-      children: [],
-      instructions: [],
-      keywords: new Set(),
-      line,
-      name,
-      parent,
-    };
+    stages.push(
+      openStage(
+        { base, instructions: own, line: from.line },
+        name ?? undefined,
+        stages[parent]
+      )
+    );
+  }
 
-    parent?.children.push(stage);
-    stages.push(stage);
-
-    if (name !== undefined) {
-      stagesByName.set(name, stage);
-    }
-  };
+  if (stages.length > 0) {
+    return stages;
+  }
 
   // BuildKit refuses a file without a FROM. Its instructions make one stage.
-  if (!instructions.some(({ instruction }) => instruction === "FROM")) {
-    openStage(instructions[0]?.line ?? 1);
-  }
+  const line = instructions[0]?.line ?? 1;
 
-  for (const inst of instructions) {
-    if (inst.instruction === "FROM") {
-      const { base, stage: name } = parseFromArgs(inst.args);
-
-      openStage(
-        inst.line,
-        resolveFromVariables(base ?? "", globalScope, options.escapeCharacter),
-        name?.toLowerCase()
-      );
-    } else {
-      stages.at(-1)?.instructions.push(inst);
-    }
-  }
-
-  return stages;
+  return [openStage({ base: "", instructions: [...instructions], line })];
 };
 
 // Where the stages built on this one start, which is behind its triggers. They run
@@ -258,7 +254,7 @@ export const resolveStages = (
   options: BuildOptions = {}
 ): Stage[] => {
   const globalScope = readGlobalScope(instructions, options);
-  const stages = splitStages(instructions, globalScope, options);
+  const stages = openStages(instructions, options);
   const declaredNames = collectDeclaredNames(instructions, options);
 
   runStages(stages, {
