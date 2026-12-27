@@ -28,7 +28,7 @@ export const generateMetadata = async (
   return await getPageMetadata(
     {
       description: page.data.description,
-      images: [getPageImageUrl(page).url],
+      images: [{ height: 630, url: getPageImageUrl(page).url, width: 1200 }],
       path: page.url,
       title: page.data.title,
     },

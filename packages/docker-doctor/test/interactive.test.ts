@@ -503,6 +503,32 @@ describe("agent handoff", () => {
   );
 });
 
+describe("a step after the scan that fails", () => {
+  test(
+    "names a folder with a line break on one line",
+    async () => {
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-post-scan-"));
+
+      try {
+        const project = path.join(temp, "a\n::error::forged");
+        fs.cpSync(fixture("with-error"), project, { recursive: true });
+        fs.writeFileSync(path.join(project, ".github"), "");
+
+        const output = await runOnTerminal([project], "exit", {}, [
+          { keys: "y\r", when: WORKFLOW_PROMPT },
+        ]);
+
+        const [, reason = ""] = output.split("Post-scan step failed: ");
+
+        expect(reason.split("\n")[0]).toContain("a ::error::forged");
+      } finally {
+        fs.rmSync(temp, { force: true, recursive: true });
+      }
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
 describe("warnings while the spinner runs", () => {
   test(
     "start on a clear line, not after the spinner text",

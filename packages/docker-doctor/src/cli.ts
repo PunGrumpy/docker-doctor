@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 
 import type {
@@ -40,11 +41,12 @@ import {
   findRuleByName,
   isAnalyzableCompose,
   isAnalyzableDockerfile,
+  closestMatch,
   toJsonReport,
 } from "@docker-doctor/core";
 import type { SkillAgentType } from "agent-install";
 import chalk from "chalk";
-import { Command, Option } from "commander";
+import { Command, InvalidArgumentError, Option } from "commander";
 
 import packageJson from "../package.json" with { type: "json" };
 import { copyToClipboard } from "./agents/clipboard";
@@ -94,7 +96,9 @@ process.stdout.on("error", (error: NodeJS.ErrnoException) => {
     return;
   }
 
-  console.error(`Error: could not write the output: ${error.message}`);
+  console.error(
+    `Error: could not write the output: ${sanitizeTerminalLine(error.message)}`
+  );
   process.exit(SCAN_FAILURE_EXIT_CODE);
 });
 
@@ -267,7 +271,9 @@ const runInteractiveWizard = async (
     // the workflow scaffold or .docker-doctor/. Say so — a silent no-op after
     // the user said "yes" is worse than the error.
     const msg = error instanceof Error ? error.message : String(error);
-    console.error(`\n  ${chalk.yellow("⚠")} Post-scan step failed: ${msg}`);
+    console.error(
+      `\n  ${chalk.yellow("⚠")} Post-scan step failed: ${sanitizeTerminalLine(msg)}`
+    );
 
     return false;
   }
@@ -334,6 +340,11 @@ const summarizeFileResults = (results: FileResult[]): RulesEngineResult => {
 // stderr would land after the frame text. Clear the line first.
 let spinnerOwnsLine = false;
 
+// Only a parser error keeps its line breaks, for the lines it quotes. The bar
+// tells those from the lines docker-doctor writes.
+const formatProblem = (message: string): string =>
+  sanitizeTerminalText(message.trimEnd()).replaceAll("\n", "\n  | ");
+
 const printWarning = (message: string): void => {
   if (spinnerOwnsLine) {
     process.stdout.write(`\r${CLEAR_TO_LINE_END}`);
@@ -342,7 +353,7 @@ const printWarning = (message: string): void => {
   // Every warning can quote the scanned repository: a file name, a config
   // key, a parser error. None of it may reach the terminal as a control
   // sequence.
-  console.error(sanitizeTerminalText(message));
+  console.error(formatProblem(message));
 };
 
 // Stderr, like the config warnings, so --json and --score stay parseable.
@@ -556,7 +567,7 @@ const runRulesEngine = async (
       rulesConfig,
     },
     (message) => {
-      printWarning(`Warning: ${message}`);
+      printWarning(`Warning: ${sanitizeTerminalLine(message)}`);
     }
   );
 
@@ -641,7 +652,7 @@ const reportScanFailures = (
 };
 
 const noFilesFoundMessage = (rootDir: string): string =>
-  `No Dockerfiles or Compose files found in ${rootDir}`;
+  `No Dockerfiles or Compose files found in ${sanitizeTerminalLine(rootDir)}`;
 
 const noScoreMessage = (scannedFileCount: number): string => {
   const fileWord = scannedFileCount === 1 ? "file" : "files";
@@ -657,7 +668,7 @@ const printNothingAnalyzed = (
 ): void => {
   console.log(`\n${chalk.yellow("⚠")} ${noScoreMessage(scannedFileCount)}.`);
   console.log(
-    `  A Dockerfile needs at least one instruction. A Compose file needs a service, a top-level models entry or a version key.`
+    `  A Dockerfile needs at least one instruction. A Compose file needs something the rules check, such as a service.`
   );
 
   if (failureCount > 0) {
@@ -902,6 +913,25 @@ const pathExists = async (filePath: string): Promise<boolean> => {
   }
 };
 
+// Ends the run when the directory was deleted, so it is asked for only where a
+// relative path or the project itself is needed.
+const currentDirectory = (): string => {
+  try {
+    return process.cwd();
+  } catch {
+    console.error(
+      "Error: the current directory no longer exists. Change to another one and run docker-doctor again."
+    );
+
+    return process.exit(1);
+  }
+};
+
+const resolveFromHere = (target: string): string =>
+  path.isAbsolute(target)
+    ? path.resolve(target)
+    : path.resolve(currentDirectory(), target);
+
 // Flag paths resolve from where the command was run, like every other CLI.
 // Earlier releases resolved --config from the scanned directory. That still
 // works when the cwd-relative path does not exist, with a warning.
@@ -913,7 +943,7 @@ const resolveConfigPath = async (
     return undefined;
   }
 
-  const fromCwd = path.resolve(process.cwd(), configOption);
+  const fromCwd = resolveFromHere(configOption);
 
   if (await pathExists(fromCwd)) {
     return fromCwd;
@@ -923,7 +953,7 @@ const resolveConfigPath = async (
 
   if (fromRoot !== fromCwd && (await pathExists(fromRoot))) {
     console.error(
-      `Warning: --config ${configOption} was found relative to the scanned directory, not the current directory. Pass a path relative to the current directory or an absolute path.`
+      `Warning: --config ${sanitizeTerminalLine(configOption)} was found relative to the scanned directory, not the current directory. Pass a path relative to the current directory or an absolute path.`
     );
 
     return fromRoot;
@@ -962,7 +992,22 @@ program
   // Without this, a scan flag after a subcommand is accepted and ignored, as
   // in `rules list --json`.
   .enablePositionalOptions()
+  .configureOutput({
+    outputError: (message, write) => {
+      write(`${sanitizeTerminalLine(message.trimEnd())}\n`);
+    },
+  })
   .showHelpAfterError("(add --help for additional information)");
+
+// A script passes an empty value when its variable is not set. Taking that as
+// "no value" would scan another directory, or drop the config, without a word.
+const rejectEmpty = (value: string): string => {
+  if (value === "") {
+    throw new InvalidArgumentError("The value is empty.");
+  }
+
+  return value;
+};
 
 interface ScanOptions {
   baseline?: string;
@@ -986,11 +1031,11 @@ program.on("option:no-config", () => {
 });
 
 program
-  .argument("[dir]", "directory to scan", ".")
+  .argument("[dir]", "directory to scan", rejectEmpty, ".")
   .option("-v, --verbose", "show verbose diagnostics description", false)
   .option("-s, --score", "only output numeric health score", false)
   .option("-j, --json", "output results as JSON report", false)
-  .option("-c, --config <path>", "custom config file path")
+  .option("-c, --config <path>", "custom config file path", rejectEmpty)
   .addOption(
     new Option(
       "--fail-on <severity>",
@@ -1001,7 +1046,8 @@ program
   )
   .option(
     "--baseline <report.json>",
-    "a saved --json report; only findings it does not have can fail the scan"
+    "a saved --json report; only findings it does not have can fail the scan",
+    rejectEmpty
   )
   .option(
     "--no-config",
@@ -1029,6 +1075,8 @@ program
       process.exit(143);
     });
 
+    const rootDir = resolveFromHere(dir);
+
     try {
       if (configFlags.size > 1) {
         console.error(
@@ -1038,8 +1086,6 @@ program
 
         return;
       }
-
-      const rootDir = path.resolve(dir);
 
       // Checked before the spinner starts, so the error path never hides
       // the cursor.
@@ -1052,7 +1098,7 @@ program
       );
 
       if (scanTargetProblem !== null) {
-        console.error(`Error: ${scanTargetProblem}`);
+        console.error(`Error: ${sanitizeTerminalLine(scanTargetProblem)}`);
         process.exitCode = 1;
 
         return;
@@ -1097,8 +1143,10 @@ program
           // stay machine-readable.
           const configPath = await resolveConfigPath(options.config, rootDir);
 
+          // A key the repository wrote can hold a line break, and what comes
+          // after it would read as a message of its own.
           config = await loadConfig(rootDir, configPath, (message) => {
-            printWarning(`Warning: ${message}`);
+            printWarning(`Warning: ${sanitizeTerminalLine(message)}`);
           });
         }
 
@@ -1189,9 +1237,24 @@ program
       }
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error);
+
+      // A line break in a name is not one the parser wrote.
+      const names = [
+        rootDir,
+        options.baseline,
+        options.config === false ? null : options.config,
+      ].filter(hasText);
+
+      let problem = msg;
+
+      for (const name of names) {
+        // A function, because `$&` in a replacement text is a pattern.
+        problem = problem.replaceAll(name, () => sanitizeTerminalLine(name));
+      }
+
       // A config parse error quotes the config file, which the scanned
       // repository supplies.
-      console.error(`Error: ${sanitizeTerminalText(msg)}`);
+      console.error(`Error: ${formatProblem(problem)}`);
       // Set the code rather than exiting: a pending stdout write (a piped
       // --json report) must still be allowed to flush.
       process.exitCode = 1;
@@ -1221,7 +1284,14 @@ const resolveInstallAgents = async (
     const invalid = requested.filter((agent) => !isSkillAgentType(agent));
 
     if (invalid.length > 0) {
-      console.error(`Unknown agent id(s): ${invalid.join(", ")}`);
+      const suggestion = closestMatch(invalid[0], getSkillAgentTypes());
+
+      const hint =
+        suggestion === undefined ? "" : `. Did you mean ${suggestion}?`;
+
+      console.error(
+        `Unknown agent id(s): ${sanitizeTerminalLine(invalid.join(", "))}${hint}`
+      );
       console.error(
         `Valid ids: ${getSkillAgentTypes()
           .filter((agent) => agent !== "universal")
@@ -1263,7 +1333,11 @@ program
   .description("install the Docker Doctor agent skill for your coding agents")
   .option(
     "-a, --agent <agents...>",
-    "agent id(s) to install for (e.g. claude-code codex cursor)"
+    "agent id(s) to install for (e.g. claude-code codex cursor)",
+    (value, previous: string[] | undefined) => [
+      ...(previous ?? []),
+      rejectEmpty(value),
+    ]
   )
   .option(
     "-g, --global",
@@ -1298,7 +1372,8 @@ program
 
     const result = await skills.installSkillForAgents(agents, {
       global: options.global,
-      projectRoot: process.cwd(),
+      // A global install writes nothing in the project.
+      projectRoot: options.global === true ? homedir() : currentDirectory(),
     });
 
     if (!result) {
@@ -1349,13 +1424,24 @@ rules
   });
 
 rules
-  .command("explain <rule>")
+  .command("explain")
+  .argument("<rule>", "", rejectEmpty)
   .description("explain a specific rule in detail")
   .action((ruleKey: string) => {
     const rule = findRuleByName(ruleKey);
 
     if (!rule) {
-      console.error(`Rule '${ruleKey}' not found.`);
+      const suggestion = closestMatch(
+        ruleKey,
+        allRules.flatMap(({ key }) => [key, key.slice(key.indexOf("/") + 1)])
+      );
+
+      const hint =
+        suggestion === undefined ? "" : ` Did you mean ${suggestion}?`;
+
+      console.error(
+        `Rule '${sanitizeTerminalLine(ruleKey)}' not found.${hint} Run docker-doctor rules list to see every rule.`
+      );
       process.exitCode = 1;
 
       return;
@@ -1381,8 +1467,8 @@ const scanCommandHint = describeScanCommand(
   )
 );
 
-if (scanCommandHint !== null && !existsSync(path.resolve(cliArguments[0]))) {
-  console.error(`Error: ${scanCommandHint}`);
+if (scanCommandHint !== null && !existsSync(cliArguments[0])) {
+  console.error(`Error: ${sanitizeTerminalLine(scanCommandHint)}`);
   process.exitCode = 1;
 } else {
   program.parse(process.argv);

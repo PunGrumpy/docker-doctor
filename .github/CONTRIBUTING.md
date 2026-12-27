@@ -60,9 +60,9 @@ This works because `packages/core` declares `"main": "./src/index.ts"` (raw TS) 
 To test the actual BUILT binary instead:
 
 1. Build the CLI: `bun run build --filter @docker-doctor/cli`
-2. Link it locally: `cd packages/docker-doctor && bun link --global`
-3. In your test project: `bun link --global @docker-doctor/cli`
-4. Run `docker-doctor <path-to-test-project>` (the linked bin) — do NOT run it via `npx`, which resolves the published package from the registry instead of your local build
+2. Register it: `cd packages/docker-doctor && bun link`
+3. In your test project: `bun link @docker-doctor/cli`
+4. In the same project: `./node_modules/.bin/docker-doctor .`
 
 ### Editing Documentation
 
@@ -146,6 +146,7 @@ From the root directory:
 - `bun run fix` - Auto-fix linting and formatting issues
 - `bun run docs:rules` - Regenerate the rule pages from the rule definitions
 - `bun run kit:sync` - Regenerate the kit descriptor from `kits/docker-doctor/package.json`
+- `bun run licenses:sync` - Regenerate `packages/docker-doctor/THIRD-PARTY-LICENSES.md`
 - `bun run check:rule-count` - Check the rule counts typed by hand on the READMEs and docs pages
 - `bun run dev` - Watch mode for all packages
 
@@ -156,15 +157,15 @@ From a specific package (e.g., `packages/core`):
 
 ### The Pre-commit Hook
 
-`bun install` sets up a Husky hook. On each commit it formats and lints the staged files, then runs `bun run docs:rules`, `bun run kit:sync`, `bun run check:rule-count`, `bun run test:scripts`, `bun run test` and `bun run typecheck`. It does not run a full build. The hook sets `SKIP_ENV_VALIDATION=1` for you.
+`bun install` sets up a Husky hook. On each commit it formats and lints the staged files, then runs `bun run docs:rules`, `bun run kit:sync`, `bun run licenses:sync`, `bun run check:rule-count`, `bun run test:scripts`, `bun run test` and `bun run typecheck`. It does not run a full build. The hook sets `SKIP_ENV_VALIDATION=1` for you.
 
-The three generators are the ones CI's Format job runs, and they read the working tree rather than the commit. When a file they read or write has unstaged or untracked changes, the hook skips them, prints which paths are dirty, and leaves the check to the Format job. Otherwise, when a generator writes a file that your commit does not include, the hook fails and prints `git add` to keep the file and `git restore` to discard it.
+The first three are the generators CI's Format job runs, and they read the working tree rather than the commit. When a file they read or write has unstaged or untracked changes, the hook skips them, prints which paths are dirty, and leaves the check to the Format job. Otherwise, when a generator writes a file that your commit does not include, the hook fails and prints `git add` to keep the file and `git restore` to discard it.
 
 ### Package Dependencies
 
-- Use `bun add <package>` to add workspace dependencies
-- Use `bun add <package> --filter @docker-doctor/core` to add to the core package
-- Use `bun add <package> --filter @docker-doctor/cli` to add to the CLI package
+- `bun add <package>` in the root directory adds to the root `package.json`
+- `bun add <package> --cwd packages/core` adds to the core package
+- `bun add <package> --cwd packages/docker-doctor` adds to the CLI package
 
 ## Code Style
 
