@@ -244,6 +244,53 @@ describe.skipIf(process.platform === "win32")("names chosen with care", () => {
     TEST_TIMEOUT_MS
   );
 
+  const FORGED_NAME = `a\n${FORGED}`;
+  const BASE = "services:\n  web:\n    image: nginx:1.27\n";
+
+  test.each([
+    ["the folder of a config with a wrong severity", [FORGED_NAME]],
+    ["the word after scan", ["scan", FORGED_NAME]],
+    ["an option", [`--${FORGED_NAME}`]],
+    ["a missing config", [FIXTURE, "--config", FORGED_NAME]],
+    ["a missing baseline", [FIXTURE, "--baseline", FORGED_NAME]],
+    ["a config beside the scanned files", ["found", "--config", FORGED_NAME]],
+    ["a folder with two base files", ["two"]],
+  ])(
+    "a line break in %s starts no line of its own",
+    async (_name, args) => {
+      makeProject(FORGED_NAME, {
+        "docker-doctor.config.json": '{"rules":{"no-root-user":"bogus"}}',
+      });
+      makeProject("found", { [FORGED_NAME]: "" });
+      makeProject(path.join("two", FORGED_NAME), {
+        "compose.override.yaml": BASE,
+        "compose.yaml": BASE,
+        "compose.yml": BASE,
+      });
+
+      const { stderr } = await runCli(args);
+
+      expect(stderr).toContain(`a ${FORGED}`);
+      expect(stderr).not.toContain(`a\n`);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    "a line that a parser error quotes is marked as quoted",
+    async () => {
+      const project = makeProject("broken", {
+        "docker-doctor.config.yaml": `rules:\n${FORGED}: a: b\n`,
+      });
+
+      const { stderr } = await runCli([project]);
+
+      expect(stderr).toContain(`\n  | ${FORGED}: a: b\n`);
+      expect(isForged(stderr)).toBe(false);
+    },
+    TEST_TIMEOUT_MS
+  );
+
   test(
     `${SEEDS} seeds put no control character, forged line or secret in the output`,
     async () => {
@@ -271,9 +318,24 @@ describe.skipIf(process.platform === "win32")("names chosen with care", () => {
           }),
         });
 
+        const refused = path.join(project, "refused.json");
+
+        fs.writeFileSync(
+          refused,
+          JSON.stringify({ rules: { "no-root-user": word() } })
+        );
+
+        const runs = [
+          ["--verbose"],
+          ["--json"],
+          ["--no-config"],
+          ["--config", refused],
+        ];
+
         await Promise.all(
-          ["--verbose", "--json", "--no-config"].map(async (flag) => {
-            const { stderr, stdout } = await runCli([project, flag]);
+          runs.map(async (flags) => {
+            const [flag] = flags;
+            const { stderr, stdout } = await runCli([project, ...flags]);
             const printed = flag === "--json" ? stderr : stdout + stderr;
 
             if (hasControl(printed)) {

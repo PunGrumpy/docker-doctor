@@ -96,7 +96,9 @@ process.stdout.on("error", (error: NodeJS.ErrnoException) => {
     return;
   }
 
-  console.error(`Error: could not write the output: ${error.message}`);
+  console.error(
+    `Error: could not write the output: ${sanitizeTerminalLine(error.message)}`
+  );
   process.exit(SCAN_FAILURE_EXIT_CODE);
 });
 
@@ -263,7 +265,9 @@ const runInteractiveWizard = async (
     // the workflow scaffold or .docker-doctor/. Say so — a silent no-op after
     // the user said "yes" is worse than the error.
     const msg = error instanceof Error ? error.message : String(error);
-    console.error(`\n  ${chalk.yellow("⚠")} Post-scan step failed: ${msg}`);
+    console.error(
+      `\n  ${chalk.yellow("⚠")} Post-scan step failed: ${sanitizeTerminalLine(msg)}`
+    );
 
     return false;
   }
@@ -330,6 +334,11 @@ const summarizeFileResults = (results: FileResult[]): RulesEngineResult => {
 // stderr would land after the frame text. Clear the line first.
 let spinnerOwnsLine = false;
 
+// Only a parser error keeps its line breaks, for the lines it quotes. The bar
+// tells those from the lines docker-doctor writes.
+const formatProblem = (message: string): string =>
+  sanitizeTerminalText(message.trimEnd()).replaceAll("\n", "\n  | ");
+
 const printWarning = (message: string): void => {
   if (spinnerOwnsLine) {
     process.stdout.write(`\r${CLEAR_TO_LINE_END}`);
@@ -338,7 +347,7 @@ const printWarning = (message: string): void => {
   // Every warning can quote the scanned repository: a file name, a config
   // key, a parser error. None of it may reach the terminal as a control
   // sequence.
-  console.error(sanitizeTerminalText(message));
+  console.error(formatProblem(message));
 };
 
 // Stderr, like the config warnings, so --json and --score stay parseable.
@@ -938,7 +947,7 @@ const resolveConfigPath = async (
 
   if (fromRoot !== fromCwd && (await pathExists(fromRoot))) {
     console.error(
-      `Warning: --config ${configOption} was found relative to the scanned directory, not the current directory. Pass a path relative to the current directory or an absolute path.`
+      `Warning: --config ${sanitizeTerminalLine(configOption)} was found relative to the scanned directory, not the current directory. Pass a path relative to the current directory or an absolute path.`
     );
 
     return fromRoot;
@@ -979,7 +988,7 @@ program
   .enablePositionalOptions()
   .configureOutput({
     outputError: (message, write) => {
-      write(sanitizeTerminalText(message));
+      write(`${sanitizeTerminalLine(message.trimEnd())}\n`);
     },
   })
   .showHelpAfterError("(add --help for additional information)");
@@ -1222,9 +1231,23 @@ program
       }
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : String(error);
+
+      // A line break in a name is not one the parser wrote.
+      const names = [
+        rootDir,
+        options.baseline,
+        options.config === false ? null : options.config,
+      ].filter(hasText);
+
+      let problem = msg;
+
+      for (const name of names) {
+        problem = problem.replaceAll(name, sanitizeTerminalLine(name));
+      }
+
       // A config parse error quotes the config file, which the scanned
       // repository supplies.
-      console.error(`Error: ${sanitizeTerminalText(msg)}`);
+      console.error(`Error: ${formatProblem(problem)}`);
       // Set the code rather than exiting: a pending stdout write (a piped
       // --json report) must still be allowed to flush.
       process.exitCode = 1;
@@ -1438,7 +1461,7 @@ const scanCommandHint = describeScanCommand(
 );
 
 if (scanCommandHint !== null && !existsSync(cliArguments[0])) {
-  console.error(`Error: ${scanCommandHint}`);
+  console.error(`Error: ${sanitizeTerminalLine(scanCommandHint)}`);
   process.exitCode = 1;
 } else {
   program.parse(process.argv);
