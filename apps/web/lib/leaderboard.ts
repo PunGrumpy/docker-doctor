@@ -1,3 +1,5 @@
+import { setTimeout } from "node:timers/promises";
+
 const RESULTS_URL =
   "https://raw.githubusercontent.com/PunGrumpy/docker-doctor-benchmarks/main/results/leaderboard.json";
 
@@ -7,6 +9,10 @@ const RESULTS_URL =
 const RESULTS_SCHEMA_VERSION = 1;
 
 const REVALIDATE_SECONDS = 86_400;
+
+const ATTEMPT_TIMEOUT_MS = 10_000;
+const RETRY_DELAYS_MS: readonly number[] = [1000, 2000, 4000];
+const TOO_MANY_REQUESTS = 429;
 
 export interface LeaderboardEntry {
   commitSha: string;
@@ -48,10 +54,45 @@ const isLeaderboardData = (body: ResultsBody): body is LeaderboardData =>
   isString(body.doctorVersion) &&
   isString(body.generatedAt);
 
-export const getLeaderboard = async (): Promise<LeaderboardData> => {
-  const res = await fetch(RESULTS_URL, {
+const isTransient = (status: number): boolean =>
+  status >= 500 || status === TOO_MANY_REQUESTS;
+
+const requestResults = async (): Promise<Response> =>
+  await fetch(RESULTS_URL, {
     next: { revalidate: REVALIDATE_SECONDS },
+    // Without a signal, React answers a repeated fetch in one render with the
+    // first response, so a retry would only see the same 503.
+    signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
   });
+
+// The build prerenders this page, so one 503 from GitHub fails the deploy of
+// the whole site.
+const fetchResults = async (
+  retryDelays: readonly number[] = RETRY_DELAYS_MS
+): Promise<Response> => {
+  const [delay, ...laterDelays] = retryDelays;
+
+  if (delay === undefined) {
+    return await requestResults();
+  }
+
+  try {
+    const res = await requestResults();
+
+    if (!isTransient(res.status)) {
+      return res;
+    }
+  } catch {
+    // A dropped connection or a timeout is retried like a 503.
+  }
+
+  await setTimeout(delay);
+
+  return await fetchResults(laterDelays);
+};
+
+export const getLeaderboard = async (): Promise<LeaderboardData> => {
+  const res = await fetchResults();
 
   if (!res.ok) {
     throw new Error(`Failed to fetch leaderboard results: ${res.status}`);
