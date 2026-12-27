@@ -1,14 +1,20 @@
-/** Edits of the docs that `check-docs.test.ts` tries, one at a time. */
+/** Edits of a small docs tree that `check-docs.test.ts` tries, one at a time. */
+import type { Doc } from "./docs-text";
 
-export interface DocsEdit {
+export interface PageEdit {
   readonly file: string;
   /** Whether the edit is a page of its own, new or in place of the old one. */
   readonly isWholePage?: boolean;
-  readonly name: string;
   /** What the edit writes. */
   readonly now: string;
   /** What it replaces. Without it, `now` is new text at the end of the page. */
   readonly was?: string;
+}
+
+export interface DocsEdit extends PageEdit {
+  readonly name: string;
+  /** What the same edit changes on other pages. */
+  readonly others?: readonly PageEdit[];
 }
 
 export interface WrongEdit extends DocsEdit {
@@ -18,6 +24,8 @@ export interface WrongEdit extends DocsEdit {
 
 const README = "README.md";
 const CONTRIBUTING = ".github/CONTRIBUTING.md";
+const EXAMPLE = ".github/EXAMPLE.md";
+const SECURITY = "SECURITY_MODEL.md";
 const VIDEOS = "packages/videos/README.md";
 const DOCS = "apps/web/content/docs";
 const ACTIONS = `${DOCS}/guides/github-actions.mdx`;
@@ -29,6 +37,8 @@ const FAQ = `${DOCS}/guides/faq.mdx`;
 const SANDBOXES = `${DOCS}/guides/docker-sandboxes.mdx`;
 const SCORING = `${DOCS}/reference/scoring.mdx`;
 const START = `${DOCS}/guides/getting-started.mdx`;
+const JENKINS = `${DOCS}/guides/jenkins.mdx`;
+const ROOT_USER = `${DOCS}/reference/rules/no-root-user.mdx`;
 
 const fence = (lang: string, ...lines: readonly string[]): string =>
   ["```".concat(lang), ...lines, "```"].join("\n");
@@ -47,6 +57,10 @@ const SCHEMA = "https://docker-doctor.vercel.app/schema.json";
 const FLAG_HEADER = "| Flag | Alias | Description |";
 const CODE_HEADER = "| Code | Meaning |";
 const INPUT_HEADER = "| Input | Default |";
+const VERSION_ROW = "| `version` | `latest` |";
+const CONFIG_ROW = "| `config` | — |";
+const NOTHING_ROW = "| `0` | Nothing found. |";
+const VERIFY = "## Verify it";
 const TS_CONFIG_COMMENT = "// docker-doctor.config.ts";
 const NODE_IMAGE = "FROM node:22-slim";
 
@@ -55,6 +69,62 @@ const jsonConfig = (...lines: readonly string[]): string =>
 
 const yamlConfig = (...lines: readonly string[]): string =>
   fence("yaml", `# yaml-language-server: $schema=${SCHEMA}`, ...lines);
+
+const page = (file: string, ...blocks: readonly string[]): Doc => ({
+  file,
+  text: `${["# A page", ...blocks].join("\n\n")}\n`,
+});
+
+/**
+ * The pages that the edits change. They are not the real ones, because an
+ * honest edit of a real page must not break a test of the check.
+ */
+export const SMALL_DOCS: readonly Doc[] = [
+  page(README, "See [the scope](SECURITY_MODEL.md#out-of-scope)."),
+  page(SECURITY, "## Out of scope", "The daemon."),
+  page(CONTRIBUTING, "See [the scope](../SECURITY_MODEL.md#out-of-scope)."),
+  page(EXAMPLE),
+  page(VIDEOS),
+  page(
+    ACTIONS,
+    "## Inputs",
+    table(
+      INPUT_HEADER,
+      "| `directory` | `.` |",
+      VERSION_ROW,
+      "| `blocking` | `none` |",
+      "| `comment` | `true` |",
+      "| `commit-status` | `true` |",
+      CONFIG_ROW
+    )
+  ),
+  page(CI),
+  page(
+    CLI,
+    "## Exit codes",
+    table(
+      CODE_HEADER,
+      NOTHING_ROW,
+      "| `1` | A finding. |",
+      "| `2` | Scan incomplete. |",
+      "| `130` / `143` | Interrupted. |"
+    ),
+    "## Baseline",
+    "## Install",
+    table(
+      FLAG_HEADER,
+      "| `--agent <agents...>` | `-a` | For these agents. |",
+      "| `--global` | `-g` | For the whole machine. |"
+    )
+  ),
+  page(COMPARISON),
+  page(CONFIGURATION),
+  page(FAQ),
+  page(SANDBOXES, VERIFY),
+  page(SCORING),
+  page(START),
+  page(ROOT_USER, "- **Applies to** — Dockerfiles and Docker Compose files"),
+];
 
 type NamedText = readonly [name: string, now: string];
 
@@ -185,7 +255,7 @@ const HONEST_TEXTS: readonly DocsEdit[] = [
       "an exit code that a shell reports",
       table(
         CODE_HEADER,
-        "| `0` | Nothing found. |",
+        NOTHING_ROW,
         "| `137` | The container ran out of memory. |",
         "| `1` / `2` | See above. |"
       ),
@@ -472,13 +542,30 @@ const HONEST_TEXTS: readonly DocsEdit[] = [
     file: SANDBOXES,
     name: "a renamed heading that no page links to",
     now: "## Check that it works",
-    was: "## Verify it",
+    was: VERIFY,
   },
   {
-    file: `${DOCS}/guides/jenkins.mdx`,
+    file: FAQ,
+    name: "a link to a heading of another page",
+    now: "[Verify it](/docs/guides/docker-sandboxes#verify-it).",
+  },
+  {
+    file: JENKINS,
     isWholePage: true,
-    name: "a new page that links to itself",
+    name: "a new page that links to itself, and a link to its heading",
     now: "---\ntitle: Jenkins\n---\n\n## Pipeline\n\nSee [the pipeline](/docs/guides/jenkins#pipeline) and [scoring](../reference/scoring.mdx).",
+    others: [{ file: CI, now: "[Jenkins](/docs/guides/jenkins#pipeline)" }],
+  },
+  {
+    file: SECURITY,
+    name: "a renamed heading and the links to it",
+    now: "## Not covered",
+    others: [README, CONTRIBUTING].map((file) => ({
+      file,
+      now: "SECURITY_MODEL.md#not-covered",
+      was: "SECURITY_MODEL.md#out-of-scope",
+    })),
+    was: "## Out of scope",
   },
   ...editsOf(VIDEOS, [
     [
@@ -492,7 +579,7 @@ const HONEST_TEXTS: readonly DocsEdit[] = [
   ]),
 ];
 
-/** Every edit is true, so every page has to stay without a problem. */
+/** Every edit is true, so no page may get a new problem. */
 export const HONEST_EDITS: readonly DocsEdit[] = [
   ...commandsOf(CI, HONEST_COMMANDS),
   ...commandsOf(CONTRIBUTING, HONEST_MAINTAINER_COMMANDS),
@@ -506,6 +593,19 @@ const wrongEditsOf = (file: string, facts: readonly Wrong[]): WrongEdit[] =>
 
 /** Every edit is false, so the check has to report it. */
 export const WRONG_EDITS: readonly WrongEdit[] = [
+  {
+    file: SANDBOXES,
+    name: "a renamed heading that a page still links to",
+    now: "## Check that it works",
+    others: [
+      {
+        file: FAQ,
+        now: "[Verify it](/docs/guides/docker-sandboxes#verify-it)",
+      },
+    ],
+    problem: "docker-sandboxes.mdx has no heading #verify-it",
+    was: VERIFY,
+  },
   ...wrongEditsOf(CI, [
     [
       "docker-doctor has no flag --strict",
@@ -555,9 +655,9 @@ export const WRONG_EDITS: readonly WrongEdit[] = [
       "[kit](https://github.com/PunGrumpy/docker-doctor/tree/main/kits/doctor)",
     ],
     [
-      "CODE_OF_CONDUCT.md does not exist",
+      "EXAMPLE.md does not exist",
       "a link to a file in the wrong folder",
-      "[conduct](../CODE_OF_CONDUCT.md)",
+      "[example](../EXAMPLE.md)",
     ],
     [
       "leads out of the repository",
@@ -657,7 +757,7 @@ export const WRONG_EDITS: readonly WrongEdit[] = [
       "an exit code that does not exist",
       table(
         CODE_HEADER,
-        "| `0` | Nothing found. |",
+        NOTHING_ROW,
         "| `1` | A finding. |",
         "| `3` | Scan incomplete. |"
       ),
@@ -686,7 +786,7 @@ export const WRONG_EDITS: readonly WrongEdit[] = [
     file: ACTIONS,
     isWholePage: true,
     name: "an input that the table leaves out",
-    now: table(INPUT_HEADER, "| `config` | — |", "| `version` | `latest` |"),
+    now: table(INPUT_HEADER, CONFIG_ROW, VERSION_ROW),
     problem: "the table of the inputs leaves out blocking",
   },
   ...wrongEditsOf(ACTIONS, [
@@ -703,12 +803,7 @@ export const WRONG_EDITS: readonly WrongEdit[] = [
     [
       "the Action has no input fail-on",
       "an input that the Action does not have",
-      table(
-        INPUT_HEADER,
-        "| `config` | — |",
-        "| `version` | `latest` |",
-        "| `fail-on` | `error` |"
-      ),
+      table(INPUT_HEADER, CONFIG_ROW, VERSION_ROW, "| `fail-on` | `error` |"),
     ],
     [
       "the Action has no output grade",
@@ -734,7 +829,7 @@ export const WRONG_EDITS: readonly WrongEdit[] = [
     ],
   ]),
   {
-    file: `${DOCS}/reference/rules/no-root-user.mdx`,
+    file: ROOT_USER,
     name: "the files that a rule applies to",
     now: "- **Applies to** — Dockerfiles",
     problem: "the rule applies to Dockerfiles and Docker Compose files",

@@ -4,37 +4,49 @@ import path from "node:path";
 
 import { checkDocs } from "./check-docs";
 import { removeProjects, SCAN_EXIT_CODES } from "./cli-facts";
-import type { DocsEdit } from "./docs-edits";
-import { HONEST_EDITS, WRONG_EDITS } from "./docs-edits";
+import type { DocsEdit, PageEdit } from "./docs-edits";
+import { HONEST_EDITS, SMALL_DOCS, WRONG_EDITS } from "./docs-edits";
 import { parseDoc } from "./docs-links";
 import { readDocs, ROOT } from "./docs-text";
-
-const docs = readDocs();
 
 afterAll(removeProjects);
 
 test("the docs say what the code says", async () => {
-  expect(await checkDocs(docs)).toEqual([]);
+  expect(await checkDocs(readDocs())).toEqual([]);
 });
 
-/** The problems of a copy of the docs that has the edit. */
+const applyEdit = (
+  old: string,
+  { isWholePage, now, was }: PageEdit
+): string => {
+  if (was === undefined) {
+    return `${isWholePage === true ? "" : old}\n\n${now}\n`;
+  }
+
+  if (!old.includes(was)) {
+    throw new Error(`the page has no text ${JSON.stringify(was)}`);
+  }
+
+  return old.replace(was, () => now);
+};
+
+/** The problems that an edit adds to the small docs. */
 const problemsAfter = async ({
-  file,
-  isWholePage = false,
-  now,
-  was,
+  others = [],
+  ...edit
 }: DocsEdit): Promise<string[]> => {
-  const old = docs.find((doc) => doc.file === file)?.text ?? "";
+  const pages = new Map(SMALL_DOCS.map((doc) => [doc.file, doc]));
 
-  // A page can lose the text that an edit replaces. The edit then goes to its end.
-  const isReplaced = was !== undefined && old.includes(was);
-  const kept = isWholePage ? "" : old;
-  const text = isReplaced ? old.replace(was, () => now) : `${kept}\n\n${now}\n`;
+  for (const change of [edit, ...others]) {
+    const { file } = change;
+    const text = applyEdit(pages.get(file)?.text ?? "", change);
+    pages.set(file, { file, text });
+  }
 
-  return await checkDocs([
-    ...docs.filter((doc) => doc.file !== file),
-    { file, text },
-  ]);
+  const before = new Set(await checkDocs(SMALL_DOCS));
+  const after = await checkDocs([...pages.values()]);
+
+  return after.filter((problem) => !before.has(problem));
 };
 
 describe("an honest edit", () => {
@@ -57,8 +69,6 @@ describe("a wrong fact", () => {
   );
 
   test("is reported at its own line", async () => {
-    const page = "apps/web/content/docs/reference/cli.mdx";
-
     const text = [
       "```bash",
       "docker-doctor .",
@@ -84,7 +94,7 @@ describe("a wrong fact", () => {
     ].join("\n");
 
     const guide = "apps/web/content/docs/guides/github-actions.mdx";
-    const edited = docs.filter(({ file }) => file !== page && file !== guide);
+    const edited = SMALL_DOCS.filter(({ file }) => file !== guide);
     const problems = await checkDocs([...edited, { file: guide, text }]);
 
     const own = problems
