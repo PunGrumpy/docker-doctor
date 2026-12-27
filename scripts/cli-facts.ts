@@ -146,7 +146,9 @@ const readExitCodes = async (): Promise<number[]> => {
     { "compose.yaml": "services: [\n" },
     { "compose.yaml": 'services: "web\n' },
     { "compose.yaml": "services: }\n" },
+    signalConfig("SIGHUP"),
     signalConfig("SIGINT"),
+    signalConfig("SIGQUIT"),
     signalConfig("SIGTERM"),
   ];
 
@@ -167,7 +169,7 @@ export const CLI_COMMANDS: ReadonlyMap<string, CliCommand> = new Map(commands);
 
 /**
  * The exit codes of real scans: of nothing, of a finding, of three files that do
- * not parse, and of a scan that is interrupted and one that is ended.
+ * not parse, and of one scan for each signal that ends it.
  */
 export const SCAN_EXIT_CODES: readonly number[] = exitCodes;
 
