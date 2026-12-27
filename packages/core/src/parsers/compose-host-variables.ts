@@ -140,6 +140,8 @@ export const fillVariables = (
     : resolved + text.slice(unclosed.start);
 };
 
+const ESCAPED_DOLLAR = "$$";
+
 /**
  * A host path with its variables filled in as far as the file says. `$HOME`
  * and `$PWD` become `~` and `.` in every form that requires or defaults them,
@@ -148,32 +150,35 @@ export const fillVariables = (
  * path keeps its other segments.
  */
 export const resolveHostVariables = (text: string): string =>
-  fillVariables(text, substitute, "$$");
-
-const DRIVE_PATH = /^[A-Za-z]:[\\/][^:]*$/u;
+  fillVariables(text, substitute, ESCAPED_DOLLAR);
 
 /**
- * An entry such as `HOST:CONTAINER` with each default that holds a colon in
- * place. Compose fills in the variables before it splits an entry, so in
- * `${BIND:-127.0.0.1:8080}:80` the default names two parts.
+ * An entry such as `HOST:CONTAINER` with its defaults in place, when one of them
+ * holds a colon. Compose fills in the variables before it splits an entry, so in
+ * `${BIND:-127.0.0.1:8080}:80` the default names two parts. The entry stays as
+ * written when a value that only the environment knows is left in it, since that
+ * one can hold a colon too.
  */
-export const fillSplitDefaults = (entry: string): string =>
-  entry.includes("{")
-    ? fillVariables(
-        entry,
-        (name, operator, word, written) => {
-          if (
-            operator.endsWith("-") &&
-            word.includes(":") &&
-            !DRIVE_PATH.test(word)
-          ) {
-            return word;
-          }
+export const fillSplitDefaults = (entry: string): string => {
+  if (!entry.includes("{")) {
+    return entry;
+  }
 
-          return operator + word === ""
-            ? written
-            : `\${${name}${operator}${word}}`;
-        },
-        "$$"
-      )
-    : entry;
+  let holdsColon = false;
+
+  const filled = fillVariables(
+    entry,
+    (name, operator, word, written) => {
+      const value = substitute(name, operator, word, written);
+
+      holdsColon ||= value === word && word.includes(":");
+
+      return value;
+    },
+    ESCAPED_DOLLAR
+  );
+
+  const isSettled = !/[${]/u.test(filled.replaceAll(ESCAPED_DOLLAR, ""));
+
+  return holdsColon && isSettled ? filled : entry;
+};
