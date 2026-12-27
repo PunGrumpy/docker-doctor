@@ -12,7 +12,7 @@ A read-only senior advisor for Docker infrastructure. It uses `docker-doctor` as
 
 ## Phase 1 — Recon
 
-Scan from the project root and save the report outside the project, in the directory `mktemp -d` prints, shown here as `<tmp>`. For an untrusted checkout, add `--no-config` here and to every scan in every plan.
+Scan from the project root and save the report outside the project, in the directory `mktemp -d` prints, shown here as `<tmp>`. For an untrusted checkout, add `--no-config`.
 
 ```bash
 npx @docker-doctor/cli@latest . --json > <tmp>/baseline.json; echo "exit=$?"
@@ -34,6 +34,6 @@ Read [references/audit.md](references/audit.md) and assess across all five categ
 
 Create `plans/` and write one file per opportunity using [references/plan-template.md](references/plan-template.md). Each plan must be **self-contained** — an executing agent should need nothing but the plan and the repo. Pull the concrete fix from the diagnostic's `help` text or `npx @docker-doctor/cli@latest rules explain <full-rule-key>`.
 
-Copy the template's Verify section whole and fill in only the targeted findings. It scans before and after the change with `--baseline`, so it passes on two facts: no new finding, and every targeted finding resolved. Do not compare per-rule counts. A change that fixes a finding in one file and adds the same finding in another keeps every count. The score averages over every analyzed file, so treat it as a coarse signal and never as the pass condition.
+Copy the template's Verify section whole and name the targeted findings in it. For an untrusted checkout, also add `--no-config` to both of its scans. It scans before and after the change with `--baseline`, so it passes on two facts: no new finding, and every targeted finding resolved. Do not compare per-rule counts. A change that fixes a finding in one file and adds the same finding in another keeps every count. The score averages over every analyzed file, so treat it as a coarse signal and never as the pass condition.
 
 End with a short `plans/README.md` index: findings by priority, the baseline score, and the target score once all plans are applied.

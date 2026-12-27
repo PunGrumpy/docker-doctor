@@ -22,6 +22,7 @@ const only = (text: string, pattern: RegExp): string => {
 };
 
 const skill = read("skills/docker-doctor/SKILL.md");
+const improve = read("skills/improve-docker/SKILL.md");
 const plan = read("skills/improve-docker/references/plan-template.md");
 
 const MAKES_DIRECTORY =
@@ -44,6 +45,14 @@ const planned = {
   before: only(plan, /save a report: `(?<command>npx [^`]*)`/gu),
   directory: only(plan, MAKES_DIRECTORY),
   resolved: only(plan, /^- \[ \] `(?<command>node -e [^`]*)`/gmu),
+};
+
+const recon = {
+  directory: only(
+    improve,
+    /in the directory `(?<command>[^`]+)` prints, shown here as `<tmp>`/gu
+  ),
+  scan: only(improve, /^(?<command>npx .*baseline\.json.*)$/gmu),
 };
 
 const DOCKERFILE = `FROM node:22-slim
@@ -91,6 +100,9 @@ const twice = (steps: () => void): void => {
   steps();
   steps();
 };
+
+const untrusted = (command: string): string =>
+  command.replace("@latest .", "@latest . --no-config");
 
 const COMMIT =
   "git init -q . && git add . && git -c user.name=t -c user.email=t@example.com commit -qm base";
@@ -340,6 +352,10 @@ test(
       expect(run(planned.after)).toBe("exit=0");
       expect(run(planned.resolved)).toBe("[]");
 
+      write(RELATIVE_WORKDIR);
+
+      expect(run(planned.after)).toBe("exit=1");
+
       write(AS_NODE);
 
       expect(run(planned.after)).toBe("exit=0");
@@ -350,3 +366,42 @@ test(
   },
   TIMEOUT_MS
 );
+
+test(
+  "an improve-docker audit and its plans never run an untrusted config",
+  () => {
+    withWorkspace(recon.directory, ({ project, reports, run, write }) => {
+      const ran = path.join(reports, "config-ran");
+
+      write(DOCKERFILE);
+
+      fs.writeFileSync(
+        path.join(project, "docker-doctor.config.mjs"),
+        `import fs from "node:fs";\nfs.writeFileSync(${JSON.stringify(ran)}, "");\nexport default { rules: { "docker-doctor/absolute-workdir": "off" } };\n`
+      );
+
+      expect(run(untrusted(recon.scan))).toBe("exit=0");
+      expect(run(untrusted(planned.before))).toBe("exit=0");
+
+      write(RELATIVE_WORKDIR);
+
+      expect(run(untrusted(planned.after))).toBe("exit=1");
+      expect(fs.existsSync(ran)).toBe(false);
+
+      run(recon.scan);
+
+      expect(fs.existsSync(ran)).toBe(true);
+    });
+  },
+  TIMEOUT_MS
+);
+
+// Only words can hold this. The agent writes the plan.
+test("improve-docker puts the template's check in every plan", () => {
+  const [, writing = ""] = improve.split("## Phase 4");
+
+  expect(plan).toContain("\n## Verify\n");
+  expect(writing).toContain("Copy the template's Verify section whole");
+  expect(writing).toContain("add `--no-config` to both of its scans");
+  expect(writing).not.toContain("fill in only");
+});
