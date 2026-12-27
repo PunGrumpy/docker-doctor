@@ -46,6 +46,16 @@ A Dockerfile written inside a Compose file, under `build.dockerfile_inline`, is 
 
 A Dockerfile that a service of a scanned Compose file builds is judged twice: by its own defaults, and with the `args` and the `target` of that service. A root user, an unpinned base image or a remote `ADD` that only such a build brings is reported at its line in the Dockerfile, and the message names the service. Neither the target nor an argument is guessed when only your environment knows it.
 
+docker-doctor reads a Compose file the way Compose does, including `<<` merge keys, the YAML tags `!!binary`, `!!omap`, `!!pairs` and `!!set`, and the line breaks Compose recognizes. A null key in a mapping that `<<` merges is left out, with its value, as Compose leaves it out. A `!reset` or `!override` applies only where Compose applies it: a `!reset` on a key or inside an `!override` value is an ordinary value, and one below a `<<` at the top of a file finds no setting. A file that some versions of Compose read in another way is refused with exit code `2` and the line and column on stderr. That covers a comment above a value that stands no further right than the key or list item it belongs to, a tag that holds a comma or a bracket (`cap_add: [!,x ALL]`), an anchor name with `:` or `?` (`API_TOKEN: &a:value`), a `?` key in braces (`web: {?privileged: true}`), a mapping key that is a list or a mapping (`? [a, b]`), an empty or null mapping key (`~: {image: nginx}`), an alias whose value contains it (`command: &a [echo, *a]`), a merged mapping that sets one key twice through an alias or `!!binary`, a quoted value that ends its line at an escaped quote, and invalid base64 in `!!binary`. The error names the line and column and does not quote the file.
+
+A Compose file whose values nest more than 250 levels deep, as written or once its aliases are applied, is refused as a file that could not be read, with the line and column; a `<<` merge key adds no level. The rest of the scan still runs and the scan exits with code `2`.
+
+A Dockerfile fails the scan with exit code `2` when a backslash right behind a keyword joins it to the keyword of the next line: `RUN\` above `USER node` reads as `RUNUSER`, which BuildKit refuses. Dockerfile and YAML parse errors name the line (and YAML also the column) and never quote the file, so a password, heredoc delimiter or `escape` value stays out of the output.
+
+docker-doctor reads the words of `USER` and `ADD` the way BuildKit does: quotes and escape characters are handled as BuildKit handles them, a variable stands for the value that an `ARG` or `ENV` above it sets in the same stage or in one it builds on, and an `ONBUILD` trigger counts for a stage of the same file that builds on the stage that stores it. The base of a `FROM` is read the same way, from the `ARG`s above the first `FROM`, following a variable through BuildKit's fallbacks, prefix and suffix removal, and replacement. Some rules resolve variables the same way in a `WORKDIR` path, a `COPY` source, a cache mount target and the settings a `RUN` sees, such as `NODE_ENV`.
+
+docker-doctor reads the commands of a `RUN` the way a shell does: the shell form, the exec form, a heredoc body that a shell runs, and the script of a `sh -c` or a `su -c`, with subshells, quotes and comments. A heredoc whose body a command only writes to a file is data, except for a command substitution such as `$( )` in an unquoted body inside a script, which the shell runs. Text that `echo` or `printf` only prints, as in `echo "run npm install" > /app/NOTE`, is not a command; one that a shell runs from a string, as in `eval "apt-get update"` or `echo "apt-get update" | sh`, is. The commands count in their order, so `set -o pipefail` covers the pipes behind it and a cache cleanup has to stand behind the command that fills the cache.
+
 docker-doctor doesn't scan files with other names, such as `Containerfile` or `Dockerfile-prod`. When no file matches, it says so instead of printing a score.
 
 ## Read the output
@@ -74,6 +84,8 @@ Add `--verbose` to see every finding with its file and line, a code frame, an ex
 ```bash
 npx @docker-doctor/cli@latest . --verbose
 ```
+
+Secrets in the code frame and in findings are masked as `***`.
 
 By default the scan exits non-zero when any `error`-severity diagnostic is present (see [exit codes](/docs/reference/cli#exit-codes)), which makes it a natural CI gate — after your first scan, docker-doctor will offer to wire up a GitHub Actions workflow for you.
 
