@@ -1,8 +1,10 @@
 import type { Diagnostic } from "./types/index";
 
+export type ScoreBucketLabel = "Excellent" | "Good" | "Needs Work" | "Critical";
+
 interface ScoreBucket {
   readonly emoji: string;
-  readonly label: string;
+  readonly label: ScoreBucketLabel;
   readonly min: number;
 }
 

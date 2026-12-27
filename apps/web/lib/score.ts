@@ -1,51 +1,23 @@
+import { getScoreBucket } from "@docker-doctor/core/scoring";
+import type { ScoreBucketLabel } from "@docker-doctor/core/scoring";
+
 export interface ScoreData {
   color: string;
-  label: string;
+  label: ScoreBucketLabel;
 }
 
-interface ScoreBucket extends ScoreData {
-  readonly min: number;
-}
-
-// The lowest bucket, and the last one in SCORE_BUCKETS. A score below every
-// threshold, which only a negative or NaN score is, lands here too.
-const CRITICAL_BUCKET: ScoreBucket = {
-  color: "#dc4433",
-  label: "Critical",
-  min: 0,
+const SCORE_COLORS: Record<ScoreBucketLabel, string> = {
+  Critical: "#dc4433",
+  Excellent: "#2fa36b",
+  Good: "#dfa40e",
+  "Needs Work": "#ea7a26",
 };
 
-// NOTE: this mirrors `SCORE_BUCKETS` in `packages/core/src/scoring.ts`
-// (thresholds 90/75/50/0). It is intentionally NOT imported from
-// `@docker-doctor/core`: that package exposes one barrel, and the barrel
-// re-exports `discoverProject` and `loadConfig`, which import
-// `node:fs/promises`. `getScoreData` is called from client components
-// (`components/sections/leaderboard/leaderboard.tsx`), so importing the
-// barrel there fails the build with "the chunking context does not
-// support external modules (request: node:fs/promises)". Server routes
-// import core without trouble, which is why `app/schema.json/route.ts`
-// can. Removing this copy needs a `./scoring` subpath export on core.
-const SCORE_BUCKETS: readonly ScoreBucket[] = [
-  {
-    color: "#2fa36b",
-    label: "Excellent",
-    min: 90,
-  },
-  {
-    color: "#dfa40e",
-    label: "Good",
-    min: 75,
-  },
-  {
-    color: "#ea7a26",
-    label: "Needs Work",
-    min: 50,
-  },
-  CRITICAL_BUCKET,
-];
+export const getScoreData = (score: number): ScoreData => {
+  const { label } = getScoreBucket(score);
 
-export const getScoreData = (score: number): ScoreData =>
-  SCORE_BUCKETS.find((bucket) => score >= bucket.min) ?? CRITICAL_BUCKET;
+  return { color: SCORE_COLORS[label], label };
+};
 
 const clampScore = (n: number): number => Math.min(100, Math.max(0, n));
 
