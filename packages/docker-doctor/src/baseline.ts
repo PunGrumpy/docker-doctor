@@ -47,8 +47,21 @@ const isFingerprintedReport = (
 const shellQuote = (text: string): string =>
   `'${text.replaceAll("'", "'\\''")}'`;
 
+const saveCommand = (file: string): string =>
+  `docker-doctor <dir> --json --fail-on none > ${shellQuote(file)}`;
+
 const regenerateHint = (file: string): string =>
-  `Write it again with this version of docker-doctor: docker-doctor <dir> --json --fail-on none > ${shellQuote(file)}`;
+  `Write it again with this version of docker-doctor: ${saveCommand(file)}`;
+
+const UTF16_MARK = Buffer.from([0xff, 0xfe]);
+
+// Windows PowerShell 5 saves what `>` redirects as UTF-16 with a byte order
+// mark. Decoding drops the mark, which JSON does not allow.
+const decodeReport = (bytes: Buffer): string => {
+  const isUtf16 = bytes.subarray(0, UTF16_MARK.length).equals(UTF16_MARK);
+
+  return new TextDecoder(isUtf16 ? "utf-16le" : "utf-8").decode(bytes);
+};
 
 const parseBaseline = (file: string, text: string): FingerprintedReport => {
   const notAReport = `${file} is not a docker-doctor JSON report. ${regenerateHint(file)}`;
@@ -110,13 +123,14 @@ export const readBaseline = async (file: string): Promise<SavedBaseline> => {
   let text: string;
 
   try {
-    text = await fs.readFile(file, "utf-8");
+    text = decodeReport(await fs.readFile(file));
   } catch (error: unknown) {
     const reason = error instanceof Error ? error.message : String(error);
 
-    throw new Error(`Cannot read the --baseline report. ${reason}`, {
-      cause: error,
-    });
+    throw new Error(
+      `Cannot read the --baseline report. ${reason}. To save one: ${saveCommand(file)}`,
+      { cause: error }
+    );
   }
 
   const report = parseBaseline(file, text);
