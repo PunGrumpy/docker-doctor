@@ -5,6 +5,10 @@ import { ImageResponse } from "next/og";
 
 import { source, getPageImageUrl } from "@/lib/source";
 
+// Without this, any file name after a real slug renders and stores one more
+// copy of the image.
+export const dynamicParams = false;
+
 export const generateStaticParams = () =>
   source.getPages().map((page) => ({
     slug: getPageImageUrl(page).segments,

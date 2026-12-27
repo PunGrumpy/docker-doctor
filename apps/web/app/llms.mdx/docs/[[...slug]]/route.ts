@@ -5,6 +5,8 @@ import { source } from "@/lib/source";
 
 export const revalidate = false;
 
+export const dynamicParams = false;
+
 export const generateStaticParams = () => source.generateParams();
 
 const serveDocMarkdown = async (
