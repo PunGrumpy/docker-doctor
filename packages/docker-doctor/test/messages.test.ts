@@ -60,10 +60,13 @@ describe("values nobody means to pass", () => {
     ["--config", [FIXTURE, "--config", ""]],
     ["--config=", [FIXTURE, "--config="]],
     ["--baseline", [FIXTURE, "--baseline", ""]],
+    ["--agent", ["install", "--agent", ""]],
+    ["a second --agent", ["install", "--agent", "claude-code", ""]],
+    ["a rule", ["rules", "explain", ""]],
   ])(
-    "an empty value for %s is refused and nothing is scanned",
+    "an empty value for %s is refused and nothing else happens",
     async (_name, args) => {
-      const { exitCode, stderr, stdout } = await runCli([...args, "--json"]);
+      const { exitCode, stderr, stdout } = await runCli(args);
 
       expect(stderr).toContain("The value is empty.");
       expect(stdout).toBe("");

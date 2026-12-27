@@ -1303,7 +1303,11 @@ program
   .description("install the Docker Doctor agent skill for your coding agents")
   .option(
     "-a, --agent <agents...>",
-    "agent id(s) to install for (e.g. claude-code codex cursor)"
+    "agent id(s) to install for (e.g. claude-code codex cursor)",
+    (value, previous: string[] | undefined) => [
+      ...(previous ?? []),
+      rejectEmpty(value),
+    ]
   )
   .option(
     "-g, --global",
@@ -1390,7 +1394,8 @@ rules
   });
 
 rules
-  .command("explain <rule>")
+  .command("explain")
+  .argument("<rule>", "", rejectEmpty)
   .description("explain a specific rule in detail")
   .action((ruleKey: string) => {
     const rule = findRuleByName(ruleKey);
