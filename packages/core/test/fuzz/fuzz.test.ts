@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { COUNTEREXAMPLES } from "./counterexamples";
 import { runHarness } from "./harness";
 import { checkInput } from "./oracle";
+import { keepExposedCanaries } from "./secrets";
 
 const SEED = 20_261_225;
 const INPUTS = 400;
@@ -27,6 +28,21 @@ describe("every file keeps the invariants of a scan", () => {
     },
     TIMEOUT_MS
   );
+
+  // `chpasswdd` is no program that takes a password, so the scan may print what
+  // it reads.
+  test.each([
+    ["chpasswd", true],
+    ["chpasswdd", false],
+  ])("a value piped to %s is a secret: %p", (program, isSecret) => {
+    const { canaries } = keepExposedCanaries({
+      canaries: ["fakevalue1"],
+      content: `FROM a\nRUN echo "root:fakevalue1" | ${program}\n`,
+      kind: "dockerfile",
+    });
+
+    expect(canaries !== undefined).toBe(isSecret);
+  });
 
   test("the search finds a fault and shrinks its input", () => {
     const { found } = runHarness({

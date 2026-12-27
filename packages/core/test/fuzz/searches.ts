@@ -118,58 +118,66 @@ const DOCKERFILE_NAMES = ["Dockerfile", "a/Dockerfile"];
 
 // Many services can build one Dockerfile. The message names the first of them, and
 // `discover` sorts the files, so a scan always names the same one.
-const BUILD_NAME = /(?<=This is the build of )service '[^']*' of [\w./-]+/u;
+const BUILD_NAME =
+  /(?<=(?:This is|in) the build of )service '[^']*' of [\w./-]+(?:, whose target is '[^']*')?/u;
 
-const reorderFiles: Search = (random) => {
-  const files = COMPOSE_NAMES.flatMap((file) => {
-    if (random.chance(0.4)) {
-      return [];
-    }
+type Sources = readonly (readonly [file: string, content: string])[];
 
-    const content = stringify(generateCompose(random));
+/** The findings must not depend on the order in which the files are read. */
+export const checkFileOrder = (
+  composeFiles: Sources,
+  dockerfiles: Sources
+): Violation[] => {
+  const projectFiles = [...composeFiles, ...dockerfiles].map(([file]) => file);
 
-    return [
-      {
-        compose: readComposeFile(content, file),
-        file,
-        locate: createComposeLocator(content),
-      },
-    ];
-  });
-
-  const dockerfiles = DOCKERFILE_NAMES.map((file) => {
-    const content = generateDockerfile(random);
-
-    const scanned = {
-      directives: parseDockerfileDirectives(content),
-      instructions: parseDockerfile(content),
-    };
-
-    return [file, scanned] as const;
-  });
-
-  const run = (
-    sources: typeof files,
-    built: typeof dockerfiles
-  ): readonly string[] =>
+  const run = (sources: Sources, built: Sources): string =>
     [
-      ...runComposeFiles(sources, {
-        dockerfiles: new Map(built),
-        projectFiles: [...COMPOSE_NAMES, ...DOCKERFILE_NAMES],
-      }).values(),
+      ...runComposeFiles(
+        sources.map(([file, content]) => ({
+          compose: readComposeFile(content, file),
+          file,
+          locate: createComposeLocator(content),
+        })),
+        {
+          dockerfiles: new Map(
+            built.map(([file, content]) => [
+              file,
+              {
+                directives: parseDockerfileDirectives(content),
+                instructions: parseDockerfile(content),
+              },
+            ])
+          ),
+          projectFiles,
+        }
+      ).values(),
     ]
       .flat()
       .map((finding) =>
         describeFinding(finding).replace(BUILD_NAME, "a service")
       )
-      .toSorted();
+      .toSorted()
+      .join("\n");
 
-  const before = run(files, dockerfiles).join("\n");
-  const after = run(files.toReversed(), dockerfiles.toReversed()).join("\n");
+  const before = run(composeFiles, dockerfiles);
+  const after = run(composeFiles.toReversed(), dockerfiles.toReversed());
 
   return before === after
     ? []
     : [{ detail: `${before}\n=====\n${after}`, signature: "file-order" }];
+};
+
+const reorderFiles: Search = (random) => {
+  const composeFiles = COMPOSE_NAMES.flatMap((file) =>
+    random.chance(0.4)
+      ? []
+      : [[file, stringify(generateCompose(random))] as const]
+  );
+
+  return checkFileOrder(
+    composeFiles,
+    DOCKERFILE_NAMES.map((file) => [file, generateDockerfile(random)] as const)
+  );
 };
 
 // The value of a secret is left out of the fingerprint, so another value gives

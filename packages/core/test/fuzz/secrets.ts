@@ -24,7 +24,7 @@ const SECRET_SPELLINGS = [
   `curl -u app:${MARKER} `,
   `"Authorization: Bearer ${MARKER}"`,
   `npm config set //registry\\.npmjs\\.org/:_authToken ${MARKER}`,
-  `echo "root:${MARKER}" \\| chpasswd`,
+  `echo "root:${MARKER}" \\| chpasswd(?![\\w-])`,
   ` --(?:password|requirepass) +${MARKER}`,
   ` --api-key=${MARKER}`,
   ` sshpass -p ${MARKER} `,
