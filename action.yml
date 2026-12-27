@@ -108,7 +108,9 @@ runs:
           echo "::group::Docker Doctor CLI output"
           echo "::stop-commands::$stop_token"
           cat "$stderr_file"
-          echo "::$stop_token::"
+          # The token only counts at the start of a line, and the CLI's last
+          # line may have no newline.
+          printf '\n%s\n' "::$stop_token::"
           echo "::endgroup::"
         fi
         exit 0
