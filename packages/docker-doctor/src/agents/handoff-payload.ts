@@ -23,7 +23,7 @@ const SEVERITY_LABEL: Record<Diagnostic["severity"], string> = {
   warning: "WARN",
 };
 
-export interface HandoffPayloadInput {
+interface HandoffPayloadInput {
   diagnostics: Diagnostic[];
   // The scan ran with --no-config, so the agent's re-run must not load the
   // scanned repository's config either.

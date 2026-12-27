@@ -122,6 +122,23 @@ describe("an instruction BuildKit does not know", () => {
     );
   });
 
+  // BuildKit joins these to one line that starts with `RUNUSER` or the like.
+  test.each([
+    ["RUN\\\nUSER node", 1],
+    ["LABEL\\\n\n# note\nUSER node \\\n", 1],
+    ["RUN\\\nRUN x \\\nCOPY a b \\\n", 1],
+    ["ARG\\\nFROM node:22\nUSR root", 1],
+    ["# escape=`\n\nFROM`\nARG BASE=1", 3],
+    ["RUN\\\nRUN <<EOF\nUSER node\nEOF", 1],
+  ])(
+    "a keyword cut off from the next one is rejected in %j",
+    (content, line) => {
+      expect(parseErrorOf(content)?.message).toContain(
+        `line ${line} does not start with`
+      );
+    }
+  );
+
   // A line that starts with one of these words is a line of a template. It is
   // none when it goes on from the line above it.
   test.each(["@types/node", "$HOME", "<a.txt", "{a,b}", "%s", "__init__.py"])(
@@ -307,6 +324,22 @@ describe("a file BuildKit does not read as it stands", () => {
     ]);
   });
 
+  test.each([
+    ["use\\\nUSER\\\n root", "Dockerfile.md"],
+    ["a\\\nUSER \\\nroot", "Dockerfile.j2"],
+    ["# escape=`\nuse`\nUSER`\n root", "Dockerfile.md"],
+  ])(
+    "%j in %s keeps an instruction cut off at its keyword",
+    (content, file) => {
+      expect(
+        parseDockerfile(content, file).map(({ args, instruction }) => ({
+          args,
+          instruction,
+        }))
+      ).toEqual([{ args: "root", instruction: "USER" }]);
+    }
+  );
+
   test("a frontend's own instruction takes no instruction with it", () => {
     const content = "# syntax=a/b\nFROM a\nINCLUDE x\\\nUSER root";
 
@@ -361,6 +394,8 @@ describe("a file BuildKit does not read as it stands", () => {
     ["OR active = 1\nFROM users", "dockerfile.query"],
     ["FOR https://example.com\nrun make", "dockerfile.usage"],
     ["OR key:value\nFROM users", "dockerfile.query"],
+    ["RUN\\\nUSER node", "Dockerfile.txt"],
+    ["RUN\\\nUSER node", "Dockerfile.j2"],
   ])("%j in %s is not refused", (content, file) => {
     expect(() => parseDockerfile(content, file)).not.toThrow();
   });
@@ -380,6 +415,9 @@ describe("a file BuildKit does not read as it stands", () => {
     ["FRMO --platform=$P \\\n  a/b\nUSER root", "Dockerfile.prod", 1],
     ["AG \\\n  BASE=nginx\nFROM $BASE", "Dockerfile.prod", 1],
     ["USR app \\\nUSER root", "Dockerfile", 1],
+    ["RUN\\\nUSER node", "Dockerfile.prod", 1],
+    ["LABEL\\\n\n# note\nUSER node", "svc/Dockerfile.dev", 1],
+    ["# escape=`\n\nARG`\nFROM node:22", "Dockerfile.prod", 3],
   ])("%j in %s is refused", (content, file, line) => {
     expect(() => parseDockerfile(content, file)).toThrow(
       `line ${line} does not start with`

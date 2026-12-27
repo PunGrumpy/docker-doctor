@@ -47,7 +47,7 @@ COPY --from=build /app/dist ./dist
 CMD ["node", "dist/server.js"]
 ```
 
-A `cd` can be legitimate _within_ one compound command when you need a temporary directory change mid-pipeline (`RUN tar xzf src.tar.gz && cd src && make install && cd .. && rm -rf src`). The rule's target is `cd` standing in for `WORKDIR` — directory context that the next instruction depends on.
+A `cd` can be legitimate _within_ one compound command when you need a temporary directory change mid-pipeline (`RUN tar xzf src.tar.gz && cd src && make install && cd .. && rm -rf src`). The rule does not report a RUN that goes back at its end like this, nor a `cd` in a subshell, as in `RUN (cd /opt/tool && ./install.sh)`, or in a shell that is one command of several, as in `useradd app && su app -c 'cd /src && make'`. The rule's target is `cd` standing in for `WORKDIR` — directory context that the next instruction depends on.
 
 ## Rule details
 

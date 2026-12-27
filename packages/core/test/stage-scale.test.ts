@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { avoidDevDependencies, preferSlimBase } from "../src/rules/image-size";
 import { pinImageVersion } from "../src/rules/security";
+import { cpuNow } from "./cpu-time";
 
 const STAGE_COUNT = 5000;
 
@@ -23,10 +24,10 @@ const chainedStages = (base: string): string => {
 };
 
 const timed = <T>(run: () => T) => {
-  const start = performance.now();
+  const start = cpuNow();
   const value = run();
 
-  return { ms: performance.now() - start, value };
+  return { ms: cpuNow() - start, value };
 };
 
 describe("stage-aware rules on a Dockerfile with many stages", () => {

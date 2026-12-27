@@ -46,6 +46,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 ```
 
+The rule reads the lists of `apt`, `apt-get`, `apk`, `dnf`, `yum` and `microdnf`. Versions, options and their values are not compared, and neither are names it cannot know, such as `$EXTRA_PACKAGES` or `$(cat packages.txt)`.
+
 ## Rule details
 
 - **Rule key** — `docker-doctor/sort-multiline-args`

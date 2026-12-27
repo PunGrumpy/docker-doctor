@@ -7,7 +7,11 @@ import type {
   RuleCategory,
   SuppressedDiagnostic,
 } from "@docker-doctor/core";
-import { findRule, redactSecretLines } from "@docker-doctor/core";
+import {
+  findRule,
+  redactComposeLines,
+  redactSecretLines,
+} from "@docker-doctor/core";
 import chalk from "chalk";
 
 import { sanitizeMessage, sanitizeTerminalLine } from "../agents/sanitize";
@@ -184,13 +188,31 @@ const printCategorySummary = (
   printMigrationWarning(diagnostics);
 };
 
+// The frame quotes the file itself, so a secret the rules flagged would
+// print there as written. The whole file is masked because a value can sit
+// on a line below its key, outside the frame's view of it.
+const maskedLines = (
+  content: string | undefined,
+  isCompose: boolean
+): string[] | undefined => {
+  if (!hasText(content)) {
+    return undefined;
+  }
+
+  const lines = content.split(NEWLINE);
+
+  return isCompose ? redactComposeLines(lines) : redactSecretLines(lines);
+};
+
 const printDiagnosticsByFile = (
   diagnostics: Diagnostic[],
+  project: ProjectInfo,
   fileContents: Record<string, string>,
   fresh: ReadonlySet<Diagnostic>
 ): void => {
   console.log(`\nFound ${chalk.bold(diagnostics.length)} issue(s):`);
 
+  const composeFiles = new Set(project.composeFiles);
   const filesGrouped = new Map<string, Diagnostic[]>();
 
   for (const d of diagnostics) {
@@ -206,14 +228,7 @@ const printDiagnosticsByFile = (
   for (const [file, fileDiags] of filesGrouped) {
     console.log(`\n${chalk.underline.bold(sanitizeTerminalLine(file))}`);
 
-    const content = fileContents[file];
-
-    // The frame quotes the file itself, so a secret the rules flagged would
-    // print here as written. The whole file is masked because a value can
-    // sit on a line below its key, outside the frame's view of it.
-    const lines = hasText(content)
-      ? redactSecretLines(content.split(NEWLINE))
-      : undefined;
+    const lines = maskedLines(fileContents[file], composeFiles.has(file));
 
     for (const d of fileDiags) {
       let sevColor = chalk.cyan;
@@ -245,6 +260,7 @@ const printDiagnosticsByFile = (
 const printDiagnostics = (
   diagnostics: Diagnostic[],
   verbose: boolean,
+  project: ProjectInfo,
   fileContents: Record<string, string>,
   categoryIssueCounts: Record<string, number>,
   failedFileCount: number,
@@ -269,7 +285,7 @@ const printDiagnostics = (
     return;
   }
 
-  printDiagnosticsByFile(diagnostics, fileContents, fresh);
+  printDiagnosticsByFile(diagnostics, project, fileContents, fresh);
 };
 
 const printSuppressed = (
@@ -512,6 +528,7 @@ export const formatTerminal = async (
   printDiagnostics(
     diagnostics,
     verbose,
+    project,
     fileContents,
     categoryIssueCounts,
     failedFileCount,

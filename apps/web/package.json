@@ -34,6 +34,7 @@
   },
   "devDependencies": {
     "@databuddy/devtools": "^0.0.1-beta.0",
+    "@fumadocs/factory": "^0.1.0",
     "@tailwindcss/postcss": "^4.3.3",
     "@types/mdx": "^2.0.14",
     "@types/node": "^26.6.5",
@@ -42,6 +43,7 @@
     "shadcn": "^4.22.0",
     "svgo": "^4.1.0",
     "tailwindcss": "^4.3.3",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "vite": "^8.4.5"
   }
 }

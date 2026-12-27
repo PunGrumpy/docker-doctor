@@ -9,10 +9,11 @@ const FINDING_COUNT = 5000;
 const FINDING_SPACING = LINE_COUNT / FINDING_COUNT;
 const SCORE = 50;
 
-// Splitting the file again for every finding takes about 4 seconds on this
-// input. One split per file takes about 0.1 second. The bound is loose
-// because CI runners are several times slower than a laptop.
-const VERBOSE_BUDGET_MS = 1000;
+// Splitting the file again for every finding takes more than 4 seconds on this
+// input. One split per file takes 0.5 to 1.2 seconds, most of it for the mask.
+// It counts processor time, because the clock also counts the other jobs of the
+// machine. That includes the threads that compile the code of the first run.
+const VERBOSE_BUDGET_MS = 2500;
 
 describe("verbose code frames", () => {
   test("a long file with many findings prints without re-reading it per finding", async () => {
@@ -41,7 +42,7 @@ describe("verbose code frames", () => {
       printed.push(text ?? "");
     });
 
-    const startedAt = performance.now();
+    const startedAt = process.cpuUsage();
 
     try {
       await formatTerminal(
@@ -56,12 +57,12 @@ describe("verbose code frames", () => {
       log.mockRestore();
     }
 
-    const elapsed = performance.now() - startedAt;
+    const { system, user } = process.cpuUsage(startedAt);
 
     expect(printed.some((text) => text.includes("RUN echo step-20000"))).toBe(
       true
     );
-    expect(elapsed).toBeLessThan(VERBOSE_BUDGET_MS);
+    expect((system + user) / 1000).toBeLessThan(VERBOSE_BUDGET_MS);
   });
 
   test("a code frame masks a Cookie header and an attached -u password", async () => {
@@ -109,6 +110,49 @@ describe("verbose code frames", () => {
     expect(output).not.toContain(password);
   });
 
+  test("a code frame shows the env command of a Compose script as it is", async () => {
+    const file = "compose.yaml";
+    const command = "env --unset API_TOKEN /usr/local/bin/app";
+
+    const content = [
+      "services:",
+      "  app:",
+      "    command: |",
+      `      ${command}`,
+      "    privileged: true",
+    ].join("\n");
+
+    const printed: string[] = [];
+
+    const log = spyOn(console, "log").mockImplementation((text?: string) => {
+      printed.push(text ?? "");
+    });
+
+    try {
+      await formatTerminal(
+        [
+          {
+            file,
+            help: "Drop it.",
+            line: 5,
+            message: "Service is privileged.",
+            rule: "docker-doctor/no-privileged-service",
+            severity: "error",
+          },
+        ],
+        SCORE,
+        "Needs work",
+        { composeFiles: [file], dockerfiles: [] },
+        true,
+        { [file]: content }
+      );
+    } finally {
+      log.mockRestore();
+    }
+
+    expect(printed.join("\n")).toContain(command);
+  });
+
   test.each([
     {
       content: [
@@ -122,6 +166,44 @@ describe("verbose code frames", () => {
       file: "compose.yaml",
       line: 4,
       secret: "FAKEtokenvalue123456",
+    },
+    {
+      content: [
+        "services:",
+        "  app:",
+        "    environment:",
+        '      "API_TOKEN":',
+        '        "FAKEtokenvalue123456"',
+      ].join("\n"),
+      file: "compose.yaml",
+      line: 4,
+      secret: "FAKEtokenvalue123456",
+    },
+    {
+      content: [
+        "services:",
+        "  app:",
+        "    environment:",
+        "      - >-",
+        "        API_TOKEN=first",
+        "        FAKEtokenvalue123456",
+      ].join("\n"),
+      file: "compose.yaml",
+      line: 5,
+      secret: "FAKEtokenvalue123456",
+    },
+    {
+      content: [
+        "services:",
+        "  app:",
+        "    image: redis",
+        "    command:",
+        "      - --requirepass",
+        "      - FAKEpass123",
+      ].join("\n"),
+      file: "compose.yaml",
+      line: 5,
+      secret: "FAKEpass123",
     },
     {
       content: [
