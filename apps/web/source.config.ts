@@ -1,8 +1,5 @@
 import { remarkMdxMermaid } from "fumadocs-core/mdx-plugins";
-import { metaSchema, pageSchema } from "fumadocs-core/source/schema";
-import { defineConfig, defineDocs } from "fumadocs-mdx/config";
-import type { LastModifiedPluginOptions } from "fumadocs-mdx/plugins/last-modified";
-import lastModified from "fumadocs-mdx/plugins/last-modified";
+import { defineConfig } from "fumadocs-mdx/config";
 
 interface MarkdownNode {
   children?: unknown;
@@ -48,22 +45,6 @@ const remarkNormalizeCodeLang = () => (tree: MarkdownNode) => {
   normalizeCodeLang(tree);
 };
 
-const lastModifiedVersionControl: LastModifiedPluginOptions["versionControl"] =
-  process.env.VERCEL === "1" ? undefined : "git";
-
-export const docs = defineDocs({
-  dir: "content/docs",
-  docs: {
-    postprocess: {
-      includeProcessedMarkdown: true,
-    },
-    schema: pageSchema,
-  },
-  meta: {
-    schema: metaSchema,
-  },
-});
-
 export default defineConfig({
   mdxOptions: {
     rehypeCodeOptions: {
@@ -74,5 +55,4 @@ export default defineConfig({
     },
     remarkPlugins: [remarkMdxMermaid, remarkNormalizeCodeLang],
   },
-  plugins: [lastModified({ versionControl: lastModifiedVersionControl })],
 });
