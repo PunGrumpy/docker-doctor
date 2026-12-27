@@ -63,6 +63,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Require docker-doctor.yaml to match package.json
@@ -87,12 +89,12 @@ jobs:
           # Read each added changeset from HEAD. An empty list must not pass.
           # `xargs -r grep` skips grep when nothing was added, and the
           # pipeline then exits 0.
-          for changeset in $(git diff --name-only --diff-filter=A "$BASE_SHA" HEAD -- '.changeset/*.md'); do
-            if git show "HEAD:$changeset" | grep -qE '^"?docker-doctor-kit"?:'; then
+          while IFS= read -r -d '' changeset; do
+            if git show "HEAD:$changeset" | grep -qE "^[\"']?docker-doctor-kit[\"']?:"; then
               echo "Found a changeset for docker-doctor-kit: $changeset"
               exit 0
             fi
-          done
+          done < <(git diff -z --name-only --diff-filter=A "$BASE_SHA" HEAD -- '.changeset/*.md')
           echo "::error::This PR changes the kit without a changeset — run \`bunx changeset\` and pick docker-doctor-kit (minor for new behavior, patch for fixes)."
           exit 1
       - name: Read the CLI pin from docker-doctor.yaml
@@ -146,6 +148,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Bun
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
       - name: Require docker-doctor.yaml to match package.json
@@ -207,6 +211,17 @@ jobs:
               push_latest=true
             fi
           fi
+          # Re-running an old run must not move latest back to an older kit.
+          if [ "$EVENT" = push ] && [ "$push_latest" = true ]; then
+            git fetch --depth=1 origin main
+            manifest="$(git show FETCH_HEAD:kits/docker-doctor/package.json)"
+            newest="$(printf '%s' "$manifest" | jq -r .version)"
+            newest_at="$(pushed_at "$newest")"
+            if [ "$newest" != "$TAG" ] && [ -n "$newest_at" ]; then
+              echo "::notice::$KIT_REPO:$newest is on Docker Hub already, so latest stays there."
+              push_latest=false
+            fi
+          fi
           push_any=false
           if [ "$push_version" = true ] || [ "$push_latest" = true ]; then
             push_any=true
@@ -219,12 +234,16 @@ jobs:
           } >> "$GITHUB_OUTPUT"
       - name: Refuse to overwrite an existing tag
         if: ${{ github.event_name == 'workflow_dispatch' && steps.plan.outputs.push_any != 'true' }}
+        env:
+          TAG: ${{ steps.kit.outputs.version }}
         run: |
-          echo "::error::$KIT_REPO:${{ steps.kit.outputs.version }} already exists. Add a changeset for docker-doctor-kit, or re-run with force to overwrite."
+          echo "::error::$KIT_REPO:$TAG already exists. Add a changeset for docker-doctor-kit, or re-run with force to overwrite."
           exit 1
       - name: Already published — nothing to do
         if: ${{ github.event_name == 'push' && steps.plan.outputs.push_any != 'true' }}
-        run: echo "::notice::$KIT_REPO:${{ steps.kit.outputs.version }} and latest are already on Docker Hub; skipping."
+        env:
+          TAG: ${{ steps.kit.outputs.version }}
+        run: echo "::notice::$KIT_REPO:$TAG and latest are already on Docker Hub; skipping."
       # A CLI release merges the kit bump and the CLI bump in one commit, so
       # this run races the Release workflow's npm publish. The recipe's
       # `npm install @docker-doctor/cli@X` cannot resolve before it lands.
@@ -317,10 +336,11 @@ jobs:
           FROM: ${{ inputs.latest_from }}
         run: |
           docker buildx imagetools create --prefer-index=false -t "$KIT_REPO:latest" "$KIT_REPO:$FROM"
-          digest() {
-            docker buildx imagetools inspect --raw "$1" | sha256sum | cut -d' ' -f1
-          }
-          if [ "$(digest "$KIT_REPO:$FROM")" != "$(digest "$KIT_REPO:latest")" ]; then
+          # Kept in files, so a failed inspect fails the step. In a pipe, two
+          # failed ones would compare as equal.
+          docker buildx imagetools inspect --raw "$KIT_REPO:$FROM" > "$RUNNER_TEMP/from.json"
+          docker buildx imagetools inspect --raw "$KIT_REPO:latest" > "$RUNNER_TEMP/latest.json"
+          if ! cmp "$RUNNER_TEMP/from.json" "$RUNNER_TEMP/latest.json"; then
             echo "::error::$KIT_REPO:latest does not match $KIT_REPO:$FROM byte for byte."
             exit 1
           fi
