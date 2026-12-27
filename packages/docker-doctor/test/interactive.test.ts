@@ -677,7 +677,8 @@ describe("a rough hand at the questions", () => {
       const { output } = await runInTempProject(
         ["."],
         [{ keys: ["\u0004"], when: WORKFLOW_PROMPT }],
-        { NO_ANIMATION: "" },
+        // `bun test` sets NODE_ENV, and "test" turns the animation off.
+        { NODE_ENV: "", NO_ANIMATION: "" },
         40
       );
 
