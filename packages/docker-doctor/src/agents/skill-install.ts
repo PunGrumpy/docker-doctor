@@ -1,12 +1,20 @@
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import path from "node:path";
 
-import type { SkillAgentType, SkillInstallResult } from "agent-install";
+import type { SkillAgentType } from "agent-install";
 import {
   SKILL_MANIFEST_FILE,
+  getCanonicalSkillsDir,
   getSkillAgentConfig,
+  getSkillAgentDir,
   installSkillsFromSource,
+  isUniversalSkillAgent,
 } from "agent-install";
+
+import { followLinks, isInside } from "../contained-path";
+import { readFiles, swapDirectory } from "../replace-atomically";
+import { findRepositoryRoot } from "../workflow-scaffold";
 
 // cli.ts loads this module with import() when `install` or the post-scan
 // handoff needs it, so a plain scan never pays for agent-install.
@@ -41,15 +49,150 @@ export const getSkillSourceDirectory = (): string | null => {
   return null;
 };
 
+const SKILL_NAME = "docker-doctor";
+
+interface InstallOptions {
+  global?: boolean;
+  projectRoot: string;
+}
+
+interface SkillInstallResult {
+  failed: { agent: SkillAgentType; error: string }[];
+  installed: { agent: SkillAgentType; path: string }[];
+}
+
+const skillDirectory = (
+  agent: SkillAgentType,
+  { global = false, projectRoot }: InstallOptions
+): string => {
+  const { displayName, globalSkillsDir } = getSkillAgentConfig(agent);
+
+  if (global && globalSkillsDir === undefined) {
+    throw new Error(`${displayName} has no global skills directory`);
+  }
+
+  const skillsDirectory = isUniversalSkillAgent(agent)
+    ? getCanonicalSkillsDir(global, projectRoot)
+    : getSkillAgentDir(agent, { cwd: projectRoot, global });
+
+  return path.join(skillsDirectory, SKILL_NAME);
+};
+
+// Why `target` cannot be written through the links that lead to it, or null. Without a `.git` nothing says where the project ends, so a link may
+// then lead anywhere.
+const findLinkProblem = async (
+  target: string,
+  { global = false, projectRoot }: InstallOptions
+): Promise<string | null> => {
+  const { code, existing, real } = await followLinks(target);
+
+  if (code === "ENOENT") {
+    return `${existing} is a link to a folder that does not exist, so nothing was installed. Create that folder or remove the link.`;
+  }
+
+  if (code === "ELOOP") {
+    return `${existing} is a link that leads back to itself, so nothing was installed. Remove the link.`;
+  }
+
+  const root = global ? null : await findRepositoryRoot(projectRoot);
+
+  if (root === null || real === null) {
+    return null;
+  }
+
+  const { real: realRoot } = await followLinks(root);
+
+  return realRoot === null || isInside(realRoot, real)
+    ? null
+    : `${target} links to ${real}, which is outside the project, so nothing was installed. Replace the link with a folder, or pass --global to install for every project.`;
+};
+
+const refuseLinksOut = async (
+  targets: string[],
+  options: InstallOptions
+): Promise<void> => {
+  const problems = await Promise.all(
+    targets.map(async (target) => await findLinkProblem(target, options))
+  );
+
+  const problem = problems.find((found) => found !== null);
+
+  if (problem !== undefined) {
+    throw new Error(problem);
+  }
+};
+
+// Removes the old skill and then copies the new one, file by file. A failure
+// or a kill can leave half a skill, and two runs at once can fail on each
+// other. This is for a skill that cannot be swapped: one from a lower image
+// layer in a container, or one in a folder that is read-only.
+const copySkill = async (
+  agent: SkillAgentType,
+  source: string,
+  names: string[],
+  options: InstallOptions
+): Promise<void> => {
+  const target = skillDirectory(agent, options);
+
+  try {
+    await fsPromises.rm(target, { force: true, recursive: true });
+  } catch {
+    // What cannot be removed is written over.
+  }
+
+  // A link that is still there must not lead the new files out of the project.
+  await refuseLinksOut(
+    names.map((name) => path.join(target, name)),
+    options
+  );
+
+  const { failed, installed } = await installSkillsFromSource({
+    agents: [agent],
+    cwd: options.projectRoot,
+    global: options.global,
+    mode: "copy",
+    source,
+  });
+
+  if (installed.length === 0) {
+    throw new Error(failed[0]?.error ?? `${target} could not be written`);
+  }
+};
+
+const installSkill = async (
+  agent: SkillAgentType,
+  source: string,
+  options: InstallOptions
+): Promise<void> => {
+  const target = skillDirectory(agent, options);
+  await refuseLinksOut([path.dirname(target)], options);
+
+  const [installed, bundled] = await Promise.all([
+    followLinks(target),
+    followLinks(source),
+  ]);
+
+  // Somebody linked the skill to the one in this package, so it is up to date.
+  if (installed.existing === target && installed.real === bundled.real) {
+    return;
+  }
+
+  const files = readFiles(source);
+
+  if (!(await swapDirectory(target, files))) {
+    await copySkill(agent, source, [...files.keys()], options);
+  }
+};
+
 // Copies the bundled docker-doctor skill into each agent's skills dir so the
 // agent already knows the /docker-doctor triage workflow — project-level by
 // default, or each agent's global dir (e.g. ~/.claude/skills; universal
-// agents share ~/.agents/skills) when `global`.
-// Best-effort: returns null when the bundled skill is missing or the install
-// throws.
+// agents share ~/.agents/skills) when `global`. The whole skill is swapped at
+// once where the place allows it.
+// Returns null when the bundled skill is missing.
 export const installSkillForAgents = async (
   agents: SkillAgentType[],
-  options: { projectRoot: string; global?: boolean }
+  options: InstallOptions
 ): Promise<SkillInstallResult | null> => {
   const source = getSkillSourceDirectory();
 
@@ -57,15 +200,46 @@ export const installSkillForAgents = async (
     return null;
   }
 
-  try {
-    return await installSkillsFromSource({
-      agents,
-      cwd: options.projectRoot,
-      global: options.global,
-      mode: "copy",
-      source,
-    });
-  } catch {
-    return null;
-  }
+  // Several agents share one directory, which is written once.
+  const installs = new Map<string, Promise<void>>();
+
+  const installFor = async (
+    agent: SkillAgentType
+  ): Promise<SkillInstallResult> => {
+    try {
+      const target = skillDirectory(agent, options);
+
+      const install =
+        installs.get(target) ?? installSkill(agent, source, options);
+
+      installs.set(target, install);
+      await install;
+
+      return { failed: [], installed: [{ agent, path: target }] };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+
+      return { failed: [{ agent, error: message }], installed: [] };
+    }
+  };
+
+  // One at a time, because a link can lead two agents to one directory.
+  const installInTurn = async (
+    remaining: SkillAgentType[]
+  ): Promise<SkillInstallResult[]> => {
+    const [agent, ...later] = remaining;
+
+    if (agent === undefined) {
+      return [];
+    }
+
+    return [await installFor(agent), ...(await installInTurn(later))];
+  };
+
+  const attempts = await installInTurn([...new Set(agents)]);
+
+  return {
+    failed: attempts.flatMap(({ failed }) => failed),
+    installed: attempts.flatMap(({ installed }) => installed),
+  };
 };

@@ -205,6 +205,12 @@ const runAgentHandoff = async (context: WizardContext): Promise<void> => {
     );
   }
 
+  for (const { error } of installResult?.failed ?? []) {
+    console.error(
+      `\n  ${chalk.yellow("⚠")} Could not install the docker-doctor skill for ${agentDisplayName(agentId)}: ${sanitizeTerminalLine(error)}`
+    );
+  }
+
   console.log(`\n  Handing off to ${agentDisplayName(agentId)}...\n`);
   const launched = await launchAgent(agentId, payload, context.rootDir);
 
@@ -1379,13 +1385,13 @@ program
 
     for (const installed of result.installed) {
       console.log(
-        `  ${chalk.green("✔")} ${skills.agentDisplayName(installed.agent)} → ${installed.path}`
+        `  ${chalk.green("✔")} ${skills.agentDisplayName(installed.agent)} → ${sanitizeTerminalLine(installed.path)}`
       );
     }
 
     for (const failed of result.failed) {
-      console.log(
-        `  ${chalk.red("✖")} ${skills.agentDisplayName(failed.agent)}: ${failed.error}`
+      console.error(
+        `  ${chalk.red("✖")} ${skills.agentDisplayName(failed.agent)}: ${sanitizeTerminalLine(failed.error)}`
       );
     }
 
