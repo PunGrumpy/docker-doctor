@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import type { Stats } from "node:fs";
 import fs from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 
 import type {
@@ -897,6 +898,25 @@ const pathExists = async (filePath: string): Promise<boolean> => {
   }
 };
 
+// Ends the run when the directory was deleted, so it is asked for only where a
+// relative path or the project itself is needed.
+const currentDirectory = (): string => {
+  try {
+    return process.cwd();
+  } catch {
+    console.error(
+      "Error: the current directory no longer exists. Change to another one and run docker-doctor again."
+    );
+
+    return process.exit(1);
+  }
+};
+
+const resolveFromHere = (target: string): string =>
+  path.isAbsolute(target)
+    ? path.resolve(target)
+    : path.resolve(currentDirectory(), target);
+
 // Flag paths resolve from where the command was run, like every other CLI.
 // Earlier releases resolved --config from the scanned directory. That still
 // works when the cwd-relative path does not exist, with a warning.
@@ -908,7 +928,7 @@ const resolveConfigPath = async (
     return undefined;
   }
 
-  const fromCwd = path.resolve(process.cwd(), configOption);
+  const fromCwd = resolveFromHere(configOption);
 
   if (await pathExists(fromCwd)) {
     return fromCwd;
@@ -961,15 +981,6 @@ program
     outputError: (message, write) => {
       write(sanitizeTerminalText(message));
     },
-  })
-  .hook("preAction", () => {
-    try {
-      process.cwd();
-    } catch {
-      program.error(
-        "error: the current directory no longer exists. Change to another one and run docker-doctor again."
-      );
-    }
   })
   .showHelpAfterError("(add --help for additional information)");
 
@@ -1049,6 +1060,8 @@ program
       process.exit(143);
     });
 
+    const rootDir = resolveFromHere(dir);
+
     try {
       if (configFlags.size > 1) {
         console.error(
@@ -1058,8 +1071,6 @@ program
 
         return;
       }
-
-      const rootDir = path.resolve(dir);
 
       // Checked before the spinner starts, so the error path never hides
       // the cursor.
@@ -1327,7 +1338,8 @@ program
 
     const result = await skills.installSkillForAgents(agents, {
       global: options.global,
-      projectRoot: process.cwd(),
+      // A global install writes nothing in the project.
+      projectRoot: options.global === true ? homedir() : currentDirectory(),
     });
 
     if (!result) {

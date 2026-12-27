@@ -112,8 +112,31 @@ describe("values nobody means to pass", () => {
       );
 
       expect(stderr).not.toContain("    at ");
-      expect(stderr).toMatch(/^error: /iu);
+      expect(stderr).toMatch(
+        /^Error: the current directory no longer exists\.|^Error: Unknown command/u
+      );
       expect(exitCode).toBe(1);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test.skipIf(process.platform === "win32").each([
+    ["a scan of another directory", [FIXTURE, "--json", "--fail-on", "none"]],
+    ["rules list", ["rules", "list"]],
+    ["rules explain", ["rules", "explain", "no-root-user"]],
+  ])(
+    "%s works in a directory that was deleted",
+    async (_name, args) => {
+      const gone = fs.mkdtempSync(path.join(temp, "gone-"));
+
+      const { exitCode, stderr, stdout } = await run(
+        ["sh", "-c", 'rmdir "$PWD" && "$0" "$@"', "node", CLI, ...args],
+        gone
+      );
+
+      expect(stderr).toBe("");
+      expect(stdout).not.toBe("");
+      expect(exitCode).toBe(0);
     },
     TEST_TIMEOUT_MS
   );
