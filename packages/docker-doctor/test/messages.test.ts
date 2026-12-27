@@ -176,6 +176,18 @@ describe("a baseline saved by another shell", () => {
     },
     TEST_TIMEOUT_MS
   );
+
+  test(
+    "with dollar signs in its name is named as written",
+    async () => {
+      const name = "no$$pe$&.json";
+
+      const { stderr } = await runCli([FIXTURE, "--baseline", name]);
+
+      expect(stderr).toContain(`> '${name}'`);
+    },
+    TEST_TIMEOUT_MS
+  );
 });
 
 test(

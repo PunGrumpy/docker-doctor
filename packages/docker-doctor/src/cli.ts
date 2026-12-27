@@ -1242,7 +1242,8 @@ program
       let problem = msg;
 
       for (const name of names) {
-        problem = problem.replaceAll(name, sanitizeTerminalLine(name));
+        // A function, because `$&` in a replacement text is a pattern.
+        problem = problem.replaceAll(name, () => sanitizeTerminalLine(name));
       }
 
       // A config parse error quotes the config file, which the scanned
