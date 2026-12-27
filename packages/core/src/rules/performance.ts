@@ -210,10 +210,11 @@ const installsOnlyPipTooling = (words: string[] | undefined): boolean => {
   );
 };
 
-// The words of each command, with `make` for `/usr/bin/make`.
+// The words of each command, with `make` for `/usr/bin/make`. A relative path
+// such as `./make` is a script of the project, whatever its name.
 const commandWords = (inst: DockerfileInstruction): string[][] =>
   runCommandWords(inst).map(([program = "", ...words]) => [
-    baseName(program),
+    program.startsWith("/") ? baseName(program) : program,
     ...words,
   ]);
 

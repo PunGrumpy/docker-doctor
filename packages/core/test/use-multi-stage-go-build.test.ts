@@ -36,6 +36,10 @@ describe("use-multi-stage: go build", () => {
     "go version",
     "go buildinfo",
     "apk add go build-base",
+    "./go build",
+    "./make",
+    "./scripts/make build",
+    "../bin/cmake .",
   ])("one stage with RUN %s is not reported", (run) => {
     expect(check(`RUN ${run}`)).toHaveLength(0);
   });

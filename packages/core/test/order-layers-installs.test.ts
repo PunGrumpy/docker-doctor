@@ -50,6 +50,7 @@ describe("order-layers: install commands after COPY . .", () => {
   });
 
   test.each([
+    "./pip3 install flask",
     "yarn build",
     "yarn run build",
     "yarn start",
