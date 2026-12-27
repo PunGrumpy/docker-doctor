@@ -57,11 +57,9 @@ const isLeaderboardData = (body: ResultsBody): body is LeaderboardData =>
 const isTransient = (status: number): boolean =>
   status >= 500 || status === TOO_MANY_REQUESTS;
 
-interface ResultsResponse {
-  ok: boolean;
-  status: number;
-  text: string;
-}
+type ResultsResponse =
+  | { ok: false; status: number }
+  | { ok: true; text: string };
 
 const requestResults = async (): Promise<ResultsResponse> => {
   const res = await fetch(RESULTS_URL, {
@@ -71,9 +69,13 @@ const requestResults = async (): Promise<ResultsResponse> => {
     signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
   });
 
+  if (!res.ok) {
+    return { ok: false, status: res.status };
+  }
+
   // The connection can still drop inside the body, so reading it belongs to
   // the attempt.
-  return { ok: res.ok, status: res.status, text: await res.text() };
+  return { ok: true, text: await res.text() };
 };
 
 // The build prerenders this page, so one 503 from GitHub fails the deploy of
@@ -90,7 +92,7 @@ const fetchResults = async (
   try {
     const res = await requestResults();
 
-    if (!isTransient(res.status)) {
+    if (res.ok || !isTransient(res.status)) {
       return res;
     }
   } catch {
