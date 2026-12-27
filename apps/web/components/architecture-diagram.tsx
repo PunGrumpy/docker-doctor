@@ -144,12 +144,12 @@ const Outcome = ({
         <span aria-hidden="true" className="size-1.5 rounded-full bg-current" />
         {outcome.label}
       </span>
-      <div className="mt-3 flex items-end justify-between gap-2">
+      <div className="mt-3 flex flex-wrap items-end justify-between gap-2">
         <p className="text-[28px] leading-none tracking-[-0.03em] tabular-nums">
           {outcome.score}
           <span className="sr-only"> out of 100</span>
         </p>
-        <code className="bg-muted text-muted-foreground inline-flex h-5 items-center rounded-full px-2 font-mono text-xs">
+        <code className="bg-muted text-muted-foreground inline-flex h-5 items-center rounded-full px-2 font-mono text-xs whitespace-nowrap">
           exit {outcome.code}
         </code>
       </div>
