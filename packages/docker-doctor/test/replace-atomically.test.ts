@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { createRandom } from "../../core/test/random";
-import { replaceDirectory, replaceFile } from "../src/replace-atomically";
+import { swapDirectory, swapFile } from "../src/replace-atomically";
 import type { NewFile, NewFiles } from "../src/replace-atomically";
 
 // `REPLACE_SEEDS=20000` searches longer than CI does.
@@ -91,18 +91,11 @@ const errorOf = async (promise: Promise<unknown>): Promise<string> => {
 const OLD = { "SKILL.md": "old", "references/gone.md": "old" };
 const NEW = { "SKILL.md": "new", "references/explain.md": "new" };
 
-type FileCall =
-  | "chmodSync"
-  | "mkdirSync"
-  | "renameSync"
-  | "writeFileSync"
-  | "writeSync";
+type FileCall = "chmodSync" | "mkdirSync" | "renameSync" | "writeFileSync";
 
 interface WatchedCall {
   call: FileCall;
   file: string;
-  // Whether a full disk still has room for it, because the file has that much.
-  fits: boolean;
 }
 
 class CodedError extends Error {
@@ -128,15 +121,14 @@ const watchCalls = async (
   run: () => Promise<void>
 ): Promise<void> => {
   const real = { ...fs };
-  const openFiles = new Map<number, string>();
   let isWatching = true;
 
-  const watch = (call: FileCall, file: string, fits = false): void => {
+  const watch = (call: FileCall, file: string): void => {
     if (isWatching) {
       isWatching = false;
 
       try {
-        before({ call, file, fits });
+        before({ call, file });
       } finally {
         isWatching = true;
       }
@@ -171,41 +163,6 @@ const watchCalls = async (
 
       real.writeFileSync(file, content, options);
     }),
-    spyOn(fs, "openSync").mockImplementation((file, flags) => {
-      const opened = real.openSync(file, flags);
-      openFiles.set(opened, String(file));
-
-      return opened;
-    }),
-    // Only an old file is written through a descriptor. Each call writes one
-    // byte, as a write may stop short.
-    spyOn(fs, "writeSync").mockImplementation(
-      (
-        opened: number,
-        content: string | NodeJS.ArrayBufferView,
-        offset?: number | null
-      ): number => {
-        const bytes = ArrayBuffer.isView(content)
-          ? content
-          : Buffer.from(content);
-
-        try {
-          watch(
-            "writeSync",
-            openFiles.get(opened) ?? "",
-            real.fstatSync(opened).size >= bytes.byteLength
-          );
-        } catch (error: unknown) {
-          if (breaksOff(error)) {
-            real.writeSync(opened, "h");
-          }
-
-          throw error;
-        }
-
-        return real.writeSync(opened, bytes, offset ?? 0, 1);
-      }
-    ),
   ];
 
   let running: Promise<void>;
@@ -221,10 +178,10 @@ const watchCalls = async (
   await running;
 };
 
-describe("replaceDirectory", () => {
+describe("swapDirectory", () => {
   test("leaves only the new files", async () => {
-    await replaceDirectory(target, toFiles(OLD));
-    await replaceDirectory(target, toFiles(NEW));
+    await swapDirectory(target, toFiles(OLD));
+    await swapDirectory(target, toFiles(NEW));
 
     expect(files(target)).toEqual(NEW);
     expect(fs.readdirSync(skills)).toEqual(["docker-doctor"]);
@@ -236,7 +193,7 @@ describe("replaceDirectory", () => {
     fs.mkdirSync(skills);
     fs.symlinkSync(elsewhere, target);
 
-    await replaceDirectory(target, toFiles(NEW));
+    await swapDirectory(target, toFiles(NEW));
 
     expect(files(target)).toEqual(NEW);
     expect(files(elsewhere)).toEqual(OLD);
@@ -256,14 +213,8 @@ const PLACES = [
   },
   {
     name: "read-only folder",
-    refuses: ({ call, file }: WatchedCall) => {
-      const isInside = `${file}${path.sep}`.startsWith(target + path.sep);
-
-      const isAllowed =
-        call === "writeSync" || (call === "mkdirSync" && isInside);
-
-      return isAllowed ? null : "EACCES";
-    },
+    refuses: ({ call, file }: WatchedCall) =>
+      call === "mkdirSync" && file !== skills ? "EACCES" : null,
   },
 ];
 
@@ -281,18 +232,9 @@ const failCalls = (random: () => number) => {
   let calls = 0;
   let failing: FileCall | null = null;
 
-  const isFailing = ({ call, fits }: WatchedCall): boolean => {
-    if (calls === failAt) {
-      return true;
-    }
-
-    // Nothing can put a file back on a disk that takes no write at all, but a
-    // full one takes what fits in the file.
-    const isWrite = call === "writeFileSync" || call === "writeSync";
-    const canLast = !isWrite || (code === "ENOSPC" && !fits);
-
-    return lasts && call === failing && canLast;
-  };
+  // Nothing can put an old copy back on a disk that takes no write at all.
+  const isFailing = ({ call }: WatchedCall): boolean =>
+    calls === failAt || (lasts && call === failing && call !== "writeFileSync");
 
   return {
     before: (watched: WatchedCall): void => {
@@ -328,7 +270,7 @@ const allSeeds = async (
 
 describe("when a call fails", () => {
   test(
-    `${SEEDS} seeds each leave the old or the new directory`,
+    `${SEEDS} seeds each leave the new directory or the one before`,
     async () => {
       let failed = 0;
 
@@ -341,9 +283,11 @@ describe("when a call fails", () => {
         fs.mkdirSync(skills);
         write(target, before);
 
+        let isSwapped = false;
+
         const running = errorOf(
           watchCalls(faults.before, async () => {
-            await replaceDirectory(target, toFiles(NEW));
+            isSwapped = await swapDirectory(target, toFiles(NEW));
           })
         );
 
@@ -351,7 +295,7 @@ describe("when a call fails", () => {
         const error = await running;
         failed += error === "" ? 0 : 1;
 
-        const expected = error === "" ? NEW : before;
+        const expected = isSwapped ? NEW : before;
 
         return Bun.deepEquals(left, expected)
           ? null
@@ -364,10 +308,11 @@ describe("when a call fails", () => {
     SEARCH_TIMEOUT_MS
   );
 
-  test.each(["EACCES", "EBUSY", "EPERM", "EXDEV"])(
-    "%s on the first rename updates the files in place",
+  test.each(["EACCES", "EBUSY", "EPERM", "EROFS", "EXDEV"])(
+    "%s on the first rename answers false and changes nothing",
     async (code) => {
       write(target, OLD);
+      let isSwapped = true;
 
       await watchCalls(
         ({ call, file }) => {
@@ -376,89 +321,76 @@ describe("when a call fails", () => {
           }
         },
         async () => {
-          await replaceDirectory(target, toFiles(NEW));
+          isSwapped = await swapDirectory(target, toFiles(NEW));
         }
       );
 
-      expect(files(target)).toEqual(NEW);
-      expect(fs.readdirSync(skills)).toEqual(["docker-doctor"]);
-    }
-  );
-
-  // One case for each way the files get there.
-  test.each([
-    {
-      fills: ({ call }: WatchedCall) => call === "writeFileSync",
-      name: "the new copy",
-      refuses: () => null,
-    },
-    {
-      fills: ({ call, file }: WatchedCall) =>
-        call === "writeFileSync" && file.startsWith(target + path.sep),
-      name: "a file beside the old one",
-      refuses: ({ call, file }: WatchedCall) =>
-        call === "renameSync" && file === target ? "EXDEV" : null,
-    },
-    {
-      fills: ({ call, fits }: WatchedCall) => call === "writeSync" && !fits,
-      name: "the old file itself",
-      refuses: ({ call }: WatchedCall) =>
-        call === "writeFileSync" ? "EACCES" : null,
-    },
-  ])(
-    "a disk too full for $name keeps the old files",
-    async ({ fills, refuses }) => {
-      write(target, OLD);
-      let filled = 0;
-
-      const error = await errorOf(
-        watchCalls(
-          (watched) => {
-            const refused = refuses(watched);
-
-            if (refused !== null) {
-              throw new CodedError(refused, watched.call);
-            }
-
-            if (fills(watched)) {
-              filled += 1;
-              throw new CodedError("ENOSPC", watched.call);
-            }
-          },
-          async () => {
-            await replaceDirectory(target, toFiles({ "SKILL.md": "longer" }));
-          }
-        )
-      );
-
-      expect(error).toContain("ENOSPC");
-      // A full disk is no reason to try another way.
-      expect(filled).toBe(1);
+      expect(isSwapped).toBe(false);
       expect(files(target)).toEqual(OLD);
       expect(fs.readdirSync(skills)).toEqual(["docker-doctor"]);
     }
   );
 
-  test("says so when a file stays partly written", async () => {
-    const file = path.join(temp, "workflow.yml");
-    fs.writeFileSync(file, "old");
+  test.each(["EACCES", "EPERM", "EXDEV"])(
+    "%s on the second rename is an error, not a reason to write another way",
+    async (code) => {
+      write(target, OLD);
 
-    const error = await errorOf(
-      watchCalls(
-        ({ call }) => {
-          if (call === "writeFileSync" || call === "writeSync") {
-            throw new CodedError(call === "writeSync" ? "EIO" : "EACCES", call);
+      const error = await errorOf(
+        watchCalls(
+          ({ call, file }) => {
+            if (call === "renameSync" && path.basename(file) === "new") {
+              throw new CodedError(code, call);
+            }
+          },
+          async () => {
+            await swapDirectory(target, toFiles(NEW));
           }
-        },
-        async () => {
-          await replaceFile(file, "new");
-        }
-      )
-    );
+        )
+      );
 
-    expect(error).toContain("EIO");
-    expect(error).toContain(`${file} is only partly written.`);
-  });
+      expect(error).toContain(code);
+      expect(files(target)).toEqual(OLD);
+    }
+  );
+
+  const FILE = "workflow.yml";
+
+  test.each([
+    {
+      name: "a directory",
+      run: async () => await swapDirectory(target, toFiles(NEW)),
+    },
+    {
+      name: "a file",
+      run: async () => await swapFile(path.join(temp, FILE), "new"),
+    },
+  ])(
+    "a full disk is an error for $name, not a reason to write another way",
+    async ({ run }) => {
+      const file = path.join(temp, FILE);
+      write(target, OLD);
+      fs.writeFileSync(file, "old");
+
+      const error = await errorOf(
+        watchCalls(
+          ({ call }) => {
+            if (call === "writeFileSync") {
+              throw new CodedError("ENOSPC", call);
+            }
+          },
+          async () => {
+            await run();
+          }
+        )
+      );
+
+      expect(error).toContain("ENOSPC");
+      expect(files(target)).toEqual(OLD);
+      expect(fs.readFileSync(file, "utf-8")).toBe("old");
+      expect(fs.readdirSync(temp).toSorted()).toEqual(["skills", FILE]);
+    }
+  );
 
   test("says where the old files are when they cannot be put back", async () => {
     write(target, OLD);
@@ -475,7 +407,7 @@ describe("when a call fails", () => {
           isAway = call === "renameSync" && file === target;
         },
         async () => {
-          await replaceDirectory(target, toFiles(NEW));
+          await swapDirectory(target, toFiles(NEW));
         }
       )
     );
@@ -499,7 +431,7 @@ describe("runs at once", () => {
           copies += 1;
           const content = `copy ${copies}`;
 
-          await replaceDirectory(
+          await swapDirectory(
             target,
             toFiles({ "SKILL.md": content, "a/b.md": content })
           );
@@ -545,7 +477,7 @@ describe("runs at once", () => {
         isAway = call === "renameSync" && file === target;
       },
       async () => {
-        await replaceDirectory(target, toFiles(NEW));
+        await swapDirectory(target, toFiles(NEW));
       }
     );
 
@@ -555,11 +487,11 @@ describe("runs at once", () => {
   });
 });
 
-// Runs `replaceDirectory` in a process of its own that raises `signal` on
+// Runs `swapDirectory` in a process of its own that raises `signal` on
 // itself while the old directory is away.
 const stopBetweenRenames = async (signal: string) => {
   const script = `import fs from "node:fs";
-import { replaceDirectory } from ${JSON.stringify(MODULE)};
+import { swapDirectory } from ${JSON.stringify(MODULE)};
 const { renameSync } = fs;
 fs.renameSync = (from, to) => {
   renameSync(from, to);
@@ -568,7 +500,7 @@ fs.renameSync = (from, to) => {
     Bun.sleepSync(50);
   }
 };
-await replaceDirectory(
+await swapDirectory(
   ${JSON.stringify(target)},
   new Map([["SKILL.md", { content: "new" }]])
 );
@@ -617,31 +549,10 @@ describe.skipIf(process.platform === "win32")("a run that is stopped", () => {
     expect(await stopBetweenRenames("SIGKILL")).toBe("SIGKILL");
     expect(fs.readdirSync(skills)).toHaveLength(1);
 
-    await replaceDirectory(target, toFiles(NEW));
+    await swapDirectory(target, toFiles(NEW));
 
     expect(files(target)).toEqual(NEW);
     expect(fs.readdirSync(skills)).toEqual(["docker-doctor"]);
-  });
-
-  test("an update in place leaves what another run is writing there", async () => {
-    write(target, OLD);
-    await stopBetweenRenames("SIGKILL");
-    const [killed] = fs.readdirSync(skills);
-    const staged = killed.replace(WORK_NAME, `-$1-${process.pid}-$3-`);
-    write(target, { ...OLD, [staged]: "of another run" });
-
-    await watchCalls(
-      ({ call, file }) => {
-        if (call === "renameSync" && file === target) {
-          throw new CodedError("EXDEV", call);
-        }
-      },
-      async () => {
-        await replaceDirectory(target, toFiles(NEW));
-      }
-    );
-
-    expect(files(target)).toEqual({ ...NEW, [staged]: "of another run" });
   });
 
   test("clears only what no run can still be using", async () => {
@@ -669,7 +580,7 @@ describe.skipIf(process.platform === "win32")("a run that is stopped", () => {
       fs.mkdirSync(path.join(skills, name), { recursive: true });
     }
 
-    await replaceDirectory(target, toFiles(NEW));
+    await swapDirectory(target, toFiles(NEW));
 
     expect(fs.readdirSync(skills).toSorted()).toEqual(
       [...kept, "docker-doctor"].toSorted()
@@ -678,74 +589,44 @@ describe.skipIf(process.platform === "win32")("a run that is stopped", () => {
 });
 
 describe.skipIf(!isPlainUser)("folders that are read-only", () => {
-  test("updates a skill in a skills folder that is read-only", async () => {
+  test("answers false in a folder that is read-only", async () => {
     write(target, OLD);
     readOnly(skills);
 
-    await replaceDirectory(target, toFiles(NEW));
-
-    expect(files(target)).toEqual(NEW);
-    expect(fs.readdirSync(target).toSorted()).toEqual([
-      "SKILL.md",
-      "references",
-    ]);
-  });
-
-  test("writes through a link there and leaves the other files", async () => {
-    const elsewhere = path.join(temp, "elsewhere");
-    write(elsewhere, OLD);
-    fs.mkdirSync(skills);
-    fs.symlinkSync(elsewhere, target);
-    readOnly(skills);
-
-    await replaceDirectory(target, toFiles(NEW));
-
-    expect(files(elsewhere)).toEqual({ ...OLD, ...NEW });
+    expect(await swapDirectory(target, toFiles(NEW))).toBe(false);
+    expect(files(target)).toEqual(OLD);
   });
 
   test("replaces a skill with a read-only folder in it and leaves nothing", async () => {
     write(target, OLD);
     readOnly(path.join(target, "references"));
 
-    await replaceDirectory(target, toFiles(NEW));
+    await swapDirectory(target, toFiles(NEW));
 
     expect(files(target)).toEqual(NEW);
     expect(fs.readdirSync(skills)).toEqual(["docker-doctor"]);
   });
-
-  test("keeps the old skill when nothing there can be written", async () => {
-    write(target, OLD);
-    readOnly(path.join(target, "SKILL.md"));
-    readOnly(path.join(target, "references"));
-    readOnly(target);
-    readOnly(skills);
-
-    const error = await errorOf(replaceDirectory(target, toFiles(NEW)));
-
-    expect(error).toContain("EACCES");
-    expect(files(target)).toEqual(OLD);
-  });
 });
 
-describe("replaceFile", () => {
+describe("swapFile", () => {
   test("writes through a link and keeps the mode", async () => {
     const file = path.join(temp, "real.yml");
     const link = path.join(temp, "link.yml");
     fs.writeFileSync(file, "old", { mode: 0o640 });
     fs.symlinkSync(file, link);
 
-    await replaceFile(link, "new");
+    await swapFile(link, "new");
 
     expect(fs.readFileSync(file, "utf-8")).toBe("new");
     expect(fs.statSync(file).mode % 0o1000).toBe(0o640);
     expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
   });
 
-  test.skipIf(!isPlainUser)("refuses a read-only file", async () => {
+  test.skipIf(!isPlainUser)("answers false for a read-only file", async () => {
     const file = path.join(temp, "workflow.yml");
     fs.writeFileSync(file, "old", { mode: 0o444 });
 
-    expect(await errorOf(replaceFile(file, "new"))).toContain("EACCES");
+    expect(await swapFile(file, "new")).toBe(false);
     expect(fs.readFileSync(file, "utf-8")).toBe("old");
     expect(fs.readdirSync(temp)).toEqual(["workflow.yml"]);
   });
@@ -761,33 +642,32 @@ describe("replaceFile", () => {
       fs.writeFileSync(file, "old");
       fs.chownSync(file, fs.statSync(file).uid, otherGroup ?? 0);
 
-      await replaceFile(file, "new");
+      await swapFile(file, "new");
 
       expect(fs.readFileSync(file, "utf-8")).toBe("new");
       expect(fs.statSync(file).gid).toBe(otherGroup ?? 0);
     }
   );
 
-  test("writes into a file whose owner it may not set", async () => {
+  test("answers false for a file whose owner it may not set", async () => {
     const file = path.join(temp, "workflow.yml");
-    fs.writeFileSync(file, "the old content");
-    const { ino } = fs.statSync(file);
+    fs.writeFileSync(file, "old");
     // Stands in for a file of another person that the group may write.
     const theirs = fs.statSync(file);
     theirs.uid += 1;
-    const stat = spyOn(fs, "fstatSync").mockReturnValue(theirs);
+    const stat = spyOn(fs, "statSync").mockReturnValueOnce(theirs);
 
     const chown = spyOn(fs, "chownSync").mockImplementation(() => {
       throw new CodedError("EPERM", "chownSync");
     });
 
-    await replaceFile(file, "new");
+    const isSwapped = await swapFile(file, "new");
     expect(chown).toHaveBeenCalledTimes(1);
     chown.mockRestore();
     stat.mockRestore();
 
-    expect(fs.readFileSync(file, "utf-8")).toBe("new");
-    expect(fs.statSync(file).ino).toBe(ino);
+    expect(isSwapped).toBe(false);
+    expect(fs.readFileSync(file, "utf-8")).toBe("old");
     expect(fs.readdirSync(temp)).toEqual(["workflow.yml"]);
   });
 });

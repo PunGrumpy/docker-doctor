@@ -1,8 +1,9 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 
 import type { Diagnostic, JsonReport } from "@docker-doctor/core";
 
-import { replaceDirectory } from "../replace-atomically";
+import { swapDirectory } from "../replace-atomically";
 import type { NewFile } from "../replace-atomically";
 import { sanitizeMessage, sanitizePath } from "./sanitize";
 
@@ -120,5 +121,20 @@ export const writeDiagnosticsDirectory = async (
     files.set(ruleFileName(rule), { content: lines.join("\n") });
   }
 
-  await replaceDirectory(path.join(rootDir, DIAGNOSTICS_DIR_NAME), files);
+  const dir = path.join(rootDir, DIAGNOSTICS_DIR_NAME);
+
+  if (await swapDirectory(dir, files)) {
+    return;
+  }
+
+  // A failure here can leave the folder empty or half written, but never with
+  // a report of an earlier scan.
+  await fs.rm(dir, { force: true, recursive: true });
+  await fs.mkdir(dir, { recursive: true });
+
+  await Promise.all(
+    [...files].map(async ([name, { content }]) => {
+      await fs.writeFile(path.join(dir, name), content);
+    })
+  );
 };

@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import fsPromises from "node:fs/promises";
 import path from "node:path";
 
 import type { SkillAgentType } from "agent-install";
@@ -7,11 +8,12 @@ import {
   getCanonicalSkillsDir,
   getSkillAgentConfig,
   getSkillAgentDir,
+  installSkillsFromSource,
   isUniversalSkillAgent,
 } from "agent-install";
 
 import { followLinks, isInside } from "../contained-path";
-import { readFiles, replaceDirectory } from "../replace-atomically";
+import { readFiles, swapDirectory } from "../replace-atomically";
 import { findRepositoryRoot } from "../workflow-scaffold";
 
 // cli.ts loads this module with import() when `install` or the post-scan
@@ -76,14 +78,13 @@ const skillDirectory = (
   return path.join(skillsDirectory, SKILL_NAME);
 };
 
-// Why the skills folder cannot be written through the links that lead to it,
-// or null. Without a `.git` nothing says where the project ends, so a link may
+// Why `target` cannot be written through the links that lead to it, or null. Without a `.git` nothing says where the project ends, so a link may
 // then lead anywhere.
 const findLinkProblem = async (
-  skillsDirectory: string,
+  target: string,
   { global = false, projectRoot }: InstallOptions
 ): Promise<string | null> => {
-  const { code, existing, real } = await followLinks(skillsDirectory);
+  const { code, existing, real } = await followLinks(target);
 
   if (code === "ENOENT") {
     return `${existing} is a link to a folder that does not exist, so nothing was installed. Create that folder or remove the link.`;
@@ -103,19 +104,68 @@ const findLinkProblem = async (
 
   return realRoot === null || isInside(realRoot, real)
     ? null
-    : `${skillsDirectory} links to ${real}, which is outside the project, so nothing was installed. Replace the link with a folder, or pass --global to install for every project.`;
+    : `${target} links to ${real}, which is outside the project, so nothing was installed. Replace the link with a folder, or pass --global to install for every project.`;
+};
+
+const refuseLinksOut = async (
+  targets: string[],
+  options: InstallOptions
+): Promise<void> => {
+  const problems = await Promise.all(
+    targets.map(async (target) => await findLinkProblem(target, options))
+  );
+
+  const problem = problems.find((found) => found !== null);
+
+  if (problem !== undefined) {
+    throw new Error(problem);
+  }
+};
+
+// Removes the old skill and then copies the new one, file by file. A failure
+// or a kill can leave half a skill, and two runs at once can fail on each
+// other. This is for a skill that cannot be swapped: one from a lower image
+// layer in a container, or one in a folder that is read-only.
+const copySkill = async (
+  agent: SkillAgentType,
+  source: string,
+  names: string[],
+  options: InstallOptions
+): Promise<void> => {
+  const target = skillDirectory(agent, options);
+
+  try {
+    await fsPromises.rm(target, { force: true, recursive: true });
+  } catch {
+    // What cannot be removed is written over.
+  }
+
+  // A link that is still there must not lead the new files out of the project.
+  await refuseLinksOut(
+    names.map((name) => path.join(target, name)),
+    options
+  );
+
+  const { failed, installed } = await installSkillsFromSource({
+    agents: [agent],
+    cwd: options.projectRoot,
+    global: options.global,
+    mode: "copy",
+    source,
+  });
+
+  if (installed.length === 0) {
+    throw new Error(failed[0]?.error ?? `${target} could not be written`);
+  }
 };
 
 const installSkill = async (
+  agent: SkillAgentType,
   source: string,
-  target: string,
   options: InstallOptions
 ): Promise<void> => {
-  const problem = await findLinkProblem(path.dirname(target), options);
-
-  if (problem !== null) {
-    throw new Error(problem);
-  }
+  const target = skillDirectory(agent, options);
+  await refuseLinksOut([path.dirname(target)], options);
 
   const [installed, bundled] = await Promise.all([
     followLinks(target),
@@ -123,18 +173,22 @@ const installSkill = async (
   ]);
 
   // Somebody linked the skill to the one in this package, so it is up to date.
-  if (installed.real !== null && installed.real === bundled.real) {
+  if (installed.existing === target && installed.real === bundled.real) {
     return;
   }
 
-  await replaceDirectory(target, readFiles(source));
+  const files = readFiles(source);
+
+  if (!(await swapDirectory(target, files))) {
+    await copySkill(agent, source, [...files.keys()], options);
+  }
 };
 
 // Copies the bundled docker-doctor skill into each agent's skills dir so the
 // agent already knows the /docker-doctor triage workflow — project-level by
 // default, or each agent's global dir (e.g. ~/.claude/skills; universal
-// agents share ~/.agents/skills) when `global`. The whole skill is replaced at
-// once, so an install that stops half way leaves the one that was there.
+// agents share ~/.agents/skills) when `global`. The whole skill is swapped at
+// once where the place allows it.
 // Returns null when the bundled skill is missing.
 export const installSkillForAgents = async (
   agents: SkillAgentType[],
@@ -155,7 +209,7 @@ export const installSkillForAgents = async (
         const target = skillDirectory(agent, options);
 
         const install =
-          installs.get(target) ?? installSkill(source, target, options);
+          installs.get(target) ?? installSkill(agent, source, options);
 
         installs.set(target, install);
         await install;

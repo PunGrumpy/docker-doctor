@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 import { isWriteContained } from "./contained-path";
-import { replaceFile } from "./replace-atomically";
+import { swapFile } from "./replace-atomically";
 
 export const WORKFLOW_RELATIVE_PATH = ".github/workflows/docker-doctor.yml";
 
@@ -113,7 +113,10 @@ jobs:
       - uses: ${options.actionRef}
 ${directoryInput}`;
 
-  await replaceFile(workflowPath, workflowYaml);
+  if (!(await swapFile(workflowPath, workflowYaml))) {
+    // A failure here can leave the file cut short.
+    await fs.writeFile(workflowPath, workflowYaml, "utf-8");
+  }
 
   return existing ? "updated" : "created";
 };

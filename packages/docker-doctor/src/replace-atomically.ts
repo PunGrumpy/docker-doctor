@@ -31,13 +31,25 @@ const exists = (file: string): boolean =>
 // A rename onto a directory that is in the way.
 const TAKEN = new Set(["EEXIST", "ENOTDIR", "ENOTEMPTY"]);
 
-// The place does not let a copy take over by rename, but may let the files be
-// written. EXDEV is a folder from a lower image layer in a container, EBUSY a
-// mount. EPERM is a file somebody else owns or, on Windows, has open.
+// The place does not allow a swap, whatever is written there. EXDEV is a
+// folder from a lower image layer in a container, EBUSY a mount, and EACCES
+// and EROFS a parent folder that is read-only. A full disk is not one of them.
 const NO_SWAP = new Set(["EACCES", "EBUSY", "EPERM", "EROFS", "EXDEV"]);
 
-const cannotSwap = (error: unknown): error is CodedError =>
-  hasCode(error) && NO_SWAP.has(error.code);
+// Whether the place allowed `step`. Any other failure is thrown.
+const isAllowed = (step: () => void): boolean => {
+  try {
+    step();
+
+    return true;
+  } catch (error: unknown) {
+    if (hasCode(error) && NO_SWAP.has(error.code)) {
+      return false;
+    }
+
+    throw error;
+  }
+};
 
 const processNamespace = (): string => {
   try {
@@ -154,247 +166,6 @@ const clearLeftovers = (target: string): void => {
   }
 };
 
-// The old copy is neither replaced nor back in its place.
-class HalfDoneError extends Error {
-  override readonly name = "HalfDoneError";
-
-  constructor(cause: unknown, message: string) {
-    super(
-      `${cause instanceof Error ? cause.message : String(cause)}. ${message}`,
-      { cause }
-    );
-  }
-}
-
-// Cuts the file only once the new content is in it, so the old content still
-// fits when the disk is full. `writeFileSync` with `r+` does not promise that:
-// Bun 1.3 cuts the file at the end of what it wrote.
-const writeInto = (file: string, content: string | Uint8Array): void => {
-  const bytes = Buffer.from(content);
-  const opened = fs.openSync(file, "r+");
-
-  try {
-    let written = 0;
-
-    while (written < bytes.length) {
-      written += fs.writeSync(opened, bytes, written);
-    }
-
-    fs.ftruncateSync(opened, bytes.length);
-  } finally {
-    fs.closeSync(opened);
-  }
-};
-
-const overwrite = (file: string, content: string | Uint8Array): void => {
-  if (!fs.existsSync(file)) {
-    try {
-      fs.writeFileSync(file, content);
-    } catch (error: unknown) {
-      fs.rmSync(file, { force: true });
-      throw error;
-    }
-
-    return;
-  }
-
-  const old = fs.readFileSync(file);
-
-  try {
-    writeInto(file, content);
-  } catch (error: unknown) {
-    try {
-      writeInto(file, old);
-    } catch {
-      throw new HalfDoneError(
-        error,
-        `${file} is only partly written. Run the command again.`
-      );
-    }
-
-    throw error;
-  }
-};
-
-interface Owner {
-  gid: number;
-  uid: number;
-}
-
-interface StagedFile {
-  commit: () => void;
-  discard: () => void;
-}
-
-// Writes the new file beside the old one, for `commit` to put in place.
-const stageFile = (file: string, next: NewFile, owner?: Owner): StagedFile => {
-  const staged = workPath(file);
-
-  const discard = (): void => {
-    removeWork(staged);
-  };
-
-  const overwriteInstead = (): void => {
-    overwrite(file, next.content);
-  };
-
-  try {
-    fs.writeFileSync(staged, next.content, { flush: true });
-
-    if (owner) {
-      const { gid, uid } = fs.statSync(staged);
-
-      // Fails for an owner this process may not set. Writing into the old
-      // file keeps it.
-      if (gid !== owner.gid || uid !== owner.uid) {
-        fs.chownSync(staged, owner.uid, owner.gid);
-      }
-    }
-
-    if (next.mode !== undefined) {
-      fs.chmodSync(staged, next.mode);
-    }
-  } catch (error: unknown) {
-    discard();
-
-    if (cannotSwap(error)) {
-      return { commit: overwriteInstead, discard };
-    }
-
-    throw error;
-  }
-
-  return {
-    commit: () => {
-      try {
-        fs.renameSync(staged, file);
-      } catch (error: unknown) {
-        if (!cannotSwap(error)) {
-          throw error;
-        }
-
-        overwriteInstead();
-      }
-    },
-    discard,
-  };
-};
-
-const writeOne = (file: string, next: NewFile, owner?: Owner): void => {
-  const staged = stageFile(file, next, owner);
-
-  try {
-    staged.commit();
-  } finally {
-    staged.discard();
-  }
-};
-
-// Remembers the file as it is now. The returned function puts that back.
-const rememberFile = (file: string): (() => void) => {
-  if (!fs.existsSync(file)) {
-    return () => {
-      fs.rmSync(file, { force: true });
-    };
-  }
-
-  const old = {
-    content: fs.readFileSync(file),
-    mode: fs.statSync(file).mode % 0o1000,
-  };
-
-  return () => {
-    try {
-      writeOne(file, old);
-    } catch {
-      overwrite(file, old.content);
-    }
-  };
-};
-
-const removeOthers = (
-  directory: string,
-  wanted: ReadonlySet<string>,
-  from = ""
-): void => {
-  for (const entry of fs.readdirSync(path.join(directory, from), {
-    withFileTypes: true,
-  })) {
-    const name = path.join(from, entry.name);
-
-    if (!wanted.has(name)) {
-      // Another run can be working in here.
-      if (workState(entry.name) !== "in use") {
-        remove(path.join(directory, name));
-      }
-    } else if (entry.isDirectory()) {
-      removeOthers(directory, wanted, name);
-    }
-  }
-};
-
-const withParents = (name: string): string[] =>
-  name === "." ? [] : [name, ...withParents(path.dirname(name))];
-
-// Only for a directory that cannot be swapped. This promises no more than a
-// plain copy does: a failure or a kill can leave old and new files mixed, and
-// a file cut short where nothing can be written beside it. Staging the files
-// and putting the old ones back only makes that rare.
-const updateInPlace = (target: string, files: NewFiles): void => {
-  const wasThere = exists(target);
-  const staged: { file: string; next: StagedFile }[] = [];
-  const undo: (() => void)[] = [];
-
-  try {
-    for (const [name, next] of files) {
-      const file = path.join(target, name);
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      staged.push({ file, next: stageFile(file, next) });
-    }
-
-    for (const { file, next } of staged) {
-      undo.push(rememberFile(file));
-      next.commit();
-    }
-  } catch (error: unknown) {
-    let isMixed = false;
-
-    for (const step of undo) {
-      try {
-        step();
-      } catch {
-        isMixed = true;
-      }
-    }
-
-    if (!wasThere) {
-      remove(target);
-    }
-
-    const cause = error instanceof HalfDoneError ? error.cause : error;
-
-    throw isMixed && wasThere
-      ? new HalfDoneError(
-          cause,
-          `${target} now has old and new files. Run the command again.`
-        )
-      : cause;
-  } finally {
-    for (const { next } of staged) {
-      next.discard();
-    }
-  }
-
-  // What a link points at belongs to somebody else.
-  if (!fs.lstatSync(target).isSymbolicLink()) {
-    try {
-      removeOthers(target, new Set([...files.keys()].flatMap(withParents)));
-    } catch {
-      // The new files are in place, so an old one beside them can stay.
-    }
-  }
-};
-
 /** Every file in `directory` and the folders in it. Links are left out. */
 export const readFiles = (directory: string): NewFiles => {
   const files = new Map<string, NewFile>();
@@ -428,6 +199,28 @@ const writeFiles = (directory: string, files: NewFiles): void => {
   }
 };
 
+// The old copy is neither replaced nor back in its place.
+class StrandedError extends Error {
+  override readonly name = "StrandedError";
+
+  constructor(cause: unknown, target: string, moved: string) {
+    super(
+      `${cause instanceof Error ? cause.message : String(cause)}. ${target} could not be put back. Its old files are in ${moved}`,
+      { cause }
+    );
+  }
+}
+
+const moveAway = (target: string, moved: string): void => {
+  try {
+    fs.renameSync(target, moved);
+  } catch (error: unknown) {
+    if (!(hasCode(error) && error.code === "ENOENT")) {
+      throw error;
+    }
+  }
+};
+
 const putBack = (moved: string, target: string): boolean => {
   // Without an old copy there is nothing to lose, and another run may have
   // put its own copy there.
@@ -456,36 +249,30 @@ const putBack = (moved: string, target: string): boolean => {
 
 const MAX_SWAPS = 100;
 
-// Another run can put its own copy there between the two renames. Its copy is
-// then moved away too, and the last run wins.
-const swapIn = (fresh: string, target: string, work: string): void => {
+const oldCopy = (work: string, swap: number): string =>
+  path.join(work, `old-${swap}`);
+
+// Puts `fresh` where the old copy was moved away from. Another run can put its
+// own copy there first. Its copy is then moved away too, and the last run wins.
+const moveIn = (fresh: string, target: string, work: string): void => {
   for (let swap = 1; swap <= MAX_SWAPS; swap += 1) {
-    const moved = path.join(work, `old-${swap}`);
-
-    try {
-      fs.renameSync(target, moved);
-    } catch (error: unknown) {
-      if (!(hasCode(error) && error.code === "ENOENT")) {
-        throw error;
-      }
-    }
-
     try {
       fs.renameSync(fresh, target);
 
       return;
     } catch (error: unknown) {
+      const moved = oldCopy(work, swap);
+
       if (!putBack(moved, target)) {
-        throw new HalfDoneError(
-          error,
-          `${target} could not be put back. Its old files are in ${moved}`
-        );
+        throw new StrandedError(error, target, moved);
       }
 
       if (swap === MAX_SWAPS || !(hasCode(error) && TAKEN.has(error.code))) {
         throw error;
       }
     }
+
+    moveAway(target, oldCopy(work, swap + 1));
   }
 };
 
@@ -501,7 +288,7 @@ const hold = (signal: NodeJS.Signals): void => {
 // `work` does not pause, so a signal that arrives meanwhile is seen after it.
 // It then ends the process as it would have, unless a handler of the caller
 // did.
-const holdSignals = async (work: () => void): Promise<void> => {
+const holdSignals = async <T>(work: () => T): Promise<T> => {
   if (holders === 0) {
     for (const signal of SIGNALS) {
       process.on(signal, hold);
@@ -511,7 +298,7 @@ const holdSignals = async (work: () => void): Promise<void> => {
   holders += 1;
 
   try {
-    work();
+    return work();
   } finally {
     // The first turn can start after the event loop looked for signals.
     await nextTurn();
@@ -533,64 +320,102 @@ const holdSignals = async (work: () => void): Promise<void> => {
 };
 
 /**
- * Replaces the directory `target` with `files`. The new directory is complete
- * before it takes the place of the old one, so a failure leaves one whole
- * copy. Only where a directory cannot be renamed are its files replaced one by
- * one, and there a failure can leave a mix. A full disk is never a reason to.
+ * Replaces the directory `target` with `files` by two renames. The new
+ * directory is complete before the first, so a failure leaves the old one or
+ * the new one, never a mix.
+ *
+ * Returns false, with nothing changed, where the place does not allow the
+ * first rename. The caller then writes the files its own way.
  */
-export const replaceDirectory = async (
+export const swapDirectory = async (
   target: string,
   files: NewFiles
-): Promise<void> => {
+): Promise<boolean> =>
   await holdSignals(() => {
     fs.mkdirSync(path.dirname(target), { recursive: true });
     const work = workPath(target);
-    let keepWork = false;
+    let isStranded = false;
+
+    if (
+      !isAllowed(() => {
+        fs.mkdirSync(work);
+      })
+    ) {
+      return false;
+    }
 
     try {
       const fresh = path.join(work, "new");
-      fs.mkdirSync(work);
       writeFiles(fresh, files);
-      swapIn(fresh, target, work);
-    } catch (error: unknown) {
-      keepWork = error instanceof HalfDoneError;
 
-      if (!cannotSwap(error)) {
-        throw error;
+      if (
+        !isAllowed(() => {
+          moveAway(target, oldCopy(work, 1));
+        })
+      ) {
+        return false;
       }
 
-      updateInPlace(target, files);
+      moveIn(fresh, target, work);
+    } catch (error: unknown) {
+      isStranded = error instanceof StrandedError;
+      throw error;
     } finally {
-      if (!keepWork) {
+      if (!isStranded) {
         removeWork(work);
       }
     }
 
     clearLeftovers(target);
+
+    return true;
   });
-};
 
 /**
- * Writes `content` to the file `target`, following a link. The old content
- * stays until the new file is on the disk. Fails, like a plain write, for a
- * file this process may not write.
+ * Writes `content` to the file `target`, following a link, by one rename. A
+ * failure leaves the old content. The mode, owner and group stay.
+ *
+ * Returns false, with nothing changed, where the place does not allow that,
+ * also for a file this process may not write.
  */
-export const replaceFile = async (
+export const swapFile = async (
   target: string,
   content: string
-): Promise<void> => {
+): Promise<boolean> =>
   await holdSignals(() => {
-    if (exists(target)) {
-      const file = fs.realpathSync(target);
-      const opened = fs.openSync(file, "r+");
-      const { gid, mode, uid } = fs.fstatSync(opened);
-      fs.closeSync(opened);
-      writeOne(file, { content, mode: mode % 0o1000 }, { gid, uid });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    const file = exists(target) ? fs.realpathSync(target) : target;
+    const old = fs.statSync(file, { throwIfNoEntry: false });
+    const staged = workPath(file);
+
+    const isSwapped = isAllowed(() => {
+      try {
+        if (old) {
+          // A rename would also replace a file that is read-only.
+          fs.closeSync(fs.openSync(file, fs.constants.O_WRONLY));
+        }
+
+        fs.writeFileSync(staged, content, { flush: true });
+
+        if (old) {
+          const { gid, uid } = fs.statSync(staged);
+
+          if (gid !== old.gid || uid !== old.uid) {
+            fs.chownSync(staged, old.uid, old.gid);
+          }
+
+          fs.chmodSync(staged, old.mode % 0o1000);
+        }
+
+        fs.renameSync(staged, file);
+      } finally {
+        removeWork(staged);
+      }
+    });
+
+    if (isSwapped) {
       clearLeftovers(file);
-    } else {
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      writeOne(target, { content });
-      clearLeftovers(target);
     }
+
+    return isSwapped;
   });
-};

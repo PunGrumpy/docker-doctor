@@ -7,6 +7,8 @@ import {
   getSkillSourceDirectory,
   installSkillForAgents,
 } from "../src/agents/skill-install";
+import { scaffoldActionWorkflow } from "../src/workflow-scaffold";
+import { pinDirectory } from "./pin-directory";
 
 const CLI = path.join(import.meta.dir, "..", "dist", "cli.mjs");
 
@@ -19,10 +21,10 @@ const SLOW_TEST_MS = 60_000;
 
 // An overlay mount leaves a folder in its work folder that nobody may read.
 const removeWithLayers = (directory: string): void => {
-  const locked = path.join(directory, "work", "work");
+  const unreadable = path.join(directory, "work", "work");
 
-  if (fs.existsSync(locked)) {
-    fs.chmodSync(locked, 0o700);
+  if (fs.existsSync(unreadable)) {
+    fs.chmodSync(unreadable, 0o700);
   }
 
   fs.rmSync(directory, { force: true, recursive: true });
@@ -37,7 +39,23 @@ beforeEach(() => {
   fs.mkdirSync(project);
 });
 
+const locked: string[] = [];
+
+// Root may write anywhere, and Windows has no modes.
+const isPlainUser = process.platform !== "win32" && process.getuid?.() !== 0;
+
+const lock = (directory: string): void => {
+  fs.chmodSync(directory, 0o500);
+  locked.push(directory);
+};
+
 afterEach(() => {
+  for (const directory of locked.splice(0)) {
+    if (fs.existsSync(directory)) {
+      fs.chmodSync(directory, 0o700);
+    }
+  }
+
   removeWithLayers(temp);
 });
 
@@ -157,7 +175,176 @@ describe("a skills folder that is a link", () => {
   });
 });
 
+const linkReferencesOut = (): string => {
+  const outside = path.join(temp, "outside");
+  fs.mkdirSync(path.join(project, ".git"));
+  fs.mkdirSync(outside);
+  fs.mkdirSync(path.join(project, SKILL), { recursive: true });
+  fs.symlinkSync(outside, path.join(project, SKILL, "references"));
+
+  return outside;
+};
+
+describe("a link inside the old skill", () => {
+  test.each([
+    ["swapped", false],
+    ["copied", true],
+  ])("is removed when the skill is %s", async (_name, isPinned) => {
+    const outside = linkReferencesOut();
+    const unpin = isPinned ? pinDirectory(path.join(project, SKILL)) : null;
+
+    const result = await installClaude();
+    unpin?.();
+
+    expect(result?.failed).toEqual([]);
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(listFiles(path.join(project, SKILL))).toEqual(SKILL_FILES);
+  });
+
+  test.skipIf(!isPlainUser)(
+    "is refused when it cannot be removed",
+    async () => {
+      const outside = linkReferencesOut();
+      lock(path.join(project, SKILL));
+
+      const result = await installClaude();
+
+      expect(result?.failed[0]?.error).toContain("is outside the project");
+      expect(fs.readdirSync(outside)).toEqual([]);
+    }
+  );
+
+  test.skipIf(!isPlainUser)(
+    "is refused for a file that cannot be removed",
+    async () => {
+      const outside = path.join(temp, "notes.md");
+      fs.writeFileSync(outside, "mine");
+      fs.mkdirSync(path.join(project, ".git"));
+      fs.mkdirSync(path.join(project, SKILL), { recursive: true });
+      fs.symlinkSync(outside, path.join(project, SKILL, "SKILL.md"));
+      lock(path.join(project, SKILL));
+
+      const result = await installClaude();
+
+      expect(result?.failed[0]?.error).toContain("is outside the project");
+      expect(fs.readFileSync(outside, "utf-8")).toBe("mine");
+    }
+  );
+});
+
+describe("where a folder cannot be swapped", () => {
+  test("the new skill replaces every old file", async () => {
+    writeOldSkill(project);
+    const unpin = pinDirectory(path.join(project, SKILL));
+
+    const result = await installClaude();
+    unpin();
+
+    expect(result?.failed).toEqual([]);
+    expect(listFiles(path.join(project, SKILL))).toEqual(SKILL_FILES);
+  });
+
+  test.skipIf(!isPlainUser)(
+    "a skills folder that is read-only still gets the new skill",
+    async () => {
+      writeOldSkill(project);
+      lock(path.join(project, ".claude/skills"));
+
+      const result = await installClaude();
+
+      expect(result?.failed).toEqual([]);
+      const installed = listFiles(path.join(project, SKILL));
+      expect(SKILL_FILES.filter((file) => !installed.includes(file))).toEqual(
+        []
+      );
+      expect(
+        fs.readFileSync(path.join(project, SKILL, "SKILL.md"), "utf-8")
+      ).not.toBe("old");
+    }
+  );
+});
+
+const overwriteWorkflow = async (
+  mode: number,
+  isFolderLocked = false
+): Promise<string> => {
+  const workflow = path.join(project, ".github/workflows/docker-doctor.yml");
+  fs.mkdirSync(path.join(project, ".git"));
+  fs.mkdirSync(path.dirname(workflow), { recursive: true });
+  fs.writeFileSync(workflow, "old");
+  fs.chmodSync(workflow, mode);
+
+  if (isFolderLocked) {
+    lock(path.dirname(workflow));
+  }
+
+  try {
+    await scaffoldActionWorkflow({
+      actionRef: "PunGrumpy/docker-doctor@v1",
+      confirmOverwrite: async () => await Promise.resolve(true),
+      rootDir: project,
+    });
+  } catch {
+    // The file says what happened.
+  }
+
+  expect(fs.statSync(workflow).mode % 0o1000).toBe(mode);
+  fs.chmodSync(workflow, 0o600);
+
+  return fs.readFileSync(workflow, "utf-8");
+};
+
+describe.skipIf(!isPlainUser)("a workflow file", () => {
+  test("that can be written but not read is replaced", async () => {
+    expect(await overwriteWorkflow(0o200)).toStartWith("name: Docker Doctor");
+  });
+
+  test("in a folder that is read-only is still replaced", async () => {
+    expect(await overwriteWorkflow(0o600, true)).toStartWith(
+      "name: Docker Doctor"
+    );
+  });
+
+  test("that is read-only stays", async () => {
+    expect(await overwriteWorkflow(0o444)).toBe("old");
+  });
+});
+
+// The package in a folder of its own, so a test may write next to its skill.
+const copyPackage = (): string => {
+  const root = path.join(import.meta.dir, "..");
+  const copy = path.join(temp, "package");
+  fs.mkdirSync(copy);
+
+  for (const name of ["dist", "skill", "package.json"]) {
+    fs.cpSync(path.join(root, name), path.join(copy, name), {
+      recursive: true,
+    });
+  }
+
+  return copy;
+};
+
 describe("installSkillForAgents", () => {
+  test("a skills folder that links to the skill itself still gets one", async () => {
+    const copy = copyPackage();
+    linkSkillsTo(path.join(copy, "skill", "docker-doctor"));
+
+    const proc = Bun.spawn(
+      [
+        "node",
+        path.join(copy, "dist", "cli.mjs"),
+        "install",
+        "--agent",
+        "claude-code",
+      ],
+      { cwd: project, env: cleanEnv(), stdout: "ignore" }
+    );
+
+    expect(await proc.exited).toBe(0);
+    expect(listFiles(path.join(project, SKILL))).toEqual(SKILL_FILES);
+  });
+
   test("leaves a link to the skill of this package alone", async () => {
     const source = getSkillSourceDirectory() ?? "";
     fs.mkdirSync(path.join(project, ".claude/skills"), { recursive: true });
