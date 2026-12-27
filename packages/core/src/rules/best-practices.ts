@@ -1,12 +1,7 @@
 import { parseCopyArgs } from "../parsers/add-args";
 import { splitBuildKitWords } from "../parsers/buildkit-words";
 import { parseExecForm } from "../parsers/exec-form";
-import {
-  collectGlobalArgDefaults,
-  isScratch,
-  parseFromArgs,
-  resolveFromVariables,
-} from "../parsers/image-ref";
+import { isScratch, parseFromArgs } from "../parsers/image-ref";
 import { stringCommands } from "../parsers/printed-commands";
 import {
   baseName,
@@ -18,6 +13,7 @@ import { readShellScript } from "../parsers/shell-script";
 import { splitShellWords } from "../parsers/shell-words";
 import { visitWithVariables } from "../parsers/stage-variables";
 import type { StageVariables } from "../parsers/stage-variables";
+import { namesCommand, resolveStages } from "../parsers/stage-words";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -25,6 +21,7 @@ import type {
   DockerfileRule,
   RuleCategory,
 } from "../types/index";
+import { buildOptions } from "./build-options";
 import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
 import {
   isApt,
@@ -35,22 +32,21 @@ import type { PackageCommand } from "./package-managers";
 
 const BEST_PRACTICES = "Best Practices" satisfies RuleCategory;
 
+const SERVICE_KEYWORDS = ["CMD", "ENTRYPOINT", "EXPOSE"];
+
 export const requireHealthcheck: DockerfileRule = {
   anchor: "file",
   category: BEST_PRACTICES,
-  check(instructions, file) {
-    const hasHealthcheck = instructions.some(
-      (inst) => inst.instruction === "HEALTHCHECK"
-    );
+  check(instructions, file, context) {
+    const stage = resolveStages(instructions, buildOptions(context)).at(-1);
 
-    const hasExposedPortsOrEntry = instructions.some(
-      (inst) =>
-        inst.instruction === "EXPOSE" ||
-        inst.instruction === "CMD" ||
-        inst.instruction === "ENTRYPOINT"
-    );
-
-    if (!hasHealthcheck && hasExposedPortsOrEntry) {
+    // A stage that the image leaves out neither runs a service nor probes one.
+    if (
+      stage !== undefined &&
+      namesCommand(stage) &&
+      !stage.keywords.has("HEALTHCHECK") &&
+      SERVICE_KEYWORDS.some((keyword) => stage.keywords.has(keyword))
+    ) {
       return [
         createDiagnostic(
           file,
@@ -171,30 +167,14 @@ export const preferCopyOverAdd: DockerfileRule = {
 export const requireLabels: DockerfileRule = {
   anchor: "file",
   category: BEST_PRACTICES,
-  check(instructions, file) {
-    const argDefaults = collectGlobalArgDefaults(instructions);
-    const namedStages = new Map<string, { hasLabel: boolean }>();
-    let current = { hasLabel: false };
-    let fromLine = instructions[0]?.line ?? 1;
+  check(instructions, file, context) {
+    const stage = resolveStages(instructions, buildOptions(context)).at(-1);
 
-    for (const inst of instructions) {
-      if (inst.instruction === "LABEL") {
-        current.hasLabel = true;
-      } else if (inst.instruction === "FROM") {
-        const { base, stage } = parseFromArgs(inst.args);
-        const resolved = resolveFromVariables(base ?? "", argDefaults);
-        const parent = namedStages.get(resolved.toLowerCase());
-        current = { hasLabel: parent?.hasLabel ?? false };
-        fromLine = inst.line;
-        const name = stage?.toLowerCase();
+    if (stage?.keywords.has("LABEL") !== true) {
+      const from = instructions.findLast(
+        ({ instruction }) => instruction === "FROM"
+      );
 
-        if (hasText(name) && !namedStages.has(name)) {
-          namedStages.set(name, current);
-        }
-      }
-    }
-
-    if (!current.hasLabel) {
       return [
         createDiagnostic(
           file,
@@ -202,7 +182,7 @@ export const requireLabels: DockerfileRule = {
           this.defaultSeverity,
           "No LABEL metadata was found for the final image. Adding labels helps identify build information, maintainers, and descriptions.",
           this.help,
-          fromLine
+          (from ?? instructions[0])?.line ?? 1
         ),
       ];
     }

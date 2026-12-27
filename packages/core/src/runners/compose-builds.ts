@@ -149,7 +149,7 @@ const readBuild = (
   declared: ReadonlySet<string>,
   isBuiltImage: (image: string) => boolean
 ): DockerfileBuild => {
-  const { build } = unit.config;
+  const { build, command, entrypoint } = unit.config;
 
   return {
     args: new Map(
@@ -166,6 +166,9 @@ const readBuild = (
       )
     ),
     service: describeContainer(unit),
+    setsCommand: [command, entrypoint].some(
+      (value) => value !== undefined && value !== null
+    ),
     target: settledText(composeField(build, "target")) ?? undefined,
   };
 };
@@ -356,6 +359,7 @@ export const checkInlineDockerfiles = (
       build.target,
       [...build.args],
       [...build.contexts],
+      build.setsCommand,
       runsAsOther,
       dockerfilePath,
       syntax,
@@ -542,6 +546,7 @@ export const checkBuiltDockerfiles = (
       build.target,
       [...build.args],
       [...build.contexts],
+      build.setsCommand,
       judgesUser,
     ]);
 

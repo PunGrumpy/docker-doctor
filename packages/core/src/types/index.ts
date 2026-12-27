@@ -162,6 +162,8 @@ export interface DockerfileBuild {
    */
   contexts: ReadonlyMap<string, string | null>;
   service: string;
+  /** Whether the service says what to start, with `command` or `entrypoint`. */
+  setsCommand: boolean;
   target?: string;
 }
 

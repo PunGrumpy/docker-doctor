@@ -3,7 +3,6 @@ import {
   isRemoteSource,
   parseCopyArgs,
 } from "../parsers/add-args";
-import type { BuildOptions } from "../parsers/build-scope";
 import { readGlobalScope } from "../parsers/build-scope";
 import { splitBuilderFlags } from "../parsers/builder-flags";
 import {
@@ -29,13 +28,18 @@ import {
   resolvesToNoReference,
 } from "../parsers/image-ref";
 import type { Stage, StageWord } from "../parsers/stage-words";
-import { resolveStages } from "../parsers/stage-words";
+import {
+  imageBelow,
+  namesCommand,
+  resolveStages,
+} from "../parsers/stage-words";
 import { hasText } from "../text";
 import type {
   Diagnostic,
   DockerfileInstruction,
   DockerfileRule,
 } from "../types/index";
+import { buildOptions } from "./build-options";
 import { createDiagnostic } from "./create-diagnostic";
 import { readEnvFacts } from "./env-scopes";
 
@@ -76,16 +80,6 @@ const NONROOT_IMAGE_FAMILIES = [
 const defaultsToNonroot = (image: string): boolean =>
   NONROOT_IMAGE_FAMILIES.some((isFamily) => isFamily(image));
 
-const imageBelow = (stage: Stage): string => {
-  let lowest = stage;
-
-  while (lowest.parent !== undefined) {
-    lowest = lowest.parent;
-  }
-
-  return lowest.base;
-};
-
 type RuleContext = Parameters<DockerfileRule["check"]>[2];
 
 // The image that a named context of the build puts in the place of this one. Null for
@@ -117,6 +111,10 @@ const knownImageBelow = (
 };
 
 const runsAsRoot = (stage: Stage, context: RuleContext): boolean => {
+  if (!namesCommand(stage) && context?.build?.setsCommand !== true) {
+    return false;
+  }
+
   if (stage.user !== undefined) {
     return isRootUser(stage.user.word);
   }
@@ -125,11 +123,6 @@ const runsAsRoot = (stage: Stage, context: RuleContext): boolean => {
 
   return image !== undefined && !defaultsToNonroot(image);
 };
-
-const buildOptions = (context: RuleContext): BuildOptions => ({
-  buildArgs: context?.build?.args,
-  escapeCharacter: context?.directives?.escape,
-});
 
 // Which build gives the variables of a word their values.
 const describeBuild = (context: RuleContext): string =>

@@ -10,7 +10,7 @@ import {
   setEnv,
 } from "./build-scope";
 import type { Scope, Word } from "./expand-word";
-import { parseFromArgs, resolveFromVariables } from "./image-ref";
+import { isScratch, parseFromArgs, resolveFromVariables } from "./image-ref";
 import { toTriggerInstruction } from "./onbuild-trigger";
 
 export interface StageWord {
@@ -31,6 +31,11 @@ export interface Stage {
   adds: StageAdd[];
   /** The base with the value of each variable that the file settles. */
   base: string;
+  /**
+   * The keyword of each instruction that the stage runs, those of the stages it
+   * builds on and of their triggers included.
+   */
+  keywords: ReadonlySet<string>;
   /** The FROM, or the last USER that the stage runs, as behind an ONBUILD. */
   line: number;
   name: string | undefined;
@@ -43,6 +48,7 @@ export interface Stage {
 interface OpenStage extends Stage {
   // The stages built on this one.
   children: OpenStage[];
+  keywords: Set<string>;
   instructions: DockerfileInstruction[];
 }
 
@@ -90,6 +96,8 @@ const runInstruction = (
 ): void => {
   const { args, instruction, line } = inst;
 
+  stage.keywords.add(instruction);
+
   if (instruction === "ARG") {
     declareArgs(args, scope, options, globalScope);
   } else if (instruction === "ENV") {
@@ -129,6 +137,7 @@ const splitStages = (
       base,
       children: [],
       instructions: [],
+      keywords: new Set(),
       line,
       name,
       parent,
@@ -167,7 +176,11 @@ const splitStages = (
 // Where the stages built on this one start, which is behind its triggers. They run
 // once for all of them, as many stages can share one with many triggers.
 const startChildren = (stage: OpenStage, build: Build): void => {
-  const start: OpenStage = { ...stage, adds: [] };
+  const start: OpenStage = {
+    ...stage,
+    adds: [],
+    keywords: new Set(stage.keywords),
+  };
 
   for (const inst of stage.children.length > 0 ? stage.instructions : []) {
     const trigger = toTriggerInstruction(inst);
@@ -180,6 +193,7 @@ const startChildren = (stage: OpenStage, build: Build): void => {
   for (const child of stage.children) {
     child.line = start.user === stage.user ? child.line : start.line;
     child.user = start.user;
+    child.keywords = new Set(start.keywords);
   }
 };
 
@@ -221,6 +235,17 @@ const runStages = (stages: readonly OpenStage[], build: Build): void => {
   }
 };
 
+/** The image below every stage of this file that the stage builds on. */
+export const imageBelow = (stage: Stage): string => {
+  let lowest = stage;
+
+  while (lowest.parent !== undefined) {
+    lowest = lowest.parent;
+  }
+
+  return lowest.base;
+};
+
 /**
  * The stages of a Dockerfile in file order, with the words of each one as
  * BuildKit resolves them (`dispatch` in frontend/dockerfile/dockerfile2llb/
@@ -245,3 +270,13 @@ export const resolveStages = (
 
   return stages;
 };
+
+/**
+ * Whether the image of a stage names a command to start. One on `scratch` with
+ * no `CMD` and no `ENTRYPOINT` only holds files, as for a `COPY --from`. Any
+ * other base image may bring a command.
+ */
+export const namesCommand = (stage: Stage): boolean =>
+  !isScratch(imageBelow(stage)) ||
+  stage.keywords.has("CMD") ||
+  stage.keywords.has("ENTRYPOINT");
