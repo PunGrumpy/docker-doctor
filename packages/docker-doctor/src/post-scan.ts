@@ -221,6 +221,10 @@ export const runPostScanSteps = async (
     return true;
   } catch (error: unknown) {
     if (error instanceof PromptClosedError) {
+      if (error.notice !== null) {
+        console.log(`\n  ${chalk.yellow("⚠")} ${error.notice}`);
+      }
+
       return true;
     }
 

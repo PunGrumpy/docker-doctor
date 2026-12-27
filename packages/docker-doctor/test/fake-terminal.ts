@@ -1,5 +1,6 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 
+import { createRandom } from "../../core/test/random";
 import type { TerminalIO } from "../src/question-terminal";
 
 const ESCAPE = String.fromCodePoint(0x1b);
@@ -8,7 +9,7 @@ const PASTE_END = `${ESCAPE}[201~`;
 const HIDE_CURSOR = `${ESCAPE}[?25l`;
 
 const TOKEN = new RegExp(
-  `${ESCAPE}\\[(?<args>[?\\d;]*)(?<command>[A-Za-z])|[\\s\\S]`,
+  `${ESCAPE}(?:\\[(?<args>[?\\d;]*)(?<command>[A-Za-z])|(?<cursor>[78]))|[\\s\\S]`,
   "gu"
 );
 
@@ -44,11 +45,18 @@ const createListeners = <T extends (...args: never[]) => void>() => {
   };
 };
 
+interface Place {
+  readonly column: number;
+  readonly row: number;
+}
+
 interface FakeState {
   columns: number;
   cursorShown: boolean;
   exitCode: number | null;
   holdsOutput: boolean;
+  // False once the shell let it go on with `bg`.
+  isInForeground: boolean;
   isRead: boolean;
   lastQuestion: string;
   marksPastes: boolean;
@@ -56,13 +64,27 @@ interface FakeState {
   // entry, so it breaks up the keys around it.
   pressed: string[];
   rawMode: boolean;
+  rows: number;
+  // The system stopped it, because it used the terminal from the background.
+  wasStopped: boolean;
 }
 
 interface FakeTerminalOptions {
   readonly answersQueries?: boolean;
   readonly columns?: number;
   readonly marksPastes?: boolean;
+  readonly rows?: number;
+  readonly seed?: number;
 }
+
+interface Wait {
+  readonly end: () => void;
+  readonly until: number;
+}
+
+/** What a terminal sends when its cursor is there. */
+export const replyFrom = ({ column, row }: Place): string =>
+  `${ESCAPE}[${row};${column}R`;
 
 /**
  * A terminal and the person at it. It keeps a screen, as a person would see
@@ -76,12 +98,23 @@ export const createFakeTerminal = ({
   answersQueries = true,
   columns = 80,
   marksPastes = true,
+  rows = 24,
+  seed = 1,
 }: FakeTerminalOptions = {}) => {
+  const random = createRandom(seed);
   const input = createListeners<(chunk: Buffer) => void>();
   const signals = createListeners<() => void>();
   const lines = [""];
   const held: string[] = [];
-  const silences: (() => void)[] = [];
+  // How many places each query was drawn from.
+  const drawnFrom: number[] = [];
+  // Where the cursor was for each query.
+  const asked: Place[] = [];
+  let waits: Wait[] = [];
+  let now = 0;
+  // The width that the program believes in, when it was not told of a new one.
+  let knownColumns: number | null = null;
+  let saved: Place = { column: 0, row: 0 };
   let received = "";
   let row = 0;
   let column = 0;
@@ -93,17 +126,23 @@ export const createFakeTerminal = ({
     cursorShown: true,
     exitCode: null,
     holdsOutput: false,
+    isInForeground: true,
     isRead: false,
     lastQuestion: "",
     marksPastes: false,
     pressed: [],
     rawMode: false,
+    rows,
+    wasStopped: false,
   };
 
   // The line discipline of a terminal that is not in raw mode.
   const receive = (text: string): void => {
     received += state.rawMode ? text : text.replaceAll("\r", "\n");
   };
+
+  // The first row on the screen. The ones above it have scrolled away.
+  const topRow = (): number => Math.max(0, lines.length - state.rows);
 
   const nextRow = (): void => {
     column = 0;
@@ -132,16 +171,31 @@ export const createFakeTerminal = ({
     }
   };
 
+  const moveTo = (args: string): void => {
+    const [toRow = 1, toColumn = 1] = args.split(";").map(Number);
+    row = topRow() + Math.min(state.rows, toRow) - 1;
+    column = Math.min(state.columns, toColumn) - 1;
+
+    while (lines.length <= row) {
+      lines.push("");
+    }
+  };
+
   const control = (command: string, args: string): void => {
     if (command === "A") {
-      row = Math.max(0, row - Math.max(1, Number(args)));
-    } else if (command === "C") {
-      column = Math.min(state.columns - 1, column + Math.max(1, Number(args)));
+      row = Math.max(topRow(), row - Math.max(1, Number(args)));
+    } else if (command === "H") {
+      moveTo(args);
     } else if (command === "K" || command === "J") {
       lines[row] = lines[row].slice(0, column);
       lines.fill("", command === "J" ? row + 1 : lines.length);
-    } else if (command === "n" && answersQueries) {
-      receive(`${ESCAPE}[${row + 1};${column + 1}R`);
+    } else if (command === "n") {
+      const place = { column: column + 1, row: row - topRow() + 1 };
+      asked.push(place);
+
+      if (answersQueries) {
+        receive(replyFrom(place));
+      }
     } else {
       setMode(args, command === "h");
     }
@@ -157,6 +211,10 @@ export const createFakeTerminal = ({
     for (const { 0: token, groups } of chunk.matchAll(TOKEN)) {
       if (groups?.command !== undefined) {
         control(groups.command, groups.args);
+      } else if (groups?.cursor === "7") {
+        saved = { column, row };
+      } else if (groups?.cursor === "8") {
+        ({ column, row } = saved);
       } else if (token === "\n") {
         nextRow();
       } else if (token === "\r") {
@@ -182,6 +240,10 @@ export const createFakeTerminal = ({
     received = "";
   };
 
+  const touchTerminal = (): void => {
+    state.wasStopped ||= !state.isInForeground;
+  };
+
   const signal = (name: string): void => {
     for (const listener of signals.of(name)) {
       listener();
@@ -201,6 +263,7 @@ export const createFakeTerminal = ({
   const io: TerminalIO = {
     host: {
       exit,
+      isInForeground: () => state.isInForeground,
       kill: (_pid, name) => {
         if (signals.of(name).length > 0) {
           signal(name);
@@ -214,6 +277,9 @@ export const createFakeTerminal = ({
       },
       on: signals.on,
       pid: 1,
+      refreshSize: () => {
+        knownColumns = null;
+      },
       removeListener: signals.removeListener,
     },
     input: {
@@ -227,6 +293,8 @@ export const createFakeTerminal = ({
         state.isRead = true;
       },
       setRawMode: (mode) => {
+        touchTerminal();
+
         if (mode !== modeInNode && state.exitCode === null) {
           modeInNode = mode;
           state.rawMode = mode;
@@ -235,7 +303,10 @@ export const createFakeTerminal = ({
     },
     output: {
       get columns() {
-        return state.columns;
+        return knownColumns ?? state.columns;
+      },
+      get rows() {
+        return state.rows;
       },
       write: (chunk) => {
         if (state.exitCode !== null) {
@@ -249,10 +320,18 @@ export const createFakeTerminal = ({
         }
       },
     },
-    silence: async () => {
+    randomBelow: (limit) => {
+      drawnFrom.push(limit);
+
+      return Math.floor(random() * limit);
+    },
+    wait: async (milliseconds) => {
       const { promise, resolve } = Promise.withResolvers<null>();
-      silences.push(() => {
-        resolve(null);
+      waits.push({
+        end: () => {
+          resolve(null);
+        },
+        until: now + milliseconds,
       });
       await promise;
     },
@@ -277,6 +356,7 @@ export const createFakeTerminal = ({
       return false;
     }
 
+    touchTerminal();
     received = received.slice(length);
     sendInput("data", chunk);
 
@@ -317,9 +397,12 @@ export const createFakeTerminal = ({
   };
 
   return {
+    asked,
     close: () => {
       sendInput("end");
     },
+    /** Where the cursor is on the screen, from 0. */
+    cursor: (): Place => ({ column, row: row - topRow() }),
     /** The pieces of a paste as a slow line carries them, marks included. */
     cutPaste: (text: string, size: number): string[] => {
       const marked = markPaste(text);
@@ -328,9 +411,22 @@ export const createFakeTerminal = ({
         marked.slice(i * size, (i + 1) * size)
       );
     },
+    drawnFrom,
     hit,
     io,
     listeners: () => input.of("data").length,
+    /** Lets time go by. Nothing else here takes any. */
+    passTime: async (milliseconds: number): Promise<void> => {
+      await settle();
+      now += milliseconds;
+
+      for (const { end } of waits.filter(({ until }) => until <= now)) {
+        end();
+      }
+
+      waits = waits.filter(({ until }) => until > now);
+      await settle();
+    },
     paste: (text: string) => {
       receivePaste(markPaste(text));
     },
@@ -338,6 +434,10 @@ export const createFakeTerminal = ({
     read,
     readAll,
     receivePaste,
+    resizeUnseen: (width: number): void => {
+      knownColumns = state.columns;
+      state.columns = width;
+    },
     screen: () =>
       lines
         .flatMap((line) => (line === "" ? [] : [line.replaceAll(CONTROL, "")]))
@@ -345,15 +445,6 @@ export const createFakeTerminal = ({
     shellTakesOver,
     showHeld,
     signal,
-    silence: async (): Promise<void> => {
-      await settle();
-
-      for (const end of silences.splice(0)) {
-        end();
-      }
-
-      await settle();
-    },
     state,
   };
 };

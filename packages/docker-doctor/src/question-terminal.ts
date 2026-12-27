@@ -1,23 +1,28 @@
+import { randomInt } from "node:crypto";
 import {
   setTimeout as sleep,
   setImmediate as nextTurn,
 } from "node:timers/promises";
 
+import { isInForeground } from "./foreground";
 import { PromptClosedError } from "./prompt-closed-error";
 import {
   ASK_CURSOR_POSITION,
-  cursorRight,
+  cursorTo,
   MARK_PASTES,
+  RESTORE_CURSOR,
+  SAVE_CURSOR,
   SHOW_CURSOR,
   STOP_MARKING_PASTES,
 } from "./terminal-control";
 import {
+  CELLS_THAT_LOOK_LIKE_KEYS,
   createReadParser,
   isCharacter,
   keyOf,
   leavesLineOpen,
 } from "./terminal-reads";
-import type { TerminalRead } from "./terminal-reads";
+import type { CursorPosition, TerminalRead } from "./terminal-reads";
 
 type Listener = (chunk: Buffer | string) => void;
 
@@ -34,15 +39,21 @@ export interface TerminalInput {
 
 export interface TerminalOutput {
   columns?: number;
+  rows?: number;
   write: (chunk: string) => void;
 }
 
 // The parts of `process` that the terminal needs.
 export interface TerminalHost {
   exit: (code: number) => void;
+  // Whether it may use the terminal. The system stops it if it does and may
+  // not.
+  readonly isInForeground: () => boolean;
   kill: (pid: number, signal: NodeJS.Signals) => void;
   on: (event: string, listener: () => void) => void;
   readonly pid: number;
+  // A command that is stopped is not told that the window changes.
+  readonly refreshSize: () => void;
   removeListener: (event: string, listener: () => void) => void;
 }
 
@@ -50,8 +61,9 @@ export interface TerminalIO {
   readonly host: TerminalHost;
   readonly input: TerminalInput;
   readonly output: TerminalOutput;
-  // Ends after a while in which the terminal had time to answer.
-  readonly silence: (milliseconds: number) => Promise<void>;
+  // A whole number from 0 up to `limit` that nobody can guess.
+  readonly randomBelow: (limit: number) => number;
+  readonly wait: (milliseconds: number) => Promise<void>;
 }
 
 /**
@@ -79,7 +91,7 @@ interface CurrentQuestion {
   // Enter was pressed. It counts once the terminal has answered this query and
   // sent nothing in between, because a paste would have gone on.
   confirmAfter: number | null;
-  readonly close: () => void;
+  readonly close: (error: PromptClosedError) => void;
   readonly end: () => void;
   notice: string | null;
   // Keys count once the terminal has answered this query.
@@ -90,42 +102,77 @@ interface CurrentQuestion {
 const TOO_EARLY = "Keys that came too early were dropped. Press them again.";
 const PASTED = "Pasted text was dropped. Press one key at a time.";
 
+const SEVERAL =
+  "Several keys came at once and were dropped. Press one at a time.";
+
 const LINE_OPEN = "That is no answer. Press Backspace, then try again.";
 
+const NO_REPLY = "The terminal did not answer, so no question was asked.";
+
+const WRONG_REPLY =
+  "A reply from the terminal was wrong, so no more questions are asked.";
+
 const NOTHING_TYPED: TerminalRead = {
-  columns: [],
   continuesEscape: false,
-  pasteEnded: false,
   pasted: false,
+  replies: [],
   typed: "",
   typedBeforeAnswer: false,
 };
 
-const SILENCE_MS = 3000;
-const LAST_ANSWER_MS = 1000;
+const FIRST_REPLY_MS = 3000;
+const LAST_REPLIES_MS = 1000;
 
 const INTERRUPT = "\u0003";
 const QUIT = "\u001C";
 const SUSPEND = "\u001A";
 
 const FALLBACK_COLUMNS = 80;
+const FALLBACK_ROWS = 24;
 
-// Shift-F3 sends what a cursor in row 1 and column 2 would, and other modifiers
-// go up to column 16.
-const FIRST_QUERY_COLUMN = 17;
-const NARROWEST_FOR_THAT = 20;
-const LAST_QUERY_COLUMN = 99;
+// It takes more guesses than this to forge what answers one `#ask`.
+const GUESSES = 2_000_000;
 
 export const columnsOf = (output: TerminalOutput): number =>
   output.columns === undefined || output.columns < 1
     ? FALLBACK_COLUMNS
     : output.columns;
 
+const rowsOf = (output: TerminalOutput): number =>
+  output.rows === undefined || output.rows < 1 ? FALLBACK_ROWS : output.rows;
+
+interface Query extends CursorPosition {
+  // The `#ask` it belongs to, when it is the last query of it.
+  readonly completes: number | null;
+  // The shell had the terminal since, and may have got the reply.
+  readonly mayBeLost: boolean;
+}
+
+const isAt = (query: CursorPosition, reply: CursorPosition): boolean =>
+  query.row === reply.row && query.column === reply.column;
+
 const PROCESS_IO: TerminalIO = {
-  host: process,
+  host: {
+    exit: (code) => process.exit(code),
+    isInForeground,
+    kill: (pid, signal) => {
+      process.kill(pid, signal);
+    },
+    on: (event, listener) => {
+      process.on(event, listener);
+    },
+    pid: process.pid,
+    refreshSize: () => {
+      process.emit("SIGWINCH", "SIGWINCH");
+    },
+    removeListener: (event, listener) => {
+      process.removeListener(event, listener);
+    },
+  },
   input: process.stdin,
   output: process.stdout,
-  silence: async (milliseconds) => {
+  randomBelow: (limit) => randomInt(limit),
+  wait: async (milliseconds) => {
     await sleep(milliseconds, undefined, { ref: false });
     // On a busy machine the timer can end before the input was read once.
     await nextTurn();
@@ -144,6 +191,9 @@ const hasEnded = (input: TerminalInput): boolean =>
  * the question was on screen, however late it is read. All of that is thrown
  * away. The same holds for Enter: it counts only when the terminal got it
  * after it showed the choice that Enter confirms.
+ *
+ * Input can hold text that looks like an answer. So the cursor is put in
+ * places drawn at random first, and one wrong answer ends the questions.
  */
 export class QuestionTerminal {
   readonly output: TerminalOutput;
@@ -151,16 +201,19 @@ export class QuestionTerminal {
   readonly #io: TerminalIO;
   #reads = createReadParser();
   #current: CurrentQuestion | null = null;
-  // Something was thrown away since the last answer. The rest of it may still
-  // come, so the next question starts from the choice that sets nothing off.
-  #dropped = false;
-  #ended = false;
+  // Why something was thrown away since the last answer. The rest of it may
+  // still come, so the next question starts from the choice that sets nothing
+  // off.
+  #dropped: string | null = null;
+  // Set once no question can be answered any more.
+  #ending: PromptClosedError | null = null;
+  // Nothing comes from the terminal any more.
+  #isGone = false;
   // The line that is being typed cannot be an answer any more.
   #lineOpen = false;
-  // The queries the terminal has not answered yet, oldest first. Each one puts
-  // the cursor in another column, so an answer shows which one it is for.
-  #waiting: { readonly column: number; readonly id: number }[] = [];
-  #lastQuery = 0;
+  // The queries the terminal has not answered yet, oldest first.
+  #waiting: Query[] = [];
+  #lastAsked = 0;
   #answered = 0;
   #isHeld = false;
   // The question is on screen again before SIGCONT is handled.
@@ -171,7 +224,6 @@ export class QuestionTerminal {
   constructor(io: TerminalIO = PROCESS_IO) {
     this.#io = io;
     this.output = io.output;
-    this.#ended = hasEnded(io.input);
 
     for (const [event, listener] of this.#hostListeners) {
       io.host.on(event, listener);
@@ -181,6 +233,10 @@ export class QuestionTerminal {
 
     for (const event of ["close", "end", "error"]) {
       io.input.on(event, this.#endInput);
+    }
+
+    if (hasEnded(io.input)) {
+      this.#endInput();
     }
 
     this.#hold();
@@ -193,28 +249,35 @@ export class QuestionTerminal {
    * PromptClosedError when nobody can answer it any more.
    */
   async open(question: OpenQuestion): Promise<void> {
-    if (!(await this.#answersQueries())) {
-      throw new PromptClosedError("The terminal gave no answer.");
+    await this.#waitUntil(
+      () => this.#ending !== null || this.#answered > 0,
+      FIRST_REPLY_MS
+    );
+
+    if (this.#answered === 0) {
+      this.#end(new PromptClosedError(NO_REPLY));
+    }
+
+    if (this.#ending !== null) {
+      throw this.#ending;
     }
 
     const { promise, reject, resolve } = Promise.withResolvers<null>();
 
-    if (this.#dropped) {
+    const notice = this.#dropped;
+
+    if (notice !== null) {
       question.playSafe();
     }
 
-    const notice = this.#dropped ? TOO_EARLY : null;
-
     this.#current = {
-      close: () => {
-        reject(new PromptClosedError("The input ended."));
-      },
+      close: reject,
       confirmAfter: null,
       end: () => {
         resolve(null);
       },
       notice,
-      openAfter: this.#lastQuery + 1,
+      openAfter: this.#lastAsked + 1,
       question,
     };
 
@@ -225,8 +288,12 @@ export class QuestionTerminal {
 
   /** Gives the terminal back, as it was found. */
   async close(): Promise<void> {
+    // A reply that comes after the exit would show up in the shell.
     if (this.#answered > 0) {
-      await this.#lastAnswers();
+      await this.#waitUntil(
+        () => this.#isGone || this.#waiting.length === 0,
+        LAST_REPLIES_MS
+      );
     }
 
     this.#letGo();
@@ -260,66 +327,117 @@ export class QuestionTerminal {
     this.#isHeld = true;
   }
 
+  // One place out of a few thousand is easy to hit by chance, so it asks more
+  // than once. Restoring the cursor leaves the screen as it was.
   #ask(): void {
-    const columns = Math.min(columnsOf(this.#io.output), LAST_QUERY_COLUMN);
-    const first = columns < NARROWEST_FOR_THAT ? 2 : FIRST_QUERY_COLUMN;
-    this.#lastQuery += 1;
-    const span = Math.max(1, columns - first + 1);
-    const column = first + (this.#lastQuery % span);
-    this.#waiting.push({ column, id: this.#lastQuery });
+    const columns = columnsOf(this.#io.output);
+
+    const places =
+      rowsOf(this.#io.output) * columns - CELLS_THAT_LOOK_LIKE_KEYS;
+
+    this.#lastAsked += 1;
+
+    if (places < 2) {
+      return;
+    }
+
+    const count = Math.floor(Math.log(GUESSES) / Math.log(places)) + 1;
+
+    const queries = Array.from({ length: count }, (_, i): Query => {
+      const place = CELLS_THAT_LOOK_LIKE_KEYS + this.#io.randomBelow(places);
+
+      return {
+        column: (place % columns) + 1,
+        completes: i === count - 1 ? this.#lastAsked : null,
+        mayBeLost: false,
+        row: Math.floor(place / columns) + 1,
+      };
+    });
+
+    this.#waiting.push(...queries);
+
+    const text = queries
+      .map(
+        ({ column, row }) => `${cursorTo(row, column)}${ASK_CURSOR_POSITION}`
+      )
+      .join("");
+
     this.#io.output.write(
-      `${MARK_PASTES}\r${cursorRight(column - 1)}${ASK_CURSOR_POSITION}\r`
+      `${MARK_PASTES}${SAVE_CURSOR}${text}${RESTORE_CURSOR}`
     );
   }
 
-  #takeAnswer(column: number): void {
-    const at = this.#waiting.findIndex((query) => query.column === column);
+  // Returns false for a reply that the terminal cannot have sent.
+  #takeReply(reply: CursorPosition): boolean {
+    const at = this.#waiting.findIndex((query) => isAt(query, reply));
+    const query = this.#waiting[at];
 
-    if (at !== -1) {
-      this.#answered = this.#waiting[at].id;
-      this.#waiting = this.#waiting.slice(at + 1);
+    if (
+      query === undefined ||
+      this.#waiting.slice(0, at).some((earlier) => !earlier.mayBeLost)
+    ) {
+      return false;
     }
+
+    if (!query.mayBeLost) {
+      this.#answered = query.completes ?? this.#answered;
+    }
+
+    this.#waiting = this.#waiting.slice(at + 1);
+
+    return true;
   }
 
-  // Whether the terminal sent something before it was silent for a while.
-  async #hears(milliseconds: number): Promise<boolean> {
-    const silence = async (): Promise<string> => {
-      await this.#io.silence(milliseconds);
+  // Ends at the latest when the time is up, whatever is read meanwhile. Both
+  // callers then do less, never more.
+  async #waitUntil(isDone: () => boolean, milliseconds: number): Promise<void> {
+    let isLate = false;
 
-      return "silence";
+    const endWait = async (): Promise<void> => {
+      await this.#io.wait(milliseconds);
+      isLate = true;
     };
 
-    return (await Promise.race([this.#heard.promise, silence()])) === null;
+    const waitOn = async (timeUp: Promise<void>): Promise<void> => {
+      if (!isLate && !isDone()) {
+        await Promise.race([this.#heard.promise, timeUp]);
+        await waitOn(timeUp);
+      }
+    };
+
+    if (!isDone()) {
+      await waitOn(endWait());
+    }
   }
 
-  // The wait only ever ends in no question.
-  async #answersQueries(): Promise<boolean> {
-    if (this.#ended || this.#answered > 0) {
-      return !this.#ended;
-    }
-
-    const heard = await this.#hears(SILENCE_MS);
-
-    return (heard || this.#answered > 0) && (await this.#answersQueries());
+  #end(error: PromptClosedError): void {
+    this.#ending ??= error;
+    this.#current?.close(this.#ending);
+    this.#current = null;
+    this.#wakeWaiting();
   }
 
-  // An answer that comes after the exit would show up in the shell.
-  async #lastAnswers(): Promise<void> {
-    if (
-      !this.#ended &&
-      this.#waiting.length > 0 &&
-      (await this.#hears(LAST_ANSWER_MS))
-    ) {
-      await this.#lastAnswers();
-    }
+  #wakeWaiting(): void {
+    this.#heard.resolve(null);
+    this.#heard = Promise.withResolvers<null>();
   }
 
   readonly #endInput = (): void => {
-    this.#ended = true;
-    this.#current?.close();
-    this.#current = null;
-    this.#heard.resolve(null);
+    this.#isGone = true;
+    this.#end(new PromptClosedError(null));
   };
+
+  // Whoever wrote the reply may have written keys as well.
+  #endForged(): void {
+    const current = this.#current;
+
+    if (current !== null) {
+      current.question.playSafe();
+      current.question.redraw(null);
+    }
+
+    this.#end(new PromptClosedError(WRONG_REPLY));
+  }
 
   #interrupt(): void {
     this.#letGo();
@@ -358,8 +476,7 @@ export class QuestionTerminal {
   readonly #read = (chunk: Buffer | string): void => {
     const text = String(chunk);
     const read = this.#reads.parse(text);
-    this.#heard.resolve(null);
-    this.#heard = Promise.withResolvers<null>();
+    this.#wakeWaiting();
 
     if (this.#holdsEscape) {
       this.#holdsEscape = false;
@@ -388,8 +505,10 @@ export class QuestionTerminal {
       this.#drop(read);
     }
 
-    for (const column of read.columns) {
-      this.#takeAnswer(column);
+    const forged = read.replies.filter((reply) => !this.#takeReply(reply));
+
+    if (forged.length > 0) {
+      this.#endForged();
     }
 
     this.#confirm();
@@ -407,7 +526,6 @@ export class QuestionTerminal {
       current.confirmAfter !== null &&
       this.#answered >= current.confirmAfter
     ) {
-      this.#dropped = false;
       this.#finish(current);
     }
   }
@@ -434,27 +552,27 @@ export class QuestionTerminal {
   }
 
   #drop(read: TerminalRead): void {
-    this.#dropped = true;
-    this.#lineOpen = leavesLineOpen(read.typed, this.#lineOpen);
     const current = this.#current;
 
-    if (current !== null) {
+    this.#lineOpen = leavesLineOpen(read.typed, this.#lineOpen);
+
+    if (current === null) {
+      this.#dropped = read.pasted ? PASTED : (this.#dropped ?? TOO_EARLY);
+    } else if (read.pasted) {
+      this.#refuse(current, PASTED);
+    } else {
       const early = current.notice ?? TOO_EARLY;
-      const isPaste = read.pasted || this.#isShown();
-      this.#refuse(current, isPaste ? PASTED : early);
-    } else if (read.pasteEnded && this.#waiting.length > 0) {
-      // The answer may have come in the middle of the paste.
-      this.#ask();
+      this.#refuse(current, this.#isShown() ? SEVERAL : early);
     }
   }
 
   // The person gets one line on why a key did nothing.
   #refuse(current: CurrentQuestion, notice: string): void {
-    this.#dropped = true;
+    this.#dropped = notice;
     current.question.playSafe();
 
     if (this.#answered >= current.openAfter) {
-      current.openAfter = this.#lastQuery + 1;
+      current.openAfter = this.#lastAsked + 1;
     }
 
     current.confirmAfter = null;
@@ -468,13 +586,12 @@ export class QuestionTerminal {
 
   #press(current: CurrentQuestion, key: string): void {
     if (key === "end of input") {
-      this.#endInput();
+      this.#end(new PromptClosedError(null));
     } else if (key === "escape" || key === "unknown") {
-      this.#dropped = key === "unknown";
       current.question.playSafe();
       this.#finish(current);
     } else if (current.confirmAfter !== null) {
-      this.#refuse(current, PASTED);
+      this.#refuse(current, SEVERAL);
     } else if (key === "enter") {
       this.#pressEnter(current);
     } else if (isCharacter(key) && this.#lineOpen) {
@@ -489,7 +606,7 @@ export class QuestionTerminal {
 
   // Whether the terminal has shown everything that was drawn.
   #isShown(): boolean {
-    return this.#answered === this.#lastQuery;
+    return this.#answered === this.#lastAsked;
   }
 
   #pressEnter(current: CurrentQuestion): void {
@@ -497,10 +614,9 @@ export class QuestionTerminal {
       this.#lineOpen = false;
       this.#refuse(current, current.question.hint);
     } else if (current.question.isSafe()) {
-      this.#dropped = false;
       this.#finish(current);
     } else if (this.#isShown()) {
-      current.confirmAfter = this.#lastQuery + 1;
+      current.confirmAfter = this.#lastAsked + 1;
       this.#ask();
     } else {
       this.#refuse(current, TOO_EARLY);
@@ -523,6 +639,7 @@ export class QuestionTerminal {
   }
 
   #finish(current: CurrentQuestion): void {
+    this.#dropped = null;
     this.#current = null;
     current.end();
   }
@@ -544,25 +661,45 @@ export class QuestionTerminal {
     this.#isBack = false;
   };
 
-  // The shell had the terminal in between. Answers and the end of a paste may
+  // The shell had the terminal in between. Replies and the end of a paste may
   // have gone to it.
   #takeBack(how: "draw" | "redraw"): void {
+    if (this.#isGone) {
+      return;
+    }
+
+    if (!this.#io.host.isInForeground()) {
+      this.#leave();
+
+      return;
+    }
+
+    this.#io.host.refreshSize();
     this.#hold();
     this.#reads = createReadParser();
-    this.#waiting = [];
+    this.#waiting = this.#waiting.map((query) => ({
+      ...query,
+      mayBeLost: true,
+    }));
     this.#holdsEscape = false;
     const current = this.#current;
 
     if (current !== null) {
-      this.#dropped = true;
       current.confirmAfter = null;
       current.notice = null;
-      current.openAfter = this.#lastQuery + 1;
+      current.openAfter = this.#lastAsked + 1;
       current.question.playSafe();
       current.question[how](null);
     }
 
     this.#ask();
+  }
+
+  // It was sent to the background, where the terminal is no longer its own.
+  #leave(): void {
+    this.#isHeld = false;
+    this.#io.input.pause();
+    this.#endInput();
   }
 
   readonly #hostListeners = [

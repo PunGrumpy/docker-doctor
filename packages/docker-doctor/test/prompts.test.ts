@@ -3,7 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { PromptClosedError } from "../src/prompt-closed-error";
 import { askConfirm, askMultiSelect, askSelect } from "../src/prompts";
 import { QuestionTerminal } from "../src/question-terminal";
-import { createFakeTerminal, settle } from "./fake-terminal";
+import { createFakeTerminal, replyFrom, settle } from "./fake-terminal";
 import type { FakeTerminal } from "./fake-terminal";
 
 const ENTER = "\r";
@@ -14,7 +14,7 @@ const DOWN = `${ESCAPE}[B`;
 const PASTE_START = `${ESCAPE}[200~`;
 const PASTE_END = `${ESCAPE}[201~`;
 
-const PASTE_NOTICE = "Pasted text was dropped.";
+const SEVERAL_NOTICE = "Several keys came at once and were dropped.";
 const EARLY_NOTICE = "Keys that came too early were dropped.";
 
 const UNTOUCHED = {
@@ -231,9 +231,13 @@ describe("1. a paste that starts before the question", () => {
   });
 
   test("an answer between the parts of the end mark does not leave it open", async () => {
-    const { answer, fake } = await openConfirm();
+    const { fake, terminal } = await start();
     await arrive(fake, `${PASTE_START}y`, 7);
-    await arrive(fake, `${ESCAPE}[${ESCAPE}[1;1R201~`, 1);
+    fake.receivePaste(`${ESCAPE}[`);
+    const answer = follow(askConfirm("Launch?", terminal));
+    await settle();
+    fake.receivePaste("201~");
+    await fake.readAll(1);
     await fake.hit("y", ENTER);
 
     expect(answer.value).toBe(true);
@@ -383,10 +387,26 @@ describe("2. keys from before the question", () => {
 
     expect(answer.value).toBe(NOT_YET);
 
-    await fake.silence();
+    await fake.passTime(3000);
+
+    expect(answer.value).toMatchObject({
+      name: "PromptClosedError",
+      notice: "The terminal did not answer, so no question was asked.",
+    });
+    expect(fake.screen()).not.toContain("Launch?");
+  });
+
+  test("keys that keep coming do not make that wait longer", async () => {
+    const fake = createFakeTerminal({ answersQueries: false });
+    const terminal = new QuestionTerminal(fake.io);
+    const answer = follow(askConfirm("Launch?", terminal));
+
+    await fake.hit("y");
+    await fake.passTime(2000);
+    await fake.hit("y", ENTER);
+    await fake.passTime(1000);
 
     expect(answer.value).toBeInstanceOf(PromptClosedError);
-    expect(fake.screen()).not.toContain("Launch?");
   });
 
   test("a silent moment is no answer when the terminal is only slow", async () => {
@@ -455,7 +475,7 @@ describe("5. text pasted on a terminal without marks", () => {
     await fake.readAll();
 
     expect(answer.value).toBe(NOT_YET);
-    expect(fake.screen()).toContain(PASTE_NOTICE);
+    expect(fake.screen()).toContain(SEVERAL_NOTICE);
     expect(fake.screen()).toContain("❯ No");
   });
 
@@ -611,6 +631,40 @@ describe("6. a terminal that is not in the state it was put in", () => {
     expect(quits).toBe(1);
   });
 
+  test("a command sent to the background leaves the terminal alone", async () => {
+    const { answer, fake } = await openConfirm();
+    fake.shellTakesOver();
+    fake.state.isInForeground = false;
+    fake.signal("SIGCONT");
+    await fake.hit("y", ENTER);
+
+    expect(answer.value).toBeInstanceOf(PromptClosedError);
+    expect(fake.state.wasStopped).toBe(false);
+    expect(fake.state.rawMode).toBe(false);
+  });
+
+  test("a window that shrank while the command was stopped does no harm", async () => {
+    const { answer, fake } = await openConfirm({ columns: 200, rows: 10 });
+    fake.resizeUnseen(20);
+    fake.signal("SIGCONT");
+    await fake.readAll();
+    await fake.hit("y", ENTER);
+
+    expect(answer.value).toBe(true);
+  });
+
+  test("a reply that comes late, after fg, does no harm", async () => {
+    const { answer, fake } = await openConfirm();
+    fake.state.holdsOutput = true;
+    await fake.hit("y");
+    fake.signal("SIGCONT");
+    fake.showHeld();
+    await fake.readAll();
+    await fake.hit("y", ENTER);
+
+    expect(answer.value).toBe(true);
+  });
+
   test("a stop by a signal gives the terminal back", async () => {
     const { fake } = await openConfirm();
 
@@ -637,6 +691,152 @@ describe("7. keys that only move", () => {
       await fake.hit("y", key, ENTER);
 
       expect(answer.value).not.toBe(true);
+    }
+  );
+});
+
+const WRONG_REPLY_NOTICE =
+  "A reply from the terminal was wrong, so no more questions are asked.";
+
+// What a terminal says to a run with this seed, from the question to its yes.
+// The same seed always asks in the same places.
+const repliesToRun = async (seed: number): Promise<string[]> => {
+  const { fake, terminal } = await start({ columns: 100, rows: 40, seed });
+  const askedBefore = fake.asked.length;
+  follow(askConfirm("Launch?", terminal));
+  await fake.readAll();
+  await fake.hit("y", ENTER);
+
+  return fake.asked.slice(askedBefore).map(replyFrom);
+};
+
+describe("a reply that the terminal did not send", () => {
+  // Each of the three steps to a yes asks twice.
+  test.each([
+    ["the replies of another run are", 2, [0, 1]],
+    ["the first right reply of two is", 1, [0]],
+    ["the last right reply of two is", 1, [1]],
+  ])("%s not enough", async (_name, seed, taken) => {
+    const replies = await repliesToRun(seed);
+    const { fake, terminal } = await start({ columns: 100, rows: 40 });
+
+    const forStep = (step: number): string =>
+      taken.map((i) => replies[step * 2 + i]).join("");
+
+    // Nothing that the program draws has reached the terminal yet.
+    fake.state.holdsOutput = true;
+    const answer = follow(askConfirm("Launch?", terminal));
+    await settle();
+    await fake.hit(forStep(0), "y", forStep(1), ENTER, forStep(2));
+
+    expect(replies).toHaveLength(6);
+    expect(answer.value).not.toBe(true);
+
+    fake.showHeld();
+    await fake.readAll();
+
+    expect(answer.value).toMatchObject({ notice: WRONG_REPLY_NOTICE });
+    expect(fake.screen()).toContain("❯ No");
+  });
+
+  test.each([1, 2, 3])(
+    "column after column, %i at a time, does not open a question",
+    async (size) => {
+      const { fake, terminal } = await start({ columns: 100, rows: 40 });
+      fake.state.holdsOutput = true;
+      const answer = follow(askConfirm("Launch?", terminal));
+      await settle();
+
+      const replies = Array.from({ length: 84 }, (_, i) =>
+        replyFrom({ column: 17 + i, row: 5 })
+      );
+
+      for (let i = 0; i < replies.length; i += size) {
+        fake.press(replies.slice(i, i + size).join(""));
+        fake.press("y");
+        fake.press(ENTER);
+      }
+
+      await fake.readAll(7);
+      fake.showHeld();
+      await fake.readAll();
+
+      expect(answer.value).toBeInstanceOf(PromptClosedError);
+    }
+  );
+
+  test("nothing after it in the run can be answered", async () => {
+    const { answer, fake, terminal } = await openConfirm();
+    await fake.hit(replyFrom({ column: 30, row: 5 }), "y", ENTER);
+
+    expect(answer.value).toBeInstanceOf(PromptClosedError);
+
+    const next = follow(askSelect("Next?", ["First", "Skip"], terminal));
+    await fake.readAll();
+    await fake.hit(ENTER);
+
+    expect(next.value).toMatchObject({ notice: WRONG_REPLY_NOTICE });
+  });
+
+  test("during a scan it ends every question that would follow", async () => {
+    const { fake, terminal } = await start();
+    await fake.hit(replyFrom({ column: 30, row: 5 }));
+
+    const answer = follow(askConfirm("Launch?", terminal));
+    await settle();
+
+    expect(answer.value).toMatchObject({ notice: WRONG_REPLY_NOTICE });
+    expect(fake.screen()).toBe("");
+  });
+
+  test.each([20, 26, 80, 116, 250])(
+    "a guess is right less than once in a million, %i columns wide",
+    (columns) => {
+      const chances = Array.from({ length: 60 }, (_, i) => {
+        const fake = createFakeTerminal({ columns, rows: i + 1 });
+        void new QuestionTerminal(fake.io).close();
+
+        return fake.drawnFrom.reduce((all, places) => all * places, 1);
+      });
+
+      expect(Math.min(...chances)).toBeGreaterThan(1_000_000);
+    }
+  );
+
+  test("where it asks never looks like a key", async () => {
+    const { fake, terminal } = await start({ columns: 20, rows: 1 });
+    const answer = follow(askConfirm("?", terminal));
+    await fake.readAll();
+    await fake.hit("y", ENTER);
+
+    expect(answer.value).toBe(true);
+    expect(Math.min(...fake.asked.map(({ column }) => column))).toBe(17);
+  });
+});
+
+describe("asking where the cursor is", () => {
+  test.each([
+    ["24 by 80", { columns: 80, rows: 24 }, 3],
+    ["the last row of a full screen", { columns: 80, rows: 24 }, 40],
+    ["a terminal 1 row high", { columns: 80, rows: 1 }, 1],
+    ["a terminal 1 row high with a line above", { columns: 80, rows: 1 }, 5],
+  ])(
+    "leaves the screen and the cursor as they were: %s",
+    async (_name, size, lineCount) => {
+      const fake = createFakeTerminal(size);
+
+      fake.io.output.write(
+        Array.from({ length: lineCount }, (_, i) => `line ${i}`).join("\n")
+      );
+
+      const before = { cursor: fake.cursor(), screen: fake.screen() };
+      const terminal = new QuestionTerminal(fake.io);
+      await fake.readAll();
+
+      expect(fake.asked.length).toBeGreaterThan(1);
+      expect({ cursor: fake.cursor(), screen: fake.screen() }).toEqual(before);
+
+      await terminal.close();
     }
   );
 });
@@ -694,6 +894,35 @@ describe("no answer", () => {
     await fake.readAll();
 
     expect(isClosed).toBe(true);
+    expect(fake.state).toMatchObject(UNTOUCHED);
+  });
+
+  test("keys that keep coming do not hold up the end", async () => {
+    const { fake, terminal } = await openConfirm();
+    fake.state.holdsOutput = true;
+    await fake.hit("n", ENTER);
+    const end = follow(terminal.close());
+
+    await fake.passTime(600);
+    await fake.hit("x");
+
+    expect(end.value).toBe(NOT_YET);
+
+    await fake.passTime(600);
+
+    expect(end.value).toBeUndefined();
+  });
+
+  test("a forged reply does not hold up the end", async () => {
+    const { fake, terminal } = await openConfirm();
+    fake.state.holdsOutput = true;
+    await fake.hit("y", replyFrom({ column: 30, row: 5 }));
+    const end = follow(terminal.close());
+    await settle();
+    fake.showHeld();
+    await fake.readAll();
+
+    expect(end.value).toBeUndefined();
     expect(fake.state).toMatchObject(UNTOUCHED);
   });
 });

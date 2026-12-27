@@ -2,7 +2,14 @@ const ESCAPE = "\u001B";
 
 const MARK = new RegExp(`${ESCAPE}\\[20(?<which>[01])~`, "gu");
 
-const CURSOR_POSITION = new RegExp(`${ESCAPE}\\[\\d+;(?<column>\\d+)R`, "gu");
+// Shift-F3 sends what a cursor in row 1 and column 2 would, and other modifiers
+// go up to column 16. The cursor is never put there, so those are keys.
+export const CELLS_THAT_LOOK_LIKE_KEYS = 16;
+
+const CURSOR_POSITION = new RegExp(
+  `${ESCAPE}\\[(?!1;(?:[1-9]|1[0-6])R)(?<row>\\d+);(?<column>\\d+)R`,
+  "gu"
+);
 
 // The end of a read that may be the start of a longer sequence.
 const UNFINISHED = new RegExp(`${ESCAPE}(?:\\[[\\d;]{0,16})?$`, "u");
@@ -19,14 +26,18 @@ const ONE_SEQUENCE = new RegExp(
   "su"
 );
 
+export interface CursorPosition {
+  readonly column: number;
+  readonly row: number;
+}
+
 export interface TerminalRead {
   // The Escape that ended the read before this one starts a longer sequence.
   readonly continuesEscape: boolean;
-  // The columns the terminal gave when asked where the cursor is.
-  readonly columns: readonly number[];
   // Some of the read lies in a paste.
   readonly pasted: boolean;
-  readonly pasteEnded: boolean;
+  // Where the cursor is, for each time the read says so.
+  readonly replies: readonly CursorPosition[];
   // What is left once the pastes and the answers are taken out.
   readonly typed: string;
   readonly typedBeforeAnswer: boolean;
@@ -37,10 +48,9 @@ export interface ReadParser {
   readonly parse: (chunk: string) => TerminalRead;
 }
 
-interface Answer {
+interface Answer extends CursorPosition {
   // How much text came before it.
   readonly at: number;
-  readonly column: number;
 }
 
 // Answers can come in the middle of a paste, and even of its marks.
@@ -52,7 +62,11 @@ const takeAnswersOut = (text: string) => {
   for (const match of text.matchAll(CURSOR_POSITION)) {
     rest += text.slice(at, match.index);
     at = match.index + match[0].length;
-    answers.push({ at: rest.length, column: Number(match.groups?.column) });
+    answers.push({
+      at: rest.length,
+      column: Number(match.groups?.column),
+      row: Number(match.groups?.row),
+    });
   }
 
   return { answers, rest: rest + text.slice(at) };
@@ -72,7 +86,6 @@ export const createReadParser = (): ReadParser => {
     const outside: Answer[] = [];
     let typed = "";
     let pasted = pasting;
-    let pasteEnded = false;
     let at = 0;
 
     // Everything up to `end`, which the mark there does not change.
@@ -89,7 +102,6 @@ export const createReadParser = (): ReadParser => {
       pass(match.index, match.index + match[0].length);
       pasting = match.groups?.which === "0";
       pasted = true;
-      pasteEnded ||= !pasting;
     }
 
     const unfinished = pasting ? UNFINISHED_IN_PASTE : UNFINISHED;
@@ -119,10 +131,9 @@ export const createReadParser = (): ReadParser => {
     carried = tail;
 
     return {
-      columns: outside.map(({ column }) => column),
       continuesEscape,
-      pasteEnded,
       pasted,
+      replies: answers,
       typed,
       typedBeforeAnswer: (outside.at(-1)?.at ?? 0) > alreadyRead,
     };

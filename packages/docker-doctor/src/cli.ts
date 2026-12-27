@@ -1106,6 +1106,10 @@ const resolveInstallAgents = async (
     return picked.map((i) => choices[i]);
   } catch (error: unknown) {
     if (error instanceof PromptClosedError) {
+      if (error.notice !== null) {
+        console.error(error.notice);
+      }
+
       console.error(
         "No answer, so nothing was installed. To install without a question, pass --agent <id...>."
       );

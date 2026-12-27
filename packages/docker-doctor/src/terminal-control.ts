@@ -13,4 +13,9 @@ export const STOP_MARKING_PASTES = "\u001B[?2004l";
 export const ASK_CURSOR_POSITION = "\u001B[6n";
 
 export const cursorUp = (lines: number): string => `\u001B[${lines}A`;
-export const cursorRight = (columns: number): string => `\u001B[${columns}C`;
+
+export const cursorTo = (row: number, column: number): string =>
+  `\u001B[${row};${column}H`;
+
+export const SAVE_CURSOR = "\u001B7";
+export const RESTORE_CURSOR = "\u001B8";

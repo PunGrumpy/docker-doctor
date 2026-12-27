@@ -14,7 +14,7 @@ import type { PostScanActions } from "../src/post-scan";
 import { PromptClosedError } from "../src/prompt-closed-error";
 import { askConfirm, askMultiSelect } from "../src/prompts";
 import { QuestionTerminal } from "../src/question-terminal";
-import { createFakeTerminal, settle } from "./fake-terminal";
+import { createFakeTerminal, replyFrom, settle } from "./fake-terminal";
 import type { FakeTerminal } from "./fake-terminal";
 import { createContext } from "./post-scan-context";
 
@@ -32,6 +32,7 @@ const RUNS_AT_ONCE = 250;
 const BOTS_TIMEOUT_MS = 300_000;
 const MAX_EVENTS = 24;
 const MIN_COLUMNS = 20;
+const MIN_ROWS = 10;
 
 const ENTER = "\r";
 const ESCAPE = "\u001B";
@@ -42,6 +43,8 @@ const NEXT = ["act", "act", "act", "moment", "nothing"] as const;
 
 const KINDS = [
   "close",
+  // Replies that the terminal did not send.
+  "forge",
   "hold",
   "paste",
   "piece",
@@ -89,6 +92,9 @@ const KEYS = [
   "\u0004",
   "\u0003",
   "\u001A",
+  "\t",
+  `${ESCAPE}OP`,
+  `${ESCAPE}[I`,
 ];
 
 // All of two keys or more. One pasted key looks like a pressed one on a
@@ -112,6 +118,17 @@ const SIZES = [1, 1, 2, 3, 5, 8, 40];
 const READ_SIZES = [undefined, undefined, undefined, 1, 1, 2, 3, 7];
 
 const SIGNALS = ["SIGCONT", "SIGTERM", "SIGTSTP"] as const;
+
+// One place, a few of them, or a row of them, with keys in between.
+const forgeReplies = (below: (limit: number) => number): string => {
+  const row = 1 + below(40);
+  const first = 17 + below(80);
+  const keys = ["", "", "y", ENTER, `y${ENTER}`][below(5)];
+
+  return Array.from({ length: [1, 2, 4, 60][below(4)] }, (_, i) =>
+    replyFrom({ column: first + i, row })
+  ).join(keys);
+};
 
 const drawEvent = (random: () => number): BotEvent => {
   const below = (limit: number): number => Math.floor(random() * limit);
@@ -147,6 +164,10 @@ const drawEvent = (random: () => number): BotEvent => {
     return make("read", "", pick(SIZES));
   }
 
+  if (roll < 0.86) {
+    return make("forge", forgeReplies(below));
+  }
+
   if (roll < 0.94) {
     return make(pick(["hold", "show"] as const));
   }
@@ -175,16 +196,45 @@ const countsAsYes = (pressed: readonly string[]): boolean =>
     (key, i) => (key === "y" || key === "Y") && pressed[i + 1] === ENTER
   );
 
-type Bot = (
-  terminal: QuestionTerminal,
-  fake: FakeTerminal,
-  wrong: string[]
-) => Promise<void>;
+const ACTIONS = [
+  "workflow",
+  "overwrite",
+  "report files",
+  "clipboard",
+  "skill install",
+  "launch",
+] as const;
 
-const answerAfterScan: Bot = async (terminal, fake, wrong) => {
-  // A step is wrong unless its question was on screen first and the answer to
-  // it was pressed after that.
-  const check = (step: string, question: string, isYesNo: boolean): void => {
+type Action = (typeof ACTIONS)[number];
+
+// How many seeds got to each action after a scan.
+const reached = new Map<Action, number>();
+
+// What the CLI finds on the machine.
+interface World {
+  readonly hasAgent: boolean;
+  readonly hasWorkflow: boolean;
+}
+
+interface Run {
+  // Everything that was set off.
+  readonly done: Set<Action>;
+  readonly fake: FakeTerminal;
+  readonly terminal: QuestionTerminal;
+  readonly world: World;
+  readonly wrong: string[];
+}
+
+type Bot = (run: Run) => Promise<void>;
+
+const answerAfterScan: Bot = async ({ done, fake, terminal, world, wrong }) => {
+  // Wrong unless the question was on screen first and the answer to it was
+  // pressed after that.
+  const checkAnswer = (
+    step: string,
+    question: string,
+    isYesNo: boolean
+  ): void => {
     const { lastQuestion, pressed } = fake.state;
     const agreed = isYesNo ? countsAsYes(pressed) : pressed.includes(ENTER);
 
@@ -193,13 +243,18 @@ const answerAfterScan: Bot = async (terminal, fake, wrong) => {
     }
   };
 
+  const check = (step: Action, question: string, isYesNo: boolean): void => {
+    done.add(step);
+    checkAnswer(step, question, isYesNo);
+  };
+
   const actions: PostScanActions = {
     copyToClipboard: async () => {
       check("clipboard", "do next", false);
 
       return await Promise.resolve(true);
     },
-    detectLaunchableAgents: () => ["claude-code"],
+    detectLaunchableAgents: () => (world.hasAgent ? ["claude-code"] : []),
     launchAgent: async () => {
       check("launch", "Launch claude", true);
 
@@ -219,7 +274,13 @@ const answerAfterScan: Bot = async (terminal, fake, wrong) => {
         },
       }),
     scaffoldActionWorkflow: async ({ confirmOverwrite }) => {
-      check("workflow", "GitHub Actions", true);
+      if (!world.hasWorkflow) {
+        check("workflow", "GitHub Actions", true);
+
+        return "created";
+      }
+
+      checkAnswer("the next question", "GitHub Actions", true);
 
       if (!(await confirmOverwrite())) {
         return "kept";
@@ -244,7 +305,7 @@ const answerAfterScan: Bot = async (terminal, fake, wrong) => {
   );
 };
 
-const answerInstall: Bot = async (terminal, fake, wrong) => {
+const answerInstall: Bot = async ({ fake, terminal, wrong }) => {
   const picked = await askMultiSelect(
     "Which coding agents should get the docker-doctor skill?",
     ["Claude Code", "Codex", "Cursor", "OpenCode"].map((label) => ({
@@ -282,8 +343,11 @@ interface Course {
   readonly events: readonly BotEvent[];
   readonly marksPastes: boolean;
   readonly readSize?: number;
+  readonly rows: number;
   // How many events come before the first question.
   readonly scanLength: number;
+  readonly seed: number;
+  readonly world: World;
 }
 
 const NEVER_REPEATS = new Set<BotEvent["kind"]>(["resize", "signal"]);
@@ -337,6 +401,11 @@ const createPlayer = (fake: FakeTerminal, readSize?: number) => {
   const actions: Record<BotEvent["kind"], (event: BotEvent) => void> = {
     close: () => {
       fake.close();
+    },
+    forge: ({ text }) => {
+      send(() => {
+        fake.receivePaste(text);
+      });
     },
     hold: () => {
       fake.state.holdsOutput = true;
@@ -402,10 +471,12 @@ const createPlayer = (fake: FakeTerminal, readSize?: number) => {
 
 const runBot = async (
   bot: Bot,
-  { columns, events, marksPastes, readSize, scanLength }: Course,
+  course: Course,
+  done = new Set<Action>(),
   lastKeys: readonly string[] = [ESCAPE]
 ): Promise<string[]> => {
-  const fake = createFakeTerminal({ columns, marksPastes });
+  const { events, readSize, scanLength, world } = course;
+  const fake = createFakeTerminal(course);
   const terminal = new QuestionTerminal(fake.io);
   const player = createPlayer(fake, readSize);
   const wrong: string[] = [];
@@ -414,7 +485,7 @@ const runBot = async (
 
   const run = async (): Promise<void> => {
     try {
-      await bot(terminal, fake, wrong);
+      await bot({ done, fake, terminal, world, wrong });
     } catch (error: unknown) {
       if (!(error instanceof PromptClosedError)) {
         wrong.push(`threw ${String(error)}`);
@@ -430,6 +501,8 @@ const runBot = async (
   await player.play(events.slice(scanLength));
   await player.finish();
   await pressUntil(fake, isDone, lastKeys, 8);
+  // It waits this long for replies that never come.
+  await fake.passTime(1000);
   await settle();
 
   if (!isDone()) {
@@ -461,10 +534,10 @@ const runBot = async (
   return wrong;
 };
 
-type Run = (course: Course) => Promise<string[]>;
+type Play = (course: Course, done?: Set<Action>) => Promise<string[]>;
 
 const fewestEvents = async (
-  run: Run,
+  play: Play,
   course: Course,
   index = 0
 ): Promise<Course> => {
@@ -478,41 +551,76 @@ const fewestEvents = async (
     scanLength: course.scanLength - (index < course.scanLength ? 1 : 0),
   };
 
-  const wrong = await run(without);
+  const wrong = await play(without);
 
   return wrong.length > 0
-    ? await fewestEvents(run, without, index)
-    : await fewestEvents(run, course, index + 1);
+    ? await fewestEvents(play, without, index)
+    : await fewestEvents(play, course, index + 1);
 };
 
+// Waits for the first question, then says yes to everything, one key at a time.
+const wayThrough = ({ hasAgent, hasWorkflow }: World): BotEvent[] => {
+  const keys = [
+    "y",
+    ENTER,
+    ...(hasWorkflow ? ["y", ENTER] : []),
+    ENTER,
+    ...(hasAgent ? ["y", ENTER] : []),
+  ];
+
+  return [
+    { kind: "show", next: "act", size: 0, text: "" },
+    ...keys.map((text): BotEvent => ({
+      kind: "press",
+      next: "act",
+      size: 0,
+      text,
+    })),
+  ];
+};
+
+// Keys drawn at random seldom get past the first question. So a bot first
+// goes some of the way as a person would, and is let loose from there.
 const drawCourse = (seed: number): Course => {
   const random = createRandom(seed);
-  const columns = MIN_COLUMNS + Math.floor(random() * 120);
-  const marksPastes = random() < 0.6;
+  const below = (limit: number): number => Math.floor(random() * limit);
+  const world = { hasAgent: random() < 0.6, hasWorkflow: random() < 0.5 };
+  const duringScan = Array.from({ length: below(6) }, () => drawEvent(random));
+  const way = wayThrough(world);
 
-  const events = Array.from(
-    { length: 1 + Math.floor(random() * MAX_EVENTS) },
-    () => drawEvent(random)
+  // The larger of two, so that half of the bots get far.
+  const length = Math.max(below(way.length + 1), below(way.length + 1));
+
+  const later = Array.from({ length: 1 + below(MAX_EVENTS) }, () =>
+    drawEvent(random)
   );
 
   return {
-    columns,
-    events,
-    marksPastes,
-    readSize: READ_SIZES[Math.floor(random() * READ_SIZES.length)],
-    scanLength: Math.floor(random() * Math.min(events.length, 6)),
+    columns: MIN_COLUMNS + below(120),
+    events: [...duringScan, ...way.slice(0, length), ...later],
+    marksPastes: random() < 0.6,
+    readSize: READ_SIZES[below(READ_SIZES.length)],
+    rows: MIN_ROWS + below(40),
+    scanLength: duringScan.length,
+    seed,
+    world,
   };
 };
 
-const runSeed = async (run: Run, seed: number) => {
+const runSeed = async (play: Play, seed: number) => {
   const course = drawCourse(seed);
-  const wrong = await run(course);
+  const done = new Set<Action>();
+  const wrong = await play(course, done);
+
+  for (const action of done) {
+    reached.set(action, (reached.get(action) ?? 0) + 1);
+  }
 
   if (wrong.length === 0) {
     return [];
   }
 
-  const { events, scanLength, ...rest } = await fewestEvents(run, course);
+  const { events, scanLength, ...rest } = await fewestEvents(play, course);
 
   return [
     {
@@ -527,7 +635,7 @@ const runSeed = async (run: Run, seed: number) => {
 
 type Breaks = Awaited<ReturnType<typeof runSeed>>;
 
-const runBots = async (run: Run, firstSeed = FIRST_SEED): Promise<Breaks> => {
+const runBots = async (play: Play, firstSeed = FIRST_SEED): Promise<Breaks> => {
   const left = FIRST_SEED + RUNS - firstSeed;
 
   if (left <= 0) {
@@ -537,7 +645,7 @@ const runBots = async (run: Run, firstSeed = FIRST_SEED): Promise<Breaks> => {
   const breaks = await Promise.all(
     Array.from(
       { length: Math.min(left, RUNS_AT_ONCE) },
-      async (_, i) => await runSeed(run, firstSeed + i)
+      async (_, i) => await runSeed(play, firstSeed + i)
     )
   );
 
@@ -545,7 +653,7 @@ const runBots = async (run: Run, firstSeed = FIRST_SEED): Promise<Breaks> => {
 
   return found.length > 0
     ? found.slice(0, 5)
-    : await runBots(run, firstSeed + RUNS_AT_ONCE);
+    : await runBots(play, firstSeed + RUNS_AT_ONCE);
 };
 
 beforeAll(() => {
@@ -556,32 +664,37 @@ afterAll(() => {
   mock.restore();
 });
 
-const scanBot: Run = async (course) => await runBot(answerAfterScan, course);
-const installBot: Run = async (course) => await runBot(answerInstall, course);
+const scanBot: Play = async (course, done) =>
+  await runBot(answerAfterScan, course, done);
+
+const installBot: Play = async (course) => await runBot(answerInstall, course);
 
 // What came before must not keep a person from an answer.
-const ENDS_THE_QUESTION = new Set([
-  ENTER,
-  ESCAPE,
-  `${ESCAPE}[3~`,
-  "\u0003",
-  "\u0004",
+const ENDING_KEYS = new Set([ENTER, ESCAPE, "\u0003", "\u0004"]);
+
+// A terminal that shrinks before it gets a query cannot put the cursor there,
+// so its reply is a wrong one.
+const ENDING_KINDS = new Set<BotEvent["kind"]>([
+  "close",
+  "forge",
+  "resize",
+  "signal",
 ]);
 
 const leavesOpen = (event: BotEvent): boolean =>
-  event.kind !== "close" &&
-  event.kind !== "signal" &&
-  !(event.kind === "press" && ENDS_THE_QUESTION.has(event.text));
+  !ENDING_KINDS.has(event.kind) &&
+  !(event.kind === "press" && ENDING_KEYS.has(event.text));
 
-const yesBot: Run = async (course) => {
+const yesBot: Play = async (course) => {
   const events = course.events.filter(leavesOpen);
   const answers: boolean[] = [];
 
   const wrong = await runBot(
-    async (terminal) => {
+    async ({ terminal }) => {
       answers.push(await askConfirm("Launch?", terminal));
     },
     { ...course, events, scanLength: Math.min(1, events.length) },
+    new Set(),
     ["y", ENTER]
   );
 
@@ -596,9 +709,17 @@ describe("bots at the questions", () => {
     ["and then y, Enter", yesBot],
   ])(
     `${RUNS} seeds %s`,
-    async (_name, run) => {
-      expect(await runBots(run)).toEqual([]);
+    async (_name, play) => {
+      expect(await runBots(play)).toEqual([]);
     },
     BOTS_TIMEOUT_MS
+  );
+
+  // Bots that never get to an action say nothing about it.
+  test.skipIf(RUNS < 1000).each([...ACTIONS])(
+    "one seed in twenty gets to: %s",
+    (action) => {
+      expect(reached.get(action) ?? 0).toBeGreaterThan(RUNS / 20);
+    }
   );
 });

@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, mock, spyOn, test } from "bun:test";
 import { runPostScanSteps } from "../src/post-scan";
 import type { PostScanActions } from "../src/post-scan";
 import { QuestionTerminal } from "../src/question-terminal";
-import { createFakeTerminal, settle } from "./fake-terminal";
+import { createFakeTerminal, replyFrom, settle } from "./fake-terminal";
 import type { FakeTerminal } from "./fake-terminal";
 import { createContext } from "./post-scan-context";
 
@@ -23,8 +23,10 @@ const pressAll = (fake: FakeTerminal, keys: readonly string[]): void => {
 };
 
 // Every action only writes its name down.
-const start = async (rootDir = "/home/someone/shop") => {
+const start = async (rootDir = "/home/someone/shop", answersQueries = true) => {
+  const fake = createFakeTerminal({ answersQueries, columns: 200 });
   const done: string[] = [];
+  const results: boolean[] = [];
 
   const note = async <T>(action: string, result: T): Promise<T> => {
     done.push(action);
@@ -53,21 +55,31 @@ const start = async (rootDir = "/home/someone/shop") => {
     },
   };
 
-  const fake = createFakeTerminal({ columns: 200 });
   const terminal = new QuestionTerminal(fake.io);
   await fake.readAll();
 
+  const run = async (): Promise<void> => {
+    results.push(
+      await runPostScanSteps(createContext(rootDir), terminal, actions)
+    );
+  };
+
   return {
     ask: () => {
-      void runPostScanSteps(createContext(rootDir), terminal, actions);
+      void run();
     },
     done,
     fake,
+    results,
   };
 };
 
+const printed: string[] = [];
+
 beforeAll(() => {
-  spyOn(console, "log").mockImplementation(() => {});
+  spyOn(console, "log").mockImplementation((line: string) => {
+    printed.push(line);
+  });
 });
 
 afterAll(() => {
@@ -121,3 +133,25 @@ test("a folder name cannot redraw the launch question", async () => {
     "in /home/someone/shop [2J and more?"
   );
 });
+
+test.each([
+  ["a terminal that does not answer", false, "did not answer"],
+  ["a wrong reply", true, "was wrong"],
+])(
+  "%s is said in one line and is no failure",
+  async (_name, answersQueries, reason) => {
+    const { ask, done, fake, results } = await start(undefined, answersQueries);
+
+    printed.length = 0;
+    await fake.hit(
+      ...(answersQueries ? [replyFrom({ column: 40, row: 3 })] : [])
+    );
+    ask();
+    await fake.passTime(3000);
+
+    expect(results).toEqual([true]);
+    expect(done).toEqual([]);
+    expect(printed).toHaveLength(1);
+    expect(printed[0]).toContain(reason);
+  }
+);

@@ -51,8 +51,9 @@ interface Step {
   readonly when: RegExp;
 }
 
+// The CLI puts the cursor somewhere and asks for it.
 const CURSOR_QUERY = new RegExp(
-  `\\r(?:${ESCAPE}\\[(?<right>\\d+)C)?${ESCAPE}\\[6n`,
+  `${ESCAPE}\\[(?<place>\\d+;\\d+)H${ESCAPE}\\[6n`,
   "gu"
 );
 
@@ -75,9 +76,7 @@ const createResponder = (steps: readonly Step[]) => {
     answered += queries.length;
 
     for (const query of queries) {
-      proc.terminal?.write(
-        `${ESCAPE}[1;${Number(query.groups?.right ?? 0) + 1}R`
-      );
+      proc.terminal?.write(`${ESCAPE}[${query.groups?.place}R`);
     }
 
     const [next] = pending;
@@ -598,6 +597,51 @@ const runInTempProject = async (
     fs.rmSync(temp, { force: true, recursive: true });
   }
 };
+
+const placesAsked = async (): Promise<string[]> => {
+  const { output } = await runInTempProject(
+    ["."],
+    [{ keys: ["\u0004"], when: WORKFLOW_PROMPT }]
+  );
+
+  return [...output.matchAll(CURSOR_QUERY)].map(
+    (query) => query.groups?.place ?? ""
+  );
+};
+
+describe("replies that the terminal did not send", () => {
+  test(
+    "two runs do not ask in the same places",
+    async () => {
+      const [first, second] = await Promise.all([placesAsked(), placesAsked()]);
+
+      expect(first.length).toBeGreaterThan(1);
+      expect(first).not.toEqual(second);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    "one in the input ends the questions and keeps the exit code of the scan",
+    async () => {
+      const forged = [19, 20, 21, 22].map((column) => `${ESCAPE}[5;${column}R`);
+
+      const { cursorShown, exitCode, newFiles, output } =
+        await runInTempProject(
+          ["."],
+          [{ keys: [`${forged.join("")}y`, "\r"], when: WORKFLOW_PROMPT }]
+        );
+
+      expect({ cursorShown, exitCode, newFiles }).toEqual({
+        cursorShown: true,
+        exitCode: 1,
+        newFiles: [],
+      });
+      expect(output).toContain("A reply from the terminal was wrong");
+    },
+    TEST_TIMEOUT_MS
+  );
+});
 
 describe("a run in the background", () => {
   test(
