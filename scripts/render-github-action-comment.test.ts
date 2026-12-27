@@ -1112,17 +1112,20 @@ test("Node renders a file name and a message that hold half a surrogate pair", (
       }
     );
 
-    expect(stderr.toString()).toBe("");
-    expect(exitCode).toBe(0);
+    const problem =
+      "scripts/render-github-action-comment.mjs has to replace half of a surrogate pair in each report field. toText does that.";
+
+    expect(stderr.toString(), problem).toBe("");
+    expect(exitCode, problem).toBe(0);
 
     const comment = fs.readFileSync(
       path.join(temp, "docker-doctor-comment.md"),
       "utf-8"
     );
 
-    expect(comment).toContain("a%EF%BF%BD/Dockerfile#L1)");
-    expect(comment).toContain("Half \uFFFD a pair.");
-    expect(comment).toContain("[`b\uFFFD`]");
+    expect(comment, problem).toContain("a%EF%BF%BD/Dockerfile#L1)");
+    expect(comment, problem).toContain("Half \uFFFD a pair.");
+    expect(comment, problem).toContain("[`b\uFFFD`]");
   } finally {
     fs.rmSync(temp, { force: true, recursive: true });
   }
