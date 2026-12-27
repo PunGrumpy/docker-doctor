@@ -101,10 +101,9 @@ describe("a wrong fact", () => {
       .filter((problem) => problem.startsWith(`${guide}:`))
       .map((problem) => problem.slice(guide.length + 1).split(":", 1)[0]);
 
-    expect(own.toSorted()).toEqual([
-      "11",
-      "11",
-      "11",
+    // Line 11 is reported once for each input the table leaves out, and
+    // action.yml may gain inputs.
+    expect([...new Set(own)].toSorted()).toEqual([
       "11",
       "12",
       "17",
