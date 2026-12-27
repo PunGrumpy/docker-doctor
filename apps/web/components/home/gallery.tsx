@@ -76,6 +76,36 @@ const nextOffset = (el: HTMLElement, direction: 1 | -1): number => {
   return offsets.findLast((left) => left < el.scrollLeft - EDGE_SLACK) ?? 0;
 };
 
+// The focus ring is 2px wide and 2px away from its control.
+const FOCUS_RING = 4;
+
+// Chrome does not scroll sideways to a focused control that is already partly
+// in view, so a link on the edge of the next panel would stay cut off.
+const showFocusedPanel = (el: HTMLElement): (() => void) => {
+  const onFocusIn = ({ target }: FocusEvent) => {
+    if (!(target instanceof HTMLElement && target.matches(":focus-visible"))) {
+      return;
+    }
+
+    const view = el.getBoundingClientRect();
+    const box = target.getBoundingClientRect();
+    const panel = [...el.children].find((child) => child.contains(target));
+
+    if (
+      panel instanceof HTMLElement &&
+      (box.left - FOCUS_RING < view.left || box.right + FOCUS_RING > view.right)
+    ) {
+      el.scrollTo({ left: panel.offsetLeft });
+    }
+  };
+
+  el.addEventListener("focusin", onFocusIn);
+
+  return () => {
+    el.removeEventListener("focusin", onFocusIn);
+  };
+};
+
 const ScrollButton = ({
   direction,
   disabled,
@@ -110,6 +140,12 @@ export const Gallery = ({ children }: { readonly children: ReactNode }) => {
     const el = scrollerRef.current;
 
     return el ? watchEdges(el, setEdges) : undefined;
+  }, []);
+
+  useEffect(() => {
+    const el = scrollerRef.current;
+
+    return el ? showFocusedPanel(el) : undefined;
   }, []);
 
   const scrollByPanel = useCallback((direction: 1 | -1) => {

@@ -303,6 +303,8 @@
   a:focus,
   summary:focus {
     @apply focus-visible:ring-primary focus-visible:ring-offset-background focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none;
+    /* Room for the ring when the browser scrolls to the control. */
+    @apply focus-visible:scroll-m-1.5;
   }
   @media (prefers-reduced-motion: reduce) {
     *,
