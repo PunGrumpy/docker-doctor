@@ -135,6 +135,14 @@ const INVISIBLE_CHARS_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{E0000}-\u{E007F}]+/gu;
 const stripInvisible = (value) =>
   String(value).replaceAll(INVISIBLE_CHARS_RE, " ");
 
+// Counts UTF-16 units, and leaves out the first half of a surrogate pair at
+// the cut, which would print as a replacement character.
+/** @type {(text: string, maxLength: number) => string} */
+const truncate = (text, maxLength) =>
+  text.length > maxLength
+    ? `${text.slice(0, maxLength).replace(/\p{Surrogate}$/u, "")}…`
+    : text;
+
 // Neutralizes markdown and HTML structure. The backslash is in the list
 // because a message that already holds `\[` would otherwise come out as `\\[`,
 // an escaped backslash and a live bracket.
@@ -405,13 +413,8 @@ export const readReportText = (text) => {
 const hasInvalidBlocking = (ctx) => !BLOCKING_LEVELS.has(ctx.blocking);
 
 /** @type {(ctx: ActionContext) => string} */
-const blockingEcho = (ctx) => {
-  const text = stripInvisible(ctx.blockingInput);
-
-  return text.length > MAX_BLOCKING_ECHO_LENGTH
-    ? `${text.slice(0, MAX_BLOCKING_ECHO_LENGTH)}…`
-    : text;
-};
+const blockingEcho = (ctx) =>
+  truncate(stripInvisible(ctx.blockingInput), MAX_BLOCKING_ECHO_LENGTH);
 
 /** @type {(ctx: ActionContext) => string} */
 const invalidBlockingMessage = (ctx) =>
@@ -460,11 +463,7 @@ const shortMessage = (message) => {
   const firstSentence =
     sentenceEnd === -1 ? message : message.slice(0, sentenceEnd + 1);
 
-  if (firstSentence.length <= MAX_MESSAGE_LENGTH) {
-    return firstSentence;
-  }
-
-  return `${firstSentence.slice(0, MAX_MESSAGE_LENGTH)}…`;
+  return truncate(firstSentence, MAX_MESSAGE_LENGTH);
 };
 
 /** @type {(ctx: ActionContext, code: string, file: string, line?: number) => string} */

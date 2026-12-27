@@ -749,6 +749,19 @@ describe("untrusted report fields", () => {
     expect(body).toContain("Compose files in `app/[id]_a`.");
   });
 
+  test("a message cut inside an emoji ends before it", () => {
+    const { body } = render(
+      {},
+      makeReport({
+        diagnostics: [
+          { ...diagnostic("info"), message: `${"a".repeat(179)}\u{1F41B} b` },
+        ],
+      })
+    );
+
+    expect(body).toContain(` ${"a".repeat(179)}… `);
+  });
+
   test("safeLabel keeps only the known score buckets", () => {
     expect(safeLabel("Good ✅")).toBe("Good");
     expect(safeLabel("Bogus")).toBe("");
