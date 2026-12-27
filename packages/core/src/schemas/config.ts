@@ -61,16 +61,22 @@ interface IgnoreSection {
   readonly files?: unknown;
 }
 
-export const isPlainObject = (value: unknown): value is object =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-const isString = (value: unknown): value is string => typeof value === "string";
-
 const CLASS_TAG_PREFIX_LENGTH = "[object ".length;
 
 // The class tag tells null and an array apart, which typeof calls "object".
 const typeName = (classTag: string): string =>
   classTag.slice(CLASS_TAG_PREFIX_LENGTH, -1).toLowerCase();
+
+// `import * as rules` gives a module.
+const OBJECT_TYPES: ReadonlySet<string> = new Set(["module", "object"]);
+
+// A Map or a promise a JavaScript config forgot to await has no keys to read,
+// so as an object it would turn every setting in it off without a word.
+export const isPlainObject = (value: unknown): value is object =>
+  typeof value === "object" &&
+  OBJECT_TYPES.has(typeName(Object.prototype.toString.call(value)));
+
+const isString = (value: unknown): value is string => typeof value === "string";
 
 // A config value can hold a token, so a bad severity is quoted only when it
 // is short. Anything longer, and any non-string, is named by its type.

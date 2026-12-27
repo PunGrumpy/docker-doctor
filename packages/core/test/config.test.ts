@@ -367,6 +367,33 @@ describe("loadConfig", () => {
     );
   });
 
+  test.each([
+    ["a Map", "new Map([['no-root-user', 'off']])", "map"],
+    ["a promise", "Promise.resolve({ 'no-root-user': 'off' })", "promise"],
+  ])("refuses %s, which holds no key to read", async (_name, value, type) => {
+    const file = path.join(dir, "docker-doctor.config.mjs");
+    await fs.writeFile(file, `export default { rules: ${value} };\n`);
+
+    expect(await failureMessage(dir)).toBe(
+      `Invalid configuration in ${file}: "rules" must be an object, got ${type}`
+    );
+  });
+
+  test("reads the rules of a module", async () => {
+    await fs.writeFile(
+      path.join(dir, "rules.mjs"),
+      'export { off as "docker-doctor/no-root-user" };\nconst off = "off";\n'
+    );
+    await fs.writeFile(
+      path.join(dir, "docker-doctor.config.mjs"),
+      'import * as rules from "./rules.mjs";\nexport default { rules };\n'
+    );
+
+    const { rules } = await loadConfig(dir);
+
+    expect(rules?.["docker-doctor/no-root-user"]).toBe("off");
+  });
+
   test("names the config file and lists the valid severities", async () => {
     const file = path.join(dir, "docker-doctor.config.yaml");
     await fs.writeFile(file, 'rules:\n  "no-latest-tag": loud\n');
