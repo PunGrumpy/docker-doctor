@@ -14,8 +14,8 @@ npx @docker-doctor/cli@latest [dir]
 | Flag | Alias | Description |
 | --- | --- | --- |
 | `--verbose` | `-v` | Show the affected file, line, a code frame, an explanation, and a `Help:` fix hint for every diagnostic; secrets are masked as `***` |
-| `--score` | `-s` | Print only the numeric health score. Prints nothing when no file was analyzed. |
-| `--json` | `-j` | Output the full report as JSON |
+| `--score` | `-s` | Print only the numeric health score. Prints nothing when no file was analyzed. Wins over `--json` when you pass both. |
+| `--json` | `-j` | Output the full report as JSON. Prints nothing on stdout when the scan cannot start. |
 | `--config <path>` | `-c` | Use a custom config file; the path is relative to the current directory (or absolute) |
 | `--fail-on <severity>` |  | The lowest severity that makes the scan exit `1`: `error` (the default), `warning`, `info`, or `none`. `none` reports findings and exits `0` on them, so a pipeline can run docker-doctor before it enforces it. It does not change exit code `2`. |
 | `--baseline <report.json>` |  | Compare with a report saved earlier by `--json`, and let only the findings it does not have make the scan exit `1`. The report and the score still list every finding. See [Baseline](#baseline). |
@@ -46,9 +46,9 @@ The same rules apply to the default scan, `--score`, and `--json`. `--fail-on no
 | Code | Meaning |
 | --- | --- |
 | `0` | Scan complete, no diagnostic at or above the `--fail-on` severity (`error` by default). Also returned when docker-doctor finds no Dockerfile or Compose file, or finds only files with nothing to check. Such a scan has no score. The terminal output says so, and `--json` and `--score` print a warning on stderr. |
-| `1` | Scan complete, at least one diagnostic at or above the `--fail-on` severity (`error` by default). With `--baseline`, only a diagnostic the saved report does not have counts. Also returned when the `--baseline` report cannot be read or has no fingerprints. In interactive mode, also returned when docker-doctor can't write the workflow scaffold or the `.docker-doctor/` handoff files. Also returned, even with `--fail-on none`, when the scan cannot start: a missing or invalid config file, a directory that does not exist, or an unknown flag. |
+| `1` | Scan complete, at least one diagnostic at or above the `--fail-on` severity (`error` by default). With `--baseline`, only a diagnostic the saved report does not have counts. Also returned when the `--baseline` report cannot be read or has no fingerprints. In interactive mode, also returned when docker-doctor can't write the workflow scaffold or the `.docker-doctor/` handoff files. Also returned, even with `--fail-on none`, when the scan cannot start: a missing or invalid config file, a directory that does not exist, an unknown flag, or an empty value for `[dir]` or a flag, such as `--config "$FILE"` when `FILE` is not set. |
 | `2` | Scan incomplete: one or more discovered files could not be read or parsed. The report and score cover only the files that were analyzed; the failures are listed on stderr. `2` wins over `1`. In `--json` output the affected files are listed under `failures`. When no file could be analyzed there is no score. See [JSON report](#json-report). Also returned when the output cannot be written, such as on a full disk. A reader that closes the pipe early, such as `head`, does not change the exit code. |
-| `130` / `143` | Interrupted (SIGINT / SIGTERM) |
+| `129` / `130` / `131` / `143` | Ended by a signal (SIGHUP / SIGINT / SIGQUIT / SIGTERM). These are the codes a shell reports. |
 
 ### Baseline
 
@@ -75,12 +75,12 @@ Scan the same directory both times, because fingerprints include each file's pat
 | Variable | Effect |
 | --- | --- |
 | `NO_COLOR` | Disable colors in the terminal report. Any non-empty value counts, as [no-color.org](https://no-color.org) says, and it wins over `FORCE_COLOR`. |
-| `FORCE_COLOR=0` | Disable colors in the terminal report. `TERM=dumb` and a stdout that isn't a TTY also turn them off. |
+| `FORCE_COLOR=0` | Disable colors in the terminal report. `TERM=dumb` and a stdout that isn't a TTY also turn them off, unless `FORCE_COLOR=1` is set. |
 | `CI`, `NO_ANIMATION`, `TERM=dumb` | Print the score box without animating it. This also happens when stdout isn't a TTY. |
 
 ## JSON report
 
-`--json` prints one object with these fields:
+`--json` prints one object with the fields below. A scan that cannot start prints nothing on stdout and says why on stderr. It exits `1`, as a scan with findings does, so check that stdout is not empty before you parse it.
 
 | Field | Meaning |
 | --- | --- |
@@ -126,7 +126,7 @@ npx @docker-doctor/cli@latest install --agent claude-code cursor
 
 | Flag | Alias | Description |
 | --- | --- | --- |
-| `--agent <agents...>` | `-a` | Agent id(s) to install for; required when not running in a TTY or when `CI` is set |
+| `--agent <agents...>` | `-a` | Agent id(s) to install for; required when not running in a TTY or when `CI` is set. An empty id is an error and exits `1`. |
 | `--global` | `-g` | Install into each agent's global skills directory (e.g. `~/.claude/skills`) instead of the current project |
 
 See the [Coding Agents guide](/docs/guides/coding-agents) for details.
