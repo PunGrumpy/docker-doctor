@@ -199,7 +199,7 @@ const deviceKey: EntryKey = (entry) => {
     return stringField(entry, "target") ?? textOf(entry);
   }
 
-  const [host, container] = entry.split(":");
+  const [host, container] = splitVolumeSpec(entry);
 
   return container ?? host ?? entry;
 };
