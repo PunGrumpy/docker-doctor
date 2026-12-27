@@ -24,16 +24,25 @@ const only = (text: string, pattern: RegExp): string => {
 const skill = read("skills/docker-doctor/SKILL.md");
 const plan = read("skills/improve-docker/references/plan-template.md");
 
+const MAKES_DIRECTORY =
+  /Run `(?<command>[^`]+)` once and put the path it prints in place of `<tmp>`/gu;
+
 const doctor = {
   after: only(skill, /^(?<command>npx .*--baseline.*)$/gmu),
+  badConfig: only(skill, /stderr says `(?<command>Failed [^`]+)`/gu),
   before: only(skill, /^(?<command>npx .*before\.json) .*BEFORE editing/gmu),
-  fromCommit: only(skill, /^(?<command>mkdir <tmp>.*)$/gmu),
+  copy: only(skill, /^(?<command>.*cp -R .*)$/gmu),
+  directory: only(skill, MAKES_DIRECTORY),
+  fromCommit: only(skill, /^(?<command>.*git archive -o .*)$/gmu),
+  fromCopy: only(skill, /^(?<command>\(cd <tmp>\/base .*)$/gmu),
+  noCommit: only(skill, /there is no commit \(`(?<command>[^`]+)`\)/gu),
   suppressed: only(skill, /^(?<command>node -e .*)$/gmu),
 };
 
 const planned = {
   after: only(plan, /^- \[ \] `(?<command>npx [^`]*--baseline[^`]*)`/gmu),
   before: only(plan, /save a report: `(?<command>npx [^`]*)`/gu),
+  directory: only(plan, MAKES_DIRECTORY),
   resolved: only(plan, /^- \[ \] `(?<command>node -e [^`]*)`/gmu),
 };
 
@@ -45,6 +54,8 @@ CMD ["node", "server.js"]
 `;
 
 const AS_NODE = DOCKERFILE.replace("CMD", "USER node\nCMD");
+
+const RELATIVE_WORKDIR = DOCKERFILE.replace("WORKDIR /app", "WORKDIR app");
 
 const HIDDEN = `# docker-doctor-ignore no-root-user\n${DOCKERFILE}`;
 
@@ -70,39 +81,58 @@ afterAll(() => {
 });
 
 interface Workspace {
+  project: string;
+  reports: string;
   run: (command: string, cwd?: string) => string;
   write: (dockerfile: string, directory?: string) => void;
 }
 
+const twice = (steps: () => void): void => {
+  steps();
+  steps();
+};
+
+const COMMIT =
+  "git init -q . && git add . && git -c user.name=t -c user.email=t@example.com commit -qm base";
+
 // The environment is built from nothing, because a Git hook sets GIT_DIR and
 // GIT_INDEX_FILE, which would point the test's `git` at this repository.
-const withWorkspace = (check: (workspace: Workspace) => void): void => {
+const withWorkspace = (
+  makeDirectory: string,
+  check: (workspace: Workspace) => void
+): void => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-skill-"));
   const project = path.join(temp, "project");
-  const reports = path.join(temp, "reports");
   const home = path.join(temp, "home");
 
-  for (const directory of [project, reports, home]) {
+  for (const directory of [project, home]) {
     fs.mkdirSync(directory);
   }
 
-  try {
-    check({
-      run: (command, cwd = ".") => {
-        const { stderr, stdout } = Bun.spawnSync(
-          ["bash", "-c", command.replaceAll("<tmp>", reports)],
-          {
-            cwd: path.join(project, cwd),
-            env: {
-              HOME: home,
-              NO_COLOR: "1",
-              PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
-            },
-          }
-        );
-
-        return `${stdout.toString()}${stderr.toString()}`.trim();
+  const shell = (command: string, cwd = "."): string => {
+    const { stderr, stdout } = Bun.spawnSync(["bash", "-c", command], {
+      cwd: path.join(project, cwd),
+      env: {
+        HOME: home,
+        NO_COLOR: "1",
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+        TMPDIR: temp,
       },
+    });
+
+    return `${stdout.toString()}${stderr.toString()}`.trim();
+  };
+
+  try {
+    const reports = shell(makeDirectory);
+
+    expect(fs.readdirSync(reports)).toEqual([]);
+    expect(shell(makeDirectory)).not.toBe(reports);
+
+    check({
+      project,
+      reports,
+      run: (command, cwd) => shell(command.replaceAll("<tmp>", reports), cwd),
       write: (dockerfile, directory = ".") => {
         fs.mkdirSync(path.join(project, directory), { recursive: true });
 
@@ -121,14 +151,14 @@ describe("the docker-doctor skill's regression check", () => {
   test(
     "passes a change that adds no finding and fails one that does",
     () => {
-      withWorkspace(({ run, write }) => {
+      withWorkspace(doctor.directory, ({ run, write }) => {
         write(DOCKERFILE);
         run(doctor.before);
         write(AS_NODE);
 
         expect(run(doctor.after)).toBe("exit=0");
 
-        write(DOCKERFILE.replace("WORKDIR /app", "WORKDIR app"));
+        write(RELATIVE_WORKDIR);
 
         expect(run(doctor.after)).toBe("exit=1");
       });
@@ -139,7 +169,7 @@ describe("the docker-doctor skill's regression check", () => {
   test(
     "shows a finding that an ignore comment hid",
     () => {
-      withWorkspace(({ run, write }) => {
+      withWorkspace(doctor.directory, ({ run, write }) => {
         write(DOCKERFILE);
         run(doctor.before);
         run(doctor.after);
@@ -156,33 +186,151 @@ describe("the docker-doctor skill's regression check", () => {
   );
 
   test.each([".", "services/api"])(
-    "compares with the last commit after an edit, from %s",
+    "compares with the last commit after an edit, twice, from %s",
     (directory) => {
-      withWorkspace(({ run, write }) => {
+      withWorkspace(doctor.directory, ({ reports, run, write }) => {
         write(DOCKERFILE, directory);
+        run(COMMIT);
 
-        run(
-          "git init -q . && git add . && git -c user.name=t -c user.email=t@example.com commit -qm base"
-        );
+        twice(() => {
+          write(RELATIVE_WORKDIR, directory);
 
-        write(DOCKERFILE.replace("WORKDIR /app", "WORKDIR app"), directory);
-        run(doctor.fromCommit, directory);
+          expect(run(doctor.fromCommit, directory)).toBe("exit=0");
+          expect(fs.readdirSync(reports)).not.toContain("base");
+          expect(fs.readdirSync(reports)).not.toContain("base.tar");
+          expect(run(doctor.after, directory)).toBe("exit=1");
 
-        expect(run(doctor.after, directory)).toBe("exit=1");
+          write(AS_NODE, directory);
 
-        write(AS_NODE, directory);
-
-        expect(run(doctor.after, directory)).toBe("exit=0");
+          expect(run(doctor.after, directory)).toBe("exit=0");
+        });
       });
     },
     TIMEOUT_MS
   );
+
+  test.each([
+    ["no repository", "true"],
+    ["no commit", "git init -q ."],
+  ])(
+    "compares with a full copy when there is %s, twice",
+    (_, setUp) => {
+      withWorkspace(doctor.directory, ({ reports, run, write }) => {
+        run(setUp);
+
+        twice(() => {
+          write(RELATIVE_WORKDIR);
+
+          expect(run(doctor.fromCommit)).toContain(doctor.noCommit);
+          expect(run(doctor.copy)).toBe("");
+
+          fs.writeFileSync(path.join(reports, "base/Dockerfile"), DOCKERFILE);
+
+          expect(run(doctor.fromCopy)).toBe("exit=0");
+          expect(fs.readdirSync(reports)).not.toContain("base");
+          expect(run(doctor.after)).toBe("exit=1");
+
+          write(AS_NODE);
+
+          expect(run(doctor.after)).toBe("exit=0");
+        });
+      });
+    },
+    TIMEOUT_MS
+  );
+
+  // Each entry is work the agent did not do and the last commit does not hold.
+  test.each<[string, string, Record<string, string>, Record<string, string>]>([
+    [
+      "an untracked .env",
+      "exit=0",
+      { "compose.yaml": "services:\n  db:\n    image: postgres:$PG_TAG\n" },
+      { ".env": "PG_TAG=latest\n" },
+    ],
+    [
+      "the user's own uncommitted edit",
+      "exit=0",
+      { "api/Dockerfile": DOCKERFILE },
+      { "api/Dockerfile": RELATIVE_WORKDIR },
+    ],
+    [
+      "a gitignored Dockerfile",
+      "exit=0",
+      { ".gitignore": "local/\n" },
+      { "local/Dockerfile": RELATIVE_WORKDIR },
+    ],
+    [
+      "an export-ignore Dockerfile",
+      "exit=0",
+      {
+        ".gitattributes": "local export-ignore\n",
+        "local/Dockerfile": RELATIVE_WORKDIR,
+      },
+      {},
+    ],
+    [
+      "a config that imports from node_modules",
+      doctor.badConfig,
+      {
+        ".gitignore": "node_modules/\n",
+        "docker-doctor.config.mjs":
+          'import rules from "shared-rules";\nexport default { rules };\n',
+      },
+      {
+        "node_modules/shared-rules/index.js": "export default {};\n",
+        "node_modules/shared-rules/package.json":
+          '{ "name": "shared-rules", "type": "module", "main": "index.js" }\n',
+      },
+    ],
+  ])(
+    "blames the agent for %s from the last commit, and not from a full copy",
+    (_, saved, committed, uncommitted) => {
+      withWorkspace(doctor.directory, ({ project, reports, run, write }) => {
+        const add = (files: Record<string, string>): void => {
+          for (const [file, content] of Object.entries(files)) {
+            fs.mkdirSync(path.dirname(path.join(project, file)), {
+              recursive: true,
+            });
+            fs.writeFileSync(path.join(project, file), content);
+          }
+        };
+
+        write(DOCKERFILE);
+        add(committed);
+        run(COMMIT);
+        add(uncommitted);
+        write(AS_NODE);
+
+        expect(run(doctor.fromCommit)).toContain(saved);
+
+        expect(run(doctor.after)).toContain("exit=1");
+
+        run(doctor.copy);
+        fs.writeFileSync(path.join(reports, "base/Dockerfile"), DOCKERFILE);
+        run(doctor.fromCopy);
+
+        expect(run(doctor.after)).toBe("exit=0");
+
+        write(RELATIVE_WORKDIR);
+
+        expect(run(doctor.after)).toBe("exit=1");
+      });
+    },
+    TIMEOUT_MS
+  );
+
+  // Only words can hold this. The agent undoes its edits by hand.
+  test("undoes the agent's edits in the copy, not in the project", () => {
+    expect(skill).toContain(
+      "Undo your own edits in `<tmp>/base`, not in the project."
+    );
+  });
 });
 
 test(
   "an improve-docker plan lists a finding as resolved only when it is fixed",
   () => {
-    withWorkspace(({ run, write }) => {
+    withWorkspace(planned.directory, ({ run, write }) => {
       write(DOCKERFILE);
 
       expect(run(planned.before)).toBe("exit=0");

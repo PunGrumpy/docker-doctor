@@ -24,7 +24,19 @@ npx @docker-doctor/cli@latest . --json --fail-on info --baseline <tmp>/before.js
 If you have already edited, save the first report from the commit before your change instead, here `HEAD`:
 
 ```bash
-mkdir <tmp>/base && git archive HEAD | tar -xf - -C <tmp>/base && (cd <tmp>/base && npx @docker-doctor/cli@latest . --json > <tmp>/before.json)
+rm -rf <tmp>/base && mkdir <tmp>/base && git archive -o <tmp>/base.tar HEAD && tar -xf <tmp>/base.tar -C <tmp>/base && (cd <tmp>/base && npx @docker-doctor/cli@latest . --json > <tmp>/before.json); echo "exit=$?"; rm -rf <tmp>/base <tmp>/base.tar
+```
+
+That copy lacks the user's uncommitted edits, an untracked `.env`, `node_modules`, submodules, and any gitignored or `export-ignore` file, so findings that come from them look new although you did not add them. When the project has a Docker file or `.env` like that, when there is no commit (`exit=128`), or when stderr says `Failed to load config file`, make a full copy instead:
+
+```bash
+rm -rf <tmp>/base && cp -R . <tmp>/base
+```
+
+Undo your own edits in `<tmp>/base`, not in the project. Then scan the copy:
+
+```bash
+(cd <tmp>/base && npx @docker-doctor/cli@latest . --json > <tmp>/before.json); echo "exit=$?"; rm -rf <tmp>/base
 ```
 
 Findings match by their path from the scanned directory, so scan the same directory of the project both times, or every finding looks new. Never redirect the second scan into the file you pass to `--baseline`. The shell empties that file before docker-doctor reads it.
