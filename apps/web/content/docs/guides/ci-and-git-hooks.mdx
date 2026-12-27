@@ -55,7 +55,7 @@ docker-doctor:
 
 ## Any other CI system
 
-Use an image or runner that has Node.js 22.18 or later, then run the same command. This works in CircleCI, Jenkins, Buildkite, Azure Pipelines and Bitbucket Pipelines.
+docker-doctor needs Node.js 22.18 or later. Use an image or runner that has it, then run the same command. This works in CircleCI, Jenkins, Buildkite, Azure Pipelines and Bitbucket Pipelines.
 
 ```bash
 npx --yes @docker-doctor/cli@latest . --verbose
