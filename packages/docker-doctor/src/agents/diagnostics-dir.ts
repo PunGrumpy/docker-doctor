@@ -3,6 +3,8 @@ import path from "node:path";
 
 import type { Diagnostic, JsonReport } from "@docker-doctor/core";
 
+import { swapDirectory } from "../replace-atomically";
+import type { NewFile } from "../replace-atomically";
 import { sanitizeMessage, sanitizePath } from "./sanitize";
 
 export const DIAGNOSTICS_DIR_NAME = ".docker-doctor";
@@ -52,10 +54,6 @@ export const writeDiagnosticsDirectory = async (
   report: JsonReport,
   rootDir: string
 ): Promise<void> => {
-  const dir = path.join(rootDir, DIAGNOSTICS_DIR_NAME);
-  await fs.rm(dir, { force: true, recursive: true });
-  await fs.mkdir(dir, { recursive: true });
-
   // The handoff prompt tells the agent to read this file in full, so it gets
   // the same treatment as the .txt reports. `help` is authored by the rules,
   // never by scanned content, so it is left as written. The project's file
@@ -89,17 +87,21 @@ export const writeDiagnosticsDirectory = async (
     })),
   };
 
-  // The directory ignores itself, so the project's own .gitignore is never
-  // edited.
-  await fs.writeFile(path.join(dir, ".gitignore"), "*\n", "utf-8");
-
-  await fs.writeFile(
-    path.join(dir, "diagnostics.json"),
-    JSON.stringify({ note: TRUST_BOUNDARY_NOTE, ...sanitizedReport }, null, 2),
-    "utf-8"
-  );
-
-  const writes: Promise<void>[] = [];
+  const files = new Map<string, NewFile>([
+    // The directory ignores itself, so the project's own .gitignore is never
+    // edited.
+    [".gitignore", { content: "*\n" }],
+    [
+      "diagnostics.json",
+      {
+        content: JSON.stringify(
+          { note: TRUST_BOUNDARY_NOTE, ...sanitizedReport },
+          null,
+          2
+        ),
+      },
+    ],
+  ]);
 
   for (const [rule, ruleDiagnostics] of groupDiagnosticsByRule(diagnostics)) {
     const [first] = ruleDiagnostics;
@@ -116,14 +118,23 @@ export const writeDiagnosticsDirectory = async (
       "",
     ];
 
-    writes.push(
-      fs.writeFile(
-        path.join(dir, ruleFileName(rule)),
-        lines.join("\n"),
-        "utf-8"
-      )
-    );
+    files.set(ruleFileName(rule), { content: lines.join("\n") });
   }
 
-  await Promise.all(writes);
+  const dir = path.join(rootDir, DIAGNOSTICS_DIR_NAME);
+
+  if (await swapDirectory(dir, files)) {
+    return;
+  }
+
+  // A failure here can leave the folder empty or half written, but never with
+  // a report of an earlier scan.
+  await fs.rm(dir, { force: true, recursive: true });
+  await fs.mkdir(dir, { recursive: true });
+
+  await Promise.all(
+    [...files].map(async ([name, { content }]) => {
+      await fs.writeFile(path.join(dir, name), content);
+    })
+  );
 };

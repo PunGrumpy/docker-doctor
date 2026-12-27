@@ -2577,6 +2577,45 @@ describe("install", () => {
     }
   });
 
+  test("a folder name with an escape code installs and prints none", async () => {
+    const { project, env, cleanup } = makeTempDirs();
+
+    try {
+      const cwd = path.join(project, "a\u001B[2J");
+      fs.mkdirSync(cwd);
+
+      const { exitCode, stdout } = await runCli(
+        ["install", "--agent", "claude-code"],
+        { cwd, env }
+      );
+
+      expect(exitCode).toBe(0);
+      expect(stdout).toContain("a [2J");
+      expect(stdout).not.toContain("\u001B");
+    } finally {
+      cleanup();
+    }
+  });
+
+  test("a failed install goes to stderr and exits 1", async () => {
+    const { project, env, cleanup } = makeTempDirs();
+
+    try {
+      fs.writeFileSync(path.join(project, ".claude"), "");
+
+      const { exitCode, stderr, stdout } = await runCli(
+        ["install", "--agent", "claude-code"],
+        { cwd: project, env }
+      );
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain("Claude Code: ");
+      expect(stdout).toBe("");
+    } finally {
+      cleanup();
+    }
+  });
+
   test("names every installed agent, the universal one included", async () => {
     const { project, env, cleanup } = makeTempDirs();
 
