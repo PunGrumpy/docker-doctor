@@ -135,42 +135,106 @@ const INVISIBLE_CHARS_RE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u{E0000}-\u{E007F}]+/gu;
 const stripInvisible = (value) =>
   String(value).replaceAll(INVISIBLE_CHARS_RE, " ");
 
-// Neutralizes markdown and HTML structure.
+const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+// Counts UTF-16 units and cuts between graphemes, so a flag or a joined emoji
+// is shown whole or not at all. Half of a surrogate pair that the input
+// already held at the cut would print as a replacement character.
+/** @type {(text: string, maxLength: number) => string} */
+const truncate = (text, maxLength) => {
+  if (text.length <= maxLength) {
+    return text;
+  }
+
+  let kept = "";
+
+  for (const { segment } of GRAPHEMES.segment(text)) {
+    if (kept.length + segment.length > maxLength) {
+      break;
+    }
+
+    kept += segment;
+  }
+
+  return `${kept.replace(/\p{Surrogate}$/u, "")}…`;
+};
+
+// Neutralizes markdown and HTML structure. The backslash is in the list
+// because a message that already holds `\[` would otherwise come out as `\\[`,
+// an escaped backslash and a live bracket.
 /** @type {(text: string) => string} */
 const escapeMarkdown = (text) =>
   text
-    .replaceAll("`", "'")
-    .replaceAll("|", "\\|")
+    .replaceAll(/&(?=#?\w+;)/gu, "&amp;")
     .replaceAll("<", "&lt;")
-    .replaceAll("[", "\\[")
-    .replaceAll("]", "\\]");
+    .replaceAll(/[\\`*_~|[\]]/gu, String.raw`\$&`);
 
-/** @type {(value: unknown) => string} */
-export const sanitizeText = (value) => escapeMarkdown(stripInvisible(value));
-
-// GitHub turns @user, @org/team, #123, GH-123 and bare URLs into mentions,
-// references and links everywhere except inside code. HTML entities and
-// backslash escapes do not stop it. GitHub's markdown API confirmed this.
-// So a message word that could become one is shown as inline code. Inside
-// code only a backtick still needs replacing. A table cell also splits on a
-// pipe inside code, and the backslash that stops it is shown anywhere else,
-// so only cell text escapes it.
+// GitHub reads these in the text that is left after markdown, so a backslash
+// or an HTML entity does not stop them, and only code does. Its markdown API
+// confirmed each one. A message word that holds one is shown as inline code.
 const WORD_SPLIT_RE = /(?<space>\s+)/u;
-const LINKABLE_WORD_RE = /[@#]|:\/\/|www\.|\bgh-\d/iu;
+
+const GITHUB_SYNTAX = [
+  // @user, @org/team, #123, a@b.test, and math such as $A$ or $`A`$
+  /[@#$]/u,
+  /:\/\/|www\./iu,
+  // :bug:
+  /:[\w+-]+:/u,
+  // A commit of this repository
+  /\b[\da-f]{7,40}\b/u,
+  /gh-\d|cve-\d|ghsa-\w/iu,
+  // github.com/owner/repo/pull/1, with or without the host
+  /\/(?:pull|issues|discussions)\/\d/iu,
+];
+
+/** @type {(word: string) => boolean} */
+const isGithubSyntax = (word) => GITHUB_SYNTAX.some((re) => re.test(word));
+
+// Markdown opens no code span on a longer run of backticks than this, so a
+// run that needs a longer fence is shown as quotes.
+const MAX_FENCE_LENGTH = 80;
+
+/** @type {(run: string) => string} */
+const quoteLongRun = (run) =>
+  run.length < MAX_FENCE_LENGTH ? run : "'".repeat(run.length);
 
 /** @type {(text: string) => string} */
-const codeSpan = (text) => `\`${text.replaceAll("`", "'")}\``;
+const fenceFor = (text) => {
+  let longest = 0;
 
-/** @type {(word: string) => string} */
-const cellCodeSpan = (word) => codeSpan(word.replaceAll("|", "\\|"));
+  for (const [run] of text.matchAll(/`+/gu)) {
+    longest = Math.max(longest, run.length);
+  }
+
+  return "`".repeat(longest + 1);
+};
+
+// A backtick at either end would join the fence, so such a text is padded.
+// Markdown takes one space off each end when a code span has both, so a text
+// with its own space at both ends is padded too. A pipe is for the caller: a
+// table cell splits on one even inside code, and the backslash that stops it
+// is shown anywhere else.
+/** @type {(value: unknown) => string} */
+const codeSpan = (value) => {
+  const text = stripInvisible(value).replaceAll(/`+/gu, quoteLongRun) || " ";
+
+  const fence = fenceFor(text);
+
+  const needsPadding =
+    /^`|`$/u.test(text) || (/^ .* $/u.test(text) && /[^ ]/u.test(text));
+
+  return needsPadding ? `${fence} ${text} ${fence}` : fence + text + fence;
+};
+
+/** @type {(value: unknown) => string} */
+const cellCodeSpan = (value) =>
+  codeSpan(String(value).replaceAll("|", String.raw`\|`));
 
 /** @type {(toCode: (word: string) => string) => (value: unknown) => string} */
 const proseWith = (toCode) => (value) =>
   stripInvisible(value)
     .split(WORD_SPLIT_RE)
-    .map((part) =>
-      LINKABLE_WORD_RE.test(part) ? toCode(part) : escapeMarkdown(part)
-    )
+    .map((part) => (isGithubSyntax(part) ? toCode(part) : escapeMarkdown(part)))
     .join("");
 
 export const sanitizeProse = proseWith(codeSpan);
@@ -302,7 +366,7 @@ const hasValidScore = ({ label, score }) =>
 
 /**
  * @param {unknown} project The report's project field.
- * @returns {project is ReportProject} Whether both file lists are arrays.
+ * @returns {project is { composeFiles: unknown[]; dockerfiles: unknown[] }} Whether both file lists are arrays.
  */
 const isValidProject = (project) =>
   isObject(project) &&
@@ -311,13 +375,25 @@ const isValidProject = (project) =>
 
 /**
  * @param {unknown} parsed The parsed report file.
- * @returns {parsed is Omit<Report, "failures"> & { failures?: unknown }} Whether the renderer can read it.
+ * @returns {parsed is { diagnostics: unknown[]; failures?: unknown; label: unknown; project: { composeFiles: unknown[]; dockerfiles: unknown[] }; score: unknown; timestamp?: unknown }} Whether the renderer can read it.
  */
 const isValidReport = (parsed) =>
   isObject(parsed) &&
   Array.isArray(parsed.diagnostics) &&
   hasValidScore(parsed) &&
   isValidProject(parsed.project);
+
+// Every text of the report is read through here, so the rest of the renderer
+// can use it as it is. An object has no text to show, and String() throws on
+// {"toString": null}. encodeURIComponent throws on half of a surrogate pair,
+// which JSON can hold as "\ud800".
+/** @type {(value: unknown) => string} */
+const toText = (value) => {
+  /** @type {unknown} */
+  const text = isObject(value) ? "" : (value ?? "");
+
+  return String(text).replaceAll(/\p{Surrogate}/gu, "\uFFFD");
+};
 
 // Reports from CLIs older than schema 4 have no `failures`; they render as
 // complete unless the exit status says otherwise. Entries are coerced rather
@@ -330,13 +406,30 @@ const normalizeFailures = (failures) => {
   return entries.map((failure) => {
     /** @type {Record<string, unknown>} */
     const entry = isObject(failure) ? failure : {};
-    /** @type {unknown} */
-    const file = entry.file ?? "";
-    /** @type {unknown} */
-    const message = entry.message ?? "";
 
-    return { file: String(file), message: String(message) };
+    return {
+      file: toText(entry.file),
+      message: toText(entry.message),
+    };
   });
+};
+
+// A finding is coerced for the same reason. Dropping one would lower the
+// counts the gate reads. The line goes into a link, so it must be a number.
+/** @type {(diagnostic: unknown) => ReportDiagnostic} */
+const normalizeDiagnostic = (diagnostic) => {
+  /** @type {Record<string, unknown>} */
+  const entry = isObject(diagnostic) ? diagnostic : {};
+  const line = Number(toText(entry.line));
+  const severity = toText(entry.severity);
+
+  return {
+    file: toText(entry.file),
+    line: Number.isSafeInteger(line) && line > 0 ? line : undefined,
+    message: toText(entry.message),
+    rule: toText(entry.rule),
+    severity: Object.hasOwn(SEVERITY_RANK, severity) ? severity : "info",
+  };
 };
 
 /** @type {(text: string) => Report | null} */
@@ -349,7 +442,17 @@ export const readReportText = (text) => {
       return null;
     }
 
-    return { ...parsed, failures: normalizeFailures(parsed.failures) };
+    return {
+      diagnostics: parsed.diagnostics.map(normalizeDiagnostic),
+      failures: normalizeFailures(parsed.failures),
+      label: toText(parsed.label),
+      project: {
+        composeFiles: parsed.project.composeFiles.map(toText),
+        dockerfiles: parsed.project.dockerfiles.map(toText),
+      },
+      score: parsed.score,
+      timestamp: toText(parsed.timestamp),
+    };
   } catch {
     return null;
   }
@@ -359,13 +462,8 @@ export const readReportText = (text) => {
 const hasInvalidBlocking = (ctx) => !BLOCKING_LEVELS.has(ctx.blocking);
 
 /** @type {(ctx: ActionContext) => string} */
-const blockingEcho = (ctx) => {
-  const text = stripInvisible(ctx.blockingInput);
-
-  return text.length > MAX_BLOCKING_ECHO_LENGTH
-    ? `${text.slice(0, MAX_BLOCKING_ECHO_LENGTH)}…`
-    : text;
-};
+const blockingEcho = (ctx) =>
+  truncate(stripInvisible(ctx.blockingInput), MAX_BLOCKING_ECHO_LENGTH);
 
 /** @type {(ctx: ActionContext) => string} */
 const invalidBlockingMessage = (ctx) =>
@@ -414,17 +512,11 @@ const shortMessage = (message) => {
   const firstSentence =
     sentenceEnd === -1 ? message : message.slice(0, sentenceEnd + 1);
 
-  if (firstSentence.length <= MAX_MESSAGE_LENGTH) {
-    return firstSentence;
-  }
-
-  return `${firstSentence.slice(0, MAX_MESSAGE_LENGTH)}…`;
+  return truncate(firstSentence, MAX_MESSAGE_LENGTH);
 };
 
-/** @type {(ctx: ActionContext, label: string, file: string, line?: number) => string} */
-const fileLink = (ctx, label, file, line) => {
-  const code = `\`${sanitizeText(label)}\``;
-
+/** @type {(ctx: ActionContext, code: string, file: string, line?: number) => string} */
+const fileLink = (ctx, code, file, line) => {
   if (!ctx.inRepository) {
     return code;
   }
@@ -496,7 +588,7 @@ const countSummary = (diagnostics) => {
  * ) => { markdown: string; worst: number }}
  */
 const fileRow = (ctx, { diagnostics, failureMessage, file, updated }) => {
-  const link = fileLink(ctx, file, file);
+  const link = fileLink(ctx, cellCodeSpan(file), file);
 
   // A file the CLI could not parse has no diagnostics, which would otherwise
   // make it look clean.
@@ -605,7 +697,7 @@ const findingLine = (ctx, diagnostic) => {
 
   const rule = diagnostic.rule.replace(/^docker-doctor\//u, "");
 
-  return `- ${ICON_BY_SEVERITY[diagnostic.severity] ?? "•"} ${fileLink(ctx, location, diagnostic.file, diagnostic.line)} ${sanitizeProse(shortMessage(diagnostic.message))} \`${sanitizeText(rule)}\``;
+  return `- ${ICON_BY_SEVERITY[diagnostic.severity] ?? "•"} ${fileLink(ctx, codeSpan(location), diagnostic.file, diagnostic.line)} ${sanitizeProse(shortMessage(diagnostic.message))} ${codeSpan(rule)}`;
 };
 
 /** @type {(ctx: ActionContext, report: Report, hasErrors: boolean) => string[]} */
@@ -621,7 +713,7 @@ const findingsSection = (ctx, report, hasErrors) => {
 
   const groups = [...byFile.entries()].map(
     ([file, diagnostics]) =>
-      `**\`${sanitizeText(file)}\`**\n${diagnostics.map((d) => findingLine(ctx, d)).join("\n")}`
+      `**${codeSpan(file)}**\n${diagnostics.map((d) => findingLine(ctx, d)).join("\n")}`
   );
 
   const overflow = sorted.length - MAX_FINDING_LINES;
@@ -833,7 +925,7 @@ export const renderReport = (
 
   if (scannedFiles === 0) {
     lines.push(
-      `**Docker Doctor** found no Dockerfiles or Compose files in \`${sanitizeText(ctx.scanDirectory)}\`.`
+      `**Docker Doctor** found no Dockerfiles or Compose files in ${codeSpan(ctx.scanDirectory)}.`
     );
   } else {
     lines.push(
