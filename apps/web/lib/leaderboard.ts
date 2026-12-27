@@ -18,24 +18,28 @@ const TOO_MANY_REQUESTS = 429;
 
 const count = z.int().nonnegative();
 
-// A row with a field missing would show "undefined errors" on the page.
+// A row with a field missing would show "undefined errors" on the page. The
+// board always lists projects, so an empty one means the scan broke. A build
+// that stops keeps the last good page online.
 const resultsSchema = z.object({
   doctorVersion: z.string(),
-  entries: z.array(
-    z.object({
-      commitSha: z.string(),
-      composeFileCount: count,
-      dockerfileCount: count,
-      errorCount: count,
-      githubUrl: z.url({ hostname: /^github\.com$/u, protocol: /^https$/u }),
-      infoCount: count,
-      name: z.string().min(1),
-      score: z.number().min(0).max(100),
-      scoreLabel: z.string(),
-      slug: z.string().min(1),
-      warningCount: count,
-    })
-  ),
+  entries: z
+    .array(
+      z.object({
+        commitSha: z.string(),
+        composeFileCount: count,
+        dockerfileCount: count,
+        errorCount: count,
+        githubUrl: z.url({ hostname: /^github\.com$/u, protocol: /^https$/u }),
+        infoCount: count,
+        name: z.string().min(1),
+        score: z.number().min(0).max(100),
+        scoreLabel: z.string(),
+        slug: z.string().min(1),
+        warningCount: count,
+      })
+    )
+    .min(1),
   generatedAt: z.string(),
   schemaVersion: z.literal(RESULTS_SCHEMA_VERSION),
 });
@@ -76,7 +80,13 @@ const fetchResults = async (
   const [delay, ...laterDelays] = retryDelays;
 
   if (delay === undefined) {
-    return await requestResults();
+    try {
+      return await requestResults();
+    } catch (error) {
+      throw new Error(`Failed to fetch leaderboard results: ${String(error)}`, {
+        cause: error,
+      });
+    }
   }
 
   try {
@@ -94,6 +104,16 @@ const fetchResults = async (
   return await fetchResults(laterDelays);
 };
 
+const parseResults = (text: string) => {
+  try {
+    return resultsSchema.safeParse(JSON.parse(text));
+  } catch (error) {
+    throw new Error(`Leaderboard results are not JSON: ${String(error)}`, {
+      cause: error,
+    });
+  }
+};
+
 export const getLeaderboard = async (): Promise<LeaderboardData> => {
   const res = await fetchResults();
 
@@ -101,7 +121,7 @@ export const getLeaderboard = async (): Promise<LeaderboardData> => {
     throw new Error(`Failed to fetch leaderboard results: ${res.status}`);
   }
 
-  const results = resultsSchema.safeParse(JSON.parse(res.text));
+  const results = parseResults(res.text);
 
   if (!results.success) {
     throw new Error(

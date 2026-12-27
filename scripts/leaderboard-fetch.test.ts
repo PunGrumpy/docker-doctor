@@ -2,13 +2,6 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 
 import { getLeaderboard } from "../apps/web/lib/leaderboard";
 
-const RESULTS = {
-  doctorVersion: "0.13.1",
-  entries: [],
-  generatedAt: "2026-12-01T00:00:00.000Z",
-  schemaVersion: 1 as const,
-};
-
 const ENTRY = {
   commitSha: "7e18293681fbab99fc5320d077dc6d4498ccb3a2",
   composeFileCount: 0,
@@ -23,11 +16,34 @@ const ENTRY = {
   warningCount: 0,
 };
 
+const RESULTS = {
+  doctorVersion: "0.13.1",
+  entries: [ENTRY],
+  generatedAt: "2026-12-01T00:00:00.000Z",
+  schemaVersion: 1 as const,
+};
+
 const fetchSpy = spyOn(globalThis, "fetch");
 
 afterEach(() => {
   fetchSpy.mockReset();
 });
+
+const failureMessage = async (): Promise<string> => {
+  try {
+    await getLeaderboard();
+  } catch (error) {
+    return String(error);
+  }
+
+  return "";
+};
+
+const failureOf = async (response: Response): Promise<string> => {
+  fetchSpy.mockResolvedValue(response);
+
+  return await failureMessage();
+};
 
 test("a 503 from the results host does not fail the page", async () => {
   fetchSpy.mockResolvedValueOnce(new Response(null, { status: 503 }));
@@ -57,15 +73,7 @@ test("a connection that drops inside the body does not fail the page", async () 
 });
 
 test("a missing results file fails at once", async () => {
-  fetchSpy.mockResolvedValue(new Response(null, { status: 404 }));
-
-  let failure = "";
-
-  try {
-    await getLeaderboard();
-  } catch (error) {
-    failure = String(error);
-  }
+  const failure = await failureOf(new Response(null, { status: 404 }));
 
   expect(failure).toBe("Error: Failed to fetch leaderboard results: 404");
   expect(fetchSpy).toHaveBeenCalledTimes(1);
@@ -84,18 +92,6 @@ test("scores of 0 and 100 are both real results", async () => {
 
   expect(await getLeaderboard()).toEqual(results);
 });
-
-const failureOf = async (response: Response): Promise<string> => {
-  fetchSpy.mockResolvedValue(response);
-
-  try {
-    await getLeaderboard();
-  } catch (error) {
-    return String(error);
-  }
-
-  return "";
-};
 
 test.each(Object.keys(ENTRY))(
   "a row that lacks %s fails with the field's name",
@@ -128,3 +124,26 @@ test("results of another schema version fail", async () => {
 
   expect(await failureOf(response)).toContain("schemaVersion");
 });
+
+test("an empty board fails", async () => {
+  const response = Response.json({ ...RESULTS, entries: [] });
+
+  expect(await failureOf(response)).toContain("at entries");
+});
+
+test("a page in place of the results fails with the leaderboard's name", async () => {
+  const response = new Response("<!doctype html><title>Sign in</title>");
+
+  expect(await failureOf(response)).toContain("Leaderboard results");
+});
+
+test("a timeout on every attempt fails with the leaderboard's name", async () => {
+  const timeout = new DOMException("The operation timed out.", "TimeoutError");
+
+  fetchSpy.mockRejectedValue(timeout);
+
+  const failure = await failureMessage();
+
+  expect(failure).toContain("leaderboard results");
+  expect(failure).toContain("TimeoutError");
+}, 15_000);
