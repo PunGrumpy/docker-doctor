@@ -643,6 +643,21 @@ describe("6. a terminal that is not in the state it was put in", () => {
     expect(fake.state.rawMode).toBe(false);
   });
 
+  test.each(["\u001A", "\u001C"])(
+    "%j is no key on a platform that cannot stop a process",
+    async (key) => {
+      const { answer, fake } = await openConfirm({ hasJobControl: false });
+
+      await fake.hit(key);
+
+      expect(answer.value).toBe(NOT_YET);
+
+      await fake.hit("y", ENTER);
+
+      expect(answer.value).toBe(true);
+    }
+  );
+
   test("a window that shrank while the command was stopped does no harm", async () => {
     const { answer, fake } = await openConfirm({ columns: 200, rows: 10 });
     fake.resizeUnseen(20);

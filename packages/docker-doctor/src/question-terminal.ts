@@ -46,6 +46,8 @@ export interface TerminalOutput {
 // The parts of `process` that the terminal needs.
 export interface TerminalHost {
   exit: (code: number) => void;
+  // Windows cannot stop a process and go on with it later.
+  readonly hasJobControl: boolean;
   // Whether it may use the terminal. The system stops it if it does and may
   // not.
   readonly isInForeground: () => boolean;
@@ -154,6 +156,7 @@ const isAt = (query: CursorPosition, reply: CursorPosition): boolean =>
 const PROCESS_IO: TerminalIO = {
   host: {
     exit: (code) => process.exit(code),
+    hasJobControl: process.platform !== "win32",
     isInForeground,
     kill: (pid, signal) => {
       process.kill(pid, signal);
@@ -456,6 +459,10 @@ export class QuestionTerminal {
       this.#interrupt();
 
       return true;
+    }
+
+    if (!this.#io.host.hasJobControl) {
+      return false;
     }
 
     for (const [key, signal] of [

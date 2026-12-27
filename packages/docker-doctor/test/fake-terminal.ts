@@ -72,6 +72,7 @@ interface FakeState {
 interface FakeTerminalOptions {
   readonly answersQueries?: boolean;
   readonly columns?: number;
+  readonly hasJobControl?: boolean;
   readonly marksPastes?: boolean;
   readonly rows?: number;
   readonly seed?: number;
@@ -97,6 +98,7 @@ export const replyFrom = ({ column, row }: Place): string =>
 export const createFakeTerminal = ({
   answersQueries = true,
   columns = 80,
+  hasJobControl = true,
   marksPastes = true,
   rows = 24,
   seed = 1,
@@ -263,8 +265,13 @@ export const createFakeTerminal = ({
   const io: TerminalIO = {
     host: {
       exit,
+      hasJobControl,
       isInForeground: () => state.isInForeground,
       kill: (_pid, name) => {
+        if (!hasJobControl) {
+          throw new TypeError(`Unknown signal: ${name}`);
+        }
+
         if (signals.of(name).length > 0) {
           signal(name);
         } else if (name === "SIGTSTP") {
