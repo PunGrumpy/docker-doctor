@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 
 import {
   allRules,
+  findRuleByName,
   isAnalyzableDockerfile,
   parseDockerfile,
   parseDockerfileDirectives,
@@ -14,7 +15,9 @@ const DOCKERFILE_BLOCK = /```dockerfile\n(?<code>.*?)```/su;
 const STAGE_NAME = /\sAS\s+(?<name>\S+)$/iu;
 const COPY_SOURCE = /--from=(?<stage>\S+)/u;
 const NPM_INSTALL = /\bnpm (?:ci|install)\b/u;
+const NPM_COMMAND = /`(?<command>npm [^`]+)`/u;
 const SHELL_LINE = /SHELL \[[^\]]*\]/gu;
+const CODE_SPAN = /`(?<code>[^`]+)`/gu;
 
 const skill = readFileSync(
   new URL("../skills/docker-author/SKILL.md", import.meta.url),
@@ -115,5 +118,58 @@ test("the docker-author skill gives Alpine a SHELL it has", () => {
 
   expect(alpineRow ?? "").toContain(
     'SHELL ["/bin/sh", "-o", "pipefail", "-c"]'
+  );
+});
+
+const rowFor = (rule: string): string =>
+  skill
+    .split("\n")
+    .find((line) => line.startsWith("|") && line.includes(`\`${rule}\``)) ?? "";
+
+test("the docker-author skill clears a package cache the way the rule's help does", () => {
+  const [advice = ""] = rowFor("clean-package-cache").split(" | ");
+
+  const recipes = [...advice.matchAll(CODE_SPAN)].map(
+    ({ groups }) => groups?.code ?? ""
+  );
+
+  expect(recipes.length).toBeGreaterThan(0);
+
+  for (const recipe of recipes) {
+    expect(findRuleByName("clean-package-cache")?.help).toContain(recipe);
+  }
+});
+
+test("the docker-author skill names the flag useradd-no-log-init asks for", () => {
+  expect(rowFor("useradd-no-log-init")).toContain("--no-log-init");
+});
+
+test("the docker-author skill runs nothing from this repository", () => {
+  expect(skill).not.toContain("packages/docker-doctor");
+});
+
+const devDependencyFindings = (command: string): string[] =>
+  runDockerfileRules(
+    parseDockerfile(
+      `FROM node:22-alpine\nWORKDIR /app\nCOPY . .\nRUN ${command}\n`
+    ),
+    "Dockerfile",
+    ["Dockerfile"]
+  )
+    .map(({ rule }) => rule)
+    .filter((rule) => rule === "docker-doctor/avoid-dev-dependencies");
+
+test("the docker-author skill installs only production dependencies in the final stage", () => {
+  const install = NPM_COMMAND.exec(rowFor("avoid-dev-dependencies"))?.groups
+    ?.command;
+
+  expect(devDependencyFindings("npm ci")).toHaveLength(1);
+  expect(devDependencyFindings(install ?? "npm ci")).toEqual([]);
+});
+
+// Only words can hold this. No command shows whether the user asked.
+test("the docker-author skill changes the config only when the user asks", () => {
+  expect(skill).toContain(
+    "Change the config or add an ignore comment only when the user asks"
   );
 });
