@@ -31,6 +31,7 @@ import type {
 } from "../packages/core/src/types/index";
 import type { RuleExample } from "./rule-page-content";
 import { rulePageContent } from "./rule-page-content";
+import { appliesTo } from "./rule-targets";
 
 const RULES_DIR = path.join(
   import.meta.dirname,
@@ -169,9 +170,6 @@ const exampleDiagnostic = (
 const buildRulePage = (rule: RuleDefinition): string => {
   const content = rulePageContent[rule.key];
 
-  const appliesTo =
-    rule.category === "Compose" ? "Docker Compose files" : "Dockerfiles";
-
   const diagnostic = exampleDiagnostic(
     rule,
     content.diagnosticSource ?? content.bad
@@ -215,7 +213,7 @@ ${notes}
 - **Rule key** — \`${rule.key}\`
 - **Category** — ${rule.category}
 - **Default severity** — \`${rule.defaultSeverity}\`
-- **Applies to** — ${appliesTo}
+- **Applies to** — ${appliesTo(rule)}
 
 Explain this rule from the CLI:
 

@@ -53,7 +53,7 @@ COPY . .
 CMD ["node", "server.js"]
 ```
 
-Four lines reordered and one new file takes that Dockerfile from `77` to `87`, with the Performance category down to zero.
+One added line, one moved line and one new file take that Dockerfile's score from `77` to `87`, with the Performance category down to zero.
 
 ## Install
 
@@ -109,11 +109,13 @@ export default {
 } satisfies DockerDoctorConfig;
 ```
 
+If your `package.json` sets `"type": "commonjs"`, name this file `docker-doctor.config.mts`, or use `docker-doctor.config.json` with a `"$schema"` key, which loads under any module type.
+
 Prefer YAML? `docker-doctor.config.yaml` works too, with editor autocomplete via `# yaml-language-server: $schema=https://docker-doctor.vercel.app/schema.json`. A `defineConfig` helper is also exported for projects with `@docker-doctor/cli` installed — see the [configuration docs](https://docker-doctor.vercel.app/docs/reference/configuration).
 
 ## How the score works
 
-Every scan that analyzes at least one file produces a 0-100 health score alongside a label (`Excellent 🏆`, `Good ✅`, `Needs Work ⚠️`, `Critical 🚨`). A file counts as analyzed when docker-doctor parsed it and the rules have something to check in it. A Dockerfile needs at least one instruction. A Compose file needs at least one service, a top-level `models` entry or a `version` key. When no file qualifies, there is no score.
+Every scan that analyzes at least one file produces a 0-100 health score alongside a label (`Excellent 🏆`, `Good ✅`, `Needs Work ⚠️`, `Critical 🚨`). A file counts as analyzed when docker-doctor parsed it and the rules have something to check in it. [Scoring](https://docker-doctor.vercel.app/docs/reference/scoring#averaged-per-file) lists what that takes. When no file qualifies, there is no score.
 
 Each diagnostic adds a penalty based on severity:
 

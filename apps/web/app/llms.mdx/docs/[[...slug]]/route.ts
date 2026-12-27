@@ -1,5 +1,3 @@
-import { notFound } from "next/navigation";
-
 import { getLLMText } from "@/lib/get-llm-text";
 import { source } from "@/lib/source";
 
@@ -15,7 +13,7 @@ const serveDocMarkdown = async (
   const page = source.getPage(slug);
 
   if (!page) {
-    notFound();
+    return new Response("Not found\n", { status: 404 });
   }
 
   return new Response(await getLLMText(page), {
