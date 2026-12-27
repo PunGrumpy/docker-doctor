@@ -1,48 +1,106 @@
-const GLOB_SPECIALS_RE = /[.+^${}()|[\]\\]/gu;
+const GLOB_PART_RE = /(?:\*\*\/)+|\*\*|[*?]|[^*?]+/gu;
+
+// Every place from `start` that a run of characters `isPart` accepts can end.
+const runEnds = (
+  path: string,
+  starts: readonly number[],
+  isPart: (character: string) => boolean
+): number[] => {
+  const ends: number[] = [];
+  let covered = -1;
+
+  for (const start of starts) {
+    if (start <= covered) {
+      continue;
+    }
+
+    covered = start;
+    ends.push(start);
+
+    while (covered < path.length && isPart(path[covered])) {
+      covered += 1;
+      ends.push(covered);
+    }
+  }
+
+  return ends;
+};
+
+// A character above this one takes two places in a string.
+const LAST_SINGLE_UNIT = 0xff_ff;
+
+const isInSegment = (character: string): boolean => character !== "/";
+
+// The places in the path where a part of the glob can end, for the places it
+// can start at. Both lists are in order and hold a place once.
+const partEnds = (
+  part: string,
+  path: string,
+  starts: readonly number[]
+): number[] => {
+  if (part.startsWith("**/")) {
+    const ends = new Set(starts);
+
+    for (
+      let slash = path.indexOf("/", starts[0]);
+      slash !== -1;
+      slash = path.indexOf("/", slash + 1)
+    ) {
+      ends.add(slash + 1);
+    }
+
+    return [...ends].toSorted((left, right) => left - right);
+  }
+
+  if (part === "**") {
+    return runEnds(path, starts, () => true);
+  }
+
+  if (part === "*") {
+    return runEnds(path, starts, isInSegment);
+  }
+
+  if (part === "?") {
+    return starts.flatMap((start) => {
+      const character = path.codePointAt(start);
+
+      return character === undefined || !isInSegment(path[start])
+        ? []
+        : [start + (character > LAST_SINGLE_UNIT ? 2 : 1)];
+    });
+  }
+
+  return starts.flatMap((start) =>
+    path.startsWith(part, start) ? [start + part.length] : []
+  );
+};
 
 /**
- * Compiles one glob pattern from `ignore.files` to a RegExp over
+ * Compiles one glob pattern from `ignore.files` to a predicate over
  * POSIX-style relative paths. Supported syntax is the subset the docs
  * promise: `**` crosses directory separators (`**` followed by `/` matches
  * zero or more whole segments), `*` and `?` stay within one segment.
  * Brace expansion and character classes are not supported.
+ *
+ * It keeps every place the pattern can have reached. A RegExp tries them one
+ * after the other, and `*a*a*a*a*b` took it seconds on one long name.
  */
-const globToRegExp = (pattern: string): RegExp => {
-  let source = "^";
-  let index = 0;
+const compileGlob = (pattern: string): ((path: string) => boolean) => {
+  const parts = pattern.match(GLOB_PART_RE) ?? [];
 
-  while (index < pattern.length) {
-    const char = pattern[index];
+  return (path) => {
+    let places = [0];
 
-    if (char === "*") {
-      if (pattern[index + 1] === "*") {
-        if (pattern[index + 2] === "/") {
-          source += "(?:[^/]*/)*";
-          index += 3;
+    for (const part of parts) {
+      places = partEnds(part, path, places);
 
-          // `**/**/` matches what `**/` does. Stacked repeats of the same
-          // group would backtrack in polynomial time of the path depth.
-          while (pattern.startsWith("**/", index)) {
-            index += 3;
-          }
-        } else {
-          source += ".*";
-          index += 2;
-        }
-      } else {
-        source += "[^/]*";
-        index += 1;
+      if (places.length === 0) {
+        return false;
       }
-    } else if (char === "?") {
-      source += "[^/]";
-      index += 1;
-    } else {
-      source += char.replace(GLOB_SPECIALS_RE, String.raw`\$&`);
-      index += 1;
     }
-  }
 
-  return new RegExp(`${source}$`, "u");
+    return places.at(-1) === path.length;
+  };
 };
 
 const LEADING_ROOT_RE = /^(?:\.?\/)+/u;
@@ -82,13 +140,13 @@ export const createIgnoreMatcher = (
     return () => false;
   }
 
-  const regexps = patterns.flatMap((pattern) =>
-    expandIgnorePattern(pattern).map(globToRegExp)
+  const globs = patterns.flatMap((pattern) =>
+    expandIgnorePattern(pattern).map(compileGlob)
   );
 
   return (relativePath) => {
     const normalized = relativePath.replaceAll("\\", "/");
 
-    return regexps.some((regexp) => regexp.test(normalized));
+    return globs.some((matches) => matches(normalized));
   };
 };

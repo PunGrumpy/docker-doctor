@@ -373,6 +373,32 @@ describe("createIgnoreMatcher", () => {
     expect(elapsed).toBeLessThan(50);
   });
 
+  // A RegExp took 10 seconds for the first of these on one name.
+  test.each(["*a*a*a*a*b", "**a**a**a**a**b", "*?*?*?*?*b"])(
+    "%s matches a long name without stalling",
+    (pattern) => {
+      const isIgnored = createIgnoreMatcher([pattern]);
+      const name = "a".repeat(200);
+
+      const elapsed = leastCpuMilliseconds(() => {
+        expect(isIgnored(name)).toBe(false);
+      }, 50);
+
+      expect(elapsed).toBeLessThan(50);
+      expect(isIgnored(`${name}b`)).toBe(true);
+    }
+  );
+
+  test("a wildcard matches a name that holds a line break", () => {
+    expect(createIgnoreMatcher(["vendor/**"])("vendor/a\nb")).toBe(true);
+    expect(createIgnoreMatcher(["vendor"])("vendor/a\nb")).toBe(true);
+  });
+
+  test("a ? matches a character of two code units", () => {
+    expect(createIgnoreMatcher(["?.yaml"])("\u{1F433}.yaml")).toBe(true);
+    expect(createIgnoreMatcher(["??.yaml"])("\u{1F433}.yaml")).toBe(false);
+  });
+
   test("repeated **/ segments still match a long path they cover", () => {
     const isIgnored = createIgnoreMatcher(["**/**/**/**/**/**/x/y/z"]);
 
