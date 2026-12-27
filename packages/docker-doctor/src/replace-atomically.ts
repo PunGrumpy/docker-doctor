@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { renameSync } from "node:fs";
+import { renameSync, rmSync } from "node:fs";
 import fs from "node:fs/promises";
 import path from "node:path";
 
@@ -30,7 +30,10 @@ const LEADING_DOT = /^\./u;
 const workPrefix = (target: string): string =>
   `.${path.basename(target).replace(LEADING_DOT, "")}.docker-doctor-`;
 
-const createWorkDirectory = async (target: string): Promise<string> => {
+const withWorkDirectory = async (
+  target: string,
+  fill: (work: string) => Promise<void>
+): Promise<void> => {
   const parent = path.dirname(target);
   const prefix = workPrefix(target);
   await fs.mkdir(parent, { recursive: true });
@@ -50,9 +53,25 @@ const createWorkDirectory = async (target: string): Promise<string> => {
   );
 
   const work = path.join(parent, `${prefix}${process.pid}-${randomUUID()}`);
-  await fs.mkdir(work);
 
-  return work;
+  // Ctrl-C ends the process here without running a `finally`.
+  const removeOnExit = (): void => {
+    try {
+      rmSync(work, { force: true, maxRetries: 3, recursive: true });
+    } catch {
+      // The next run clears it.
+    }
+  };
+
+  process.once("exit", removeOnExit);
+
+  try {
+    await fs.mkdir(work);
+    await fill(work);
+  } finally {
+    await fs.rm(work, { force: true, recursive: true });
+    process.off("exit", removeOnExit);
+  }
 };
 
 const MAX_SWAPS = 100;
@@ -91,16 +110,12 @@ export const replaceDirectory = async (
   target: string,
   fill: (directory: string) => Promise<void>
 ): Promise<void> => {
-  const work = await createWorkDirectory(target);
-
-  try {
+  await withWorkDirectory(target, async (work) => {
     const fresh = path.join(work, "new");
     await fs.mkdir(fresh);
     await fill(fresh);
     swapIn(fresh, target, work);
-  } finally {
-    await fs.rm(work, { force: true, recursive: true });
-  }
+  });
 };
 
 /**
@@ -123,9 +138,7 @@ export const replaceFile = async (
     }
   }
 
-  const work = await createWorkDirectory(file);
-
-  try {
+  await withWorkDirectory(file, async (work) => {
     const fresh = path.join(work, "new");
     await fs.writeFile(fresh, content, { flush: true });
 
@@ -134,7 +147,5 @@ export const replaceFile = async (
     }
 
     await fs.rename(fresh, file);
-  } finally {
-    await fs.rm(work, { force: true, recursive: true });
-  }
+  });
 };

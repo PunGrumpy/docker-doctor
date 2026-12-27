@@ -107,6 +107,26 @@ describe("replaceDirectory", () => {
     expect(files(elsewhere)).toEqual(OLD);
   });
 
+  test("an exit half way leaves the old directory and nothing beside it", () => {
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, "SKILL.md"), "old");
+
+    const script = `
+      import fs from "node:fs";
+      import { replaceDirectory } from ${JSON.stringify(MODULE)};
+      await replaceDirectory(${JSON.stringify(target)}, async (directory) => {
+        fs.writeFileSync(directory + "/SKILL.md", "new");
+        process.exit(130);
+      });
+    `;
+
+    const run = Bun.spawnSync([process.execPath, "-e", script]);
+
+    expect(run.exitCode).toBe(130);
+    expect(files(target)).toEqual({ "SKILL.md": "old" });
+    expect(fs.readdirSync(path.dirname(target))).toEqual(["docker-doctor"]);
+  });
+
   test("clears what a killed run left and leaves a running one alone", async () => {
     const skills = path.dirname(target);
     const running = `.docker-doctor.docker-doctor-${process.pid}-x`;
