@@ -1,5 +1,4 @@
-import { existsSync } from "node:fs";
-import fs from "node:fs/promises";
+import fs from "node:fs";
 import path from "node:path";
 
 import type { SkillAgentType } from "agent-install";
@@ -12,7 +11,7 @@ import {
 } from "agent-install";
 
 import { isWriteContained } from "../contained-path";
-import { replaceDirectory } from "../replace-atomically";
+import { readFiles, replaceDirectory } from "../replace-atomically";
 import { findRepositoryRoot } from "../workflow-scaffold";
 
 // cli.ts loads this module with import() when `install` or the post-scan
@@ -40,7 +39,7 @@ export const getSkillSourceDirectory = (): string | null => {
   ];
 
   for (const candidate of candidates) {
-    if (existsSync(path.join(candidate, SKILL_MANIFEST_FILE))) {
+    if (fs.existsSync(path.join(candidate, SKILL_MANIFEST_FILE))) {
       return candidate;
     }
   }
@@ -94,9 +93,7 @@ const installSkill = async (
     }
   }
 
-  await replaceDirectory(target, async (directory) => {
-    await fs.cp(source, directory, { recursive: true });
-  });
+  await replaceDirectory(target, readFiles(source));
 };
 
 // Copies the bundled docker-doctor skill into each agent's skills dir so the
