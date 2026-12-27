@@ -53,7 +53,7 @@ COPY . .
 CMD ["node", "server.js"]
 ```
 
-One added line, one moved line and one new file take that Dockerfile from `77` to `87`, with the Performance category down to zero.
+One added line, one moved line and one new file take that Dockerfile's score from `77` to `87`, with the Performance category down to zero.
 
 ## Install
 
