@@ -3,6 +3,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import {
+  commandsOf,
+  isExact,
+  isPath,
+  packageOf,
+  packagesInstalledBy,
+  packagesRunBy,
+} from "./shell-commands";
+
 // Runs the shell of single workflow steps in a throwaway repository, with
 // stand-ins for the tools that reach a registry, so the tests can assert an
 // exit code without a GitHub runner.
@@ -289,7 +298,10 @@ describe.skipIf(process.platform !== "linux")("Kit Push", () => {
 });
 
 interface YamlFields {
+  dependencies?: unknown;
+  devDependencies?: unknown;
   jobs?: unknown;
+  name?: unknown;
   on?: unknown;
   "persist-credentials"?: unknown;
   run?: unknown;
@@ -312,6 +324,123 @@ const readYaml = (source: string): YamlFields => {
   return parsed;
 };
 
+const isString = (value: unknown): value is string => typeof value === "string";
+
+const isContent = (line: string): boolean => /^\s*[^\s#]/u.test(line);
+
+// The lines of a map or a list that belong to the key at `parent`, as indexes.
+const childLines = (lines: string[], parent: number): number[] => {
+  const first = lines.findIndex(
+    (line, index) => index > parent && isContent(line)
+  );
+
+  if (parent === -1 || first === -1) {
+    return [];
+  }
+
+  const indent = indentOf(lines[first]);
+
+  const end = lines.findIndex(
+    (line, index) => index > first && isContent(line) && indentOf(line) < indent
+  );
+
+  return lines
+    .slice(0, end === -1 ? undefined : end)
+    .flatMap((line, index) =>
+      index >= first && isContent(line) && indentOf(line) === indent
+        ? [index]
+        : []
+    );
+};
+
+const keyLine = (lines: string[], parent: number, key: string): number =>
+  childLines(lines, parent).find((index) =>
+    lines[index].trim().replaceAll(/["']/gu, "").startsWith(`${key}:`)
+  ) ?? -1;
+
+interface Step {
+  fields: YamlFields;
+  file: string;
+  job: string;
+  /** The first line of the step, or -1 when its YAML has another layout. */
+  line: number;
+  lines: string[];
+  name: string;
+}
+
+// A step with no name goes by its action.
+const stepName = ({ name, uses }: YamlFields): string => {
+  if (isString(name)) {
+    return name;
+  }
+
+  return isString(uses) ? uses.split("@")[0] : "run";
+};
+
+const readSteps = (
+  file: string,
+  lines: string[],
+  [job, parent, parentLine]: [job: string, parent: unknown, line: number]
+): Step[] => {
+  const steps = isFields(parent) ? parent.steps : [];
+
+  const items = childLines(lines, keyLine(lines, parentLine, "steps")).filter(
+    (index) => lines[index].trimStart().startsWith("-")
+  );
+
+  return Array.isArray(steps)
+    ? steps.filter(isFields).map((fields, index) => ({
+        fields,
+        file,
+        job,
+        line: items[index] ?? -1,
+        lines,
+        name: stepName(fields),
+      }))
+    : [];
+};
+
+// The steps of an action are under `runs`, those of a workflow under each job.
+const stepsOf = (file: string, source: string): Step[] => {
+  const lines = source.split("\n");
+  const content = readYaml(source);
+
+  const topLine = (key: string): number =>
+    lines.findIndex((line) => line.startsWith(`${key}:`));
+
+  const jobFields = isFields(content.jobs)
+    ? Object.entries<unknown>({ ...content.jobs })
+    : [];
+
+  return [
+    ...readSteps(file, lines, ["", content.runs, topLine("runs")]),
+    ...jobFields.flatMap(([job, fields]) =>
+      readSteps(file, lines, [
+        job,
+        fields,
+        keyLine(lines, topLine("jobs"), job),
+      ])
+    ),
+  ];
+};
+
+// `a.yml:12, job "build", step "Checkout"`, at the first line of the step that
+// holds the text.
+const placeOf = (step: Step, text: string): string => {
+  const { file, job, line, lines, name } = step;
+
+  const found = lines.findIndex(
+    (content, index) =>
+      index >= line && isContent(content) && content.includes(text)
+  );
+
+  const at = line === -1 ? "" : `:${Math.max(found, line) + 1}`;
+
+  const inJob = job === "" ? "" : `job "${job}", `;
+
+  return `${file}${at}, ${inJob}step "${name}"`;
+};
+
 // GitHub takes one event, a list of events, or a map from events to filters.
 const triggersOf = (source: string): string[] => {
   const workflow = readYaml(source);
@@ -326,44 +455,136 @@ const triggersOf = (source: string): string[] => {
 };
 
 // These run with our secrets on an event that a fork can cause.
-const FORK_TRIGGERS = new Set(["pull_request_target", "workflow_run"]);
+const FORK_TRIGGERS = ["pull_request_target", "workflow_run"];
 
-const forkTriggers = (source: string): string[] =>
-  triggersOf(source).filter((trigger) => FORK_TRIGGERS.has(trigger));
+const forkTriggerProblems = (file: string, source: string): string[] => {
+  const triggers = triggersOf(source);
+  const lines = source.split("\n");
 
-// The steps of an action are under `runs`, those of a workflow under each job.
-const stepsOf = (source: string): YamlFields[] => {
-  const file = readYaml(source);
-
-  const jobs = isFields(file.jobs)
-    ? Object.values<unknown>({ ...file.jobs })
-    : [];
-
-  return [file.runs, ...jobs]
-    .filter(isFields)
-    .flatMap(({ steps }) =>
-      Array.isArray(steps) ? steps.filter(isFields) : []
+  return FORK_TRIGGERS.flatMap((trigger) => {
+    const line = lines.findIndex(
+      (text) => isContent(text) && text.includes(trigger)
     );
+
+    return triggers.includes(trigger)
+      ? [
+          `${file}:${line + 1} runs on ${trigger}, which gives our secrets to an event that a fork can cause. Use pull_request.`,
+        ]
+      : [];
+  });
 };
 
-const keepsToken = ({ uses, with: inputs }: YamlFields): boolean =>
-  String(uses).startsWith("actions/checkout@") &&
+// The checkouts that leave the job token in the git config, one entry for each.
+const TOKEN_CHECKOUTS = [
+  // It pushes the release tags.
+  { file: "action-tag.yml", job: "tag", step: "actions/checkout" },
+];
+
+const keepsToken = ({ fields: { uses, with: inputs } }: Step): boolean =>
+  /^actions\/checkout@/iu.test(String(uses)) &&
   !(isFields(inputs) && String(inputs["persist-credentials"]) === "false");
 
-// How many checkouts of a file leave the job token in the git config.
-const TOKEN_CHECKOUTS = new Map([
-  // The tag job pushes the release tags.
-  ["action-tag.yml", 1],
+const tokenProblems = (
+  file: string,
+  source: string,
+  listed = TOKEN_CHECKOUTS
+): string[] => {
+  const kept = stepsOf(file, source).filter(keepsToken);
+  const unused = listed.filter((entry) => entry.file === file);
+
+  const problems = kept.flatMap((step) => {
+    const entry = unused.findIndex(
+      (listing) => listing.job === step.job && listing.step === step.name
+    );
+
+    if (entry !== -1) {
+      unused.splice(entry, 1);
+
+      return [];
+    }
+
+    return [
+      `${placeOf(step, "uses:")} keeps the job token in the git config, where each later step can read it. Set persist-credentials: false. If the job pushes, add the checkout to TOKEN_CHECKOUTS in scripts/workflow-steps.test.ts.`,
+    ];
+  });
+
+  return [
+    ...problems,
+    ...unused.map(
+      ({ job, step }) =>
+        `${file}, job "${job}", step "${step}" is in TOKEN_CHECKOUTS, but no such checkout keeps the token. Take persist-credentials: false off it if the job pushes, or take it off the list.`
+    ),
+  ];
+};
+
+const readManifest = (folder: string): YamlFields => {
+  const file = path.join(ROOT, folder, "package.json");
+
+  return fs.existsSync(file) ? readYaml(fs.readFileSync(file, "utf-8")) : {};
+};
+
+// The packages whose version bun.lock fixes.
+const LOCKED = new Set(
+  [
+    ".",
+    ...["apps", "kits", "packages"].flatMap((parent) =>
+      fs
+        .readdirSync(path.join(ROOT, parent))
+        .map((folder) => path.join(parent, folder))
+    ),
+  ]
+    .map(readManifest)
+    .flatMap(({ dependencies, devDependencies }) =>
+      [dependencies, devDependencies].filter(isFields).flatMap(Object.keys)
+    )
+);
+
+// The workflow that uses the action picks this version.
+const CHOSEN_VERSIONS = new Map([
+  ["action.yml", `@docker-doctor/cli@\${INPUT_VERSION}`],
 ]);
 
-// A runner that takes a package from npm and runs it. An escaped backtick in
-// front means that the script only prints the command.
-const PACKAGE_RUN_RE =
-  /(?<!\\`)\b(?:bun x|bunx|npx)\s+(?:-\S+\s+)*(?<spec>[^\s;]+)/gu;
+// `npm install foo` and `pnpm dlx foo` do not read our lockfile. `npx foo` runs
+// the installed one.
+const loosePackages = (words: string[]): string[] => {
+  const isLocked = (spec: string): boolean =>
+    words[1] !== "dlx" && LOCKED.has(packageOf(spec));
 
-const packagesRunBy = ({ run: script }: YamlFields): string[] =>
-  [...String(script).matchAll(PACKAGE_RUN_RE)].map(
-    ({ groups }) => groups?.spec ?? ""
+  return [
+    ...packagesRunBy(words).filter((spec) => !isLocked(spec)),
+    ...packagesInstalledBy(words),
+  ].filter((spec) => !(isExact(spec) || isPath(spec)));
+};
+
+const versionProblems = (file: string, source: string): string[] =>
+  stepsOf(file, source).flatMap((step) =>
+    commandsOf(isString(step.fields.run) ? step.fields.run : "")
+      .flatMap(loosePackages)
+      .flatMap((spec) =>
+        CHOSEN_VERSIONS.get(file) === spec
+          ? []
+          : [
+              `${placeOf(step, spec)} takes ${spec} from npm, which can be another version on each run. Write an exact version, as in name@1.2.3.`,
+            ]
+      )
+  );
+
+// A workflow with one job of these lines, as a pull request could add it.
+const jobWith = (...steps: string[]): string =>
+  [
+    "on: pull_request",
+    "jobs:",
+    "  build:",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    ...steps.map((line) => `      ${line}`),
+  ].join("\n");
+
+const runs = (command: string): string =>
+  jobWith(
+    "- name: Tool",
+    "  run: |",
+    ...command.split("\n").map((line) => `    ${line}`)
   );
 
 describe("every workflow and the action", () => {
@@ -409,31 +630,128 @@ describe("every workflow and the action", () => {
     expect(pasted).toEqual([]);
   });
 
-  test.each(files)("%s never gives a fork our token", (_, lines) => {
-    expect(forkTriggers(lines.join("\n"))).toEqual([]);
+  test.each(files)("%s never gives a fork our token", (file, lines) => {
+    expect(forkTriggerProblems(file, lines.join("\n"))).toEqual([]);
   });
 
   test.each([
-    "on: pull_request_target",
-    "on: [push, pull_request_target]",
-    "on:\n  - push\n  - workflow_run",
-    "on:\n  pull_request_target:\n    branches: [main]",
-    'on: { "workflow_run": { workflows: [CI] } }',
-  ])("a fork trigger is found in %j", (source) => {
-    expect(forkTriggers(source)).toHaveLength(1);
+    ["on: pull_request_target", 1],
+    ["on: [push, pull_request_target]", 1],
+    ["on:\n  - push\n  - workflow_run", 3],
+    ["on:\n  pull_request_target:\n    branches: [main]", 2],
+    ['on: { "workflow_run": { workflows: [CI] } }', 1],
+  ])("a fork trigger is found in %j", (source, line) => {
+    const problems = forkTriggerProblems("a.yml", source);
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toStartWith(`a.yml:${line} runs on `);
   });
 
   test.each(files)("%s checks out without keeping the token", (file, lines) => {
-    const kept = stepsOf(lines.join("\n")).filter(keepsToken);
-
-    expect(kept).toHaveLength(TOKEN_CHECKOUTS.get(file) ?? 0);
+    expect(tokenProblems(file, lines.join("\n"))).toEqual([]);
   });
 
-  test.each(files)("%s runs npm packages at an exact version", (_, lines) => {
-    const loose = stepsOf(lines.join("\n"))
-      .flatMap(packagesRunBy)
-      .filter((spec) => !/@\d+\.\d+\.\d+$/u.test(spec));
+  test("a checkout that keeps the token is reported with its place", () => {
+    const source = jobWith(
+      "- run: echo a",
+      "- name: Get the code",
+      "  uses: actions/checkout@v7",
+      "  with:",
+      "    persist-credentials: true"
+    );
 
-    expect(loose).toEqual([]);
+    const problems = tokenProblems("a.yml", source);
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toStartWith(
+      'a.yml:8, job "build", step "Get the code" keeps the job token'
+    );
+    expect(problems[0]).toContain("TOKEN_CHECKOUTS");
+  });
+
+  test("a listed checkout stands for one step of one job", () => {
+    const checkout = "- uses: actions/checkout@v7";
+    const safe = [checkout, "  with:", "    persist-credentials: false"];
+
+    const listed = [{ file: "a.yml", job: "build", step: "actions/checkout" }];
+
+    const problems = (...steps: string[]): string[] =>
+      tokenProblems("a.yml", jobWith(...steps), listed);
+
+    expect(problems(checkout)).toEqual([]);
+    expect(problems(checkout, checkout)).toHaveLength(1);
+    expect(problems(...safe)).toHaveLength(1);
+    expect(tokenProblems("b.yml", jobWith(checkout), listed)).toHaveLength(1);
+  });
+
+  test.each(files)(
+    "%s takes npm packages at an exact version",
+    (file, lines) => {
+      expect(versionProblems(file, lines.join("\n"))).toEqual([]);
+    }
+  );
+
+  test.each([
+    "npx foo@1.2.3",
+    "bunx @a/b@1.2.3 run",
+    "bun x foo@1.2.3-beta.1",
+    "npx foo@1.2.3+build.5",
+    'npx "foo@1.2.3"',
+    'v="$(npx foo@1.2.3)"',
+    "npx foo@1.2.3|cat",
+    "npx foo@1.2.3&&true",
+    "npx foo@1.2.3 \\\n  --latest",
+    "npx --yes --registry https://registry.npmjs.org/ foo@1.2.3",
+    "npx --package foo@1.2.3 foo",
+    "npm exec --package=foo@1.2.3 -- foo --all",
+    "# npx foo@latest was here before\nnpx foo@1.2.3",
+    "npx foo@1.2.3 # was: npx foo@latest",
+    "bunx oxlint",
+    "bun x tsc --noEmit",
+    'echo "Run npx foo to fix it"',
+    "echo Run \\`bunx foo\\`",
+    "cat <<'EOF'\nnpx foo\nEOF",
+    "npm ci",
+    "npm install ./foo.tgz",
+    "npm install -g foo@1.2.3",
+    "npm view foo version",
+    "bun install --frozen-lockfile --filter @a/b",
+  ])("%j is an exact version", (command) => {
+    expect(versionProblems("a.yml", runs(command))).toEqual([]);
+  });
+
+  test.each([
+    ["npx foo", "foo"],
+    ["npx foo@latest", "foo@latest"],
+    ["bunx foo@^1.2.3", "foo@^1.2.3"],
+    ["bun x @a/b@1.2", "@a/b@1.2"],
+    ["npx github:a/b", "github:a/b"],
+    ["npx foo@$VERSION", "foo@$VERSION"],
+    ["bunx oxlint@latest", "oxlint@latest"],
+    ["npm exec foo@latest", "foo@latest"],
+    ["npm install -g foo", "foo"],
+    ["npm i foo@latest && npx foo@1.0.0", "foo@latest"],
+    ["pnpm dlx foo", "foo"],
+    ["pnpm dlx oxlint", "oxlint"],
+    ["bun add -g foo", "foo"],
+    ["yarn global add foo", "foo"],
+    ["npx --package=foo@latest foo@1.0.0", "foo@latest"],
+    ["npx -p foo@1.0.0 -p bar foo", "bar"],
+    ["sudo CI=1 npx foo", "foo"],
+    ["timeout 60 npx foo", "foo"],
+    ["bash -c 'npx foo'", "foo"],
+    ['echo "$(npx foo)"', "foo"],
+    ["true; npx foo", "foo"],
+    ["if true; then npx foo; fi", "foo"],
+  ])("%j is no exact version", (command, spec) => {
+    const [problem, ...others] = versionProblems(
+      "a.yml",
+      runs(`# ${spec}\n${command}`)
+    );
+
+    expect(problem).toStartWith(
+      `a.yml:9, job "build", step "Tool" takes ${spec} from npm`
+    );
+    expect(others).toEqual([]);
   });
 });
