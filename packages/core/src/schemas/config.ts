@@ -1,3 +1,5 @@
+import { types } from "node:util";
+
 import type {
   DockerDoctorConfig,
   RuleCategory,
@@ -67,14 +69,21 @@ const CLASS_TAG_PREFIX_LENGTH = "[object ".length;
 const typeName = (classTag: string): string =>
   classTag.slice(CLASS_TAG_PREFIX_LENGTH, -1).toLowerCase();
 
-// `import * as rules` gives a module.
-const OBJECT_TYPES: ReadonlySet<string> = new Set(["module", "object"]);
-
 // A Map or a promise a JavaScript config forgot to await has no keys to read,
 // so as an object it would turn every setting in it off without a word.
+const KEYLESS_CHECKS = [
+  Array.isArray,
+  types.isDate,
+  types.isMap,
+  types.isPromise,
+  types.isSet,
+];
+
 export const isPlainObject = (value: unknown): value is object =>
   typeof value === "object" &&
-  OBJECT_TYPES.has(typeName(Object.prototype.toString.call(value)));
+  value !== null &&
+  !(value instanceof Error) &&
+  !KEYLESS_CHECKS.some((isKeyless) => isKeyless(value));
 
 const isString = (value: unknown): value is string => typeof value === "string";
 

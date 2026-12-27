@@ -379,6 +379,70 @@ describe("loadConfig", () => {
     );
   });
 
+  test.each([
+    ["a Map", "new Map([['rules', {}]])", "map"],
+    ["a Set", "new Set(['rules'])", "set"],
+    ["a date", "new Date(0)", "date"],
+    ["an error", "new TypeError('rules')", "error"],
+    ["a promise of a Map", "Promise.resolve(new Map())", "map"],
+  ])("refuses %s as the whole config", async (_name, value, type) => {
+    const file = path.join(dir, "docker-doctor.config.mjs");
+    await fs.writeFile(file, `export default ${value};\n`);
+
+    expect(await failureMessage(dir)).toBe(
+      `Invalid configuration in ${file}: The config must be an object, got ${type}`
+    );
+  });
+
+  test("refuses a YAML config that is an ordered map", async () => {
+    await fs.writeFile(
+      path.join(dir, "docker-doctor.config.yaml"),
+      "!!omap\n- rules: {}\n"
+    );
+
+    expect(await failureMessage(dir)).toEndWith(
+      "The config must be an object, got map"
+    );
+  });
+
+  const RULES = "{ rules: { 'docker-doctor/no-root-user': 'off' } }";
+
+  test.each([
+    ["an async function that runs", `(async () => (${RULES}))()`],
+    ["a promise", `Promise.resolve(${RULES})`],
+    ["a thenable", `{ then: (settle) => settle(${RULES}) }`],
+    [
+      "an object with a tag",
+      `Object.assign(${RULES}, { [Symbol.toStringTag]: "Config" })`,
+    ],
+    [
+      "an object of a class with a tag",
+      `new (class { rules = ${RULES}.rules; get [Symbol.toStringTag]() { return "Map"; } })()`,
+    ],
+  ])("reads the config of %s", async (_name, value) => {
+    await fs.writeFile(
+      path.join(dir, "docker-doctor.config.mjs"),
+      `export default ${value};\n`
+    );
+
+    const { rules } = await loadConfig(dir);
+
+    expect(rules?.["docker-doctor/no-root-user"]).toBe("off");
+  });
+
+  test("names the config file when its promise fails", async () => {
+    const file = path.join(dir, "docker-doctor.config.mjs");
+
+    await fs.writeFile(
+      file,
+      "export default Promise.reject(new Error('no rules'));\n"
+    );
+
+    expect(await failureMessage(dir)).toBe(
+      `Failed to load config file ${file}: no rules`
+    );
+  });
+
   test("reads the rules of a module", async () => {
     await fs.writeFile(
       path.join(dir, "rules.mjs"),

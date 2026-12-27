@@ -199,13 +199,22 @@ const importConfig = async (filePath: string): Promise<ConfigInput | null> => {
     return await parseConfigFile(filePath, "YAML");
   }
 
-  let configModule: unknown;
+  let exported: unknown;
 
   try {
     // import() takes a URL, not a path. On Windows, Node reads the drive
     // letter of `C:\...` as a URL scheme and rejects it. On every platform
     // it reads `#`, `?` and `%` in a path as URL syntax.
-    configModule = await import(pathToFileURL(filePath).href);
+    const configModule: unknown = await import(pathToFileURL(filePath).href);
+
+    const defaultExport = isKeyedObject(configModule)
+      ? configModule.default
+      : undefined;
+
+    const hasDefaultExport = Boolean(defaultExport);
+
+    // A config that reads its rules from elsewhere can export a promise.
+    exported = await (hasDefaultExport ? defaultExport : configModule);
   } catch (error: unknown) {
     const reason = typeStrippingFailure(filePath, error);
 
@@ -227,13 +236,6 @@ const importConfig = async (filePath: string): Promise<ConfigInput | null> => {
       message: `Failed to load config file ${filePath}: ${describeError(error)}`,
     });
   }
-
-  const defaultExport = isKeyedObject(configModule)
-    ? configModule.default
-    : undefined;
-
-  const hasDefaultExport = Boolean(defaultExport);
-  const exported = hasDefaultExport ? defaultExport : configModule;
 
   return isConfigExport(exported, filePath) ? exported : null;
 };
