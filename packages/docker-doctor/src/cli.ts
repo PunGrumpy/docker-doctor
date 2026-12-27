@@ -1309,7 +1309,7 @@ program
     }
 
     for (const failed of result.failed) {
-      console.log(
+      console.error(
         `  ${chalk.red("✖")} ${skills.agentDisplayName(failed.agent)}: ${failed.error}`
       );
     }

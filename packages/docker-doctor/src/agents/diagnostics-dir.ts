@@ -3,6 +3,7 @@ import path from "node:path";
 
 import type { Diagnostic, JsonReport } from "@docker-doctor/core";
 
+import { replaceDirectory } from "../replace-atomically";
 import { sanitizeMessage, sanitizePath } from "./sanitize";
 
 export const DIAGNOSTICS_DIR_NAME = ".docker-doctor";
@@ -52,10 +53,6 @@ export const writeDiagnosticsDirectory = async (
   report: JsonReport,
   rootDir: string
 ): Promise<void> => {
-  const dir = path.join(rootDir, DIAGNOSTICS_DIR_NAME);
-  await fs.rm(dir, { force: true, recursive: true });
-  await fs.mkdir(dir, { recursive: true });
-
   // The handoff prompt tells the agent to read this file in full, so it gets
   // the same treatment as the .txt reports. `help` is authored by the rules,
   // never by scanned content, so it is left as written. The project's file
@@ -89,41 +86,52 @@ export const writeDiagnosticsDirectory = async (
     })),
   };
 
-  // The directory ignores itself, so the project's own .gitignore is never
-  // edited.
-  await fs.writeFile(path.join(dir, ".gitignore"), "*\n", "utf-8");
+  await replaceDirectory(
+    path.join(rootDir, DIAGNOSTICS_DIR_NAME),
+    async (dir) => {
+      // The directory ignores itself, so the project's own .gitignore is never
+      // edited.
+      await fs.writeFile(path.join(dir, ".gitignore"), "*\n", "utf-8");
 
-  await fs.writeFile(
-    path.join(dir, "diagnostics.json"),
-    JSON.stringify({ note: TRUST_BOUNDARY_NOTE, ...sanitizedReport }, null, 2),
-    "utf-8"
-  );
-
-  const writes: Promise<void>[] = [];
-
-  for (const [rule, ruleDiagnostics] of groupDiagnosticsByRule(diagnostics)) {
-    const [first] = ruleDiagnostics;
-
-    const lines = [
-      TRUST_BOUNDARY_NOTE,
-      `${rule} (${first.severity})`,
-      sanitizeMessage(first.message),
-      `Fix: ${first.help}`,
-      "",
-      ...ruleDiagnostics.map(
-        (d) => `${sanitizePath(d.file)}${lineSuffix(d.line)}`
-      ),
-      "",
-    ];
-
-    writes.push(
-      fs.writeFile(
-        path.join(dir, ruleFileName(rule)),
-        lines.join("\n"),
+      await fs.writeFile(
+        path.join(dir, "diagnostics.json"),
+        JSON.stringify(
+          { note: TRUST_BOUNDARY_NOTE, ...sanitizedReport },
+          null,
+          2
+        ),
         "utf-8"
-      )
-    );
-  }
+      );
 
-  await Promise.all(writes);
+      const writes: Promise<void>[] = [];
+
+      for (const [rule, ruleDiagnostics] of groupDiagnosticsByRule(
+        diagnostics
+      )) {
+        const [first] = ruleDiagnostics;
+
+        const lines = [
+          TRUST_BOUNDARY_NOTE,
+          `${rule} (${first.severity})`,
+          sanitizeMessage(first.message),
+          `Fix: ${first.help}`,
+          "",
+          ...ruleDiagnostics.map(
+            (d) => `${sanitizePath(d.file)}${lineSuffix(d.line)}`
+          ),
+          "",
+        ];
+
+        writes.push(
+          fs.writeFile(
+            path.join(dir, ruleFileName(rule)),
+            lines.join("\n"),
+            "utf-8"
+          )
+        );
+      }
+
+      await Promise.all(writes);
+    }
+  );
 };

@@ -2577,6 +2577,25 @@ describe("install", () => {
     }
   });
 
+  test("a failed install goes to stderr and exits 1", async () => {
+    const { project, env, cleanup } = makeTempDirs();
+
+    try {
+      fs.writeFileSync(path.join(project, ".claude"), "");
+
+      const { exitCode, stderr, stdout } = await runCli(
+        ["install", "--agent", "claude-code"],
+        { cwd: project, env }
+      );
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain("Claude Code: ");
+      expect(stdout).toBe("");
+    } finally {
+      cleanup();
+    }
+  });
+
   test("names every installed agent, the universal one included", async () => {
     const { project, env, cleanup } = makeTempDirs();
 
