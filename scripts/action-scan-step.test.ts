@@ -72,6 +72,7 @@ const runScanStep = async (
 
     return {
       exitCode,
+      files: [...fs.readdirSync(workspace), ...fs.readdirSync(runnerTemp)],
       outputs: fs.readFileSync(outputFile, "utf-8"),
       report: fs.existsSync(reportFile)
         ? fs.readFileSync(reportFile, "utf-8")
@@ -124,6 +125,22 @@ describe.skipIf(process.platform === "win32")("action.yml scan step", () => {
     expect(resume).toBeGreaterThan(forged);
   });
 
+  test("switches workflow commands back on after a last line with no newline", async () => {
+    const { stdout } = await runScanStep(
+      '#!/bin/sh\necho "{}"\nprintf "killed half way" >&2\n'
+    );
+
+    const lines = stdout.split("\n");
+
+    const token = lines
+      .find((line) => line.startsWith("::stop-commands::"))
+      ?.slice("::stop-commands::".length);
+
+    expect(token).toBeDefined();
+    expect(lines).toContain(`::${token}::`);
+    expect(lines).toContain("::endgroup::");
+  });
+
   test("still warns when no report was produced", async () => {
     const { exitCode, outputs, stdout } = await runScanStep(
       '#!/bin/sh\necho "npm error 404" >&2\nexit 1\n'
@@ -163,6 +180,39 @@ describe.skipIf(process.platform === "win32")("action.yml scan step", () => {
       "--config",
       path.join(workspace, "ci/docker-doctor.config.json"),
     ]);
+  });
+
+  // The stand-in writes its arguments NUL-separated, so a newline in one
+  // cannot pass for two.
+  test.each([
+    "a b",
+    "it's",
+    'say "hi"',
+    "$(touch pwned)",
+    "`touch pwned`",
+    "a;touch pwned",
+    "a&touch pwned|x>pwned",
+    "new\nline",
+    "-x",
+    "--json",
+    "*",
+    "a\\b",
+    "บริการ",
+  ])("passes %j to the CLI as one path and runs none of it", async (name) => {
+    const { exitCode, files, report, workspace } = await runScanStep(
+      '#!/bin/sh\nprintf "%s\\0" "$@"\n',
+      { config: `${name}.json`, directory: name }
+    );
+
+    expect(exitCode).toBe(0);
+    expect(report.split("\0").slice(-5)).toEqual([
+      path.join(workspace, name),
+      "--json",
+      "--config",
+      path.join(workspace, `${name}.json`),
+      "",
+    ]);
+    expect(files).not.toContain("pwned");
   });
 
   test("keeps an absolute directory as given", async () => {
