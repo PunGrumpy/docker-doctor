@@ -203,25 +203,40 @@ export const installSkillForAgents = async (
   // Several agents share one directory, which is written once.
   const installs = new Map<string, Promise<void>>();
 
-  const attempts = await Promise.all(
-    [...new Set(agents)].map(async (agent): Promise<SkillInstallResult> => {
-      try {
-        const target = skillDirectory(agent, options);
+  const installFor = async (
+    agent: SkillAgentType
+  ): Promise<SkillInstallResult> => {
+    try {
+      const target = skillDirectory(agent, options);
 
-        const install =
-          installs.get(target) ?? installSkill(agent, source, options);
+      const install =
+        installs.get(target) ?? installSkill(agent, source, options);
 
-        installs.set(target, install);
-        await install;
+      installs.set(target, install);
+      await install;
 
-        return { failed: [], installed: [{ agent, path: target }] };
-      } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error);
+      return { failed: [], installed: [{ agent, path: target }] };
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
 
-        return { failed: [{ agent, error: message }], installed: [] };
-      }
-    })
-  );
+      return { failed: [{ agent, error: message }], installed: [] };
+    }
+  };
+
+  // One at a time, because a link can lead two agents to one directory.
+  const installInTurn = async (
+    remaining: SkillAgentType[]
+  ): Promise<SkillInstallResult[]> => {
+    const [agent, ...later] = remaining;
+
+    if (agent === undefined) {
+      return [];
+    }
+
+    return [await installFor(agent), ...(await installInTurn(later))];
+  };
+
+  const attempts = await installInTurn([...new Set(agents)]);
 
   return {
     failed: attempts.flatMap(({ failed }) => failed),

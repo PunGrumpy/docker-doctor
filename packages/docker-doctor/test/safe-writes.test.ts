@@ -19,6 +19,9 @@ const SKILL = ".claude/skills/docker-doctor";
 const RUNS_AT_ONCE = 8;
 const SLOW_TEST_MS = 60_000;
 
+// Two installs at once collided in nine of ten projects.
+const SHARED_FOLDER_PROJECTS = 4;
+
 // An overlay mount leaves a folder in its work folder that nobody may read.
 const removeWithLayers = (directory: string): void => {
   const unreadable = path.join(directory, "work", "work");
@@ -325,6 +328,25 @@ const copyPackage = (): string => {
   return copy;
 };
 
+// `.claude/skills` and `.agents/skills` are one folder here.
+const installBoth = async (root: string): Promise<number> => {
+  const shared = path.join(root, ".agents/skills");
+  fs.mkdirSync(path.join(root, ".git"), { recursive: true });
+  fs.mkdirSync(path.join(root, ".claude"));
+  fs.mkdirSync(path.join(shared, "docker-doctor"), { recursive: true });
+  fs.writeFileSync(path.join(shared, "docker-doctor/SKILL.md"), "old");
+  fs.symlinkSync("../.agents/skills", path.join(root, ".claude/skills"));
+  // Read-only, so the skill is written in place and not swapped.
+  lock(shared);
+
+  const proc = Bun.spawn(
+    ["node", CLI, "install", "--agent", "claude-code", "cursor"],
+    { cwd: root, env: cleanEnv(), stderr: "ignore", stdout: "ignore" }
+  );
+
+  return await proc.exited;
+};
+
 describe("installSkillForAgents", () => {
   test("a skills folder that links to the skill itself still gets one", async () => {
     const copy = copyPackage();
@@ -369,6 +391,26 @@ describe("installSkillForAgents", () => {
     ]);
     expect(result?.failed).toEqual([]);
   });
+
+  test.skipIf(!isPlainUser)(
+    "two agents that reach one folder through a link install in turn",
+    async () => {
+      const roots = Array.from({ length: SHARED_FOLDER_PROJECTS }, (_, index) =>
+        path.join(temp, `shared-${index}`)
+      );
+
+      expect(await Promise.all(roots.map(installBoth))).toEqual(
+        roots.map(() => 0)
+      );
+
+      for (const root of roots) {
+        expect(
+          listFiles(path.join(root, ".agents/skills/docker-doctor"))
+        ).toEqual(SKILL_FILES);
+      }
+    },
+    SLOW_TEST_MS
+  );
 });
 
 // A process that may write no file longer than one block stands in for a disk
