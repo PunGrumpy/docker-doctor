@@ -438,7 +438,16 @@ const PIECES = [
   "Dockerfile",
 ];
 
-const NOT_STRINGS = [null, 7, { toString: null }, [], true, undefined];
+const NOT_STRINGS = [
+  null,
+  7,
+  { toString: null },
+  [{ toString: null }],
+  [],
+  true,
+  undefined,
+];
+
 const SEVERITIES = ["error", "warning", "info", "constructor", null];
 const LINES = [1, 40, 0, -1, null, "1](//x.test)", undefined];
 
@@ -474,6 +483,7 @@ const hostileReport = (random: () => number): string =>
       composeFiles: [hostileValue(random)],
       dockerfiles: [hostileValue(random)],
     },
+    timestamp: random() < 0.5 ? makeReport().timestamp : hostileValue(random),
   });
 
 const CELL_COUNT = 4;
@@ -750,6 +760,113 @@ const shownFinding = (message: string): string | undefined => {
     .exec(body)
     ?.groups?.shown.replaceAll(ESCAPED_RE, "$<char>");
 };
+
+const ODD_VALUES = [...NOT_STRINGS, "\uD800", "", -1];
+
+type OddValue = (typeof ODD_VALUES)[number];
+
+const HEALTHY_REPORT = {
+  ...makeReport(),
+  diagnostics: [diagnostic("error"), diagnostic("warning")],
+  failures: [HEREDOC_FAILURE],
+};
+
+const withFinding = (finding: Record<string, OddValue>) => ({
+  ...HEALTHY_REPORT,
+  diagnostics: [{ ...diagnostic("error"), ...finding }, diagnostic("warning")],
+});
+
+const withFailure = (failure: Record<string, OddValue>) => ({
+  ...HEALTHY_REPORT,
+  failures: [{ ...HEREDOC_FAILURE, ...failure }],
+});
+
+// Runs the step as the action does and returns the comment it wrote.
+const runMain = (report: string): string => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-render-"));
+
+  try {
+    const reportFile = path.join(temp, "report.json");
+    fs.writeFileSync(reportFile, report);
+    main(readContext({ DOCTOR_REPORT_FILE: reportFile, RUNNER_TEMP: temp }));
+
+    return fs.readFileSync(
+      path.join(temp, "docker-doctor-comment.md"),
+      "utf-8"
+    );
+  } finally {
+    fs.rmSync(temp, { force: true, recursive: true });
+  }
+};
+
+describe("a report with one odd field", () => {
+  test.each([
+    [
+      "a finding",
+      (odd: OddValue) => ({
+        ...HEALTHY_REPORT,
+        diagnostics: [odd, diagnostic("warning")],
+      }),
+    ],
+    ["the file of a finding", (odd: OddValue) => withFinding({ file: odd })],
+    ["the line of a finding", (odd: OddValue) => withFinding({ line: odd })],
+    [
+      "the message of a finding",
+      (odd: OddValue) => withFinding({ message: odd }),
+    ],
+    ["the rule of a finding", (odd: OddValue) => withFinding({ rule: odd })],
+    [
+      "the severity of a finding",
+      (odd: OddValue) => withFinding({ severity: odd }),
+    ],
+    [
+      "the failures list",
+      (odd: OddValue) => ({ ...HEALTHY_REPORT, failures: odd }),
+    ],
+    ["a failure", (odd: OddValue) => ({ ...HEALTHY_REPORT, failures: [odd] })],
+    ["the file of a failure", (odd: OddValue) => withFailure({ file: odd })],
+    [
+      "the message of a failure",
+      (odd: OddValue) => withFailure({ message: odd }),
+    ],
+    [
+      "a Dockerfile name",
+      (odd: OddValue) => ({
+        ...HEALTHY_REPORT,
+        project: { composeFiles: [], dockerfiles: [odd] },
+      }),
+    ],
+    [
+      "a Compose file name",
+      (odd: OddValue) => ({
+        ...HEALTHY_REPORT,
+        project: { composeFiles: [odd], dockerfiles: [] },
+      }),
+    ],
+    [
+      "the timestamp",
+      (odd: OddValue) => ({ ...HEALTHY_REPORT, timestamp: odd }),
+    ],
+  ])("still shows the rest when %s is odd", (_, withOdd) => {
+    for (const odd of ODD_VALUES) {
+      const comment = runMain(JSON.stringify(withOdd(odd)));
+
+      expect(comment).toContain("<summary>2 issues</summary>");
+      expect(comment).toContain("A warning finding.");
+    }
+  });
+
+  test.each(["diagnostics", "label", "project", "score"])(
+    "still writes a comment when %s is odd",
+    (field) => {
+      for (const odd of ODD_VALUES) {
+        expect(
+          runMain(JSON.stringify({ ...HEALTHY_REPORT, [field]: odd }))
+        ).toStartWith("<!-- docker-doctor:summary -->\n");
+      }
+    }
+  );
+});
 
 describe("the first sentence of a message", () => {
   const ORDER_LAYERS_TAIL = "This invalidates the cache on any code changes.";

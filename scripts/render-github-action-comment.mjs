@@ -309,7 +309,7 @@ const hasValidScore = ({ label, score }) =>
 
 /**
  * @param {unknown} project The report's project field.
- * @returns {project is ReportProject} Whether both file lists are arrays.
+ * @returns {project is { composeFiles: unknown[]; dockerfiles: unknown[] }} Whether both file lists are arrays.
  */
 const isValidProject = (project) =>
   isObject(project) &&
@@ -318,7 +318,7 @@ const isValidProject = (project) =>
 
 /**
  * @param {unknown} parsed The parsed report file.
- * @returns {parsed is { diagnostics: unknown[]; failures?: unknown; label: unknown; project: ReportProject; score: unknown; timestamp: string }} Whether the renderer can read it.
+ * @returns {parsed is { diagnostics: unknown[]; failures?: unknown; label: unknown; project: { composeFiles: unknown[]; dockerfiles: unknown[] }; score: unknown; timestamp?: unknown }} Whether the renderer can read it.
  */
 const isValidReport = (parsed) =>
   isObject(parsed) &&
@@ -326,13 +326,16 @@ const isValidReport = (parsed) =>
   hasValidScore(parsed) &&
   isValidProject(parsed.project);
 
-// An object has no text to show, and String() throws on {"toString": null}.
+// Every text of the report is read through here, so the rest of the renderer
+// can use it as it is. An object has no text to show, and String() throws on
+// {"toString": null}. encodeURIComponent throws on half of a surrogate pair,
+// which JSON can hold as "\ud800".
 /** @type {(value: unknown) => string} */
 const toText = (value) => {
   /** @type {unknown} */
   const text = isObject(value) ? "" : (value ?? "");
 
-  return String(text);
+  return String(text).replaceAll(/\p{Surrogate}/gu, "\uFFFD");
 };
 
 // Reports from CLIs older than schema 4 have no `failures`; they render as
@@ -383,13 +386,15 @@ export const readReportText = (text) => {
     }
 
     return {
-      ...parsed,
       diagnostics: parsed.diagnostics.map(normalizeDiagnostic),
       failures: normalizeFailures(parsed.failures),
+      label: toText(parsed.label),
       project: {
         composeFiles: parsed.project.composeFiles.map(toText),
         dockerfiles: parsed.project.dockerfiles.map(toText),
       },
+      score: parsed.score,
+      timestamp: toText(parsed.timestamp),
     };
   } catch {
     return null;
