@@ -6,6 +6,7 @@ import { checkDocs } from "./check-docs";
 import { removeProjects } from "./cli-facts";
 import type { DocsEdit } from "./docs-edits";
 import { HONEST_EDITS, WRONG_EDITS } from "./docs-edits";
+import { parseDoc } from "./docs-links";
 import { readDocs, ROOT } from "./docs-text";
 
 const docs = readDocs();
@@ -102,6 +103,46 @@ describe("a wrong fact", () => {
       "6",
     ]);
   });
+});
+
+const anchorOf = (heading: string): string | undefined => {
+  const doc = { file: "page.mdx", text: `## ${heading}` };
+
+  return [...parseDoc(doc).anchors].at(-1);
+};
+
+test("the anchor of a heading is the one of the site", () => {
+  // The first part holds what github-slugger gives in Fumadocs. The site does
+  // not build a page with a heading of the second part.
+  expect(
+    [
+      "A <b>bold <i>word</i></b>",
+      'A <Badge type="new">badge</Badge>',
+      "Break<br/>here",
+      "Use `<rule>` and `_a_b_`",
+      "_One_ and __two__ of snake_case",
+      "![A logo](/logo.png) Logo",
+      "Tom &amp; Jerry",
+
+      "A <scr<b>ipt> tag",
+      "<<b>>nested",
+      "</b> closed, <b>open",
+      "Less <than",
+    ].map(anchorOf)
+  ).toEqual([
+    "a-bold-word",
+    "a-badge",
+    "breakhere",
+    "use-rule-and-_a_b_",
+    "one-and-two-of-snake_case",
+    "-logo",
+    "tom--jerry",
+
+    "a-script-tag",
+    "nested",
+    "-closed-open",
+    "less-than",
+  ]);
 });
 
 test("a link reads neither a folder nor a file outside the repository", async () => {

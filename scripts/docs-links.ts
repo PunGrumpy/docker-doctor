@@ -36,34 +36,67 @@ const linksIn = ({ line, text }: Snippet): Snippet[] => {
   ].map((link) => ({ line: link.line, text: link.groups.target ?? "" }));
 };
 
-/** The text of a heading as a reader sees it. */
-const plainText = (heading: string): string =>
-  heading
-    .replaceAll(/!?\[(?<label>[^[\]]*)\]\([^()]*\)/gu, "$<label>")
-    .replaceAll(/<\/?[A-Za-z][^<>]*>|&\w+;/gu, "")
-    .replaceAll(/(?<!\w)_(?<text>[^_]+)_(?!\w)/gu, "$<text>");
+/** What gives a heading no text: images, link targets, tags and entities. */
+const MARKUP_RES = [
+  /!\[[^[\]]*\]\([^()]*\)/gu,
+  /(?<=\])\([^()]*\)/gu,
+  /(?<!\\)<\/?[A-Za-z][\w.:-]*(?:\s[^<>]*)?\/?>/gu,
+  /&#?\w+;/gu,
+  /(?<![\w\\])(?<marks>_{1,2})[^\s_][^_]*(?<![\s\\])\k<marks>(?!\w)/gu,
+];
+
+/** Drops what a pattern finds outside code, or only the marks around it. */
+const strip = (text: string, pattern: RegExp): string => {
+  let kept = "";
+  let start = 0;
+
+  for (const { 0: found, groups, index } of maskCode(text).matchAll(pattern)) {
+    const end = index + found.length;
+    const marks = groups?.marks?.length ?? found.length;
+
+    kept += text.slice(start, index) + text.slice(index + marks, end - marks);
+    start = end;
+  }
+
+  return kept + text.slice(start);
+};
+
+/** The text of a heading as a reader sees it, which names its anchor. */
+const plainText = (heading: string): string => {
+  let text = heading.trim();
+
+  for (const pattern of MARKUP_RES) {
+    text = strip(text, pattern);
+  }
+
+  return text;
+};
 
 /** The anchor of a heading as github-slugger names it, which Fumadocs uses. */
 const slugify = (heading: string): string =>
   heading
-    .trim()
     .toLowerCase()
     .replaceAll(/[^\p{L}\p{M}\p{N}\p{Pc}\s-]/gu, "")
     .replaceAll(/\s/gu, "-");
 
 const readAnchors = ({ blocks, headings }: DocParts): ReadonlySet<string> => {
   const counts = new Map<string, number>();
-  const anchors = new Set(["", "top"]);
 
   for (const heading of headings) {
     const custom = /\[#(?<id>[^\]#]+)\]$/u.exec(heading)?.groups?.id;
     const slug = custom ?? slugify(plainText(heading));
-    const count = counts.get(slug) ?? 0;
+    let anchor = slug;
 
-    anchors.add(count === 0 ? slug : `${slug}-${count}`);
-    anchors.add(slugify(heading));
-    counts.set(slug, count + 1);
+    while (counts.has(anchor)) {
+      const count = (counts.get(slug) ?? 0) + 1;
+      counts.set(slug, count);
+      anchor = `${slug}-${count}`;
+    }
+
+    counts.set(anchor, 0);
   }
+
+  const anchors = new Set(["", "top", ...counts.keys()]);
 
   for (const block of blocks) {
     for (const { groups } of matchesIn(

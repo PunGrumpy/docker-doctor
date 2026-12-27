@@ -48,6 +48,8 @@ const TABLE_ROW_RE = /^\s*\|/u;
 const INLINE_CODE_RE =
   /(?<!`)(?<ticks>`+)(?!`)(?<code>.+?)(?<!`)\k<ticks>(?!`)/gsu;
 
+const FRONT_MATTER_RE = /^---\r?\n.*?\n---(?=\r?\n|$)/su;
+
 const COMMENT_ENDS: ReadonlyMap<string, string> = new Map([
   ["<!--", "-->"],
   ["{/*", "*/}"],
@@ -58,7 +60,7 @@ export const readRepoFile = (file: string): string =>
 
 /** The text with every inline code blanked, at the same length. */
 export const maskCode = (text: string): string =>
-  text.replaceAll(INLINE_CODE_RE, (code) => code.replaceAll(/[^\n]/gu, "_"));
+  text.replaceAll(INLINE_CODE_RE, (code) => code.replaceAll(/[^\n]/gu, "0"));
 
 /** The texts between backticks. */
 export const inlineCode = (text: string): string[] =>
@@ -239,7 +241,12 @@ const titleOf = (block: string): string | undefined => {
 };
 
 export const splitDoc = (doc: string): DocParts => {
-  const { fences, outside } = splitFences(doc);
+  // Empty lines take its place, so the lines keep their numbers.
+  const page = doc.replace(FRONT_MATTER_RE, (text) =>
+    text.replaceAll(/[^\n]/gu, "")
+  );
+
+  const { fences, outside } = splitFences(page);
   const blocks = groupLines(outside);
 
   return {
