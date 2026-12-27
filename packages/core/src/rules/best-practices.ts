@@ -13,7 +13,7 @@ import { readShellScript } from "../parsers/shell-script";
 import { splitShellWords } from "../parsers/shell-words";
 import { visitWithVariables } from "../parsers/stage-variables";
 import type { StageVariables } from "../parsers/stage-variables";
-import { namesCommand, resolveStages } from "../parsers/stage-words";
+import { resolveStages } from "../parsers/stage-words";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -22,7 +22,7 @@ import type {
   RuleCategory,
 } from "../types/index";
 import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
-import { buildOptions } from "./final-image";
+import { buildOptions, mayHoldOthers, mayStart } from "./final-image";
 import {
   isApt,
   packageOptionWidth,
@@ -40,19 +40,27 @@ export const requireHealthcheck: DockerfileRule = {
   check(instructions, file, context) {
     const stage = resolveStages(instructions, buildOptions(context)).at(-1);
 
-    // A stage that the image leaves out neither runs a service nor probes one.
+    if (stage === undefined) {
+      return [];
+    }
+
+    const isUnsettled = mayHoldOthers(stage, context);
+
+    const keywords = isUnsettled
+      ? new Set(instructions.map(({ instruction }) => instruction))
+      : stage.keywords;
+
     if (
-      stage !== undefined &&
-      namesCommand(stage) &&
-      !stage.keywords.has("HEALTHCHECK") &&
-      SERVICE_KEYWORDS.some((keyword) => stage.keywords.has(keyword))
+      (isUnsettled || mayStart(stage, context)) &&
+      !keywords.has("HEALTHCHECK") &&
+      SERVICE_KEYWORDS.some((keyword) => keywords.has(keyword))
     ) {
       return [
         createDiagnostic(
           file,
           this.key,
           this.defaultSeverity,
-          "No HEALTHCHECK instruction found. Containers running services should expose healthchecks to enable auto-healing.",
+          "No HEALTHCHECK instruction was found for the final image. Containers running services should expose healthchecks to enable auto-healing.",
           this.help,
           1
         ),

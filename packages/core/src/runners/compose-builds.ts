@@ -14,6 +14,7 @@ import {
   inlineTextOf,
   readInlineDockerfile,
 } from "../parsers/inline-dockerfile";
+import { requireHealthcheck } from "../rules/best-practices";
 import { builtImageTest, oneShotTest } from "../rules/compose";
 import type { ComposeUnit } from "../rules/compose-services";
 import { startedContainers } from "../rules/compose-services";
@@ -86,10 +87,20 @@ const declaredArguments = (
     )
   );
 
+// The last stage of a name counts.
+const findTarget = (
+  instructions: readonly DockerfileInstruction[],
+  target: string
+): number =>
+  instructions.findLastIndex(
+    ({ args, instruction }) =>
+      instruction === "FROM" &&
+      parseFromArgs(args).stage?.toLowerCase() === target.toLowerCase()
+  );
+
 /**
  * The instructions of a file up to the end of the target stage. BuildKit builds
- * no stage below it, and the image is that of the target. The last stage of a
- * name counts.
+ * no stage below it, and the image is that of the target.
  */
 const upToTarget = (
   instructions: DockerfileInstruction[],
@@ -99,13 +110,7 @@ const upToTarget = (
     return instructions;
   }
 
-  const name = target.toLowerCase();
-
-  const from = instructions.findLastIndex(
-    ({ args, instruction }) =>
-      instruction === "FROM" &&
-      parseFromArgs(args).stage?.toLowerCase() === name
-  );
+  const from = findTarget(instructions, target);
 
   const next = instructions.findIndex(
     ({ instruction }, index) => index > from && instruction === "FROM"
@@ -114,6 +119,19 @@ const upToTarget = (
   return from === -1 || next === -1
     ? instructions
     : instructions.slice(0, next);
+};
+
+// Whether a service names a target that this file does not settle.
+const targetsAnyStage = (
+  { config: { build } }: ComposeUnit,
+  instructions: readonly DockerfileInstruction[]
+): boolean => {
+  const target = settledText(composeField(build, "target") ?? "");
+
+  return (
+    target === null ||
+    (target !== "" && findTarget(instructions, target) === -1)
+  );
 };
 
 // The image of the project has no user that this file shows.
@@ -172,12 +190,15 @@ const MAX_JUDGED_LENGTH = 250_000;
 interface JudgedText {
   builds: Set<string>;
   found: Set<string>;
+  /** Whether a build was left out because of the limit. */
+  isFull: boolean;
   length: number;
 }
 
 const newJudgedText = (): JudgedText => ({
   builds: new Set(),
   found: new Set(),
+  isFull: false,
   length: 0,
 });
 
@@ -187,12 +208,13 @@ const isNewBuild = (
   build: string,
   length: number
 ): boolean => {
-  const isFirst = judged.builds.size === 0;
+  if (judged.builds.has(build)) {
+    return false;
+  }
 
-  if (
-    judged.builds.has(build) ||
-    (!isFirst && judged.length + length > MAX_JUDGED_LENGTH)
-  ) {
+  if (judged.builds.size > 0 && judged.length + length > MAX_JUDGED_LENGTH) {
+    judged.isFull = true;
+
     return false;
   }
 
@@ -320,6 +342,8 @@ export const checkInlineDockerfiles = (
     const dockerfilePath = dockerfilePathOf(unit, file, "Dockerfile");
     const use = useOf(written);
 
+    const anyStage = use.anyStage || targetsAnyStage(unit, instructions);
+
     const placeKey = String(place?.line ?? path.join("/"));
     const judged = dockerfile.judged.get(placeKey) ?? newJudgedText();
 
@@ -327,6 +351,7 @@ export const checkInlineDockerfiles = (
       build.target,
       [...build.args],
       [...build.contexts],
+      anyStage,
       runsAsOther,
       dockerfilePath,
       syntax,
@@ -358,7 +383,7 @@ export const checkInlineDockerfiles = (
         instructions: placed,
         projectFiles:
           dockerfilePath === undefined ? undefined : settings.projectFiles,
-        use,
+        use: { ...use, anyStage },
       },
       settings,
       runsAsOther
@@ -372,12 +397,14 @@ export const checkInlineDockerfiles = (
   });
 };
 
-// The rules that read the arguments or the target of a build. The others say
-// the same about every build of a file.
+// The rules that judge a Dockerfile again for each service that builds it, with
+// its arguments and its target. The others judge the default build only, those
+// that read its last stage included, such as `require-labels`.
 const BUILD_RULES: readonly DockerfileRule[] = [
   pinImageVersion,
   noRootUser,
   noAddRemote,
+  requireHealthcheck,
 ];
 
 const OTHER_USER_RULES = BUILD_RULES.filter((rule) => rule !== noRootUser);
@@ -451,7 +478,7 @@ const openDockerfile = (
     built.judged
   );
 
-  if (use.setsCommand) {
+  if (use.anyStage || use.setsCommand) {
     judgeUse(built, file, use, settings);
   }
 
@@ -517,10 +544,14 @@ export const checkBuiltDockerfiles = (
     const { service, ...read } = readBuild(unit, built.declared, isBuiltImage);
     const build = { ...read, service: `${service} of ${file}` };
 
+    const anyStage =
+      built.use.anyStage || targetsAnyStage(unit, built.instructions);
+
     const buildKey = JSON.stringify([
       build.target,
       [...build.args],
       [...build.contexts],
+      anyStage,
       judgesUser,
     ]);
 
@@ -534,7 +565,7 @@ export const checkBuiltDockerfiles = (
         directives: built.directives,
         file: path,
         instructions: upToTarget(built.instructions, build.target),
-        use: built.use,
+        use: { ...built.use, anyStage },
       },
       settings,
       judgesUser ? BUILD_RULES : OTHER_USER_RULES
@@ -542,6 +573,13 @@ export const checkBuiltDockerfiles = (
 
     for (const diag of withoutFound(diagnostics, built.judged)) {
       built.findings.push(nameBuild(diag, build));
+    }
+  }
+
+  for (const [path, built] of opened) {
+    // A build that nobody judged can stop at any stage.
+    if (built.judged.isFull) {
+      judgeUse(built, path, { ...built.use, anyStage: true }, settings);
     }
   }
 

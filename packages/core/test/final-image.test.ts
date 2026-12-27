@@ -158,6 +158,7 @@ const inlineRunsAsRoot = (...services: string[]): boolean => {
 
 describe("an image of files that Compose may start", () => {
   const FILES = ["FROM scratch", "COPY tool /tool"];
+  const PORT = [...FILES, "EXPOSE 80"];
 
   const MAY_START: Case[] = [
     ["its service", project(service("a", BUILD, COMMAND))],
@@ -219,6 +220,7 @@ describe("an image of files that Compose may start", () => {
 
   test.each(MAY_START)("runs as root with %s", (_name, ...files) => {
     expect(linesOf("no-root-user", FILES, ...files)).toEqual([1]);
+    expect(linesOf("require-healthcheck", PORT, ...files)).toEqual([1]);
   });
 
   const STARTS_NOTHING: Case[] = [
@@ -252,6 +254,7 @@ describe("an image of files that Compose may start", () => {
 
   test.each(STARTS_NOTHING)("runs nothing with %s", (_name, ...files) => {
     expect(linesOf("no-root-user", FILES, ...files)).toEqual([]);
+    expect(linesOf("require-healthcheck", PORT, ...files)).toEqual([]);
   });
 
   test("runs what a named context puts in the place of its base", () => {
@@ -281,5 +284,101 @@ describe("an image of files that Compose may start", () => {
         service("b", "image: a:1", COMMAND)
       )
     ).toBe(true);
+  });
+});
+
+describe("a stage that Compose builds as the final one", () => {
+  const RULE = "require-healthcheck";
+
+  const STAGES = [
+    "FROM node:22-slim AS base",
+    "FROM base AS prod",
+    "EXPOSE 3000",
+    'CMD ["node", "a.js"]',
+    "FROM base AS test",
+    "RUN npm test",
+  ];
+
+  const built = (build: string): string => project(service("a", build));
+
+  const target = (name: string): string =>
+    built(`build: { context: ., target: "${name}" }`);
+
+  test.each([
+    ["the target", target("prod")],
+    ["a target that only the environment knows", target(`\${TARGET}`)],
+    ["a target that the file does not have", target("1")],
+    ["a service of another file", project(service("a", BUILD, EXTENDS))],
+    ["a context that only the environment knows", built(`build: \${CTX}`)],
+  ])("has no probe with %s", (_name, compose) => {
+    expect(linesOf(RULE, STAGES, compose)).toEqual([1]);
+  });
+
+  const BUILDS_LAST: Case[] = [
+    ["no service"],
+    ["the last stage", built(BUILD)],
+    ["the target of the last stage", target("test")],
+    ["an image that nothing here builds", project(RUN_TOOL)],
+  ];
+
+  test.each(BUILDS_LAST)("starts nothing with %s", (_name, ...files) => {
+    expect(linesOf(RULE, STAGES, ...files)).toEqual([]);
+  });
+
+  test("counts when a file has more builds than are judged", () => {
+    const long = [
+      `# ${"a".repeat(10)}`,
+      ...STAGES,
+      `RUN echo ${"a".repeat(9000)}`,
+    ];
+
+    const services = Array.from({ length: 40 }, (_, index) =>
+      service(
+        `a${index}`,
+        `build: { context: ., target: test, args: { A: "${index}" } }`
+      )
+    );
+
+    expect(
+      linesOf(
+        RULE,
+        ["ARG A", ...long],
+        project(
+          ...services,
+          service("last", "build: { context: ., target: prod }")
+        )
+      )
+    ).toEqual([1]);
+  });
+
+  test("can be one that an argument picks", () => {
+    const picked = [...STAGES.slice(0, 4), "ARG BASE", `FROM \${BASE}`];
+
+    expect(linesOf(RULE, ["ARG BASE", ...picked])).toEqual([1]);
+  });
+
+  test("names the service in the message", () => {
+    const [finding] = [
+      ...(runComposeFiles(
+        [
+          {
+            compose: readComposeFile(target("prod"), "c"),
+            file: "compose.yaml",
+          },
+        ],
+        {
+          dockerfiles: new Map([
+            [
+              "Dockerfile",
+              { instructions: parseDockerfile(STAGES.join("\n")) },
+            ],
+          ]),
+        }
+      ).get("Dockerfile") ?? []),
+    ];
+
+    expect(finding?.message).toBe(
+      "No HEALTHCHECK instruction was found for the final image. Containers running services should expose healthchecks to enable auto-healing. This is the build of service 'a' of compose.yaml, whose target is 'prod'."
+    );
   });
 });

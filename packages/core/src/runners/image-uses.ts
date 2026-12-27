@@ -216,9 +216,13 @@ export const readImageUses = (
 
   const commands = new Set([...started].flatMap((origins) => [...origins]));
 
+  const anyStage =
+    isIncluding || containers.some(({ origin }) => origin === null);
+
   const anyCommand = isIncluding || commands.has(null);
 
   return (origin) => ({
+    anyStage,
     setsCommand: anyCommand || commands.has(origin),
   });
 };

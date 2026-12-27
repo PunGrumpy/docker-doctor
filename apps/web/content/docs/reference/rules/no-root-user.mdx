@@ -6,7 +6,9 @@ description: >-
   Docker containers run as root by default. How to add a non-root USER to your Dockerfile and why it matters for container security.
 ---
 
-Unless a Dockerfile says otherwise, every process in the container runs as root. Most images never say otherwise: there is no `USER` instruction, so the app inherits root from the base image. This rule flags any Dockerfile whose final stage still runs as root — including the case where a `USER` instruction exists but sets `root` or UID `0`, or `ContainerAdministrator` in a Windows image.
+Unless a Dockerfile says otherwise, every process in the container runs as root. Most images never say otherwise: there is no `USER` instruction, so the app inherits root from the base image. This rule flags a Dockerfile whose final stage still runs as root, even when a `USER` instruction sets `root`, UID `0`, or `ContainerAdministrator` in a Windows image.
+
+A `FROM scratch` image with no `CMD` and no `ENTRYPOINT` only holds files, so the rule does not report it. It does when a service of a Compose file in the scan may start that image with a `command` or an `entrypoint`. A service counts as one that may when the scan cannot trace its image or its settings, as with an image that no service here builds, `build: $CONTEXT`, or `extends` with a `file`.
 
 The rule reads `USER` the way BuildKit does. Quotes and escape characters count for nothing, `00` is UID `0`, and a variable stands for the value that an `ARG` or `ENV` above it sets, in the same stage or in one it builds on. A variable that the file declares in another place only, such as above the first `FROM`, is empty, and Docker runs an empty user as root. One that no line declares is not reported, because the base image may set it, as the Jupyter images do for `USER $NB_UID`. Nor is an `ARG` with no default, as in `ARG UID` and `USER $UID`, because the build may pass it. An `ONBUILD USER` counts for a stage of the same file that builds on the stage with it.
 

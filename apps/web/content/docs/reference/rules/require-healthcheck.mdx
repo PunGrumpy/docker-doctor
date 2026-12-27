@@ -8,6 +8,10 @@ description: >-
 
 Without a `HEALTHCHECK`, Docker's definition of a healthy container is "the process has not exited". An app that is deadlocked, out of database connections, or returning 500s on every request still shows `Up 3 hours`. This rule suggests adding a `HEALTHCHECK` instruction so the runtime can actually see whether the app works.
 
+The rule reads the final stage and the stages that it builds on, with their `ONBUILD` triggers. It reports an image that has a `CMD`, an `ENTRYPOINT` or an `EXPOSE` and no `HEALTHCHECK`. An instruction in a stage that the image leaves out does not count. Nor does the `EXPOSE` of a `FROM scratch` image that nothing starts.
+
+When a service of a Compose file in the scan builds the Dockerfile, the rule judges the stage that `build.target` names as well, and the message names the service. When the scan cannot tell which stage a service builds, as with `target: $TARGET`, the rule reads every stage as part of the image.
+
 ## What the rule catches
 
 ```dockerfile title="Dockerfile — 'running' is the only signal"
@@ -22,7 +26,7 @@ Scanning this file reports:
 
 ```text
 ℹ INFO [docker-doctor/require-healthcheck]
-  No HEALTHCHECK instruction found. Containers running services should expose healthchecks to enable auto-healing.
+  No HEALTHCHECK instruction was found for the final image. Containers running services should expose healthchecks to enable auto-healing.
 ```
 
 ## Why it matters

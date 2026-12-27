@@ -155,9 +155,11 @@ export interface ComposeText {
 
 /**
  * What the Compose files of the scan may do with the image of a Dockerfile.
- * It counts as true when the scan cannot tell.
+ * Each counts as true when the scan cannot tell.
  */
 export interface DockerfileUse {
+  /** Whether a build may stop at any stage of the file. */
+  anyStage: boolean;
   /** Whether a container may start with a `command` or an `entrypoint`. */
   setsCommand: boolean;
 }
