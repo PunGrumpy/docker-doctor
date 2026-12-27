@@ -653,7 +653,7 @@ export const WRONG_EDITS: readonly WrongEdit[] = [
       ),
     ],
     [
-      "the CLI never exits 3",
+      "none of the scans in scripts/cli-facts.ts exited 3",
       "an exit code that does not exist",
       table(
         CODE_HEADER,

@@ -141,7 +141,11 @@ const readExitCodes = async (): Promise<number[]> => {
   const projects: readonly Project[] = [
     {},
     { Dockerfile: "FROM node:22\nENV DB_PASSWORD=example\n" },
-    { Dockerfile: "FROM node:22\nUSR root\n" },
+    // No reader of YAML takes these. A Dockerfile parser can learn to skip a
+    // line that it does not know, so a broken Dockerfile is no such file.
+    { "compose.yaml": "services: [\n" },
+    { "compose.yaml": 'services: "web\n' },
+    { "compose.yaml": "services: }\n" },
     signalConfig("SIGINT"),
     signalConfig("SIGTERM"),
   ];
@@ -162,10 +166,10 @@ const [commands, exitCodes] = await Promise.all([
 export const CLI_COMMANDS: ReadonlyMap<string, CliCommand> = new Map(commands);
 
 /**
- * The exit codes of real scans: of nothing, of a finding, of a file that does
+ * The exit codes of real scans: of nothing, of a finding, of three files that do
  * not parse, and of a scan that is interrupted and one that is ended.
  */
-export const EXIT_CODES: ReadonlySet<number> = new Set(exitCodes);
+export const SCAN_EXIT_CODES: readonly number[] = exitCodes;
 
 /** What the CLI says against a JSON or YAML config. It only parses these. */
 export const configProblems = async (

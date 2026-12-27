@@ -6,7 +6,7 @@ import {
   isComposeString,
 } from "../packages/core/src/parsers/compose-value";
 import type { CliCommand } from "./cli-facts";
-import { CLI_COMMANDS, EXIT_CODES } from "./cli-facts";
+import { CLI_COMMANDS, SCAN_EXIT_CODES } from "./cli-facts";
 import type { DocParts, Row, Snippet, Table } from "./docs-text";
 import { DOCS_DIR, inlineCode, readRepoFile } from "./docs-text";
 
@@ -134,6 +134,8 @@ const checkFlags = ({ tables }: DocParts): Snippet[] => {
 // From 126 on, a shell reports how a program ended, whatever program it is.
 const FIRST_SHELL_CODE = 126;
 
+const EXIT_CODES = new Set(SCAN_EXIT_CODES);
+
 const isExitCode = (code: string): boolean => EXIT_CODES.has(Number(code));
 
 const checkExitCodes = ({ tables }: DocParts): Snippet[] => {
@@ -148,7 +150,10 @@ const checkExitCodes = ({ tables }: DocParts): Snippet[] => {
       .filter(
         ({ name }) => !isExitCode(name) && Number(name) < FIRST_SHELL_CODE
       )
-      .map(({ line, name }) => ({ line, text: `the CLI never exits ${name}` })),
+      .map(({ line, name }) => ({
+        line,
+        text: `none of the scans in scripts/cli-facts.ts exited ${name}`,
+      })),
     ...leftOut(codes, [...EXIT_CODES].map(String), "the exit codes"),
   ];
 };

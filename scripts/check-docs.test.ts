@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import path from "node:path";
 
 import { checkDocs } from "./check-docs";
-import { removeProjects } from "./cli-facts";
+import { removeProjects, SCAN_EXIT_CODES } from "./cli-facts";
 import type { DocsEdit } from "./docs-edits";
 import { HONEST_EDITS, WRONG_EDITS } from "./docs-edits";
 import { parseDoc } from "./docs-links";
@@ -103,6 +103,12 @@ describe("a wrong fact", () => {
       "6",
     ]);
   });
+});
+
+test("more than one scan gives the exit code of an incomplete one", () => {
+  expect(SCAN_EXIT_CODES.filter((code) => code === 2).length).toBeGreaterThan(
+    1
+  );
 });
 
 test("a page can hold a megabyte of comments in one line", () => {
