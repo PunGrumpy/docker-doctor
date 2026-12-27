@@ -93,7 +93,82 @@ describe("install", () => {
   );
 });
 
+const linkSkillsTo = (to: string): void => {
+  fs.mkdirSync(path.join(project, ".claude"), { recursive: true });
+  fs.symlinkSync(to, path.join(project, ".claude", "skills"));
+};
+
+const installClaude = async () =>
+  await installSkillForAgents(["claude-code"], { projectRoot: project });
+
+describe("a skills folder that is a link", () => {
+  test("is refused when it leads out of the repository", async () => {
+    const outside = path.join(temp, "outside");
+    fs.mkdirSync(path.join(project, ".git"));
+    fs.mkdirSync(outside);
+    linkSkillsTo(outside);
+
+    const result = await installClaude();
+
+    expect(result?.installed).toEqual([]);
+    expect(result?.failed[0]?.error).toContain(
+      `links to ${outside}, which is outside the project`
+    );
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  test("is followed when no .git says where the project ends", async () => {
+    const shared = path.join(temp, "shared");
+    fs.mkdirSync(shared);
+    linkSkillsTo("../../shared");
+
+    const result = await installClaude();
+
+    expect(result?.failed).toEqual([]);
+    expect(fs.existsSync(path.join(shared, "docker-doctor", "SKILL.md"))).toBe(
+      true
+    );
+  });
+
+  test("is followed when it stays in the repository", async () => {
+    fs.mkdirSync(path.join(temp, ".git"));
+    fs.mkdirSync(path.join(temp, "shared"));
+    linkSkillsTo("../../shared");
+
+    const result = await installClaude();
+
+    expect(result?.failed).toEqual([]);
+    expect(
+      fs.existsSync(path.join(temp, "shared/docker-doctor/SKILL.md"))
+    ).toBe(true);
+  });
+
+  test.each([
+    ["missing", "is a link to a folder that does not exist"],
+    ["skills", "is a link that leads back to itself"],
+  ])("to %s says what is wrong with it", async (to, message) => {
+    fs.mkdirSync(path.join(project, ".git"));
+    linkSkillsTo(to);
+
+    const result = await installClaude();
+
+    expect(result?.failed[0]?.error).toContain(message);
+    expect(result?.failed[0]?.error).not.toContain("outside");
+  });
+});
+
 describe("installSkillForAgents", () => {
+  test("leaves a link to the skill of this package alone", async () => {
+    const source = getSkillSourceDirectory() ?? "";
+    fs.mkdirSync(path.join(project, ".claude/skills"), { recursive: true });
+    fs.symlinkSync(source, path.join(project, SKILL));
+
+    const result = await installClaude();
+
+    expect(result?.failed).toEqual([]);
+    expect(fs.readlinkSync(path.join(project, SKILL))).toBe(source);
+  });
+
   test("names each agent once and writes a shared directory once", async () => {
     const result = await installSkillForAgents(
       ["codex", "cursor", "codex", "claude-code"],

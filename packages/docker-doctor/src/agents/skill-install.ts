@@ -10,7 +10,7 @@ import {
   isUniversalSkillAgent,
 } from "agent-install";
 
-import { isWriteContained } from "../contained-path";
+import { followLinks, isInside } from "../contained-path";
 import { readFiles, replaceDirectory } from "../replace-atomically";
 import { findRepositoryRoot } from "../workflow-scaffold";
 
@@ -76,21 +76,55 @@ const skillDirectory = (
   return path.join(skillsDirectory, SKILL_NAME);
 };
 
+// Why the skills folder cannot be written through the links that lead to it,
+// or null. Without a `.git` nothing says where the project ends, so a link may
+// then lead anywhere.
+const findLinkProblem = async (
+  skillsDirectory: string,
+  { global = false, projectRoot }: InstallOptions
+): Promise<string | null> => {
+  const { code, existing, real } = await followLinks(skillsDirectory);
+
+  if (code === "ENOENT") {
+    return `${existing} is a link to a folder that does not exist, so nothing was installed. Create that folder or remove the link.`;
+  }
+
+  if (code === "ELOOP") {
+    return `${existing} is a link that leads back to itself, so nothing was installed. Remove the link.`;
+  }
+
+  const root = global ? null : await findRepositoryRoot(projectRoot);
+
+  if (root === null || real === null) {
+    return null;
+  }
+
+  const { real: realRoot } = await followLinks(root);
+
+  return realRoot === null || isInside(realRoot, real)
+    ? null
+    : `${skillsDirectory} links to ${real}, which is outside the project, so nothing was installed. Replace the link with a folder, or pass --global to install for every project.`;
+};
+
 const installSkill = async (
   source: string,
   target: string,
-  { global = false, projectRoot }: InstallOptions
+  options: InstallOptions
 ): Promise<void> => {
-  if (!global) {
-    const root = (await findRepositoryRoot(projectRoot)) ?? projectRoot;
+  const problem = await findLinkProblem(path.dirname(target), options);
 
-    // The skill replaces whatever is at the target, a link included, so only
-    // the directory around it matters.
-    if (!(await isWriteContained(root, path.dirname(target)))) {
-      throw new Error(
-        `${path.dirname(target)} links to a place outside the project, so nothing was written there. Pass --global to install for every project.`
-      );
-    }
+  if (problem !== null) {
+    throw new Error(problem);
+  }
+
+  const [installed, bundled] = await Promise.all([
+    followLinks(target),
+    followLinks(source),
+  ]);
+
+  // Somebody linked the skill to the one in this package, so it is up to date.
+  if (installed.real !== null && installed.real === bundled.real) {
+    return;
   }
 
   await replaceDirectory(target, readFiles(source));
