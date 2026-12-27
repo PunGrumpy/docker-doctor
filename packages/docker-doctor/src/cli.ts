@@ -786,7 +786,7 @@ const exitOnSignals = (): void => {
     ["SIGINT", 130],
     ["SIGTERM", 143],
   ] as const) {
-    process.once(signal, () => {
+    process.on(signal, () => {
       process.exit(exitCode);
     });
   }
@@ -1080,7 +1080,6 @@ const resolveInstallAgents = async (
   const choices = [...new Set([...detected, ...CURATED_INSTALL_AGENTS])];
   const detectedSet = new Set<SkillAgentType>(detected);
 
-  exitOnSignals();
   await discardPendingInput();
 
   try {
@@ -1118,6 +1117,8 @@ program
     "install into each agent's global skills directory (e.g. ~/.claude/skills) instead of the current project"
   )
   .action(async (options: { agent?: string[]; global?: boolean }) => {
+    exitOnSignals();
+
     const skills = await loadSkillInstall();
     const source = skills.getSkillSourceDirectory();
 
