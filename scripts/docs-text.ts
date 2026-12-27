@@ -107,34 +107,66 @@ interface UncommentedLine {
   readonly text: string;
 }
 
-/** Drops the comments of a line. `openEnd` closes the one it starts in. */
-const withoutComments = (line: string, openEnd: string): UncommentedLine => {
-  let text = "";
-  let rest = line;
-  let end = openEnd;
+const MARK_RE = /`+|<!--|\{\/\*/gu;
 
-  for (;;) {
-    if (end !== "") {
-      const stop = rest.indexOf(end);
+/** Where each inline code ends, by the index at which it starts. */
+const findCodeEnds = (
+  marks: readonly RegExpExecArray[]
+): ReadonlyMap<number, number> => {
+  const ends = new Map<number, number>();
+  const nextOfLength = new Map<number, number>();
+
+  for (const { 0: mark, index } of marks.toReversed()) {
+    if (mark.startsWith("`")) {
+      const next = nextOfLength.get(mark.length);
+
+      if (next !== undefined) {
+        ends.set(index, next + mark.length);
+      }
+
+      nextOfLength.set(mark.length, index);
+    }
+  }
+
+  return ends;
+};
+
+/**
+ * Drops the comments of a line. `openEnd` closes the one it starts in. It reads
+ * the line once, because a line can hold any number of comments.
+ */
+const withoutComments = (line: string, openEnd: string): UncommentedLine => {
+  const firstStop = line.indexOf(openEnd);
+
+  if (firstStop === -1) {
+    return { end: openEnd, text: "" };
+  }
+
+  const marks = [...line.matchAll(MARK_RE)];
+  const codeEnds = findCodeEnds(marks);
+  let start = firstStop + openEnd.length;
+  let readTo = start;
+  let text = "";
+
+  for (const { 0: mark, index } of marks) {
+    const end = COMMENT_ENDS.get(mark);
+
+    if (index >= readTo && end === undefined) {
+      readTo = codeEnds.get(index) ?? readTo;
+    } else if (index >= readTo && end !== undefined) {
+      const stop = line.indexOf(end, index + mark.length);
+      text += line.slice(start, index);
 
       if (stop === -1) {
         return { end, text };
       }
 
-      rest = rest.slice(stop + end.length);
-      end = "";
+      start = stop + end.length;
+      readTo = start;
     }
-
-    const start = /<!--|\{\/\*/u.exec(maskCode(rest));
-
-    if (start === null) {
-      return { end, text: text + rest };
-    }
-
-    text += rest.slice(0, start.index);
-    rest = rest.slice(start.index + start[0].length);
-    end = COMMENT_ENDS.get(start[0]) ?? "";
   }
+
+  return { end: "", text: text + line.slice(start) };
 };
 
 const splitFences = (doc: string): SplitText => {

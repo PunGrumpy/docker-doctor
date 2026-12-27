@@ -105,6 +105,26 @@ describe("a wrong fact", () => {
   });
 });
 
+test("a page can hold a megabyte of comments in one line", () => {
+  // The code runs in a process of its own, because a test cannot stop a loop.
+  const { exitCode, stdout } = Bun.spawnSync(
+    [
+      process.execPath,
+      "-e",
+      `import { splitDoc } from ${JSON.stringify(path.join(ROOT, "scripts/docs-text.ts"))};
+const comments = "{/* */}".repeat(150_000);
+const { blocks } = splitDoc(\`before\${comments}\\\`{/*\\\`\${comments}after\`);
+console.log(blocks[0].text);`,
+    ],
+    { cwd: ROOT, timeout: 20_000 }
+  );
+
+  expect({ exitCode, text: stdout.toString().trim() }).toEqual({
+    exitCode: 0,
+    text: "before`{/*`after",
+  });
+}, 30_000);
+
 const anchorOf = (heading: string): string | undefined => {
   const doc = { file: "page.mdx", text: `## ${heading}` };
 
