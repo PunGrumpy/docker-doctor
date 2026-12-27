@@ -21,9 +21,9 @@ export const collectStages = (
 ): BuildStage[] => {
   const stages: BuildStage[] = [];
   const argDefaults = collectGlobalArgDefaults(instructions);
-  // Where each name was first declared. A later stage with the same name
-  // does not take it over.
-  const firstIndexByName = new Map<string, number>();
+  // BuildKit takes the nearest stage above that has the name (`addState` in
+  // frontend/dockerfile/dockerfile2llb/convert.go).
+  const indexByName = new Map<string, number>();
 
   for (const inst of instructions) {
     if (inst.instruction === "FROM") {
@@ -35,10 +35,10 @@ export const collectStages = (
       ).toLowerCase();
 
       const name = stage?.toLowerCase() ?? null;
-      const parent = firstIndexByName.get(baseKey) ?? -1;
+      const parent = indexByName.get(baseKey) ?? -1;
 
-      if (name !== null && !firstIndexByName.has(name)) {
-        firstIndexByName.set(name, stages.length);
+      if (name !== null) {
+        indexByName.set(name, stages.length);
       }
 
       stages.push({
