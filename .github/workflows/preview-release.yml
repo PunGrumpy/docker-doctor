@@ -35,7 +35,7 @@ jobs:
         run: |
           max_attempts=4
           for attempt in $(seq 1 "$max_attempts"); do
-            if bun x pkg-pr-new publish ./packages/docker-doctor; then
+            if bun x pkg-pr-new@0.0.96 publish ./packages/docker-doctor; then
               exit 0
             fi
 
