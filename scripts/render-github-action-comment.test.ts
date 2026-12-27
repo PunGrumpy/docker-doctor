@@ -246,8 +246,8 @@ describe("gate and commit status", () => {
 
     expect(notice).toContain("Invalid `blocking` input");
     // The value sits in a code span its own backticks cannot close.
-    expect(notice).toContain("`@team ");
-    expect(notice).not.toContain("`a`");
+    expect(notice).toContain("``@team [x](https://e.x) `a` zzz");
+    expect(notice).toContain("z…``.");
     expect(notice).not.toContain("z".repeat(100));
     expect(outputs["status-description"]).not.toContain("\n");
     expect(outputs["status-description"].length).toBeLessThanOrEqual(140);
@@ -410,8 +410,8 @@ describe("reports with no score", () => {
   });
 });
 
-// Pieces that mean something to markdown, HTML or the table, and the shapes a
-// broken report has in place of a string.
+// Pieces that mean something to markdown, HTML, the table or GitHub, and the
+// shapes a broken report has in place of a string.
 const PIECES = [
   "\\",
   "|",
@@ -419,20 +419,37 @@ const PIECES = [
   "](//x.test)",
   "`",
   "``",
+  "```math",
   "*",
   "**",
   "__",
   "~~",
   "$",
+  "$$",
+  "$A$",
+  "$(a)",
   "<img src=x>",
   "</details>",
   "-->",
   "&lt;",
+  "&#36;",
   "@a",
   "#1",
+  "GH-1",
   "https://x.test",
+  "www.x.test",
+  "o/r",
+  "/pull/1",
+  ":",
+  ":bug:",
+  "abcdef1",
+  "CVE-2021-44228",
+  "GHSA-jfh8-c2jp-5v3q",
+  "\uD800",
+  "\u202E",
   "\n",
   "\n\n# ",
+  " ",
   " ",
   "a",
   "Dockerfile",
@@ -454,12 +471,13 @@ const LINES = [1, 40, 0, -1, null, "1](//x.test)", undefined];
 const pick = <Item>(random: () => number, items: readonly Item[]): Item =>
   items[Math.floor(random() * items.length)];
 
+const hostileText = (random: () => number): string =>
+  Array.from({ length: 1 + Math.floor(random() * 6) }, () =>
+    pick(random, PIECES)
+  ).join("");
+
 const hostileValue = (random: () => number) =>
-  random() < 0.1
-    ? pick(random, NOT_STRINGS)
-    : Array.from({ length: 1 + Math.floor(random() * 6) }, () =>
-        pick(random, PIECES)
-      ).join("");
+  random() < 0.1 ? pick(random, NOT_STRINGS) : hostileText(random);
 
 const hostileReport = (random: () => number): string =>
   JSON.stringify({
@@ -488,23 +506,107 @@ const hostileReport = (random: () => number): string =>
 
 const CELL_COUNT = 4;
 
-// What the renderer itself writes, taken out in this order.
+// A code span, a backslash escape or an entity, whichever comes first, the way
+// markdown reads them. A longer run of backticks opens no code span.
+const TOKEN_RE =
+  /\\(?<escaped>[\\`*_~|[\]])|(?<!`)(?<fence>`{1,80})(?!`)(?<code>.+?)(?<!`)\k<fence>(?!`)|&(?<entity>lt|amp);/gu;
+
+interface Token {
+  isCode: boolean;
+  text: string;
+}
+
+const readToken = (match: RegExpExecArray): Token => {
+  const { code, entity, escaped } = match.groups ?? {};
+
+  if (code !== undefined) {
+    const isPadded = /^ .* $/u.test(code) && code.trim() !== "";
+
+    return { isCode: true, text: isPadded ? code.slice(1, -1) : code };
+  }
+
+  return { isCode: false, text: escaped ?? (entity === "lt" ? "<" : "&") };
+};
+
+const replaceTokens = (
+  source: string,
+  toText: (token: Token) => string
+): string => {
+  let result = "";
+  let end = 0;
+
+  for (const match of source.matchAll(TOKEN_RE)) {
+    result += source.slice(end, match.index) + toText(readToken(match));
+    end = match.index + match[0].length;
+  }
+
+  return result + source.slice(end);
+};
+
+// The text a reader sees once GitHub renders the markdown.
+const shownText = (source: string): string =>
+  replaceTokens(source, ({ text }) => text);
+
+// A literal character is parked in the private use area, so markdown does not
+// read it and what GitHub does with the finished text can still be checked.
+const PARK_OFFSET = 0xe0_00;
+
+const park = (source: string): string =>
+  replaceTokens(source, ({ isCode, text }) =>
+    isCode
+      ? " "
+      : String.fromCodePoint(PARK_OFFSET + (text.codePointAt(0) ?? 0))
+  );
+
+const unpark = (text: string): string =>
+  text.replaceAll(/[\uE000-\uE07F]/gu, (char) =>
+    String.fromCodePoint((char.codePointAt(0) ?? 0) - PARK_OFFSET)
+  );
+
+// Every shape that GitHub turned into something else outside code when its
+// markdown API was asked (mode gfm, 2026-12-28). It works on the text that
+// markdown leaves, so an escape or an entity stopped none of them, and a code
+// span stopped all. CI does not ask again, so this list is taken on trust.
+const GITHUB_READS = {
+  advisory: /cve-\d{4}-\d{4,}|ghsa(?:-[\da-z]{4}){3}/iu,
+  commit: /\b[\da-f]{7,40}\b/u,
+  emoji: /:[\w+-]+:/u,
+  math: /\$/u,
+  mention: /@/u,
+  reference: /#\d|gh-\d|\/(?:pull|issues|discussions)\/\d/iu,
+  url: /:\/\/|www\./iu,
+};
+
+const readByGithub = (text: string): string | undefined =>
+  Object.entries(GITHUB_READS).find(([, re]) => re.test(text))?.[0];
+
+const backticks = (count: number): string => "`".repeat(count);
+
+// What the renderer itself writes, once code spans and escapes are gone.
 const OWN_MARKDOWN = [
-  /(?<!\\)`[^`]+`/gu,
-  /\\[\\*_~$|[\]]/gu,
   /!?\[[^[\]]*\]\(https:\/\/(?:github\.com|docker-doctor\.vercel\.app)[^()\s]*\)/gu,
-  /<!-- docker-doctor:summary -->/gu,
+  /^<!-- docker-doctor:summary -->$/gu,
   /^<\/?details(?: open)?>$/gu,
   /^<summary>\d+ issues?<\/summary>$/gu,
   /<relative-time datetime="[^"<>]*">[^<]*<\/relative-time>/gu,
   /^<sub>Scanned by <a href="[^"<>]*">Docker Doctor<\/a> for commit <code>\w*<\/code>\.<\/sub>$/gu,
-  /\*\*(?:Score:|\d+ files? could not be analyzed\.)?\*\*/gu,
+  /\*\*(?:Score:|\d+ files? could not be analyzed\.| )\*\*/gu,
   /^\| :---.*/gu,
 ];
 
-// Takes the comment apart the way GitHub does: code spans first, then
-// backslash escapes, then the renderer's own links and tags. Anything left that
-// markdown reads came from the report.
+// Takes a line apart the way GitHub does: code spans and escapes first, then
+// the renderer's own links and tags. Anything left that markdown or GitHub
+// reads came from the report.
+const liveSyntax = (line: string): string | undefined => {
+  let rest = park(line);
+
+  for (const own of OWN_MARKDOWN) {
+    rest = rest.replaceAll(own, " ");
+  }
+
+  return /[`[\]*~<_]/u.test(rest) ? "markdown" : readByGithub(unpark(rest));
+};
+
 const brokenStructure = (report: string): string | undefined => {
   const parsed = readReportText(report);
 
@@ -529,17 +631,7 @@ const brokenStructure = (report: string): string | undefined => {
       line.startsWith("|") && line.split(/(?<!\\)\|/u).length !== CELL_COUNT + 2
   );
 
-  const live = lines.find((line) => {
-    let rest = line;
-
-    for (const own of OWN_MARKDOWN) {
-      rest = rest.replaceAll(own, "");
-    }
-
-    return /[`[\]*~<$@]|__|https?:/u.test(rest);
-  });
-
-  return split ?? live;
+  return split ?? lines.find((line) => liveSyntax(line) !== undefined);
 };
 
 describe("untrusted report fields", () => {
@@ -583,7 +675,7 @@ describe("untrusted report fields", () => {
 
   test("sanitizeProse neutralizes markdown, HTML and control characters", () => {
     const sanitized = sanitizeProse("a`b|c<d[e]f\ng\u001B[2Kh");
-    expect(sanitized).toBe("a'b\\|c&lt;d\\[e\\]f g \\[2Kh");
+    expect(sanitized).toBe("a\\`b\\|c&lt;d\\[e\\]f g \\[2Kh");
   });
 
   // Written as escapes because the characters are invisible in an editor.
@@ -646,7 +738,9 @@ describe("untrusted report fields", () => {
   });
 
   test("sanitizeProse escapes markdown outside the code spans", () => {
-    expect(sanitizeProse("a`b [c] <d> @e`f")).toBe("a'b \\[c\\] &lt;d> `@e'f`");
+    expect(sanitizeProse("a`b [c] <d> @e`f")).toBe(
+      "a\\`b \\[c\\] &lt;d> ``@e`f``"
+    );
   });
 
   test("a message cannot mention, reference or link from the comment", () => {
@@ -696,7 +790,7 @@ describe("untrusted report fields", () => {
     ],
     [String.raw`grep 'a\|b'`, String.raw`grep 'a\\\|b'`],
     ["rm __init__.py *.a*", String.raw`rm \_\_init\_\_.py \*.a\*`],
-    ["$BAR$ ~~x~~ &lt;", String.raw`\$BAR\$ \~\~x\~\~ &amp;lt;`],
+    ["~~x~~ &lt; `y`", "\\~\\~x\\~\\~ &amp;lt; \\`y\\`"],
   ])(
     "a message keeps every character it was written with: %s",
     (raw, shown) => {
@@ -740,6 +834,73 @@ describe("untrusted report fields", () => {
     }
   });
 
+  test("no message or file name reads differently in the comment", () => {
+    for (let seed = 1; seed <= 2000; seed += 1) {
+      const text = hostileText(createRandom(seed));
+      const written = text.replaceAll(/[\n\u202E]+/gu, " ");
+
+      expect(shownText(sanitizeProse(text)), `seed ${seed}`).toBe(written);
+
+      const { body } = render(
+        {},
+        makeReport({ diagnostics: [{ ...diagnostic("info"), file: text }] })
+      );
+
+      const heading = body.split("\n").find((line) => line.startsWith("**`"));
+
+      expect(shownText(heading ?? ""), `seed ${seed}`).toBe(
+        `**${written.replaceAll(/\p{Surrogate}/gu, "\uFFFD")}**`
+      );
+    }
+  });
+
+  // GitHub's markdown API turned something in each of these into a formula, an
+  // emoji or a link, and left it alone in the form expected here.
+  test.each([
+    "$BAR$",
+    '"/srv/my $A$:/data"',
+    "rm $(a) $(b)",
+    "$$BAR$$",
+    "&#36;BAR&#36;",
+    ":bug:",
+    ":white_check_mark:",
+    ":octocat:",
+    ":cn:latest",
+    "bbdcf19",
+    "(bbdcf1954cc935d2e47d18c0c4ebab0587359727)",
+    "CVE-2021-44228",
+    "xCVE-2021-44228",
+    "GHSA-jfh8-c2jp-5v3q",
+    "GH-1",
+    "cli/cliGH-1",
+    "github.com/cli/cli/pull/1",
+    "cli/cli/issues/1",
+    "/discussions/1",
+  ])("%s is shown in code, where GitHub reads nothing", (text) => {
+    const words = text.split(" ").map((word) => {
+      const isRead = readByGithub(word.replaceAll("&#36;", "$")) !== undefined;
+
+      return isRead ? `\`${word}\`` : word;
+    });
+
+    expect(words.join(" ")).toContain("`");
+    expect(sanitizeProse(text)).toBe(words.join(" "));
+  });
+
+  test("a backtick is shown as a backtick", () => {
+    expect(sanitizeProse("run `x` now")).toBe("run \\`x\\` now");
+    expect(sanitizeProse("$`a`$")).toBe("``$`a`$``");
+    expect(sanitizeProse("`$A")).toBe("`` `$A ``");
+  });
+
+  // GitHub opened a code span on 80 backticks and not on 81.
+  test("no code span needs a fence longer than GitHub reads", () => {
+    expect(sanitizeProse(`$${backticks(79)}x`)).toBe(
+      `${backticks(80)}$${backticks(79)}x${backticks(80)}`
+    );
+    expect(sanitizeProse(`$${backticks(80)}x`)).toBe(`\`$${"'".repeat(80)}x\``);
+  });
+
   test("the scanned directory is shown as written", () => {
     const { body } = render(
       { DOCTOR_DIRECTORY: "app/[id]_a" },
@@ -768,19 +929,17 @@ describe("untrusted report fields", () => {
   });
 });
 
-const ESCAPED_RE = /\\(?<char>[\\*_~$|[\]])/gu;
-
-// Returns the message part of the one finding line in the comment, the way it
-// reads once GitHub renders the backslash escapes.
+// The message part of the one finding line in the comment, as a reader sees it.
 const shownFinding = (message: string): string | undefined => {
   const { body } = render(
     {},
     makeReport({ diagnostics: [{ ...diagnostic("warning"), message }] })
   );
 
-  return /^- .*?#L1\) (?<shown>.*) `no-root-user`$/mu
-    .exec(body)
-    ?.groups?.shown.replaceAll(ESCAPED_RE, "$<char>");
+  const shown = /^- .*?#L1\) (?<shown>.*) `no-root-user`$/mu.exec(body)?.groups
+    ?.shown;
+
+  return shown === undefined ? undefined : shownText(shown);
 };
 
 const ODD_VALUES = [...NOT_STRINGS, "\uD800", "", -1];

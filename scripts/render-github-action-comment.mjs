@@ -149,30 +149,65 @@ const truncate = (text, maxLength) =>
 /** @type {(text: string) => string} */
 const escapeMarkdown = (text) =>
   text
-    .replaceAll("`", "'")
     .replaceAll(/&(?=#?\w+;)/gu, "&amp;")
     .replaceAll("<", "&lt;")
-    .replaceAll(/[\\*_~$|[\]]/gu, String.raw`\$&`);
+    .replaceAll(/[\\`*_~|[\]]/gu, String.raw`\$&`);
 
-// GitHub turns @user, @org/team, #123, GH-123 and bare URLs into mentions,
-// references and links everywhere except inside code. HTML entities and
-// backslash escapes do not stop it. GitHub's markdown API confirmed this.
-// So a message word that could become one is shown as inline code. Inside
-// code only a backtick still needs replacing. A table cell also splits on a
-// pipe inside code, and the backslash that stops it is shown anywhere else,
-// so only cell text escapes it.
+// GitHub reads these in the text that is left after markdown, so a backslash
+// or an HTML entity does not stop them, and only code does. Its markdown API
+// confirmed each one. A message word that holds one is shown as inline code.
 const WORD_SPLIT_RE = /(?<space>\s+)/u;
-const LINKABLE_WORD_RE = /[@#]|:\/\/|www\.|\bgh-\d/iu;
 
-// Markdown takes one space off each end when a code span has both, so such a
-// text gets one more.
+const GITHUB_SYNTAX = [
+  // @user, @org/team, #123, a@b.test, and math such as $A$ or $`A`$
+  /[@#$]/u,
+  /:\/\/|www\./iu,
+  // :bug:
+  /:[\w+-]+:/u,
+  // A commit of this repository
+  /\b[\da-f]{7,40}\b/u,
+  /gh-\d|cve-\d|ghsa-\w/iu,
+  // github.com/owner/repo/pull/1, with or without the host
+  /\/(?:pull|issues|discussions)\/\d/iu,
+];
+
+/** @type {(word: string) => boolean} */
+const isGithubSyntax = (word) => GITHUB_SYNTAX.some((re) => re.test(word));
+
+// Markdown opens no code span on a longer run of backticks than this, so a
+// run that needs a longer fence is shown as quotes.
+const MAX_FENCE_LENGTH = 80;
+
+/** @type {(run: string) => string} */
+const quoteLongRun = (run) =>
+  run.length < MAX_FENCE_LENGTH ? run : "'".repeat(run.length);
+
+/** @type {(text: string) => string} */
+const fenceFor = (text) => {
+  let longest = 0;
+
+  for (const [run] of text.matchAll(/`+/gu)) {
+    longest = Math.max(longest, run.length);
+  }
+
+  return "`".repeat(longest + 1);
+};
+
+// A backtick at either end would join the fence, so such a text is padded.
+// Markdown takes one space off each end when a code span has both, so a text
+// with its own space at both ends is padded too. A pipe is for the caller: a
+// table cell splits on one even inside code, and the backslash that stops it
+// is shown anywhere else.
 /** @type {(value: unknown) => string} */
 const codeSpan = (value) => {
-  const text = stripInvisible(value).replaceAll("`", "'") || " ";
+  const text = stripInvisible(value).replaceAll(/`+/gu, quoteLongRun) || " ";
 
-  return text.startsWith(" ") && text.endsWith(" ") && text.trim() !== ""
-    ? `\` ${text} \``
-    : `\`${text}\``;
+  const fence = fenceFor(text);
+
+  const needsPadding =
+    /^`|`$/u.test(text) || (/^ .* $/u.test(text) && text.trim() !== "");
+
+  return needsPadding ? `${fence} ${text} ${fence}` : fence + text + fence;
 };
 
 /** @type {(value: unknown) => string} */
@@ -183,9 +218,7 @@ const cellCodeSpan = (value) =>
 const proseWith = (toCode) => (value) =>
   stripInvisible(value)
     .split(WORD_SPLIT_RE)
-    .map((part) =>
-      LINKABLE_WORD_RE.test(part) ? toCode(part) : escapeMarkdown(part)
-    )
+    .map((part) => (isGithubSyntax(part) ? toCode(part) : escapeMarkdown(part)))
     .join("");
 
 export const sanitizeProse = proseWith(codeSpan);
