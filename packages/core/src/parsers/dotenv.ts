@@ -8,6 +8,8 @@
 // A malformed file stops Compose. The error names the line but never quotes
 // it, as a `.env` file holds secrets.
 
+import { ParseError } from "../errors";
+
 const COMMENT = "#";
 const EXPORT = "export";
 const EXPORT_PREFIX = /export[\t\n\f\r ]+/uy;
@@ -76,8 +78,12 @@ const withLiteralDollars = (value: string): string | undefined => {
 interface Cursor {
   text: string;
   at: number;
+  file: string;
   line: number;
 }
+
+const malformed = ({ file, line }: Cursor, problem: string): ParseError =>
+  new ParseError({ file, message: `line ${line}: ${problem}` });
 
 const countLines = (text: string, from: number, to: number): number => {
   let count = 0;
@@ -150,13 +156,13 @@ const readKey = (cursor: Cursor): Key => {
   const written = text.slice(cursor.at, end);
 
   if (!KEY_TEXT.test(written)) {
-    throw new Error(`line ${cursor.line}: unexpected character in a key`);
+    throw malformed(cursor, "unexpected character in a key");
   }
 
   const key = written.trimEnd();
 
   if (key.includes(" ")) {
-    throw new Error(`line ${cursor.line}: key cannot contain a space`);
+    throw malformed(cursor, "key cannot contain a space");
   }
 
   cursor.at = terminator === null ? end : end + 1;
@@ -207,7 +213,7 @@ const readQuoted = (cursor: Cursor, quote: string): string | undefined => {
   const quoted = quotedText(cursor.text, cursor.at);
 
   if (quoted === undefined) {
-    throw new Error(`line ${cursor.line}: unterminated quoted value`);
+    throw malformed(cursor, "unterminated quoted value");
   }
 
   cursor.line += countLines(cursor.text, cursor.at, quoted.end);
@@ -239,11 +245,15 @@ const readUnquoted = (cursor: Cursor): string | undefined => {
 /**
  * The variables a `.env` file sets, as Compose reads them for
  * interpolation. A value that depends on the caller's environment is left
- * out. Throws on a file Compose would refuse, without quoting it.
+ * out. Throws a ParseError on a file Compose would refuse, without quoting
+ * it.
  */
-export const parseDotEnv = (content: string): Map<string, string> => {
+export const parseDotEnv = (
+  content: string,
+  filepath = ".env"
+): Map<string, string> => {
   const values = new Map<string, string>();
-  const cursor: Cursor = { at: 0, line: 1, text: content };
+  const cursor: Cursor = { at: 0, file: filepath, line: 1, text: content };
 
   while (toStatement(cursor)) {
     const { inherited, key } = readKey(cursor);

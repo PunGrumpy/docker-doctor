@@ -39,7 +39,6 @@ describe("pin-image-version with COPY --from", () => {
     "COPY --from=0 /a /b",
     "COPY --from=nginx /a /b",
     "COPY nginx:latest /b",
-    "RUN --mount=type=bind,from=nginx:latest,target=/x true",
     "ADD --from=nginx:latest /a /b",
   ])("accepts %s", (instruction) => {
     expect(checkPin(`FROM alpine:3.20\n${instruction}\n`)).toHaveLength(0);

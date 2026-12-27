@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import { createIgnoreMatcher } from "../src/project-info/ignore";
+import { leastCpuMilliseconds } from "./cpu-time";
 
 // Recorded from the matcher before adjacent `**/` segments were collapsed,
 // then extended with the paths under a directory that a pattern's last
@@ -365,11 +366,11 @@ describe("createIgnoreMatcher", () => {
     const isIgnored = createIgnoreMatcher(["**/**/**/**/**/**/x/y/z"]);
     const path = `${"a/".repeat(10_000)}x/y/q`;
 
-    const start = performance.now();
-    const ignored = isIgnored(path);
+    const elapsed = leastCpuMilliseconds(() => {
+      expect(isIgnored(path)).toBe(false);
+    }, 50);
 
-    expect(performance.now() - start).toBeLessThan(50);
-    expect(ignored).toBe(false);
+    expect(elapsed).toBeLessThan(50);
   });
 
   test("repeated **/ segments still match a long path they cover", () => {

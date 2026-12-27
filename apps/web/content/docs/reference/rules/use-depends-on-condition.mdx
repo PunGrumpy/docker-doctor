@@ -6,7 +6,7 @@ description: >-
   docker compose depends_on doesn't wait for the database to be ready. Using condition: service_healthy to fix startup race conditions.
 ---
 
-Short-form `depends_on: [db]` controls start **order**, not readiness: Compose starts the app the instant the database _container_ exists — several seconds before the database inside it accepts connections. The app's first connection attempt fails, and you're in crash-loop-until-the-race-resolves territory. This rule flags short-form `depends_on` lists.
+Short-form `depends_on: [db]` controls start **order**, not readiness: Compose starts the app the instant the database _container_ exists — several seconds before the database inside it accepts connections. The app's first connection attempt fails, and you're in crash-loop-until-the-race-resolves territory. This rule flags short-form `depends_on` lists. A list whose entries all get a condition from the other file of an override pair passes, because Compose merges the two.
 
 ## What the rule catches
 

@@ -82,22 +82,6 @@ const readDirectiveBlock = (
   return block;
 };
 
-export const parseDockerfileDirectives = (
-  content: string
-): DockerfileDirectives => {
-  const lines = splitLines(content);
-  const skipped = lines[0]?.startsWith("#!") ? 1 : 0;
-
-  // BuildKit looks for `// syntax=` when no `# syntax=` names a frontend.
-  const syntax = ["#", "//"]
-    .flatMap((prefix) => readDirectiveBlock(lines, skipped, prefix))
-    .find((directive) => directive.key === "syntax");
-
-  return hasText(syntax?.value)
-    ? { syntax: { line: syntax.line, value: syntax.value } }
-    : {};
-};
-
 // Docker's own Dockerfile frontends. Any other may add instructions.
 export const DOCKERFILE_FRONTENDS: ReadonlySet<string> = new Set([
   "docker/dockerfile",
@@ -133,6 +117,32 @@ export const findEscapeDirectives = (
     0
   ).filter((directive) => directive.key === "escape");
 
+export const parseDockerfileDirectives = (
+  content: string
+): DockerfileDirectives => {
+  const lines = splitLines(content);
+  const skipped = lines[0]?.startsWith("#!") ? 1 : 0;
+
+  // BuildKit looks for `// syntax=` when no `# syntax=` names a frontend.
+  const syntax = ["#", "//"]
+    .flatMap((prefix) => readDirectiveBlock(lines, skipped, prefix))
+    .find((directive) => directive.key === "syntax");
+
+  const directives: DockerfileDirectives = {};
+
+  if (hasText(syntax?.value)) {
+    directives.syntax = { line: syntax.line, value: syntax.value };
+  }
+
+  const [first] = findEscapeDirectives(lines);
+
+  if (first?.value === BACKTICK_ESCAPE) {
+    directives.escape = first.value;
+  }
+
+  return directives;
+};
+
 // BuildKit accepts one escape directive, set to a backslash or a backtick,
 // and rejects any other Dockerfile, so this does too.
 export const getEscapeCharacter = (content: string, file: string): string => {
@@ -152,7 +162,7 @@ export const getEscapeCharacter = (content: string, file: string): string => {
   if (first.value !== DEFAULT_ESCAPE && first.value !== BACKTICK_ESCAPE) {
     throw new ParseError({
       file,
-      message: `Invalid escape directive on line ${first.line}: "${first.value}" is not a backslash or a backtick. BuildKit rejects this Dockerfile too.`,
+      message: `Invalid escape directive on line ${first.line}: the value is not a backslash or a backtick. BuildKit rejects this Dockerfile too.`,
     });
   }
 

@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { cleanPackageCache } from "../src/rules/image-size";
+import { cpuNow } from "./cpu-time";
 
 const check = (...lines: string[]) =>
   cleanPackageCache.check(parseDockerfile(lines.join("\n")), "Dockerfile");
@@ -115,11 +116,11 @@ describe("clean-package-cache on dnf, yum and microdnf", () => {
     ["quotes", `dnf ${"-'x' ".repeat(40_000)}`],
     ["spaces", `dnf install dnf clean${" ".repeat(200_000)}x`],
   ])("checks a 200,000 character line of %s in linear time", (_, command) => {
-    const start = performance.now();
+    const start = cpuNow();
     run(command);
 
     // The bound is loose because CI runners are slow. A quadratic scan of a
     // line this long takes several seconds.
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(cpuNow() - start).toBeLessThan(1000);
   });
 });

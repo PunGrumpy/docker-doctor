@@ -1,6 +1,6 @@
 import type { Diagnostic } from "./types/index";
 
-export interface ScoreBucket {
+interface ScoreBucket {
   readonly emoji: string;
   readonly label: string;
   readonly min: number;

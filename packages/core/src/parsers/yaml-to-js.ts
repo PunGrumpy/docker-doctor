@@ -1,28 +1,70 @@
-import type { Alias, Document, Node, Pair } from "yaml";
+import type {
+  Alias,
+  Document,
+  ErrorCode,
+  Node,
+  Pair,
+  YAMLMap,
+  YAMLSeq,
+} from "yaml";
 import {
-  Document as YamlDocument,
   isAlias,
+  isCollection,
   isMap,
   isNode,
   isPair,
   isScalar,
   isSeq,
   Scalar,
-  visit,
-  YAMLMap,
-  YAMLSeq,
+  YAMLParseError,
 } from "yaml";
+
+// The nodes and pairs of a document in the order they are written, each
+// collection before its items. yaml's `visit` copies the path to a node at
+// every node, which takes time quadratic in the depth of the document.
+export const nodesOf = function* nodesOf(
+  doc: Document
+): Generator<Node | Pair> {
+  const pending: unknown[] = [doc.contents];
+
+  while (pending.length > 0) {
+    const node = pending.pop();
+
+    if (isPair(node)) {
+      pending.push(node.value, node.key);
+      yield node;
+    } else if (isNode(node)) {
+      for (const item of isCollection(node) ? node.items.toReversed() : []) {
+        pending.push(item);
+      }
+
+      yield node;
+    }
+  }
+};
 
 // Each alias and the node it names: the last node before it with its anchor,
 // the node yaml's `Alias.resolve` finds. That method walks the document up
 // to the alias on every call. This map is built in one walk.
 export type AliasTargets = ReadonlyMap<Alias, Node>;
 
+/** The node itself, or the one it names when it is an alias. */
+export const resolveNode = (
+  node: Pair["key"],
+  targets: AliasTargets
+): Node | undefined => {
+  if (isAlias(node)) {
+    return targets.get(node);
+  }
+
+  return isNode(node) ? node : undefined;
+};
+
 export const findAliasTargets = (doc: Document): AliasTargets => {
   const targets = new Map<Alias, Node>();
   const anchored = new Map<string, Node>();
 
-  visit(doc, (_key, node) => {
+  for (const node of nodesOf(doc)) {
     if (isAlias(node)) {
       const target = anchored.get(node.source);
 
@@ -32,9 +74,20 @@ export const findAliasTargets = (doc: Document): AliasTargets => {
     } else if (isNode(node) && node.anchor !== undefined) {
       anchored.set(node.anchor, node);
     }
-  });
+  }
 
   return targets;
+};
+
+/** An error at a node, which the parser reports with its line and column. */
+export const nodeError = (
+  node: Node | null,
+  code: ErrorCode,
+  message: string
+): YAMLParseError => {
+  const [start, end] = node?.range ?? [0, 0];
+
+  return new YAMLParseError([start, end], code, message);
 };
 
 const MERGE_KEY = "<<";
@@ -56,36 +109,16 @@ export const isMergeKey = (key: unknown): key is Scalar => {
   return isPlain && value === MERGE_KEY;
 };
 
-// A scalar's value in the core schema with Compose's two tags, a `Date` or
-// bytes from the timestamp and binary tags yaml always knows, or the symbol of
-// a `<<` key.
-type YamlScalar =
-  | string
-  | number
-  | boolean
-  | bigint
-  | symbol
-  | null
-  | Date
-  | Uint8Array;
+// A scalar's value in the core schema with the parser's tags, a `Date` from
+// the timestamp tag yaml always knows, or the symbol of a `<<` key.
+type YamlScalar = string | number | boolean | bigint | symbol | null | Date;
 
-export type YamlValue =
-  | YamlScalar
-  | YamlValue[]
-  | YamlObject
-  | Set<YamlValue>
-  | Map<YamlValue, YamlValue>;
+export type YamlValue = YamlScalar | YamlValue[] | YamlObject;
 
-export interface YamlObject {
+interface YamlObject {
   [name: string]: YamlValue;
   [name: symbol]: YamlValue;
 }
-
-// yaml builds a mapping with this tag as a `Set` of its keys, and a sequence
-// with the other as a `Map`. A document whose tag does not resolve has errors,
-// which the parser refuses before it builds.
-const SET_TAG = "tag:yaml.org,2002:set";
-const ORDERED_MAP_TAG = "tag:yaml.org,2002:omap";
 
 const SCALAR_TYPES = new Set([
   "string",
@@ -97,46 +130,15 @@ const SCALAR_TYPES = new Set([
 
 // Every value yaml resolves a scalar to with the parser's options.
 const isYamlScalar = (value: unknown): value is YamlScalar =>
-  value === null ||
-  SCALAR_TYPES.has(typeof value) ||
-  value instanceof Date ||
-  value instanceof Uint8Array;
+  value === null || SCALAR_TYPES.has(typeof value) || value instanceof Date;
 
-const isIterable = (
-  value: YamlValue
-): value is Extract<YamlValue, Iterable<unknown>> =>
-  typeof value === "string" ||
-  (typeof value === "object" && value !== null && Symbol.iterator in value);
-
-// The [key, value] pair a destructuring loop takes from a merged set's
-// member. A member of one character leaves the value undefined, as in yaml.
-const memberEntry = (member: YamlValue): [YamlValue, YamlValue] => {
-  if (!isIterable(member)) {
-    throw new TypeError("A merged set holds a member that is not iterable");
-  }
-
-  const [key, value] = member;
-
-  return [key, value];
-};
-
-const isSymbol = (value: YamlValue): value is symbol =>
+const isSymbol = (value: YamlScalar): value is symbol =>
   typeof value === "symbol";
 
-const isScalarValue = (value: YamlValue): value is YamlScalar =>
-  value === null || typeof value !== "object";
-
-// The property name JavaScript makes of any value, as yaml's merge does when
-// it copies a key into an object. A collection key gets the engine's own
-// name for it, "[object Object]" for a mapping.
-const toPropertyKey = (key: YamlValue): PropertyKey => {
-  if (key === null) {
-    return "null";
-  }
-
-  // oxlint-disable-next-line typescript/no-base-to-string -- the engine's default name is the one yaml gives
-  return isSymbol(key) ? key : String(key);
-};
+// The property name JavaScript makes of a key, as yaml's merge does when it
+// copies the key into an object.
+const toPropertyKey = (key: YamlScalar): PropertyKey =>
+  isSymbol(key) ? key : String(key);
 
 const setProperty = (map: YamlObject, name: PropertyKey, value: YamlValue) => {
   Object.defineProperty(map, name, {
@@ -147,57 +149,36 @@ const setProperty = (map: YamlObject, name: PropertyKey, value: YamlValue) => {
   });
 };
 
-const scalarName = (value: YamlScalar): string =>
-  value === null ? "" : String(value);
-
-const TRAILING_NEWLINE = /\n$/u;
-
-// yaml names a property after a collection key with the key's flow YAML,
-// written without the key's own anchor, tag and comments. Compose refuses
-// such keys, and this keeps the names yaml gives them.
-const collectionKeyText = (key: YAMLMap | YAMLSeq, doc: Document): string => {
-  const probe = new YamlDocument();
-
-  probe.contents = isMap(key)
-    ? Object.assign(new YAMLMap(), { items: key.items })
-    : Object.assign(new YAMLSeq(), { items: key.items });
-  const directives = doc.directives?.clone();
-
-  if (directives !== undefined) {
-    directives.docEnd = false;
+// yaml's `toJS()` returns a scalar's value as its tag resolved it.
+const scalarValue = ({ value }: Scalar): YamlScalar => {
+  if (!isYamlScalar(value)) {
+    throw new TypeError("A YAML scalar holds a value of an unknown type");
   }
 
-  probe.directives = directives;
-  probe.schema = doc.schema;
-
-  return probe
-    .toString({
-      collectionStyle: "flow",
-      directives: false,
-      verifyAliasOrder: false,
-    })
-    .replace(TRAILING_NEWLINE, "");
+  return value;
 };
 
-const nodeOrNull = (pair: Pair, side: "key" | "value"): Node | null => {
+export const nodeOrNull = (pair: Pair, side: "key" | "value"): Node | null => {
   const node = pair[side];
 
   return isNode(node) ? node : null;
 };
 
+// yaml names a property after the key's value, or after the alias when that
+// stands for a `Date`.
+const propertyName = (key: Node | null, value: YamlScalar): string =>
+  isAlias(key) && value instanceof Date ? `*${key.source}` : String(value);
+
 class YamlBuilder {
   // One value per container, registered before it is filled, so an alias
   // inside its own anchor shares the value as yaml's does.
   readonly #built = new Map<Node, YamlValue>();
-  readonly #doc: Document;
   // The entries each merged mapping adds, keyed by each key's value, in
   // yaml's order.
-  readonly #merged = new Map<YAMLMap, Map<YamlValue, YamlValue>>();
-  readonly #merging = new Set<YAMLMap>();
+  readonly #merged = new Map<YAMLMap, Map<YamlScalar, YamlValue>>();
   readonly #targets: AliasTargets;
 
-  constructor(doc: Document, targets: AliasTargets) {
-    this.#doc = doc;
+  constructor(targets: AliasTargets) {
     this.#targets = targets;
   }
 
@@ -210,13 +191,8 @@ class YamlBuilder {
       return this.build(this.#target(node));
     }
 
-    // yaml's `toJS()` returns a scalar's value as its tag resolved it.
     if (isScalar(node)) {
-      if (!isYamlScalar(node.value)) {
-        throw new TypeError("A YAML scalar holds a value of an unknown type");
-      }
-
-      return node.value;
+      return scalarValue(node);
     }
 
     const built = this.#built.get(node);
@@ -226,13 +202,7 @@ class YamlBuilder {
     }
 
     if (isSeq(node)) {
-      return node.tag === ORDERED_MAP_TAG
-        ? this.#buildOrderedMap(node)
-        : this.#buildSeq(node);
-    }
-
-    if (node.tag === SET_TAG) {
-      return this.#buildSet(node);
+      return this.#buildSeq(node);
     }
 
     const map: YamlObject = {};
@@ -250,8 +220,10 @@ class YamlBuilder {
     const target = this.#targets.get(alias);
 
     if (target === undefined) {
-      throw new ReferenceError(
-        `Unresolved alias (the anchor must be set before the alias): ${alias.source}`
+      throw nodeError(
+        alias,
+        "BAD_ALIAS",
+        "Unresolved alias (the anchor must be set before the alias)"
       );
     }
 
@@ -263,67 +235,44 @@ class YamlBuilder {
 
     this.#built.set(node, seq);
 
-    // yaml reads a pair in a flow sequence, as in `[a: 1]`, as a mapping.
-    // Only the pairs tag keeps an item as a pair, and yaml builds it as a
-    // mapping of its own.
     for (const item of node.items) {
-      if (isPair(item)) {
-        const map: YamlObject = {};
-
-        this.#addPair(map, item);
-        seq.push(map);
-      } else {
-        seq.push(this.build(isNode(item) ? item : null));
-      }
+      seq.push(this.build(isNode(item) ? item : null));
     }
 
     return seq;
   }
 
-  // yaml's reading of an ordered map. It merges nothing, so `<<` stays a
-  // symbol key.
-  #buildOrderedMap(node: YAMLSeq): Map<YamlValue, YamlValue> {
-    const map = new Map<YamlValue, YamlValue>();
+  // yaml names a property after a key of any kind. Compose refuses a key that
+  // is a list, a mapping or null, and so does this.
+  #buildKey(key: Node | null): NonNullable<YamlScalar> {
+    const value = this.#keyValue(key);
 
-    this.#built.set(node, map);
-
-    for (const item of node.items) {
-      if (isPair(item)) {
-        const key = this.build(nodeOrNull(item, "key"));
-        const value = this.build(nodeOrNull(item, "value"));
-
-        if (map.has(key)) {
-          throw new Error("Ordered maps must not include duplicate keys");
-        }
-
-        map.set(key, value);
-      }
+    if (value === null) {
+      throw nodeError(
+        key,
+        "NON_STRING_KEY",
+        "A mapping key must not be empty or null"
+      );
     }
 
-    return map;
+    return value;
   }
 
-  // yaml builds a set as it builds a mapping, into a `Set` that takes only
-  // the keys.
-  #buildSet(node: YAMLMap): Set<YamlValue> {
-    const built = this.#built.get(node);
+  #keyValue(key: Node | null): YamlScalar {
+    const node = isAlias(key) ? this.#target(key) : key;
 
-    if (built instanceof Set) {
-      return built;
+    if (isCollection(node)) {
+      throw nodeError(
+        key,
+        "NON_STRING_KEY",
+        "A mapping key must not be a list or a mapping"
+      );
     }
 
-    const set = new Set<YamlValue>();
-
-    this.#built.set(node, set);
-
-    for (const pair of node.items) {
-      this.#addPair(set, pair);
-    }
-
-    return set;
+    return isScalar(node) ? scalarValue(node) : null;
   }
 
-  #addPair(map: YamlObject | Set<YamlValue>, pair: Pair) {
+  #addPair(map: YamlObject, pair: Pair) {
     if (isMergeKey(pair.key)) {
       this.#mergeInto(map, nodeOrNull(pair, "value"));
 
@@ -331,47 +280,23 @@ class YamlBuilder {
     }
 
     const key = nodeOrNull(pair, "key");
+    const value = this.#buildKey(key);
 
-    if (map instanceof Set) {
-      map.add(this.build(key));
-
-      return;
-    }
-
-    const name = this.#propertyName(key, this.build(key));
-
-    setProperty(map, name, this.build(nodeOrNull(pair, "value")));
-  }
-
-  #propertyName(key: Node | null, value: YamlValue): string {
-    if (isScalarValue(value)) {
-      return scalarName(value);
-    }
-
-    if (isAlias(key)) {
-      return `*${key.source}`;
-    }
-
-    // yaml names a scalar key holding a `Date` or bytes with the value's own
-    // `toString`.
-    if (value instanceof Date || value instanceof Uint8Array) {
-      return String(value);
-    }
-
-    return isMap(key) || isSeq(key) ? collectionKeyText(key, this.#doc) : "";
+    setProperty(
+      map,
+      propertyName(key, value),
+      this.build(nodeOrNull(pair, "value"))
+    );
   }
 
   // The YAML 1.1 merge rule as yaml applies it: each source adds the keys the
   // map does not hold yet, earlier sources first.
-  #mergeInto(
-    map: YamlObject | Map<YamlValue, YamlValue> | Set<YamlValue>,
-    value: Node | null
-  ) {
-    const source = isAlias(value) ? this.#targets.get(value) : value;
+  #mergeInto(map: YamlObject | Map<YamlScalar, YamlValue>, value: Node | null) {
+    const source = resolveNode(value, this.#targets);
     const sources = isSeq(source) ? source.items : [source];
 
     for (const item of sources) {
-      const mapping = isAlias(item) ? this.#targets.get(item) : item;
+      const mapping = resolveNode(item, this.#targets);
 
       if (!isMap(mapping)) {
         throw new Error("Merge sources must be maps or map aliases");
@@ -382,8 +307,6 @@ class YamlBuilder {
           if (!map.has(key)) {
             map.set(key, entry);
           }
-        } else if (map instanceof Set) {
-          map.add(key);
         } else if (!Object.hasOwn(map, toPropertyKey(key))) {
           setProperty(map, toPropertyKey(key), entry);
         }
@@ -392,42 +315,45 @@ class YamlBuilder {
   }
 
   // yaml reads a merged mapping into a `Map` keyed by each key's value, and
-  // copies those keys, not the property names the mapping has on its own. It
-  // reads a merged set as a `Set`, and its loop over the entries takes each
-  // member apart as a [key, value] pair.
-  #mergedEntries(mapping: YAMLMap): Iterable<[YamlValue, YamlValue]> {
-    if (mapping.tag === SET_TAG) {
-      return [...this.#buildSet(mapping)].map(memberEntry);
-    }
-
+  // copies those keys, not the property names the mapping has on its own. An
+  // alias or a `!!binary` key can repeat a key. yaml and go-yaml v4 then take the
+  // last one, also in a mapping that is not merged. go-yaml v3 takes the first one
+  // here, so the file has two meanings.
+  #mergedEntries(mapping: YAMLMap): Map<YamlScalar, YamlValue> {
     const known = this.#merged.get(mapping);
 
     if (known !== undefined) {
       return known;
     }
 
-    // yaml reads the mapping again at every merge. A merge reached while the
-    // same mapping is being read sees the values built so far, so it is read
-    // again here too, and only a finished reading is kept.
-    const isReread = this.#merging.has(mapping);
-    const entries = new Map<YamlValue, YamlValue>();
-
-    this.#merging.add(mapping);
+    const entries = new Map<YamlScalar, YamlValue>();
+    const own = new Set<YamlScalar>();
 
     for (const pair of mapping.items) {
       if (isMergeKey(pair.key)) {
         this.#mergeInto(entries, nodeOrNull(pair, "value"));
       } else {
-        const key = this.build(nodeOrNull(pair, "key"));
+        const node = nodeOrNull(pair, "key");
+        const key = this.#keyValue(node);
 
-        entries.set(key, this.build(nodeOrNull(pair, "value")));
+        if (own.has(key)) {
+          throw nodeError(
+            node,
+            "DUPLICATE_KEY",
+            "Versions of Compose differ in the value they take for a key that a merged mapping sets twice"
+          );
+        }
+
+        own.add(key);
+
+        // Compose leaves an entry with a null key out of a merge.
+        if (key !== null) {
+          entries.set(key, this.build(nodeOrNull(pair, "value")));
+        }
       }
     }
 
-    if (!isReread) {
-      this.#merging.delete(mapping);
-      this.#merged.set(mapping, entries);
-    }
+    this.#merged.set(mapping, entries);
 
     return entries;
   }
@@ -435,8 +361,9 @@ class YamlBuilder {
 
 /**
  * The document as yaml's `toJS()` builds it, with each alias bound through
- * `targets`. A merged mapping is read once and its keys copied at each merge,
- * so the cost grows with the written nodes and the merged keys.
+ * `targets`. A key that is a list or a mapping is refused. A merged mapping is
+ * read once and its keys copied at each merge, so the cost grows with the
+ * written nodes and the merged keys.
  */
 export const toJsValue = (doc: Document, targets: AliasTargets): YamlValue =>
-  new YamlBuilder(doc, targets).build(doc.contents);
+  new YamlBuilder(targets).build(doc.contents);
