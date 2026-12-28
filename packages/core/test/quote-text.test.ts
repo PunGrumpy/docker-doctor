@@ -144,6 +144,11 @@ describe("an ignore comment in the report", () => {
 
 const LENGTH = 200_000;
 
+const LONG_NAMES = Array.from(
+  { length: 2000 },
+  (_, index) => `${"a b".repeat(33)}${index}`
+);
+
 describe("a long text is judged in linear time", () => {
   test.each([
     "a",
@@ -179,6 +184,38 @@ describe("a long text is judged in linear time", () => {
       showNames(text);
       quoteCommand(text);
     }, 3000);
+
+    expect(milliseconds).toBeLessThan(3000);
+  });
+
+  test.each<[string, () => void]>([
+    [
+      "a mount of signs only",
+      () => {
+        quoteBehind("/".repeat(LENGTH), "/".repeat(LENGTH + 1));
+      },
+    ],
+    [
+      "a name that many messages quote",
+      () => {
+        for (let index = 0; index < 60; index += 1) {
+          showText("a ".repeat(LENGTH));
+        }
+      },
+    ],
+    [
+      "many names that many messages quote",
+      () => {
+        for (let index = 0; index < 30; index += 1) {
+          for (const name of LONG_NAMES) {
+            quotePart(name, name);
+            showText(name);
+          }
+        }
+      },
+    ],
+  ])("of %s", (_name, quote) => {
+    const milliseconds = leastCpuMilliseconds(quote, 3000);
 
     expect(milliseconds).toBeLessThan(3000);
   });

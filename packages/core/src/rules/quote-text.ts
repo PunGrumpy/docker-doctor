@@ -1,3 +1,4 @@
+import { includesText } from "../text";
 import { isPairName } from "./connection-secrets";
 import {
   findInstructionSecrets,
@@ -251,13 +252,25 @@ const LONG_RUN_RE = /[A-Za-z\d]{16}/u;
 const isPlainWord = (text: string): boolean =>
   WHOLE_WORD_RE.test(text) && !LONG_RUN_RE.test(text);
 
+// Many rules quote the same name.
+const masks = new Map<string, string>();
+
 /**
  * A text of the scanned file as a message or a hint may show it. These leave the
  * machine in the JSON report, a pull request comment or a prompt, so each text goes
  * through here, or through one of the functions below.
  */
-export const showText = (text: string): string =>
-  isPlainWord(text) ? text : show(text, findEntrySecrets);
+export const showText = (text: string): string => {
+  if (isPlainWord(text)) {
+    return text;
+  }
+
+  const masked = masks.get(text) ?? show(text, findEntrySecrets);
+
+  masks.set(text, masked);
+
+  return masked;
+};
 
 /** The same in quotes. */
 export const quoteText = (text: string): string => `'${showText(text)}'`;
@@ -267,7 +280,7 @@ const HIDDEN = `'${REDACTED}'`;
 // A part of a text has lost what stood in front of it, so it shows no more than that
 // text shows of it.
 const isShownIn = (whole: string, part: string): boolean =>
-  whole === part || showText(whole).includes(showText(part));
+  whole === part || includesText(showText(whole), showText(part));
 
 /** The same for a part of a text, as `text` says it, such as one word of `FROM`. */
 export const quotePart = (part: string, whole: string, text = part): string =>
