@@ -828,8 +828,21 @@ const giveTerminalBack = async (): Promise<void> => {
   await questionTerminal?.close();
 };
 
+interface RunningInstall {
+  // Set by a signal. Ends the process.
+  end: (() => void) | null;
+  readonly stop: AbortController;
+}
+
+// Set while agents get the skill. A signal then waits until the run has said
+// which of them have it.
+let runningInstall: RunningInstall | null = null;
+
 const endWith = (end: () => void): void => {
-  if (questionTerminal === null) {
+  if (runningInstall !== null) {
+    runningInstall.end ??= end;
+    runningInstall.stop.abort();
+  } else if (questionTerminal === null) {
     end();
   } else {
     void questionTerminal.leave(end);
@@ -1273,15 +1286,25 @@ program
       return;
     }
 
+    // A global install writes nothing in the project.
+    const projectRoot =
+      options.global === true ? homedir() : currentDirectory();
+
+    const running: RunningInstall = { end: null, stop: new AbortController() };
+    runningInstall = running;
+
     const result = await skills.installSkillForAgents(agents, {
       global: options.global,
-      // A global install writes nothing in the project.
-      projectRoot: options.global === true ? homedir() : currentDirectory(),
+      projectRoot,
+      signal: running.stop.signal,
     });
+
+    runningInstall = null;
 
     if (!result) {
       console.error("Failed to install the skill.");
       process.exitCode = 1;
+      running.end?.();
 
       return;
     }
@@ -1298,6 +1321,16 @@ program
       );
     }
 
+    for (const { agent, isBegun } of result.stopped) {
+      const state = isBegun
+        ? "stopped while its skill was being written. Run the install again"
+        : "not installed, because the command was stopped first";
+
+      console.error(
+        `  ${chalk.yellow("⚠")} ${skills.agentDisplayName(agent)}: ${state}`
+      );
+    }
+
     if (result.installed.length > 0) {
       const scope = options.global === true ? "any project" : "this project";
       console.log(
@@ -1306,6 +1339,7 @@ program
     }
 
     process.exitCode = result.failed.length > 0 ? 1 : 0;
+    running.end?.();
   });
 
 const rules = program

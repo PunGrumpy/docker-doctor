@@ -1,6 +1,8 @@
+import { once } from "node:events";
 import fs from "node:fs";
 import fsPromises from "node:fs/promises";
 import path from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 
 import type { SkillAgentType } from "agent-install";
 import {
@@ -59,7 +61,27 @@ interface InstallOptions {
 interface SkillInstallResult {
   failed: { agent: SkillAgentType; error: string }[];
   installed: { agent: SkillAgentType; path: string }[];
+  // The agents that `signal` cut off, in turn. `isBegun` is set for the one
+  // whose skill was being written.
+  stopped: { agent: SkillAgentType; isBegun: boolean }[];
 }
+
+interface InstallRequest extends InstallOptions {
+  // Ends the installs after the one that runs.
+  signal?: AbortSignal;
+}
+
+// One install takes milliseconds, so it can end first. A folder on a network
+// that does not answer must not keep a person from leaving.
+const LAST_INSTALL_MS = 1000;
+
+const untilTimeUp = async (signal: AbortSignal): Promise<null> => {
+  if (!signal.aborted) {
+    await once(signal, "abort");
+  }
+
+  return await sleep(LAST_INSTALL_MS, null);
+};
 
 const skillDirectory = (
   agent: SkillAgentType,
@@ -192,7 +214,7 @@ const installSkill = async (
 // Returns null when the bundled skill is missing.
 export const installSkillForAgents = async (
   agents: SkillAgentType[],
-  options: InstallOptions
+  { signal, ...options }: InstallRequest
 ): Promise<SkillInstallResult | null> => {
   const source = getSkillSourceDirectory();
 
@@ -203,24 +225,56 @@ export const installSkillForAgents = async (
   // Several agents share one directory, which is written once.
   const installs = new Map<string, Promise<void>>();
 
+  const begun = new Set<SkillAgentType>();
+  const timeUp = signal === undefined ? null : untilTimeUp(signal);
+
   const installFor = async (
     agent: SkillAgentType
-  ): Promise<SkillInstallResult> => {
+  ): Promise<SkillInstallResult | null> => {
     try {
       const target = skillDirectory(agent, options);
+      let install = installs.get(target);
 
-      const install =
-        installs.get(target) ?? installSkill(agent, source, options);
+      if (install === undefined) {
+        if (signal?.aborted === true) {
+          return null;
+        }
 
-      installs.set(target, install);
+        install = installSkill(agent, source, options);
+        installs.set(target, install);
+      }
+
+      begun.add(agent);
       await install;
 
-      return { failed: [], installed: [{ agent, path: target }] };
+      return { failed: [], installed: [{ agent, path: target }], stopped: [] };
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
 
-      return { failed: [{ agent, error: message }], installed: [] };
+      return {
+        failed: [{ agent, error: message }],
+        installed: [],
+        stopped: [],
+      };
     }
+  };
+
+  const installOrStop = async (
+    agent: SkillAgentType
+  ): Promise<SkillInstallResult> => {
+    const install = installFor(agent);
+
+    const result = await (timeUp === null
+      ? install
+      : Promise.race([install, timeUp]));
+
+    return (
+      result ?? {
+        failed: [],
+        installed: [],
+        stopped: [{ agent, isBegun: begun.has(agent) }],
+      }
+    );
   };
 
   // One at a time, because a link can lead two agents to one directory.
@@ -233,7 +287,7 @@ export const installSkillForAgents = async (
       return [];
     }
 
-    return [await installFor(agent), ...(await installInTurn(later))];
+    return [await installOrStop(agent), ...(await installInTurn(later))];
   };
 
   const attempts = await installInTurn([...new Set(agents)]);
@@ -241,5 +295,6 @@ export const installSkillForAgents = async (
   return {
     failed: attempts.flatMap(({ failed }) => failed),
     installed: attempts.flatMap(({ installed }) => installed),
+    stopped: attempts.flatMap(({ stopped }) => stopped),
   };
 };
