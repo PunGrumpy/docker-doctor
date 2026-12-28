@@ -31,6 +31,11 @@ const [
 const seed = readWholeNumber(seedText);
 const inputs = readWholeNumber(inputsText);
 const start = readWholeNumber(startText);
+const end = readWholeNumber(String(start + inputs));
+
+if (before === "" || after === "") {
+  throw new Error("Name two packages/core folders");
+}
 
 interface Ignores {
   createIgnoreMatcher: typeof createIgnoreMatcher;
@@ -71,24 +76,28 @@ const load = async (folder: string): Promise<Core> => {
 
 const DOCKERFILE_RE = /(?:^|\/)Dockerfile$/u;
 
-const attempt = <T>(work: () => T): T | null => {
-  try {
-    return work();
-  } catch {
-    return null;
-  }
-};
-
-/** The findings of a scan, as `rule file:line`. */
+/** The findings of a scan, as `rule file:line`, and `threw error file`. */
 const scanProject = (core: Core, project: Project): string[] => {
   const projectFiles = Object.keys(project);
-  const dotenv = attempt(() => core.parseDotEnv(project[".env"] ?? ""));
+  const thrown: string[] = [];
+
+  const attempt = <T>(file: string, work: () => T): T | null => {
+    try {
+      return work();
+    } catch (error) {
+      thrown.push(`threw ${error instanceof Error ? error.name : ""} ${file}`);
+
+      return null;
+    }
+  };
+
+  const dotenv = attempt(".env", () => core.parseDotEnv(project[".env"] ?? ""));
 
   const dockerfiles = new Map(
     projectFiles
       .filter((file) => DOCKERFILE_RE.test(file))
       .flatMap((file) => {
-        const read = attempt(() => ({
+        const read = attempt(file, () => ({
           directives: core.parseDockerfileDirectives(project[file]),
           instructions: core.parseDockerfile(project[file], file),
         }));
@@ -100,7 +109,7 @@ const scanProject = (core: Core, project: Project): string[] => {
   const sources = projectFiles
     .filter((file) => file.endsWith(".yaml"))
     .flatMap((file) => {
-      const read = attempt(() => ({
+      const read = attempt(file, () => ({
         compose: core.readComposeFile(project[file], file),
         dotenv: dotenv ?? undefined,
         file,
@@ -127,10 +136,24 @@ const scanProject = (core: Core, project: Project): string[] => {
   ];
 
   return [
-    ...new Set(
-      findings.map(({ file, line, rule }) => `${rule} ${file}:${line}`)
-    ),
+    ...thrown,
+    ...findings.map(({ file, line, rule }) => `${rule} ${file}:${line}`),
   ];
+};
+
+/** What `found` has more often than `other`. */
+const subtract = (found: string[], other: string[]): string[] => {
+  const rest = [...other];
+
+  return found.filter((finding) => {
+    const at = rest.indexOf(finding);
+
+    if (at !== -1) {
+      rest.splice(at, 1);
+    }
+
+    return at === -1;
+  });
 };
 
 interface Group {
@@ -156,12 +179,10 @@ const compare = (
   [left, right]: readonly [string[], string[]],
   input: string
 ): void => {
-  for (const [side, found, other] of [
-    ["lost", left, new Set(right)],
-    ["gained", right, new Set(left)],
+  for (const [side, only] of [
+    ["lost", subtract(left, right)],
+    ["gained", subtract(right, left)],
   ] as const) {
-    const only = found.filter((finding) => !other.has(finding));
-
     for (const rule of new Set(
       only.map((finding) => finding.split(" ", 1)[0])
     )) {
@@ -176,7 +197,7 @@ const compare = (
 
 const [first, second] = await Promise.all([load(before), load(after)]);
 
-for (let index = start; index < start + inputs; index += 1) {
+for (let index = start; index < end; index += 1) {
   for (const [aim, generate] of Object.entries(PROJECTS)) {
     const project = generate(createRandom(seed, index));
 
