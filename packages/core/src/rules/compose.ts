@@ -240,7 +240,7 @@ const namesOrdinaryService = (
 // The service sets no healthcheck, or turns the image's HEALTHCHECK off with
 // `disable: true` or `test: ["NONE"]`. A service that `extends` another may
 // inherit one, so it is left out.
-const definesNoHealthcheck = (config: ComposeValue): boolean => {
+export const definesNoHealthcheck = (config: ComposeValue): boolean => {
   if (composeField(config, "extends") !== undefined) {
     return false;
   }

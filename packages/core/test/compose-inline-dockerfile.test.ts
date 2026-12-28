@@ -210,6 +210,61 @@ describe("the rules of dockerfile_inline", () => {
   });
 });
 
+describe("the healthcheck of a service that builds inline text", () => {
+  const text = `FROM a:1\nUSER 1000\nCMD ["a"]`;
+  const FOUND = ["require-healthcheck:5"];
+
+  const found = (settings: string): string[] =>
+    scan(service(text, settings)).filter((entry) =>
+      entry.startsWith("require-healthcheck")
+    );
+
+  test.each([
+    `    healthcheck: { test: ["CMD", "a"] }\n`,
+    "    healthcheck:\n      test: curl -f http://localhost\n",
+  ])("stands in for one in the text: %p", (settings) => {
+    expect(found(settings)).toEqual([]);
+  });
+
+  test.each([
+    "",
+    "    healthcheck:\n",
+    "    healthcheck:\n      test:\n",
+    "    healthcheck: { interval: 5s }\n",
+    `    healthcheck: { test: ["NONE"] }\n`,
+    `    healthcheck: { disable: true, test: ["CMD", "a"] }\n`,
+  ])("does not with %p", (settings) => {
+    expect(found(settings)).toEqual(FOUND);
+  });
+
+  test("counts for its own service alone", () => {
+    const [, ...second] = service(text).split("\n");
+
+    const both = [
+      service(text, `    healthcheck: { test: ["CMD", "a"] }`),
+      second.join("\n").replace("web:", "worker:"),
+    ].join("\n");
+
+    expect(
+      scan(both).filter((entry) => entry.startsWith("require-healthcheck"))
+    ).toEqual(["require-healthcheck:12"]);
+  });
+
+  test("counts when an override adds it", () => {
+    const override = `services:
+  web:
+    healthcheck:
+      test: ["CMD", "a"]
+`;
+
+    expect(
+      findings({ "compose.override.yaml": override, [FILE]: service(text) })
+        .map(short)
+        .filter((entry) => entry.startsWith("require-healthcheck"))
+    ).toEqual([]);
+  });
+});
+
 const only = (rules: string[], yaml: string, env?: string): string[] =>
   scan(yaml, { env }).filter((found) => rules.includes(found.split(":")[0]));
 
