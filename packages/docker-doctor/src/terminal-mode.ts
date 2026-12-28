@@ -6,12 +6,7 @@ import type {
 import fs from "node:fs";
 
 /** Runs `stty` on the terminal. Gives what it prints, or null if it fails. */
-export type RunStty = (
-  args: readonly string[],
-  // Leave it to the kernel to stop the call when a shell has the terminal by
-  // now. It then finishes once the command goes on.
-  mayBeStopped: boolean
-) => string | null;
+export type RunStty = (args: readonly string[]) => string | null;
 
 // Says nothing of `isig`, so the signals stay on or off, as they were found.
 const KEYS_ONE_BY_ONE = [
@@ -31,7 +26,7 @@ const STTY_FILES = ["/usr/bin/stty", "/bin/stty"];
 
 const STTY_MS = 500;
 
-export const runStty: RunStty = (args, mayBeStopped) => {
+export const runStty: RunStty = (args) => {
   const stty = STTY_FILES.find((file) => fs.existsSync(file));
 
   if (stty === undefined) {
@@ -40,9 +35,11 @@ export const runStty: RunStty = (args, mayBeStopped) => {
 
   const options: Pick<SpawnOptions, "detached"> &
     SpawnSyncOptionsWithStringEncoding = {
-    // In a session of its own no key of the terminal ends it half way. Node
-    // takes this option here as well, but its types do not say so.
-    detached: !mayBeStopped,
+    // In a session of its own no key of the terminal can end or stop it. Node
+    // waits for the start of a child without a time limit, so one that Ctrl-Z
+    // stopped there would freeze the CLI. Node takes this option here as well,
+    // but its types do not say so.
+    detached: true,
     encoding: "utf-8",
     killSignal: "SIGKILL",
     // Its stdin is the stdout of this process, which is the same terminal. Node
@@ -86,9 +83,9 @@ export class TerminalMode {
 
   hold(): void {
     if (this.#canSignal) {
-      this.#found ??= this.#stty(["-g"], false)?.trim() ?? null;
+      this.#found ??= this.#stty(["-g"])?.trim() ?? null;
 
-      if (this.#found !== null && this.#stty(KEYS_ONE_BY_ONE, false) !== null) {
+      if (this.#found !== null && this.#stty(KEYS_ONE_BY_ONE) !== null) {
         return;
       }
 
@@ -104,7 +101,7 @@ export class TerminalMode {
   }
 
   /** Says whether the terminal is as it was found. */
-  release(mayBeStopped = false): boolean {
+  release(): boolean {
     if (this.#found === null) {
       this.#setRawMode(false);
 
@@ -113,12 +110,12 @@ export class TerminalMode {
 
     const found = [this.#found];
 
-    if (this.#stty(found, mayBeStopped) !== null) {
+    if (this.#stty(found) !== null) {
       return true;
     }
 
     // It worked before, so the machine may be slow. Node cannot help, because
     // it does not know the mode that `stty` found.
-    return this.#stty(found, mayBeStopped) !== null;
+    return this.#stty(found) !== null;
   }
 }

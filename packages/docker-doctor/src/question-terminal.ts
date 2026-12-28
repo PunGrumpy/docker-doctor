@@ -387,7 +387,7 @@ export class QuestionTerminal {
 
   // Ctrl-C ends a script around the command at once, and Ctrl-Z stops it. The
   // shell then has the terminal in a mode of its own, which has to stay.
-  readonly #letGo = (mayBeStopped = false): void => {
+  readonly #letGo = (): void => {
     if (!this.#isMarkingPastes) {
       return;
     }
@@ -395,7 +395,7 @@ export class QuestionTerminal {
     this.#isMarkingPastes = false;
 
     if (this.#io.host.isInForeground()) {
-      if (this.#isReading && !this.#mode.release(mayBeStopped)) {
+      if (this.#isReading && !this.#mode.release()) {
         this.#io.output.write(`\n  ${NOT_SET_BACK}\n`);
       }
 
@@ -839,7 +839,7 @@ export class QuestionTerminal {
       return;
     }
 
-    this.#letGo(true);
+    this.#letGo();
     // Ctrl-Z can have stopped a program around it first, such as npm. With a
     // quick `fg` this one is told to go on before it stops.
     await wait(0);

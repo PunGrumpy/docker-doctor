@@ -659,7 +659,7 @@ describe("6. a terminal that is not in the state it was put in", () => {
     expect(fake.state.wasStopped).toBe(false);
   });
 
-  // The kernel stopped it while it gave the terminal back.
+  // A program around it stopped first, and `fg` came before it stopped itself.
   test("a command that already went on is not stopped again", async () => {
     const { answer, fake } = await openConfirm();
     let stops = 0;

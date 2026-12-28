@@ -1279,6 +1279,7 @@ describe("stty", () => {
     ["fails", "exit 1"],
     ["fails to set the mode", `[ $# -gt 1 ] && exit 1; exec stty "$@"`],
     ["hangs", "exec sleep 60"],
+    ["is stopped at once", "kill -STOP $$"],
   ])(
     "that %s leaves Ctrl-C to the CLI, which ends alone",
     async (_name, stty) => {
@@ -1291,6 +1292,31 @@ describe("stty", () => {
 
       expect(output).toContain("next after 130");
       expect(output).toContain("same mode");
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test.each([
+    ["hangs", "exec sleep 60"],
+    ["is stopped at once", "kill -STOP $$"],
+  ])(
+    "that %s when it sets the mode back does not keep Ctrl-Z from the job",
+    async (_name, hang) => {
+      const { output } = await runInTempProject(
+        [`set -m; node "$CLI" .; echo "stopped $?"; fg; echo "ended $?"`],
+        [
+          { keys: ["\u001A"], when: WORKFLOW_PROMPT },
+          { ...CTRL_C, when: /stopped \d+/u },
+        ],
+        { CLI },
+        {
+          program: ["bash", "-c"],
+          stty: `case "$*" in *icanon* | -g) exec stty "$@" ;; esac; ${hang}`,
+        }
+      );
+
+      expect(output).toContain(`stopped ${128 + os.constants.signals.SIGTSTP}`);
+      expect(output).toContain("ended 130");
     },
     TEST_TIMEOUT_MS
   );
@@ -1391,6 +1417,68 @@ describe("Ctrl-Z at a question", () => {
 
       expect(output).toContain(`stopped ${128 + os.constants.signals.SIGTSTP}`);
       expect(output).toContain("ended 130");
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  // The second one can come at any point of the stop. Only a shell that a
+  // person types in ignores it when it comes after that.
+  test(
+    "brings the shell back each time it is pressed twice",
+    async () => {
+      const PROMPT = "ready> ";
+      const QUESTION = "Add Docker Doctor to GitHub Actions?";
+      const gaps = [1, 2, 3, 2, 1, 2, 3, 2, 1, 2];
+      let output = "";
+      let answered = 0;
+      let next = PROMPT;
+      let seen = 0;
+      let command = `node "$CLI" .`;
+
+      const proc = Bun.spawn(["bash", "--norc", "--noprofile", "-i"], {
+        cwd: fixture("with-error"),
+        env: { ...BASE_ENV, ...STILL_ENV, CLI, HISTFILE: "", PS1: PROMPT },
+        killSignal: "SIGKILL",
+        terminal: {
+          cols: TERMINAL_COLUMNS,
+          data: (terminal, data) => {
+            output += decoder.decode(data, { stream: true });
+
+            const queries = [...output.matchAll(CURSOR_QUERY)].slice(answered);
+            answered += queries.length;
+
+            for (const { groups } of queries) {
+              terminal.write(`${ESCAPE}[${groups?.place}R`);
+            }
+
+            if (output.split(next).length - 1 <= seen) {
+              return;
+            }
+
+            if (next === QUESTION) {
+              // By then the replies are read, and the stop begins at once.
+              sendLate(terminal, "\u001A", 100);
+              sendLate(terminal, "\u001A", 100 + (gaps.shift() ?? 0));
+              next = PROMPT;
+            } else {
+              // Ctrl-U clears the line, which can hold the second Ctrl-Z.
+              sendLate(terminal, `\u0015${command}\r`, 20);
+              command =
+                gaps.length > 1 ? "fg" : `kill -9 %1; exec sh -c "exit 7"`;
+              next = QUESTION;
+            }
+
+            seen = output.split(next).length - 1;
+          },
+          rows: TERMINAL_ROWS,
+        },
+        timeout: RUN_TIMEOUT_MS,
+      });
+
+      const exitCode = await proc.exited;
+      proc.terminal?.close();
+
+      expect({ exitCode, gaps }).toEqual({ exitCode: 7, gaps: [] });
     },
     TEST_TIMEOUT_MS
   );
