@@ -350,6 +350,8 @@ interface Course {
   readonly world: World;
 }
 
+const REPLY = new RegExp(`${ESCAPE}\\[\\d+;\\d+R`, "u");
+
 const NEVER_REPEATS = new Set<BotEvent["kind"]>(["resize", "signal"]);
 
 const leftovers = (fake: FakeTerminal): string[] => [
@@ -478,6 +480,7 @@ const runBot = async (
   const { events, readSize, scanLength, world } = course;
   const fake = createFakeTerminal(course);
   const terminal = new QuestionTerminal(fake.io);
+  fake.exitThrough(terminal);
   const player = createPlayer(fake, readSize);
   const wrong: string[] = [];
   const progress = { done: false };
@@ -501,8 +504,12 @@ const runBot = async (
   await player.play(events.slice(scanLength));
   await player.finish();
   await pressUntil(fake, isDone, lastKeys, 8);
-  // It waits this long for replies that never come.
-  await fake.passTime(1000);
+  // It waits this long for replies that never come, and only then does what
+  // Ctrl-Z asked for. The question is still there after that.
+  await fake.passTime(3000);
+  await fake.readAll(readSize);
+  await pressUntil(fake, isDone, lastKeys, 8);
+  await fake.passTime(3000);
   await settle();
 
   if (!isDone()) {
@@ -510,6 +517,15 @@ const runBot = async (
   }
 
   wrong.push(...leftovers(fake));
+
+  // Nobody reads what comes after the input was closed, and a reply that was
+  // pasted is not one of the terminal.
+  if (
+    REPLY.test(fake.leftForTheShell()) &&
+    !events.some(({ kind }) => kind === "close" || kind === "forge")
+  ) {
+    wrong.push("the shell gets a reply");
+  }
 
   if (progress.done && fake.listeners() > 0) {
     wrong.push("the terminal is still read");

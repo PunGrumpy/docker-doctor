@@ -91,6 +91,8 @@ export interface OpenQuestion {
   readonly takesTurns: boolean;
 }
 
+type KeySignal = "SIGINT" | "SIGQUIT" | "SIGTSTP";
+
 interface CurrentQuestion {
   // Enter was pressed. It counts once the terminal has answered this query and
   // sent nothing in between, because a paste would have gone on.
@@ -126,12 +128,15 @@ const NOTHING_TYPED: TerminalRead = {
   typedBeforeAnswer: false,
 };
 
-const FIRST_REPLY_MS = 3000;
-const LAST_REPLIES_MS = 1000;
+// For the first reply, and for the last ones before the shell gets the terminal
+// back. So a line that is fast enough to get a question leaves nothing behind.
+const REPLY_MS = 3000;
 
 const INTERRUPT = "\u0003";
 const QUIT = "\u001C";
 const SUSPEND = "\u001A";
+
+const INTERRUPTED_EXIT_CODE = 130;
 
 const FALLBACK_COLUMNS = 80;
 const FALLBACK_ROWS = 24;
@@ -216,6 +221,12 @@ export class QuestionTerminal {
   #ending: PromptClosedError | null = null;
   // Nothing comes from the terminal any more.
   #isGone = false;
+  // It did not answer the last query in the time it had.
+  #isSilent = false;
+  // The command exits once the last replies are read.
+  #isLeaving = false;
+  // From when Ctrl-Z is pressed until the command goes on again.
+  #stopped: ReturnType<typeof Promise.withResolvers<null>> | null = null;
   // The line that is being typed cannot be an answer any more.
   #lineOpen = false;
   // The queries the terminal has not answered yet, oldest first.
@@ -258,12 +269,15 @@ export class QuestionTerminal {
   async open(question: OpenQuestion): Promise<void> {
     await this.#waitUntil(
       () => this.#ending !== null || this.#answered > 0,
-      FIRST_REPLY_MS
+      REPLY_MS
     );
 
-    if (this.#answered === 0) {
+    if (this.#ending === null && this.#answered === 0) {
+      this.#isSilent = true;
       this.#end(new PromptClosedError(NO_REPLY));
     }
+
+    await this.goOn();
 
     if (this.#ending !== null) {
       throw this.#ending;
@@ -292,14 +306,29 @@ export class QuestionTerminal {
     await promise;
   }
 
+  /**
+   * Never resolves once the command is about to exit, so that it prints and
+   * asks nothing more while the last replies are read. After Ctrl-Z it resolves
+   * when the command goes on.
+   */
+  async goOn(): Promise<void> {
+    await this.#stopped?.promise;
+
+    if (this.#isLeaving) {
+      await Promise.withResolvers<null>().promise;
+    }
+  }
+
   /** Gives the terminal back, as it was found. */
   async close(): Promise<void> {
-    // A reply that comes after the exit would show up in the shell.
-    if (this.#answered > 0) {
-      await this.#waitUntil(
-        () => this.#isGone || this.#waiting.length === 0,
-        LAST_REPLIES_MS
-      );
+    await this.goOn();
+    await this.#readReplies();
+
+    // Ctrl-C or Ctrl-Z came meanwhile, and it asks again after Ctrl-Z.
+    if (this.#isLeaving || this.#stopped !== null || !this.#hasReplies()) {
+      await this.close();
+
+      return;
     }
 
     this.#letGo();
@@ -313,6 +342,13 @@ export class QuestionTerminal {
     for (const [event, listener] of this.#hostListeners) {
       this.#io.host.removeListener(event, listener);
     }
+  }
+
+  /** Exits once the last replies are read. */
+  async exit(code: number): Promise<void> {
+    this.#isLeaving = true;
+    await this.#readReplies();
+    this.#io.host.exit(code);
   }
 
   readonly #letGo = (): void => {
@@ -344,6 +380,7 @@ export class QuestionTerminal {
       rowsOf(this.#io.output) * columns - CELLS_THAT_LOOK_LIKE_KEYS;
 
     this.#lastAsked += 1;
+    this.#isSilent = false;
 
     if (places < 2) {
       this.#io.output.write(drawn);
@@ -398,7 +435,31 @@ export class QuestionTerminal {
     return true;
   }
 
-  // Ends at the latest when the time is up, whatever is read meanwhile. Both
+  // Whether there is no reply left to wait for.
+  #hasReplies(): boolean {
+    return this.#isGone || this.#isSilent || this.#waiting.length === 0;
+  }
+
+  // A reply that comes later would show up in the shell.
+  async #readReplies(): Promise<void> {
+    const asked = this.#lastAsked;
+
+    await this.#waitUntil(() => this.#hasReplies(), REPLY_MS);
+
+    if (this.#lastAsked === asked) {
+      this.#isSilent = this.#waiting.length > 0;
+    }
+  }
+
+  #takeReplies(read: TerminalRead): void {
+    const forged = read.replies.filter((reply) => !this.#takeReply(reply));
+
+    if (forged.length > 0 && !this.#isLeaving) {
+      this.#endForged();
+    }
+  }
+
+  // Ends at the latest when the time is up, whatever is read meanwhile. All
   // callers then do less, never more.
   async #waitUntil(isDone: () => boolean, milliseconds: number): Promise<void> {
     let isLate = false;
@@ -449,48 +510,68 @@ export class QuestionTerminal {
     this.#end(new PromptClosedError(WRONG_REPLY));
   }
 
-  #interrupt(): void {
+  // Raw mode keeps the terminal from sending signals by itself. 0 is the whole
+  // foreground group, as it is for the terminal.
+  #signalGroup(signal: NodeJS.Signals): void {
+    this.#io.host.kill(0, signal);
+  }
+
+  // The others in the group may end at once, and then the shell has the
+  // terminal. So it is given back first.
+  async #interrupt(signal: KeySignal): Promise<void> {
+    this.#isLeaving = true;
+    await this.#readReplies();
     this.#letGo();
 
     if (this.#current !== null) {
       this.#io.output.write("\n");
     }
 
-    this.#endInput();
-    this.#io.host.exit(130);
+    if (signal === "SIGINT") {
+      this.#io.host.exit(INTERRUPTED_EXIT_CODE);
+    } else {
+      this.#signalGroup(signal);
+    }
   }
 
-  // Raw mode keeps the terminal from sending these signals by itself.
-  #actOnControl(control: string): boolean {
-    if (control.includes(INTERRUPT)) {
-      this.#interrupt();
+  async #stop(): Promise<void> {
+    const stopped = Promise.withResolvers<null>();
+    this.#stopped = stopped;
+    await this.#readReplies();
 
-      return true;
+    // Another signal can have stopped it meanwhile.
+    if (this.#stopped === stopped && !this.#isLeaving) {
+      this.#signalGroup("SIGTSTP");
+    }
+  }
+
+  // Which signal the terminal would send for what was typed.
+  #signalFor(control: string): KeySignal | null {
+    if (control.includes(INTERRUPT)) {
+      return "SIGINT";
     }
 
     if (!this.#io.host.hasJobControl) {
-      return false;
+      return null;
     }
 
-    for (const [key, signal] of [
-      [QUIT, "SIGQUIT"],
-      [SUSPEND, "SIGTSTP"],
-    ] as const) {
-      if (control.includes(key)) {
-        // 0 is the whole foreground group, as it is for the terminal.
-        this.#io.host.kill(0, signal);
-
-        return true;
-      }
+    if (control.includes(QUIT)) {
+      return "SIGQUIT";
     }
 
-    return false;
+    return control.includes(SUSPEND) ? "SIGTSTP" : null;
   }
 
   readonly #read = (chunk: Buffer | string): void => {
     const text = String(chunk);
     const read = this.#reads.parse(text);
     this.#wakeWaiting();
+
+    if (this.#isLeaving || this.#stopped !== null) {
+      this.#takeReplies(read);
+
+      return;
+    }
 
     if (this.#holdsEscape) {
       this.#holdsEscape = false;
@@ -503,7 +584,17 @@ export class QuestionTerminal {
     // A terminal that never closes a paste must not lock the person in.
     const control = new Set(text).size === 1 && read.pasted ? text : read.typed;
 
-    if (this.#actOnControl(control)) {
+    const signal = this.#signalFor(control);
+
+    if (signal !== null) {
+      this.#takeReplies(read);
+
+      if (signal === "SIGTSTP") {
+        void this.#stop();
+      } else {
+        void this.#interrupt(signal);
+      }
+
       return;
     }
 
@@ -519,12 +610,7 @@ export class QuestionTerminal {
       this.#drop(read);
     }
 
-    const forged = read.replies.filter((reply) => !this.#takeReply(reply));
-
-    if (forged.length > 0) {
-      this.#endForged();
-    }
-
+    this.#takeReplies(read);
     this.#confirm();
 
     if (!isDropped && read.typed !== "") {
@@ -702,6 +788,9 @@ export class QuestionTerminal {
   // The shell had the terminal in between. Replies and the end of a paste may
   // have gone to it.
   #takeBack(how: "draw" | "redraw"): void {
+    this.#stopped?.resolve(null);
+    this.#stopped = null;
+
     if (this.#isGone) {
       return;
     }

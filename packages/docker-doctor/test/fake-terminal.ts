@@ -1,7 +1,7 @@
 import { setImmediate as nextTurn } from "node:timers/promises";
 
 import { createRandom } from "../../core/test/random";
-import type { TerminalIO } from "../src/question-terminal";
+import type { QuestionTerminal, TerminalIO } from "../src/question-terminal";
 
 const ESCAPE = String.fromCodePoint(0x1b);
 const PASTE_START = `${ESCAPE}[200~`;
@@ -344,9 +344,18 @@ export const createFakeTerminal = ({
     },
   };
 
-  signals.on("SIGTERM", () => {
-    exit(143);
-  });
+  // What cli.ts does with the signals.
+  const exitThrough = (terminal: Pick<QuestionTerminal, "exit">): void => {
+    for (const [name, code] of [
+      ["SIGINT", 130],
+      ["SIGQUIT", 131],
+      ["SIGTERM", 143],
+    ] as const) {
+      signals.on(name, () => {
+        void terminal.exit(code);
+      });
+    }
+  };
 
   const sendInput = (event: string, chunk = ""): void => {
     for (const listener of input.of(event)) {
@@ -419,8 +428,11 @@ export const createFakeTerminal = ({
       );
     },
     drawnFrom,
+    exitThrough,
     hit,
     io,
+    /** What the next command would read. */
+    leftForTheShell: () => received,
     listeners: () => input.of("data").length,
     /** Lets time go by. Nothing else here takes any. */
     passTime: async (milliseconds: number): Promise<void> => {

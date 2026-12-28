@@ -31,6 +31,7 @@ type FakeOptions = Parameters<typeof createFakeTerminal>[0];
 const start = async (options?: FakeOptions) => {
   const fake = createFakeTerminal(options);
   const terminal = new QuestionTerminal(fake.io);
+  fake.exitThrough(terminal);
   await fake.readAll();
 
   return { fake, terminal };
@@ -690,6 +691,7 @@ describe("6. a terminal that is not in the state it was put in", () => {
     const { fake } = await openConfirm();
 
     fake.signal("SIGTERM");
+    await settle();
 
     expect(fake.state).toMatchObject({ ...UNTOUCHED, exitCode: 143 });
   });
@@ -931,7 +933,7 @@ describe("no answer", () => {
     await fake.readAll();
     await fake.hit("\u0003");
 
-    expect(answer.value).toBeInstanceOf(PromptClosedError);
+    expect(answer.value).toBe(NOT_YET);
     expect(fake.state).toMatchObject({ ...UNTOUCHED, exitCode: 130 });
   });
 
@@ -985,12 +987,12 @@ describe("no answer", () => {
     await fake.hit("n", ENTER);
     const end = follow(terminal.close());
 
-    await fake.passTime(600);
+    await fake.passTime(2000);
     await fake.hit("x");
 
     expect(end.value).toBe(NOT_YET);
 
-    await fake.passTime(600);
+    await fake.passTime(1000);
 
     expect(end.value).toBeUndefined();
   });
@@ -1006,6 +1008,151 @@ describe("no answer", () => {
 
     expect(end.value).toBeUndefined();
     expect(fake.state).toMatchObject(UNTOUCHED);
+  });
+});
+
+// The first query is out, and the terminal has not got it yet.
+const startSlow = async () => {
+  const fake = createFakeTerminal();
+  fake.state.holdsOutput = true;
+  const terminal = new QuestionTerminal(fake.io);
+  fake.exitThrough(terminal);
+  const kills: string[] = [];
+  const { kill } = fake.io.host;
+
+  fake.io.host.kill = (pid, signal) => {
+    kills.push(signal);
+    kill(pid, signal);
+  };
+
+  await settle();
+
+  return { fake, kills, terminal };
+};
+
+describe("a reply that is still on its way", () => {
+  // Every way out of a run, and what is left to do when it is taken.
+  const EXITS: [string, (run: Awaited<ReturnType<typeof start>>) => void][] = [
+    [
+      "the end of the run",
+      ({ terminal }) => {
+        void terminal.close();
+      },
+    ],
+    [
+      "Ctrl-C",
+      ({ fake }) => {
+        fake.press("\u0003");
+      },
+    ],
+    [
+      "Ctrl-\\",
+      ({ fake }) => {
+        fake.press("\u001C");
+      },
+    ],
+    [
+      "Ctrl-Z",
+      ({ fake }) => {
+        fake.press("\u001A");
+      },
+    ],
+    [
+      "SIGTERM",
+      ({ fake }) => {
+        fake.signal("SIGTERM");
+      },
+    ],
+  ];
+
+  test.each(EXITS)(
+    "is read before %s gives the terminal back",
+    async (_name, leave) => {
+      const run = await startSlow();
+      const { fake, kills } = run;
+      leave(run);
+      await fake.readAll();
+
+      expect(fake.state).toMatchObject({ exitCode: null, rawMode: true });
+      expect(kills).toEqual([]);
+
+      const left: string[] = [];
+      const { setRawMode } = fake.io.input;
+
+      fake.io.input.setRawMode = (mode) => {
+        left.push(fake.leftForTheShell());
+        setRawMode?.(mode);
+      };
+
+      fake.showHeld();
+      await fake.readAll();
+
+      expect(fake.asked.length).toBeGreaterThan(1);
+      expect(left[0]).toBe("");
+    }
+  );
+
+  test.each(EXITS)(
+    "holds up %s for 3 seconds at most",
+    async (_name, leave) => {
+      const run = await startSlow();
+      const { fake } = run;
+      let releases = 0;
+      const { setRawMode } = fake.io.input;
+
+      fake.io.input.setRawMode = (mode) => {
+        releases += mode ? 0 : 1;
+        setRawMode?.(mode);
+      };
+
+      leave(run);
+      await fake.readAll();
+      await fake.passTime(2999);
+
+      expect(releases).toBe(0);
+
+      await fake.passTime(1);
+
+      expect(releases).toBeGreaterThan(0);
+    }
+  );
+
+  test("is not waited for again when the terminal never answered", async () => {
+    const fake = createFakeTerminal({ answersQueries: false });
+    const terminal = new QuestionTerminal(fake.io);
+    const answer = follow(askConfirm("Launch?", terminal));
+    await fake.passTime(3000);
+
+    expect(answer.value).toBeInstanceOf(PromptClosedError);
+
+    const end = follow(terminal.close());
+    await settle();
+
+    expect(end.value).toBeUndefined();
+  });
+
+  test("keeps a run that is about to exit from asking anything", async () => {
+    const { fake, terminal } = await startSlow();
+    fake.press("\u0003");
+    await fake.readAll();
+    const answer = follow(askConfirm("Launch?", terminal));
+    const end = follow(terminal.close());
+    fake.showHeld();
+    await fake.readAll();
+
+    expect(answer.value).toBe(NOT_YET);
+    expect(end.value).toBe(NOT_YET);
+    expect(fake.screen()).not.toContain("Launch?");
+    expect(fake.state).toMatchObject({ ...UNTOUCHED, exitCode: 130 });
+  });
+
+  test("that comes in one read with Ctrl-C is read too", async () => {
+    const { fake } = await startSlow();
+    fake.press("\u0003");
+    fake.showHeld();
+    await fake.readAll();
+
+    expect(fake.state).toMatchObject({ ...UNTOUCHED, exitCode: 130 });
   });
 });
 

@@ -703,6 +703,182 @@ describe("a run in the background", () => {
   );
 });
 
+// Twice the time that a link takes for one way.
+const ROUND_TRIP_MS = 200;
+const FIRST_QUERY = `${ESCAPE}[6n`;
+const NEXT_READS = /next reads/u;
+
+// What is left in the terminal, once a late reply had the time to come.
+const READ_WHAT_IS_LEFT = `echo "next reads"; IFS= read -r left; printf "left [%s]\\n" "$left" | cat -v`;
+
+const sendLate = (
+  terminal: Bun.Terminal,
+  text: string,
+  milliseconds: number
+): void => {
+  setTimeout(() => {
+    if (!terminal.closed) {
+      terminal.write(text);
+    }
+  }, milliseconds);
+};
+
+interface ShellRun {
+  readonly script: string;
+  // Sent before the CLI starts.
+  readonly typedAhead?: string;
+  readonly whenAsked?: (project: string, terminal?: Bun.Terminal) => void;
+}
+
+// Runs a script that calls `docker-doctor` over a slow link, in a project with
+// one Dockerfile and next to an empty folder.
+const runInShell = async ({ script, typedAhead, whenAsked }: ShellRun) => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-shell-"));
+
+  try {
+    const project = path.join(temp, "project");
+
+    for (const name of ["empty", "home"]) {
+      fs.mkdirSync(path.join(temp, name));
+    }
+
+    fs.cpSync(fixture("with-error"), project, { recursive: true });
+
+    let output = "";
+    let answered = 0;
+    let hasAsked = false;
+    let isNextReady = false;
+    const ended = Promise.withResolvers<null>();
+
+    const proc = Bun.spawn(
+      ["sh", "-c", `docker_doctor() { node "$CLI" "$@"; }\n${script}`],
+      {
+        cwd: project,
+        env: {
+          ...BASE_ENV,
+          ...STILL_ENV,
+          CLI,
+          HOME: path.join(temp, "home"),
+          TERM: "xterm-256color",
+        },
+        terminal: {
+          cols: TERMINAL_COLUMNS,
+          data: (terminal, data) => {
+            output += decoder.decode(data, { stream: true });
+
+            const queries = [...output.matchAll(CURSOR_QUERY)].slice(answered);
+            answered += queries.length;
+
+            sendLate(
+              terminal,
+              queries
+                .map(({ groups }) => `${ESCAPE}[${groups?.place}R`)
+                .join(""),
+              ROUND_TRIP_MS
+            );
+
+            if (!hasAsked && output.includes(FIRST_QUERY)) {
+              hasAsked = true;
+              whenAsked?.(project, terminal);
+            }
+
+            if (!isNextReady && NEXT_READS.test(output)) {
+              isNextReady = true;
+              sendLate(terminal, "\r", ROUND_TRIP_MS * 2);
+            }
+          },
+          exit: () => {
+            ended.resolve(null);
+          },
+          rows: TERMINAL_ROWS,
+        },
+        timeout: RUN_TIMEOUT_MS,
+      }
+    );
+
+    if (typedAhead !== undefined) {
+      proc.terminal?.write(typedAhead);
+    }
+
+    await proc.exited;
+    await ended.promise;
+    proc.terminal?.close();
+
+    return { output };
+  } finally {
+    fs.rmSync(temp, { force: true, recursive: true });
+  }
+};
+
+describe("a run that has nothing to ask", () => {
+  test.each([
+    ["a wrong folder", "../nope"],
+    ["a config that is not there", ". --config nope.json"],
+    ["a report that is not there", ". --baseline nope.json"],
+    ["a folder with nothing to scan", "../empty"],
+    ["an unknown flag", "--nope"],
+    ["rules list", "rules list"],
+    ["install --agent", "install --agent nope"],
+  ])(
+    "%s leaves the terminal and what was typed ahead alone",
+    async (_name, args) => {
+      const { output } = await runInShell({
+        script: `docker_doctor ${args}; IFS= read -r next; echo "next reads [$next]"`,
+        typedAhead: "echo next\r",
+      });
+
+      expect(output).toContain("next reads [echo next]");
+      expect(output).not.toContain(FIRST_QUERY);
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
+describe("a reply that comes 200 ms late", () => {
+  test.each([
+    ["\u0003", 130],
+    ["\u001C", 131],
+  ])(
+    "does not reach the shell after %j",
+    async (key, code) => {
+      const { output } = await runInShell({
+        // The shell lives on, as the one that a person types in does.
+        script: `trap : INT QUIT; docker_doctor .; echo "code $?"; ${READ_WHAT_IS_LEFT}`,
+        whenAsked: (_project, terminal) => {
+          terminal?.write(key);
+        },
+      });
+
+      expect(output).toContain(`code ${code}`);
+      expect(output).toContain("left []");
+      expect(output).not.toMatch(WORKFLOW_PROMPT);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test.each([
+    ["SIGHUP", 129],
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ] as const)(
+    "does not reach the shell after %s",
+    async (signal, code) => {
+      const { output } = await runInShell({
+        script: `sh -c 'echo $$ > pid.txt; exec node "$CLI" .'; echo "code $?"; ${READ_WHAT_IS_LEFT}`,
+        whenAsked: (project) => {
+          const pid = fs.readFileSync(path.join(project, "pid.txt"), "utf-8");
+          process.kill(Number(pid), signal);
+        },
+      });
+
+      expect(output).toContain(`code ${code}`);
+      expect(output).toContain("left []");
+      expect(output).not.toMatch(WORKFLOW_PROMPT);
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
 describe("a rough hand at the questions", () => {
   test(
     "10 kB pasted at the first question writes nothing and starts no agent",

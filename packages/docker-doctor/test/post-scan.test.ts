@@ -65,6 +65,7 @@ const start = async (rootDir = "/home/someone/shop", answersQueries = true) => {
   };
 
   const terminal = new QuestionTerminal(fake.io);
+  fake.exitThrough(terminal);
   await fake.readAll();
 
   const run = async (): Promise<void> => {

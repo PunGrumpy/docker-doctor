@@ -550,11 +550,6 @@ const isInteractive = (): boolean =>
 const canAskQuestions = (): boolean =>
   isInteractive() && !isCI() && isInForeground();
 
-const terminalForQuestions = (
-  hasQuestions: boolean
-): QuestionTerminal | null =>
-  hasQuestions && canAskQuestions() ? new QuestionTerminal() : null;
-
 const writeTerminalReport = async (
   scan: ScanOutcome,
   { label, score }: { label: string; score: number },
@@ -817,6 +812,35 @@ const findScanTargetProblem = async (
   return null;
 };
 
+// Set once a run may ask something.
+let questionTerminal: QuestionTerminal | null = null;
+
+// Changes the terminal and takes what is typed. A run that ends before it has
+// something to ask never calls this, and leaves the input to the next command.
+const takeTerminal = (hasQuestions: boolean): QuestionTerminal | null => {
+  questionTerminal =
+    hasQuestions && canAskQuestions() ? new QuestionTerminal() : null;
+
+  return questionTerminal;
+};
+
+const giveTerminalBack = async (): Promise<void> => {
+  await questionTerminal?.close();
+};
+
+// After a Ctrl-C this never resolves, and the run exits meanwhile.
+const goOnUnlessExiting = async (): Promise<void> => {
+  await questionTerminal?.goOn();
+};
+
+const exitWith = (exitCode: number): void => {
+  if (questionTerminal === null) {
+    process.exit(exitCode);
+  }
+
+  void questionTerminal.exit(exitCode);
+};
+
 // A signal that ends the process by itself runs no exit handler, and those
 // give the terminal its cursor back.
 const exitOnSignals = (): void => {
@@ -827,7 +851,7 @@ const exitOnSignals = (): void => {
     ["SIGTERM", 143],
   ] as const) {
     process.on(signal, () => {
-      process.exit(exitCode);
+      exitWith(exitCode);
     });
   }
 };
@@ -917,8 +941,6 @@ program
 
     process.on("exit", restoreCursor);
     exitOnSignals();
-
-    const terminal = terminalForQuestions(!isSilent);
 
     const rootDir = resolveFromHere(dir);
 
@@ -1018,6 +1040,8 @@ program
         const scannedFileCount =
           project.dockerfiles.length + project.composeFiles.length;
 
+        const terminal = takeTerminal(!isSilent && scannedFileCount > 0);
+
         const engine = await runRulesEngine(
           rootDir,
           project,
@@ -1030,6 +1054,8 @@ program
           // --no-config turns both off.
           options.config !== false
         );
+
+        await goOnUnlessExiting();
 
         const { analyzedFileCount, failures } = engine;
 
@@ -1104,7 +1130,7 @@ program
       // --json report) must still be allowed to flush.
       process.exitCode = 1;
     } finally {
-      await terminal?.close();
+      await giveTerminalBack();
     }
   });
 
@@ -1118,8 +1144,7 @@ const CURATED_INSTALL_AGENTS: SkillAgentType[] = [
 ];
 
 const resolveInstallAgents = async (
-  requested: string[] | undefined,
-  terminal: QuestionTerminal | null
+  requested: string[] | undefined
 ): Promise<SkillAgentType[] | null> => {
   const {
     agentDisplayName,
@@ -1151,6 +1176,8 @@ const resolveInstallAgents = async (
 
     return requested.filter((agent) => isSkillAgentType(agent));
   }
+
+  const terminal = takeTerminal(true);
 
   if (terminal === null) {
     console.error(
@@ -1211,13 +1238,10 @@ program
   .action(async (options: { agent?: string[]; global?: boolean }) => {
     exitOnSignals();
 
-    const terminal = terminalForQuestions(options.agent === undefined);
-
     const skills = await loadSkillInstall();
     const source = skills.getSkillSourceDirectory();
 
     if (source === null) {
-      await terminal?.close();
       console.error(
         "Bundled skill not found — this looks like a broken installation."
       );
@@ -1226,8 +1250,8 @@ program
       return;
     }
 
-    const agents = await resolveInstallAgents(options.agent, terminal);
-    await terminal?.close();
+    const agents = await resolveInstallAgents(options.agent);
+    await giveTerminalBack();
 
     if (agents === null) {
       process.exitCode = 1;
