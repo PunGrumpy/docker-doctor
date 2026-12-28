@@ -10,6 +10,10 @@ import { cn } from "@/lib/utils";
 
 const BAR_STAGGER_MS = 40;
 
+// Rows past this one start with it. In a table of 500, the last bar would wait
+// 20 seconds.
+const LAST_STAGGERED_ROW = 20;
+
 const plural = (count: number, noun: string): string =>
   `${count} ${noun}${count === 1 ? "" : "s"}`;
 
@@ -63,7 +67,9 @@ const Row = ({
           // The axis footer repeats these columns so the bars share one
           // 0-100 track. Below sm the bar and score drop to a second row.
           "grid grid-cols-[minmax(0,1fr)_2.5rem] items-center gap-x-3 gap-y-2.5 px-4 py-3 sm:grid-cols-[minmax(0,19rem)_minmax(0,1fr)_2.5rem] sm:gap-y-0",
-          "hover:bg-muted/40 transition-[background-color] duration-150 ease-[var(--ease-out)]"
+          // The card clips a ring drawn outside the row.
+          "focus-visible:ring-offset-0 focus-visible:ring-inset",
+          "hover:bg-muted/40 active:bg-muted/70 transition-[background-color] duration-150 ease-[var(--ease-out)]"
         )}
         href={`${entry.githubUrl}/tree/${entry.commitSha}`}
         onBlur={onDeactivate}
@@ -79,7 +85,10 @@ const Row = ({
       >
         <div className="col-span-2 col-start-1 row-start-1 flex min-w-0 items-center gap-2.5 sm:col-span-1">
           <span className="text-muted-foreground shrink-0 text-[13px] tabular-nums">
-            <span aria-hidden="true" className="inline-block w-5 text-right">
+            <span
+              aria-hidden="true"
+              className="inline-block min-w-5 text-right"
+            >
               {rank}
             </span>
             <span aria-hidden="true" className="inline-block w-2 text-left">
@@ -97,9 +106,7 @@ const Row = ({
             width={20}
           />
           <span className="min-w-0">
-            <span className="text-foreground block truncate text-sm">
-              {entry.name}
-            </span>
+            <span className="text-foreground block text-sm">{entry.name}</span>
             <span className="text-muted-foreground mt-0.5 block text-xs tabular-nums">
               {formatFiles(entry)}
               <span className="sr-only"> ({formatFilesDetail(entry)})</span>
@@ -120,7 +127,7 @@ const Row = ({
           <div
             className="bar-grow h-full rounded-full"
             style={{
-              animationDelay: `${index * BAR_STAGGER_MS}ms`,
+              animationDelay: `${Math.min(index, LAST_STAGGERED_ROW) * BAR_STAGGER_MS}ms`,
               backgroundColor: scoreData.color,
               width: `${entry.score}%`,
             }}

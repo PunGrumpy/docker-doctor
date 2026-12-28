@@ -157,7 +157,7 @@ export const Code = ({ className, ...props }: ComponentProps<"code">) => (
       // Reset the inline-code chip when this `code` is the child of a `pre`
       // (a fenced/highlighted block) so shiki's own token colors show
       // through untouched.
-      "in-[pre]:font-inherit in-[pre]:rounded-none in-[pre]:bg-transparent in-[pre]:p-0 in-[pre]:text-inherit",
+      "in-[pre]:font-inherit in-[pre]:rounded-none in-[pre]:bg-transparent in-[pre]:p-0 in-[pre]:text-[length:inherit] in-[pre]:text-inherit",
       className
     )}
     {...props}
@@ -184,7 +184,7 @@ export const Pre = ({
       ) : null}
       <pre
         className={cn(
-          "overflow-x-auto py-3.5 ps-4 pe-12 font-mono text-[13px] leading-[1.6]",
+          "focus-visible:outline-ring overflow-x-auto rounded-xl py-3.5 ps-4 pe-12 font-mono text-[13px] leading-[1.6] focus-visible:outline-2 focus-visible:-outline-offset-2",
           className
         )}
         {...props}

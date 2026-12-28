@@ -52,11 +52,11 @@ export const InfoPanel = () => (
   <section className="bg-background flex min-w-0 flex-col rounded-xl px-6 pt-6 pb-7 lg:overflow-y-auto lg:pt-7 lg:pr-7 lg:pb-9 lg:pl-[60px]">
     <nav
       aria-label="Site"
-      className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-1 text-sm whitespace-nowrap lg:-ml-7"
+      className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-3 text-sm whitespace-nowrap lg:-ml-7"
     >
       {NAV_LINKS.map((link) => (
         <Link
-          className="hover:text-foreground py-1 transition-colors duration-150"
+          className="hover:text-foreground relative py-1 transition-colors duration-150 after:absolute after:-inset-x-2 after:-inset-y-1.5"
           data-destination={link.destination}
           data-track="nav_clicked"
           href={link.href}
@@ -66,7 +66,7 @@ export const InfoPanel = () => (
         </Link>
       ))}
       <a
-        className="hover:text-foreground py-1 transition-colors duration-150"
+        className="hover:text-foreground relative py-1 transition-colors duration-150 after:absolute after:-inset-x-2 after:-inset-y-1.5"
         data-track="github_clicked"
         href="https://github.com/PunGrumpy/docker-doctor"
         rel="noopener noreferrer"
@@ -88,7 +88,7 @@ export const InfoPanel = () => (
       <div className="mt-[30px] mb-[34px] flex flex-wrap gap-2">
         <InstallPill />
         <Link
-          className="text-muted-foreground hover:text-foreground bg-foreground/5 inline-flex h-[42px] items-center rounded-full px-4 text-base tracking-[-0.01em] transition-[color,scale] duration-150 ease-[var(--ease-out)] select-none active:scale-[0.97]"
+          className="text-muted-foreground hover:text-foreground bg-foreground/5 inline-flex h-[42px] items-center rounded-full px-3.5 text-base tracking-[-0.01em] transition-[color,scale] duration-150 ease-[var(--ease-out)] select-none active:scale-[0.97] sm:px-4"
           data-destination="docs"
           data-track="nav_clicked"
           href="/docs"
@@ -100,7 +100,7 @@ export const InfoPanel = () => (
       <TooltipProvider delay={300}>
         <nav
           aria-label="Where Docker Doctor runs"
-          className="text-muted-foreground -mx-1.5 flex items-center gap-1.5"
+          className="text-muted-foreground -mx-1.5 flex items-center gap-2"
         >
           {RUNTIMES.map(({ href, icon: Icon, label }) => (
             <Tooltip key={href}>
@@ -108,7 +108,7 @@ export const InfoPanel = () => (
                 render={
                   <Link
                     aria-label={label}
-                    className="hover:text-foreground rounded-md p-1.5 transition-colors duration-150"
+                    className="hover:text-foreground relative rounded-md p-1.5 transition-colors duration-150 after:absolute after:-inset-1"
                     href={href}
                   />
                 }

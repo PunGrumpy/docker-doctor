@@ -62,6 +62,9 @@ const CONFIG_ROW = "| `config` | — |";
 const NOTHING_ROW = "| `0` | Nothing found. |";
 const VERIFY = "## Verify it";
 const TS_CONFIG_COMMENT = "// docker-doctor.config.ts";
+
+const SIGNALS_ROW = "| `129` / `130` / `131` / `143` | Ended by a signal. |";
+
 const NODE_IMAGE = "FROM node:22-slim";
 
 const jsonConfig = (...lines: readonly string[]): string =>
@@ -107,7 +110,7 @@ export const SMALL_DOCS: readonly Doc[] = [
       NOTHING_ROW,
       "| `1` | A finding. |",
       "| `2` | Scan incomplete. |",
-      "| `130` / `143` | Interrupted. |"
+      SIGNALS_ROW
     ),
     "## Baseline",
     "## Install",
@@ -827,12 +830,15 @@ export const WRONG_EDITS: readonly WrongEdit[] = [
     file: CLI,
     isWholePage: true,
     name: "an exit code that the table leaves out",
-    now: table(
-      CODE_HEADER,
-      "| `0`, `1` | Complete. |",
-      "| `130` / `143` | Interrupted. |"
-    ),
+    now: table(CODE_HEADER, "| `0`, `1` | Complete. |", SIGNALS_ROW),
     problem: "the table of the exit codes leaves out 2",
+  },
+  {
+    file: CLI,
+    name: "an exit code of a signal that the table leaves out",
+    now: "| `130` / `143` | Interrupted. |",
+    problem: "the table of the exit codes leaves out 131",
+    was: SIGNALS_ROW,
   },
   {
     file: ACTIONS,
