@@ -231,13 +231,15 @@ const installsOnlyPipTooling = (words: string[] | undefined): boolean => {
 
 const SYSTEM_PROGRAM_RE = /^\/(?:usr\/(?:local\/)?)?s?bin\/(?<name>[^/]+)$/u;
 
-// The words of each command, with `make` for `/usr/bin/make`. A program in any
-// other folder is one of the project, whatever its name.
+// The words of a command, with `make` for `/usr/bin/make`. A program in any other
+// folder is one of the project, whatever its name.
+const withoutSystemPath = ([program = "", ...words]: string[]): string[] => [
+  SYSTEM_PROGRAM_RE.exec(program)?.groups?.name ?? program,
+  ...words,
+];
+
 const commandWords = (inst: DockerfileInstruction): string[][] =>
-  runCommandWords(inst).map(([program = "", ...words]) => [
-    SYSTEM_PROGRAM_RE.exec(program)?.groups?.name ?? program,
-    ...words,
-  ]);
+  runCommandWords(inst).map(withoutSystemPath);
 
 // A `#` behind a blank that no shell splits at, such as a no-break space.
 const ODD_HASH_RE = /[^\S \t\n]#/gu;
@@ -255,8 +257,8 @@ const withoutOddTails = (
 // Whether the RUN is a pip install of something other than pip's own tooling.
 // Only that fills the cached layer a later `pip install .` reuses: an upgrade
 // of pip installs no dependency, and `npm ci` caches nothing for Python. A `pip3`
-// with its path counts as none, and neither does one behind an odd `#`: nobody
-// knows what it installed, and it would silence the install behind the copy.
+// behind an odd `#` counts as none: nobody knows what it installed, and it would
+// silence the install behind the copy. `pip3Paths` has the one with its path.
 const installsPipDependencies = (
   inst: DockerfileInstruction,
   posixRuns: ReadonlySet<DockerfileInstruction>
@@ -274,7 +276,7 @@ const PIP_RE = /^pip3?$/u;
 
 // Whether the RUN installs a list of packages and all that they need.
 const installsRequirements = (inst: DockerfileInstruction): boolean =>
-  runCommandWords(withoutOddTails(inst)).some(
+  commandWords(withoutOddTails(inst)).some(
     ([program = "", verb, ...words]) =>
       PIP_RE.test(program) &&
       verb === "install" &&
@@ -282,16 +284,39 @@ const installsRequirements = (inst: DockerfileInstruction): boolean =>
       !words.some((word) => NO_DEPS_FLAGS.has(word))
   );
 
+// Each `pip3` with a system path, such as `/usr/bin/pip3`, that installs packages
+// and all that they need.
+const pip3Paths = (inst: DockerfileInstruction): string[] =>
+  runCommandWords(withoutOddTails(inst)).flatMap(([program = "", ...rest]) => {
+    const words =
+      program === "pip3"
+        ? undefined
+        : pip3InstallWords(withoutSystemPath([program, ...rest]));
+
+    const installsAll =
+      words !== undefined &&
+      !installsOnlyPipTooling(words) &&
+      !words.some((word) => NO_DEPS_FLAGS.has(word));
+
+    return installsAll ? [program] : [];
+  });
+
 /** What pip installed in the layers above the copy. */
 interface EarlierInstalls {
   hasPackages: boolean;
   /** Whether a list of packages and all that they need is in place. */
   hasRequirements: boolean;
+  /**
+   * The paths of each `pip3` that installed something. `/usr/local/bin/pip3` can
+   * belong to another Python than the `pip3` behind the copy.
+   */
+  pip3Paths: ReadonlySet<string>;
 }
 
 const NO_INSTALLS: EarlierInstalls = {
   hasPackages: false,
   hasRequirements: false,
+  pip3Paths: new Set(),
 };
 
 const withInstallsOf = (
@@ -301,6 +326,7 @@ const withInstallsOf = (
 ): EarlierInstalls => ({
   hasPackages: installs.hasPackages || installsPipDependencies(inst, posixRuns),
   hasRequirements: installs.hasRequirements || installsRequirements(inst),
+  pip3Paths: new Set([...installs.pip3Paths, ...pip3Paths(inst)]),
 });
 
 // The paths that a COPY or an ADD takes out of the build context, as BuildKit
@@ -371,16 +397,21 @@ const refetchesPackages = (
         installs.hasRequirements || (installs.hasPackages && !hasComment)
       )
   ) ||
-  commandWords(inst).some(
-    (words) =>
+  runCommandWords(inst).some((command) => {
+    const words = withoutSystemPath(command);
+
+    return (
       startsWithInstall(words) &&
       !printsHelp(words) &&
       !isOffline(words) &&
       !installsOnlyTheProject(
         pip3InstallWords(words),
-        installs.hasRequirements || installs.hasPackages
+        installs.hasRequirements ||
+          installs.hasPackages ||
+          installs.pip3Paths.has(command[0])
       )
-  );
+    );
+  });
 
 const BUILD_TOOLS = new Set(["make", "cmake"]);
 
