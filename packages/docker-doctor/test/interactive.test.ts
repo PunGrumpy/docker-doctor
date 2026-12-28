@@ -1320,6 +1320,33 @@ test.each([
   TEST_TIMEOUT_MS
 );
 
+// A signal key can throw a reply away that the CLI was just told of. If the CLI
+// then waited for it in a read, it would hear no key and no signal any more.
+test.skipIf(process.platform !== "linux")(
+  "the CLI does not wait in a read at a question",
+  async () => {
+    const O_NONBLOCK = 0o4000;
+    let flags = 0;
+
+    await runInShell({
+      script: `sh -c 'echo $$ > pid.txt; exec node "$CLI" .'`,
+      whenAsked: (project, terminal) => {
+        const pid = fs
+          .readFileSync(path.join(project, "pid.txt"), "utf-8")
+          .trim();
+
+        const info = fs.readFileSync(`/proc/${pid}/fdinfo/0`, "utf-8");
+        const octal = /flags:\s*(?<octal>\d+)/u.exec(info)?.groups?.octal;
+        flags = Number.parseInt(octal ?? "0", 8);
+        terminal?.write("\u0003");
+      },
+    });
+
+    expect(Math.floor(flags / O_NONBLOCK) % 2).toBe(1);
+  },
+  TEST_TIMEOUT_MS
+);
+
 describe("Ctrl-Z at a question", () => {
   test.each([
     ["a job of the shell", `node "$CLI" .`],

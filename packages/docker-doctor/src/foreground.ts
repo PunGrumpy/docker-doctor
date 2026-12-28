@@ -86,16 +86,16 @@ const controllingDevice = (): number | null => {
 };
 
 /**
- * Whether a key of the terminal at stdin can send this process a signal. A
- * terminal signals only the session that it controls, and a program can start
- * this one on a terminal that controls none.
+ * Whether stdin and stdout are the terminal whose keys can send this process a
+ * signal. A terminal signals only the session that it controls, and a program
+ * can start this one on a terminal that controls none.
  */
 export const isAtControllingTerminal = (): boolean => {
   if (process.platform === "win32") {
     return false;
   }
 
-  const { rdev } = fs.fstatSync(0);
+  const devices = new Set([controllingDevice(), deviceAt("/dev/tty")]);
 
-  return rdev === controllingDevice() || rdev === deviceAt("/dev/tty");
+  return [0, 1].every((fd) => devices.has(fs.fstatSync(fd).rdev));
 };

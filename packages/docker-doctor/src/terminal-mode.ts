@@ -45,7 +45,10 @@ export const runStty: RunStty = (args, mayBeStopped) => {
     detached: !mayBeStopped,
     encoding: "utf-8",
     killSignal: "SIGKILL",
-    stdio: ["inherit", "pipe", "ignore"],
+    // Its stdin is the stdout of this process, which is the same terminal. Node
+    // makes what a child inherits wait in a read, and then this process would
+    // as well.
+    stdio: [1, "pipe", "ignore"],
     timeout: STTY_MS,
   };
 
