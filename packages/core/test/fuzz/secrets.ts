@@ -31,8 +31,9 @@ const SECRET_SPELLINGS = [
 ].map((source) => new RegExp(source, "gu"));
 
 // The spellings of YAML. In a Dockerfile, `ENV {API_KEY: x` sets `{API_KEY:`.
+// A quote before the brace makes one string of it.
 const COMPOSE_SPELLINGS = [
-  String.raw`(?:(?<![^\n])[ \t]*(?:- )?|[{,][ \t]*)${KEY}:[ \t]+["']?(?:\$\{${KEY}:?-${MARKER}\}|(?:\$\$)?${MARKER})`,
+  String.raw`(?:(?<![^\n])[ \t]*(?:- )?|(?:(?<!["'])\{|,)[ \t]*)${KEY}:[ \t]+["']?(?:\$\{${KEY}:?-${MARKER}\}|(?:\$\$)?${MARKER})`,
   String.raw`(?<![^\n])[ \t]*${KEY}:[ \t]+[|>][-+2]*\n[ \t]+${MARKER}`,
   String.raw`(?<![^\n])[ \t]*- DSN=Pwd=${MARKER};`,
 ].map((source) => new RegExp(source, "gu"));

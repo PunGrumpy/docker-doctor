@@ -63,6 +63,22 @@ describe("every file keeps the invariants of a scan", () => {
     expect(canaries !== undefined).toBe(isSecret);
   });
 
+  test.each([
+    ["services: {a: {environment: {API_TOKEN: fakevalue1}}}", true],
+    ['services: {a: {"{API_TOKEN: fakevalue1"}}', false],
+  ])(
+    "the search knows whether the Compose file %j holds a secret",
+    (content, isSecret) => {
+      const { canaries } = keepExposedCanaries({
+        canaries: ["fakevalue1"],
+        content,
+        kind: "compose",
+      });
+
+      expect(canaries !== undefined).toBe(isSecret);
+    }
+  );
+
   test("the search finds a fault and shrinks its input", () => {
     const { found } = runHarness({
       budgetMs: TIMEOUT_MS,
