@@ -3,6 +3,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { isValidElement } from "react";
 
 import { CopyButton } from "@/components/copy-button";
+import { ScrollBox } from "@/components/mdx/scroll-box";
 import { Pill } from "@/components/pill";
 import { hasText } from "@/lib/text";
 import { cn } from "@/lib/utils";
@@ -202,12 +203,6 @@ export const Pre = ({
   );
 };
 
-export const Table = ({ className, ...props }: ComponentProps<"table">) => (
-  <div className="bg-card shadow-custom my-5 overflow-x-auto rounded-xl">
-    <table className={cn("w-full text-sm", className)} {...props} />
-  </div>
-);
-
 export const TableHeaderCell = ({
   className,
   ...props
@@ -219,6 +214,35 @@ export const TableHeaderCell = ({
     )}
     {...props}
   />
+);
+
+const getHeaderTexts = (node: ReactNode): string[] => {
+  if (Array.isArray(node)) {
+    return node.flatMap(getHeaderTexts);
+  }
+
+  if (!isValidElement<{ children?: ReactNode }>(node)) {
+    return [];
+  }
+
+  return node.type === TableHeaderCell
+    ? [getNodeText(node.props.children).trim()].filter(hasText)
+    : getHeaderTexts(node.props.children);
+};
+
+export const Table = ({
+  children,
+  className,
+  ...props
+}: ComponentProps<"table">) => (
+  <ScrollBox
+    className="bg-card shadow-custom my-5 rounded-xl"
+    label={`Table: ${getHeaderTexts(children).join(", ")}`}
+  >
+    <table className={cn("w-full text-sm", className)} {...props}>
+      {children}
+    </table>
+  </ScrollBox>
 );
 
 export const TableCell = ({ className, ...props }: ComponentProps<"td">) => (
