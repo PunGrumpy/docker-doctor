@@ -7,7 +7,6 @@ import type {
   DockerfileDirectives,
   DockerfileInstruction,
   DockerfileRule,
-  DockerfileUse,
   RuleSeverity,
 } from "../types/index";
 import { isAnalyzableDockerfile } from "./analyzable";
@@ -35,11 +34,10 @@ interface DockerfileCheck {
   file: string;
   instructions: DockerfileInstruction[];
   projectFiles?: string[];
-  use?: DockerfileUse;
 }
 
 export const checkDockerfile = (
-  { build, directives, file, instructions, projectFiles, use }: DockerfileCheck,
+  { build, directives, file, instructions, projectFiles }: DockerfileCheck,
   { categoriesConfig, rulesConfig }: RuleSettings,
   rules: readonly DockerfileRule[] = allDockerfileRules
 ): Diagnostic[] => {
@@ -66,7 +64,7 @@ export const checkDockerfile = (
     const ruleDiagnostics = rule.check(
       onbuildTriggerRules.has(rule) ? withTriggers : instructions,
       file,
-      { build, directives, projectFiles, use }
+      { build, directives, projectFiles }
     );
 
     for (const diag of ruleDiagnostics) {

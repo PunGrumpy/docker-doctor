@@ -3,6 +3,7 @@ import {
   isRemoteSource,
   parseCopyArgs,
 } from "../parsers/add-args";
+import type { BuildOptions } from "../parsers/build-scope";
 import { readGlobalScope } from "../parsers/build-scope";
 import { splitBuilderFlags } from "../parsers/builder-flags";
 import {
@@ -28,7 +29,7 @@ import {
   resolvesToNoReference,
 } from "../parsers/image-ref";
 import type { Stage, StageWord } from "../parsers/stage-words";
-import { imageBelow, resolveStages } from "../parsers/stage-words";
+import { resolveStages } from "../parsers/stage-words";
 import { hasText } from "../text";
 import type {
   Diagnostic,
@@ -37,8 +38,6 @@ import type {
 } from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
 import { readEnvFacts } from "./env-scopes";
-import type { RuleContext } from "./final-image";
-import { buildOptions, mayStart } from "./final-image";
 
 const ROOT_USER_RE = /^(?:root|[+-]?0+)$/iu;
 
@@ -77,6 +76,18 @@ const NONROOT_IMAGE_FAMILIES = [
 const defaultsToNonroot = (image: string): boolean =>
   NONROOT_IMAGE_FAMILIES.some((isFamily) => isFamily(image));
 
+const imageBelow = (stage: Stage): string => {
+  let lowest = stage;
+
+  while (lowest.parent !== undefined) {
+    lowest = lowest.parent;
+  }
+
+  return lowest.base;
+};
+
+type RuleContext = Parameters<DockerfileRule["check"]>[2];
+
 // The image that a named context of the build puts in the place of this one. Null for
 // one that nobody knows, and undefined when the build takes the image as written.
 const replacementOf = (
@@ -106,10 +117,6 @@ const knownImageBelow = (
 };
 
 const runsAsRoot = (stage: Stage, context: RuleContext): boolean => {
-  if (!mayStart(stage, context)) {
-    return false;
-  }
-
   if (stage.user !== undefined) {
     return isRootUser(stage.user.word);
   }
@@ -118,6 +125,11 @@ const runsAsRoot = (stage: Stage, context: RuleContext): boolean => {
 
   return image !== undefined && !defaultsToNonroot(image);
 };
+
+const buildOptions = (context: RuleContext): BuildOptions => ({
+  buildArgs: context?.build?.args,
+  escapeCharacter: context?.directives?.escape,
+});
 
 // Which build gives the variables of a word their values.
 const describeBuild = (context: RuleContext): string =>

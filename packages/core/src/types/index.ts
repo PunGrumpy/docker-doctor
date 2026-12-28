@@ -108,8 +108,6 @@ export interface DockerfileRule extends RuleDefinition {
       build?: DockerfileBuild;
       directives?: DockerfileDirectives;
       projectFiles?: string[];
-      /** Undefined when no Compose file says anything about the image. */
-      use?: DockerfileUse;
     }
   ) => Diagnostic[];
 }
@@ -151,17 +149,6 @@ export interface ComposeText {
   line: number;
   /** How many lines a literal block has. Undefined for any other style. */
   literalLines?: number;
-}
-
-/**
- * What the Compose files of the scan may do with the image of a Dockerfile.
- * Each counts as true when the scan cannot tell.
- */
-export interface DockerfileUse {
-  /** Whether a build may stop at any stage of the file. */
-  anyStage: boolean;
-  /** Whether a container may start with a `command` or an `entrypoint`. */
-  setsCommand: boolean;
 }
 
 /** How a Compose service builds a Dockerfile. */

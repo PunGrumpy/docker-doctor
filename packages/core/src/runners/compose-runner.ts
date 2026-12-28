@@ -49,7 +49,11 @@ import type {
   RuleSeverity,
 } from "../types/index";
 import { isAnalyzableCompose } from "./analyzable";
-import type { BuildSettings, BuildsInput } from "./compose-builds";
+import type {
+  BuildProject,
+  BuildSettings,
+  BuildsInput,
+} from "./compose-builds";
 import {
   checkBuiltDockerfiles,
   checkInlineDockerfiles,
@@ -58,8 +62,6 @@ import {
 import { withDotEnv } from "./compose-dotenv";
 import { extendOwnFile } from "./compose-own-file";
 import type { RuleSettings } from "./dockerfile-runner";
-import type { BuildProject } from "./image-uses";
-import { readImageUses } from "./image-uses";
 import { resolveSeverity } from "./resolve-severity";
 
 // What one rule reads for one file: the services to judge, the locator for
@@ -380,12 +382,7 @@ export const runComposeRules = (
       (rule) => [AS_WRITTEN_RULES.has(rule) ? written : input],
       settings
     ),
-    ...checkInlineDockerfiles(
-      file,
-      input,
-      settings,
-      readImageUses([{ content, file }])
-    ),
+    ...checkInlineDockerfiles(file, input, settings),
   ];
 };
 
@@ -1072,25 +1069,16 @@ export const runComposeFiles = (
     onWarning
   );
 
-  const inputs = reads.map(({ source, written }) => ({
-    ...(paired.get(source.file) ?? ownInputs(source)),
-    source,
-    written,
-  }));
-
-  const projects = inputs.map(({ builds, source }): BuildProject => ({
-    content: builds.content,
-    file: source.file,
-  }));
-
-  const useOf = readImageUses(
-    projects,
-    (path) => settings.dockerfiles?.has(path) === true
-  );
-
   const results = new Map<string, Diagnostic[]>();
+  const projects: BuildProject[] = [];
 
-  for (const { builds, inputFor, source, written } of inputs) {
+  for (const { source, written } of reads) {
+    const { builds, inputFor } = paired.get(source.file) ?? ownInputs(source);
+
+    if (isAnalyzableCompose(source.compose.document)) {
+      projects.push({ content: builds.content, file: source.file });
+    }
+
     results.set(
       source.file,
       isAnalyzableCompose(source.compose.document)
@@ -1103,23 +1091,13 @@ export const runComposeFiles = (
                   : inputFor(rule),
               settings
             ),
-            ...checkInlineDockerfiles(
-              source.file,
-              builds,
-              settings,
-              useOf,
-              onWarning
-            ),
+            ...checkInlineDockerfiles(source.file, builds, settings, onWarning),
           ]
         : []
     );
   }
 
-  for (const [file, found] of checkBuiltDockerfiles(
-    projects,
-    settings,
-    useOf
-  )) {
+  for (const [file, found] of checkBuiltDockerfiles(projects, settings)) {
     results.set(file, found);
   }
 
