@@ -37,7 +37,14 @@ export interface ShellJoint {
 
 export type ShellEvent = (ShellCommand & { kind: "command" }) | ShellJoint;
 
+interface Span {
+  end: number;
+  start: number;
+}
+
 interface ShellScript {
+  /** Where each comment stands, from its `#` up to the end of its line. */
+  comments: Span[];
   /** In the order in which the commands end. */
   events: ShellEvent[];
   /** Whether a part of the script is a function, which runs where it is called. */
@@ -114,6 +121,7 @@ interface Lexer {
   backticks: number;
   readonly bodies: BodyFrame[];
   closers?: Map<number, number>;
+  readonly comments: Span[];
   readonly commands: CommandFrame[];
   readonly events: ShellEvent[];
   readonly frames: (CommandFrame | QuotedFrame | TextFrame)[];
@@ -537,10 +545,13 @@ const PLAIN_RES: Record<TextKind, RegExp> = {
 // backticks out before it reads it, so the comment ends at the second one.
 const skipComment = (lexer: Lexer): void => {
   if (lexer.text[lexer.at] === "#") {
+    const start = lexer.at;
+
     lexer.at += lengthAt(
       lexer,
       lexer.backticks > 0 ? COMMENT_IN_BACKTICKS_RE : COMMENT_RE
     );
+    lexer.comments.push({ end: lexer.at, start });
   }
 };
 
@@ -878,11 +889,6 @@ const skipHeredoc = (lexer: Lexer, heredoc: Heredoc): void => {
   }
 };
 
-interface Span {
-  end: number;
-  start: number;
-}
-
 const HAS_OUTPUT_RE = /\$\(|`/u;
 
 // Each body in a body is looked through once more for its end, so a limit keeps the time
@@ -1064,6 +1070,7 @@ export const readShellScript = (
     backticks: 0,
     bodies: [],
     commands: [script],
+    comments: [],
     events: [],
     frames: [script],
     hasFunction: false,
@@ -1085,5 +1092,9 @@ export const readShellScript = (
 
   endCommand(lexer);
 
-  return { events: lexer.events, hasFunction: lexer.hasFunction };
+  return {
+    comments: lexer.comments,
+    events: lexer.events,
+    hasFunction: lexer.hasFunction,
+  };
 };

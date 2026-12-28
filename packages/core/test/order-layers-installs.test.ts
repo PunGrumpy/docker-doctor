@@ -51,6 +51,7 @@ describe("order-layers: install commands after COPY . .", () => {
 
   test.each([
     "./pip3 install flask",
+    "/app/pip3 install flask",
     "yarn build",
     "yarn run build",
     "yarn start",
@@ -74,6 +75,32 @@ describe("order-layers: install commands after COPY . .", () => {
     "cat <<EOF > /setup.sh\ncd /app; npm i\nEOF",
   ])("RUN %s is not reported", (run) => {
     expect(afterCopy(run)).toHaveLength(0);
+  });
+
+  // The `#` is a part of a word, so the install behind it runs.
+  test.each([
+    String.raw`sed -i /^\ #/d requirements.txt && npm ci`,
+    String.raw`cat foo\ #tag && npm ci`,
+    `test -n "$(grep -v " #" f)" && npm ci`,
+    String.raw`test don\'t 'a # b' && npm ci`,
+    String.raw`test $'it\'s # x' && npm ci`,
+    `test \${L:- #} && npm ci`,
+    `test $# && npm ci`,
+    "cat a#b && npm ci",
+  ])("RUN %s is reported", (run) => {
+    expect(afterCopy(run)).toHaveLength(1);
+  });
+
+  test("a sed of a comment counts as an install before the copy", () => {
+    const run = String.raw`RUN sed -i /^\ #/d a && pip install -r requirements.txt`;
+
+    expect(report(run, "COPY . .", "RUN pip install .")).toEqual([]);
+  });
+
+  test("an install with its path counts as one before the copy", () => {
+    expect(
+      report("RUN /usr/bin/pip3 install flask", "COPY . .", "RUN pip install .")
+    ).toEqual([]);
   });
 
   test("a note behind a command is no part of it", () => {
