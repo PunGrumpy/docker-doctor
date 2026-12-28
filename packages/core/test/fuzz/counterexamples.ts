@@ -201,6 +201,14 @@ export const COUNTEREXAMPLES: [fault: string, input: FuzzInput][] = [
     "the message printed a setting that is the name of a service",
     compose("services:", " ? >", `  {API_TOKEN: ${SECRET}`, " : image: a"),
   ],
+  [
+    "two hidden texts that read the same in a finding",
+    compose(
+      "services:",
+      " a:",
+      `  models: ["DB_PASSWORD=two ${SECRET}", "DB_PASSWORD=${SECRET}"]`
+    ),
+  ],
 ];
 
 /**

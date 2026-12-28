@@ -139,7 +139,8 @@ const checkFindings = (
       violations.push(wrongLine);
     }
 
-    if (seen.has(key)) {
+    // Two texts that are hidden read the same, so these can be two findings.
+    if (seen.has(key) && !message.includes("***")) {
       violations.push({
         detail: `line ${line} is reported twice: ${message}`,
         signature: `duplicate|${ruleName(rule)}`,
