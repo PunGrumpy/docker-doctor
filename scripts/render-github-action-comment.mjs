@@ -137,9 +137,16 @@ const stripInvisible = (value) =>
 
 const GRAPHEMES = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 
-// Counts UTF-16 units and cuts between graphemes, so a flag or a joined emoji
-// is shown whole or not at all. Half of a surrogate pair that the input
-// already held at the cut would print as a replacement character.
+// Accents and other marks, and the letters that print nothing, such as the
+// Hangul fillers.
+const UNREADABLE_CHARS_RE = /[\p{M}\p{Default_Ignorable_Code_Point}]+/gu;
+
+// Counts UTF-16 units and cuts between graphemes, so a flag or an accented
+// letter is shown whole or not at all. A joined emoji is one grapheme too, but
+// stripInvisible takes its joiners out, so a family prints as its members.
+//
+// A letter under hundreds of accents is one grapheme that never fits. It is
+// shown without them, so the text after it can be read.
 /** @type {(text: string, maxLength: number) => string} */
 const truncate = (text, maxLength) => {
   if (text.length <= maxLength) {
@@ -149,14 +156,21 @@ const truncate = (text, maxLength) => {
   let kept = "";
 
   for (const { segment } of GRAPHEMES.segment(text)) {
-    if (kept.length + segment.length > maxLength) {
-      break;
-    }
+    const parts =
+      segment.length > maxLength
+        ? segment.replaceAll(UNREADABLE_CHARS_RE, "")
+        : [segment];
 
-    kept += segment;
+    for (const part of parts) {
+      if (kept.length + part.length > maxLength) {
+        return `${kept}…`;
+      }
+
+      kept += part;
+    }
   }
 
-  return `${kept.replace(/\p{Surrogate}$/u, "")}…`;
+  return `${kept}…`;
 };
 
 // Neutralizes markdown and HTML structure. The backslash is in the list
@@ -512,7 +526,8 @@ const shortMessage = (message) => {
   const firstSentence =
     sentenceEnd === -1 ? message : message.slice(0, sentenceEnd + 1);
 
-  return truncate(firstSentence, MAX_MESSAGE_LENGTH);
+  // Invisible characters go first, or a run of them would use up the length.
+  return truncate(stripInvisible(firstSentence).trim(), MAX_MESSAGE_LENGTH);
 };
 
 /** @type {(ctx: ActionContext, code: string, file: string, line?: number) => string} */

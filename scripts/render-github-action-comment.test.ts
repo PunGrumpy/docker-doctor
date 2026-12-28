@@ -1086,25 +1086,17 @@ describe("a report with one odd field", () => {
   );
 });
 
-// The action runs the renderer with Node. Every other test here runs it in Bun.
-test("Node renders a file name and a message that hold half a surrogate pair", () => {
+const readIfWritten = (file: string): string =>
+  fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "";
+
+// The action runs the renderer with Node. Most tests here run it in Bun.
+const runInNode = (report: string) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-render-"));
 
   try {
     const reportFile = path.join(temp, "report.json");
-    const file = "a\uD800/Dockerfile";
-    const message = "Half \uDC00 a pair.";
-
-    fs.writeFileSync(
-      reportFile,
-      JSON.stringify(
-        makeReport({
-          diagnostics: [{ ...diagnostic("warning"), file, message }],
-          failures: [{ file: "b\uDC00", message }],
-          project: { composeFiles: [], dockerfiles: [file] },
-        })
-      )
-    );
+    const summaryFile = path.join(temp, "summary.md");
+    fs.writeFileSync(reportFile, report);
 
     const { exitCode, stderr } = Bun.spawnSync(
       ["node", path.join(import.meta.dir, "render-github-action-comment.mjs")],
@@ -1112,6 +1104,7 @@ test("Node renders a file name and a message that hold half a surrogate pair", (
         env: {
           DOCTOR_REPORT_FILE: reportFile,
           GITHUB_REPOSITORY: "o/r",
+          GITHUB_STEP_SUMMARY: summaryFile,
           PATH: process.env.PATH,
           RUNNER_TEMP: temp,
         },
@@ -1119,23 +1112,39 @@ test("Node renders a file name and a message that hold half a surrogate pair", (
       }
     );
 
-    const problem =
-      "scripts/render-github-action-comment.mjs has to replace half of a surrogate pair in each report field. toText does that.";
-
-    expect(stderr.toString(), problem).toBe("");
-    expect(exitCode, problem).toBe(0);
-
-    const comment = fs.readFileSync(
-      path.join(temp, "docker-doctor-comment.md"),
-      "utf-8"
-    );
-
-    expect(comment, problem).toContain("a%EF%BF%BD/Dockerfile#L1)");
-    expect(comment, problem).toContain("Half \uFFFD a pair.");
-    expect(comment, problem).toContain("[`b\uFFFD`]");
+    return {
+      comment: readIfWritten(path.join(temp, "docker-doctor-comment.md")),
+      exitCode,
+      stderr: stderr.toString(),
+      summary: readIfWritten(summaryFile),
+    };
   } finally {
     fs.rmSync(temp, { force: true, recursive: true });
   }
+};
+
+test("Node renders a file name and a message that hold half a surrogate pair", () => {
+  const file = "a\uD800/Dockerfile";
+  const message = "Half \uDC00 a pair.";
+
+  const { comment, exitCode, stderr } = runInNode(
+    JSON.stringify(
+      makeReport({
+        diagnostics: [{ ...diagnostic("warning"), file, message }],
+        failures: [{ file: "b\uDC00", message }],
+        project: { composeFiles: [], dockerfiles: [file] },
+      })
+    )
+  );
+
+  const problem =
+    "scripts/render-github-action-comment.mjs has to replace half of a surrogate pair in each report field. toText does that.";
+
+  expect(stderr, problem).toBe("");
+  expect(exitCode, problem).toBe(0);
+  expect(comment, problem).toContain("a%EF%BF%BD/Dockerfile#L1)");
+  expect(comment, problem).toContain("Half \uFFFD a pair.");
+  expect(comment, problem).toContain("[`b\uFFFD`]");
 });
 
 describe("the first sentence of a message", () => {
@@ -1212,6 +1221,65 @@ describe("the first sentence of a message", () => {
   });
 
   test.each([
+    ["letters", "a".repeat(180)],
+    ["letters and a last emoji", `${"a".repeat(178)}\u{1F41B}`],
+  ])("a message of exactly 180 units of %s is whole", (_, message) => {
+    expect(shownFinding(message)).toBe(message);
+  });
+
+  // Keeping the joiner would let a message hide text between two emoji.
+  test("a joined emoji prints as its members, with no joiner", () => {
+    const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}";
+    const members = "\u{1F468} \u{1F469} \u{1F467} \u{1F466}";
+
+    expect(shownFinding(`A ${family} b`)).toBe(`A ${members} b`);
+  });
+
+  const ACCENT = "\u0301";
+  const THAI = "\u0E17\u0E35\u0E48";
+
+  // Each starts with one grapheme of more than 180 units.
+  const LONG_GRAPHEMES = [
+    ["accents", `a${ACCENT.repeat(300)} b ${THAI}`, `a b ${THAI}…`],
+    ["accents on nothing", `${ACCENT.repeat(300)}Pin it`, "Pin it…"],
+    ["joiners", `${"\u200D".repeat(300)}Pin it`, "Pin it"],
+    ["spaces and accents", `  a${ACCENT.repeat(180)} b`, "a b…"],
+    ["variation selectors", `a${"\uFE01".repeat(300)} b`, "a b…"],
+    ["Hangul fillers", `${"\u115F".repeat(300)}Pin it`, "Pin it…"],
+    ["Hangul", "\u1100".repeat(300), `${"\u1100".repeat(180)}…`],
+    [
+      "skin tones",
+      `\u{1F44D}${"\u{1F3FB}".repeat(300)}`,
+      `\u{1F44D}${"\u{1F3FB}".repeat(89)}…`,
+    ],
+  ];
+
+  test.each(LONG_GRAPHEMES)(
+    "a first grapheme of 180 units or more of %s leaves text to read",
+    (_, message, shown) => {
+      expect(shownFinding(message)).toBe(shown);
+    }
+  );
+
+  test("Node shows the same text for each long first grapheme", () => {
+    const { comment } = runInNode(
+      JSON.stringify(
+        makeReport({
+          diagnostics: LONG_GRAPHEMES.map(([, message]) => ({
+            ...diagnostic("warning"),
+            message,
+          })),
+        })
+      )
+    );
+
+    for (const shown of LONG_GRAPHEMES.map((row) => row[2])) {
+      expect(comment).toContain(`#L1) ${shown} \`no-root-user\``);
+    }
+  });
+
+  test.each([
+    ["accents", "\u0301".repeat(200_000)],
     ["spaces", `a.${" ".repeat(200_000)}`],
     ["periods", ".".repeat(200_000)],
     ["quoted periods", "'. ".repeat(66_667)],
