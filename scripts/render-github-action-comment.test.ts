@@ -838,8 +838,7 @@ describe("untrusted report fields", () => {
     expect(body).toContain("| [`  \u00A0  `](");
   });
 
-  // With 31 guards taken out of the renderer one at a time, this search found 27
-  // by seed 75, and the next one found the other 4.
+  // It is slow, and more reports found no missing guard that 500 did not find.
   test("no report breaks out of the table, a link or a code span", () => {
     for (let seed = 1; seed <= 500; seed += 1) {
       const problem = brokenStructure(hostileReport(createRandom(seed)));
