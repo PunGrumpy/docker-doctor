@@ -56,6 +56,12 @@ describe("services defined in a file the scan does not read", () => {
     ).toEqual([]);
   });
 
+  test("a file that adds ports to a service it includes is not judged", () => {
+    expect(
+      missingSettings({ "compose.yaml": `${INCLUDING_BASE}${PORTS_ONLY}` })
+    ).toEqual([]);
+  });
+
   test("an override service with its own image is judged when the base has include", () => {
     expect(
       missingSettings({

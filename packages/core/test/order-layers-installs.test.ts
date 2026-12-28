@@ -45,6 +45,7 @@ describe("order-layers: install commands after COPY . .", () => {
     "yarn --cwd app --frozen-lockfile",
     "yarn --frozen-lockfile 2>/dev/null",
     "yarn --frozen-lockfile > /dev/null",
+    'echo "bun install" > /setup.sh',
   ])("RUN %s is reported", (run) => {
     expect(afterCopy(run)).toHaveLength(1);
   });

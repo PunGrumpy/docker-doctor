@@ -154,6 +154,7 @@ describe("discoverProject", () => {
         "node_modules/pkg",
         ".venv/lib",
         "coverage",
+        ".next/standalone",
         "build",
       ]) {
         fs.mkdirSync(path.join(root, dir), { recursive: true });

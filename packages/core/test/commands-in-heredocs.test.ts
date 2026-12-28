@@ -38,6 +38,7 @@ describe("avoid-run-cd", () => {
 
   test.each([
     "(cd /src && make)",
+    "sh -c '(cd /src && make)'",
     "echo $(cd /src && pwd)",
     "cd src && make && cd ..",
     "cd src/lib && make && cd ../.. && rm -rf src",

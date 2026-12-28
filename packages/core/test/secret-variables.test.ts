@@ -160,6 +160,12 @@ describe("a value that a line above sets", () => {
     expect(checkDockerfile(text)).toHaveLength(1);
   });
 
+  test("is shown when the line that refers to it holds no secret", () => {
+    const lines = ["FROM a:1", "ARG STAGE=production", "ENV MODE=$STAGE"];
+
+    expect(redactSecretLines(lines)).toEqual(lines);
+  });
+
   test("has one finding when its own line is reported", () => {
     const text = inStage(
       `ARG DB_PASSWORD=${SECRET}\nENV DB_PASSWORD=$DB_PASSWORD\nENV URL=postgres://app:$DB_PASSWORD@db/app`

@@ -118,6 +118,8 @@ describe("no-add-remote with a source that no build settles", () => {
     "ARG URL=https://example.com/a\nFROM a:1\nADD $URL /d/",
     "FROM a:1\nADD $URL /d/\nARG URL=https://example.com/a",
     "FROM a:1\nARG URL=https://example.com/a\nENV URL=a.tgz\nADD $URL /d/",
+    "FROM a:1\nARG SUM=main\nADD https://example.com/a.git?checksum=$SUM /d/",
+    `FROM a:1\nARG HOST\nARG URL=https://HOST/a\nADD \${URL/HOST/$HOST} /d/`,
   ])("accepts %p", (content) => {
     expect(messages(content)).toEqual([]);
   });

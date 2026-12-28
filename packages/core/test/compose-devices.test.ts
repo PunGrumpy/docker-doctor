@@ -102,6 +102,7 @@ const OPEN_RULES = [
   "b 8:* rwm",
   "b 8:0 mw",
   "b 259:* rmw",
+  "b 132:* rwm",
   " b 8:* rwm ",
   `\${RULE:-b 8:* rwm}`,
 ];

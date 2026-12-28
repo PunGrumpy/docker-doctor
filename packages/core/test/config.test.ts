@@ -70,6 +70,22 @@ describe("loadConfig", () => {
     expect(config.rules).toEqual({ "docker-doctor/no-root-user": "warning" });
   });
 
+  test.each(["ts", "mts", "cts", "js", "mjs"])(
+    "finds a config named docker-doctor.config.%s",
+    async (extension) => {
+      await fs.writeFile(
+        path.join(dir, `docker-doctor.config.${extension}`),
+        extension === "cts"
+          ? 'module.exports = { rules: { "docker-doctor/no-root-user": "off" } };\n'
+          : 'export default { rules: { "docker-doctor/no-root-user": "off" } };\n'
+      );
+
+      const { rules } = await loadConfig(dir);
+
+      expect(rules).toEqual({ "docker-doctor/no-root-user": "off" });
+    }
+  );
+
   test("warns about unknown rule and category keys with the file and a suggestion", async () => {
     const file = path.join(dir, "docker-doctor.config.json");
     await fs.writeFile(

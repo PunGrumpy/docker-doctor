@@ -209,6 +209,7 @@ const QUOTED_PIECES = [
   ["\\\u0085 k", "k"],
   ["\\\u2028  l", "l"],
   ["\\\u2029 m", "m"],
+  ["\\\r\n  n", "n"],
 ] as const;
 
 test("reads any mix of escapes and line breaks in quotes as go-yaml does", () => {

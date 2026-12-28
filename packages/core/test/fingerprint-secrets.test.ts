@@ -104,3 +104,33 @@ test.each(LIST_ITEMS)(
     ).toBe(digest);
   }
 );
+
+const printOf = (name: string, value: string): string =>
+  fingerprintAt(
+    { file: "Dockerfile", line: 2, rule: "docker-doctor/avoid-run-cd" },
+    `FROM alpine:3.21\nENV ${name}=${value}\n`
+  );
+
+const listPrintOf = (name: string, value: string): string =>
+  fingerprintAt(
+    { file: "a.yaml", line: 4, rule: "docker-doctor/no-plaintext-secrets" },
+    `services:\n  app:\n    environment:\n      - ${name}=${value}\n`
+  );
+
+test.each(["DB_PASSWORD", "SMTP_PASS", "BASIC_AUTH", "PAYMENT_API_KEY"])(
+  "a new secret in %s leaves the fingerprint as it was",
+  (name) => {
+    for (const print of [printOf, listPrintOf]) {
+      expect(print(name, `${FAKE_VALUE}b`)).toBe(print(name, FAKE_VALUE));
+    }
+  }
+);
+
+test.each(["TOKEN_EXPIRY", "PASSWORD_LENGTH", "SECRET_PATH", "PORT"])(
+  "a new value of %s, which is no secret, changes it",
+  (name) => {
+    for (const print of [printOf, listPrintOf]) {
+      expect(print(name, "60")).not.toBe(print(name, "30"));
+    }
+  }
+);

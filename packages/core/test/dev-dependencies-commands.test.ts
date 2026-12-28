@@ -61,6 +61,7 @@ describe("avoid-dev-dependencies reads the install", () => {
 
   test.each([
     "npm install express",
+    "npm install -- express",
     "npm --prefix /app install express",
     "npm install --global pnpm",
     "npm i --location global pnpm",
@@ -94,6 +95,8 @@ describe("avoid-dev-dependencies follows what happens to node_modules", () => {
     "npm ci && npm run build && rm -rf node_modules/*",
     "cd client && npm ci && npm run build && cd .. && rm -rf client",
     "cd /src && npm ci && npm run build && cd / && rm -rf /src",
+    "cd /a && npm ci && cd / && cd - && rm -rf node_modules",
+    "cd /a && npm ci && pushd /b && popd && rm -rf node_modules",
     "npm ci && find . -name node_modules -prune -exec rm -rf {} +",
     "build() { npm ci; }; clean() { rm -rf node_modules; }; build; clean",
   ])("%s is clean", (command) => {
@@ -111,6 +114,9 @@ describe("avoid-dev-dependencies follows what happens to node_modules", () => {
     "npm ci && rm -rf client/node_modules",
     "npm ci && npm prune",
     "npm ci && npm prune --omit=dev --dry-run",
+    "npm ci && npm prune -- --omit=dev",
+    "npm --logs-dir /tmp/logs ci",
+    "npm --ignore-scripts true ci",
     'if [ "$DEV" ]; then npm ci; else npm ci --omit=dev; fi',
     'case "$DEV" in 1) npm ci ;; *) npm ci --omit=dev ;; esac',
     'if [ "$DEV" ]; then npm ci; else rm -rf node_modules; fi',
