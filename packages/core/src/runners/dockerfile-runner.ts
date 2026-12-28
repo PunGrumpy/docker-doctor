@@ -1,4 +1,5 @@
 import { toTriggerInstruction } from "../parsers/onbuild-trigger";
+import { shareFacts } from "../rules/env-scopes";
 import { allDockerfileRules } from "../rules/index";
 import { onbuildTriggerRules } from "../rules/security";
 import type {
@@ -16,7 +17,7 @@ import { resolveSeverity } from "./resolve-severity";
 const withOnbuildTriggers = (
   instructions: DockerfileInstruction[]
 ): DockerfileInstruction[] =>
-  // Without one it is the same list, so what a rule learned of it counts for all.
+  // Without one it is the same list, so the rules share its facts.
   instructions.some(({ instruction }) => instruction === "ONBUILD")
     ? instructions.flatMap((inst) => {
         const trigger = toTriggerInstruction(inst);
@@ -61,6 +62,7 @@ export const checkDockerfile = (
 
   const diagnostics: Diagnostic[] = [];
   const withTriggers = withOnbuildTriggers(instructions);
+  const context = shareFacts({ build, directives, hidesLines, projectFiles });
 
   for (const rule of rules) {
     const severity = resolveSeverity(rule, rulesConfig, categoriesConfig);
@@ -75,7 +77,7 @@ export const checkDockerfile = (
     const ruleDiagnostics = rule.check(
       onbuildTriggerRules.has(rule) ? withTriggers : instructions,
       file,
-      { build, directives, hidesLines, projectFiles }
+      context
     );
 
     for (const diag of ruleDiagnostics) {

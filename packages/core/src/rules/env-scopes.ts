@@ -2,7 +2,7 @@ import { DEFAULT_ESCAPE } from "../parsers/dockerfile-directives";
 import { splitEnvWords } from "../parsers/env-words";
 import { parseFromArgs } from "../parsers/image-ref";
 import { readOnbuildTrigger } from "../parsers/onbuild-trigger";
-import type { DockerfileInstruction } from "../types/index";
+import type { DockerfileInstruction, DockerfileRule } from "../types/index";
 import type { EnvSecret } from "./env-secrets";
 import { readEnvSecrets } from "./env-secrets";
 
@@ -28,8 +28,7 @@ export interface EnvFacts {
 
 type FactsByLine = Map<number, EnvFacts>;
 
-// More than one rule reads the facts of a file.
-const knownFacts = new WeakMap<readonly DockerfileInstruction[], FactsByLine>();
+export type ScanContext = NonNullable<Parameters<DockerfileRule["check"]>[2]>;
 
 // A longer value counts as unknown, so a chain such as `B=$A$A` above `C=$B$B` does not
 // double without end. The second limit keeps a chain of stages linear.
@@ -202,17 +201,35 @@ const createEnvFacts = (
   return facts;
 };
 
+// The facts that the rules of one scan share, by the context that they all get.
+const scans = new WeakMap<
+  ScanContext,
+  Map<readonly DockerfileInstruction[], FactsByLine>
+>();
+
+/**
+ * Lets the rules that get this context share what they read. Each scan needs a context of
+ * its own, as the instructions can change before the next one.
+ */
+export const shareFacts = (context: ScanContext): ScanContext => {
+  scans.set(context, new Map());
+
+  return context;
+};
+
 /**
  * What each ENV and ARG holds, by its line, with each variable at the value that the
  * file gives it. A variable whose own line has a secret counts as unknown below it, so
  * one secret has one finding.
  */
 export const readEnvFacts = (
-  instructions: readonly DockerfileInstruction[]
+  instructions: readonly DockerfileInstruction[],
+  context: ScanContext = {}
 ): FactsByLine => {
-  const facts = knownFacts.get(instructions) ?? createEnvFacts(instructions);
+  const known = scans.get(context);
+  const facts = known?.get(instructions) ?? createEnvFacts(instructions);
 
-  knownFacts.set(instructions, facts);
+  known?.set(instructions, facts);
 
   return facts;
 };

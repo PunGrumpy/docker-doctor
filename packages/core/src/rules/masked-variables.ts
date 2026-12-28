@@ -81,32 +81,16 @@ const maskInstruction = (
     : { ...inst, args: maskSpans(inst.args, places) };
 };
 
-// The rules for a base image, a user and a download read the same file.
-const maskedFiles = new WeakMap<
-  readonly DockerfileInstruction[],
-  readonly DockerfileInstruction[]
->();
-
 // The same instructions when they hold no secret.
 const maskInstructions = (
   instructions: readonly DockerfileInstruction[]
 ): readonly DockerfileInstruction[] => {
-  const known = maskedFiles.get(instructions);
-
-  if (known !== undefined) {
-    return known;
-  }
-
   const facts = readEnvFacts(instructions);
   const masked = instructions.map((inst) => maskInstruction(inst, facts));
 
-  const result = masked.every((inst, index) => inst === instructions[index])
+  return masked.every((inst, index) => inst === instructions[index])
     ? instructions
     : masked;
-
-  maskedFiles.set(instructions, result);
-
-  return result;
 };
 
 /** A file and what its build passes to it. */
