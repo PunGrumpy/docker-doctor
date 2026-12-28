@@ -340,15 +340,35 @@ const checkSecrets = (input: FuzzInput, outcome: Outcome): Violation[] =>
       }))
   );
 
+type Crash = Extract<Outcome, { kind: "crash" }>;
+
+const describeCrash = (
+  { kind }: FuzzInput,
+  { message, name, stage }: Crash
+): Violation => ({
+  detail: `${stage} threw ${name}: ${message}`,
+  signature: `crash|${kind}|${stage}|${name}`,
+});
+
 /**
  * The outputs that print a planted secret. A finding can stand anywhere, so every
  * line of the file counts as one of a code frame.
  */
-export const checkLeaks = (input: FuzzInput, spelling: string): Violation[] => {
+export const checkLeaks = (
+  input: FuzzInput,
+  spelling: string,
+  read: typeof scan = scan
+): Violation[] => {
   const { canaries = [], content, kind } = input;
+  const outcome = read(input);
+
+  // Nothing is printed then, which is no proof that nothing leaks.
+  if (outcome.kind === "crash") {
+    return [describeCrash(input, outcome)];
+  }
+
   const redact = kind === "compose" ? redactComposeLines : redactSecretLines;
   const lines = redact(content.split(LINE_BREAK)).join("\n");
-  const outcome = scan(input);
 
   // A file that the parser refuses has no finding, so it has no code frame.
   const inFile =
@@ -402,14 +422,7 @@ export const checkInput = (input: FuzzInput): Violation[] => {
   }
 
   if (outcome.kind === "crash") {
-    const { message, name, stage } = outcome;
-
-    return [
-      {
-        detail: `${stage} threw ${name}: ${message}`,
-        signature: `crash|${input.kind}|${stage}|${name}`,
-      },
-    ];
+    return [describeCrash(input, outcome)];
   }
 
   const violations = [
