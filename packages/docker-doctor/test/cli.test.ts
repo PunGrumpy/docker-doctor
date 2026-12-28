@@ -6,11 +6,12 @@ import path from "node:path";
 import type { JsonReport } from "@docker-doctor/core";
 import { allRules } from "@docker-doctor/core";
 
-// bunfig.toml runs this file's tests concurrently, and bun starts up to 20 at
-// once. Each test waits for a CLI process slot, so the burst stays below the
-// CPU count. Twenty Node processes at once starve the timing-bounded core
-// tests that turbo runs beside this package. The wait counts toward the test
-// timeout, and the default 5 s is too short on a one or two core machine.
+// bunfig.toml runs this file's tests concurrently. Each test waits for a CLI
+// process slot, so the burst stays below the CPU count. Twenty Node processes at
+// once starve the timing-bounded core tests that turbo runs beside this package.
+// The wait counts toward the test timeout, and the default 5 s is too short on a
+// one or two core machine. The test script starts only 8 tests at once, because
+// with bun's 20 the last ones time out in that queue.
 const CLI_TEST_TIMEOUT_MS = 30_000;
 
 // A Bun test timeout does not kill the processes a test started. A hung CLI
