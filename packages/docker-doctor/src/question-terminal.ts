@@ -511,7 +511,8 @@ export class QuestionTerminal {
   }
 
   // Raw mode keeps the terminal from sending signals by itself. 0 is the whole
-  // foreground group, as it is for the terminal.
+  // foreground group, as it is for the terminal, so a script around this
+  // command ends too.
   #signalGroup(signal: NodeJS.Signals): void {
     this.#io.host.kill(0, signal);
   }
@@ -527,10 +528,10 @@ export class QuestionTerminal {
       this.#io.output.write("\n");
     }
 
-    if (signal === "SIGINT") {
-      this.#io.host.exit(INTERRUPTED_EXIT_CODE);
-    } else {
+    if (this.#io.host.hasJobControl) {
       this.#signalGroup(signal);
+    } else {
+      this.#io.host.exit(INTERRUPTED_EXIT_CODE);
     }
   }
 

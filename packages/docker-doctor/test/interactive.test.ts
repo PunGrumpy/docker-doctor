@@ -879,6 +879,27 @@ describe("a reply that comes 200 ms late", () => {
   );
 });
 
+describe("Ctrl-C while the CLI holds the terminal", () => {
+  test(
+    "ends the script around it and leaves the terminal as it was",
+    async () => {
+      const { output } = await runInShell({
+        script: `trap : INT; stty -a > before.txt; sh -c 'node "$CLI" .; echo "next ran"'; stty -a > after.txt; cat before.txt; echo ===; cat after.txt; echo ===`,
+        whenAsked: (_project, terminal) => {
+          terminal?.write("\u0003");
+        },
+      });
+
+      const modes = output.split("===");
+
+      expect(output).not.toContain("next ran");
+      expect(modes).toHaveLength(3);
+      expect(modes[0].trim()).toEndWith(modes[1].trim());
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
 describe("a rough hand at the questions", () => {
   test(
     "10 kB pasted at the first question writes nothing and starts no agent",

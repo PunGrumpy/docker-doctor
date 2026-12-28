@@ -1156,6 +1156,43 @@ describe("a reply that is still on its way", () => {
   });
 });
 
+describe("Ctrl-C and what runs around the command", () => {
+  const KEYS = [
+    ["\u0003", "SIGINT", 130],
+    ["\u001C", "SIGQUIT", 131],
+  ] as const;
+
+  test.each(KEYS)(
+    "%j reaches the whole group once the terminal is given back",
+    async (key, signal, exitCode) => {
+      const { fake } = await openConfirm();
+      const kills: object[] = [];
+      const { kill } = fake.io.host;
+
+      fake.io.host.kill = (pid, name) => {
+        kills.push({ ...fake.state, name, pid });
+        kill(pid, name);
+      };
+
+      await fake.hit(key);
+
+      expect(kills).toMatchObject([
+        { ...UNTOUCHED, exitCode: null, name: signal, pid: 0 },
+      ]);
+      expect(fake.state.exitCode).toBe(exitCode);
+    }
+  );
+
+  test("Windows has no groups, so Ctrl-C ends this process alone", async () => {
+    // The fake throws at every signal there.
+    const { fake } = await openConfirm({ hasJobControl: false });
+
+    await fake.hit("\u0003");
+
+    expect(fake.state).toMatchObject({ ...UNTOUCHED, exitCode: 130 });
+  });
+});
+
 test("the mark and the way to confirm it reach the screen with the query", async () => {
   const { fake } = await openConfirm();
   const writes: string[] = [];
