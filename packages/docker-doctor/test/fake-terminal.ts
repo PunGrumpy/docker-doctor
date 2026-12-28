@@ -73,6 +73,8 @@ interface FakeTerminalOptions {
   readonly answersQueries?: boolean;
   readonly columns?: number;
   readonly hasJobControl?: boolean;
+  // Whether a shell started it, and not another program.
+  readonly isShellJob?: boolean;
   readonly marksPastes?: boolean;
   readonly rows?: number;
   readonly seed?: number;
@@ -99,6 +101,7 @@ export const createFakeTerminal = ({
   answersQueries = true,
   columns = 80,
   hasJobControl = true,
+  isShellJob = hasJobControl,
   marksPastes = true,
   rows = 24,
   seed = 1,
@@ -265,29 +268,21 @@ export const createFakeTerminal = ({
   const io: TerminalIO = {
     host: {
       exit,
-      hasJobControl,
+      hasQuitKey: hasJobControl,
       isInForeground: () => state.isInForeground,
-      kill: (_pid, name) => {
-        if (!hasJobControl) {
-          throw new TypeError(`Unknown signal: ${name}`);
-        }
-
-        if (signals.of(name).length > 0) {
-          signal(name);
-        } else if (name === "SIGTSTP") {
-          // The process stops here, and `fg` lets it go on.
-          shellTakesOver();
-          setImmediate(() => {
-            signal("SIGCONT");
-          });
-        }
-      },
+      isShellJob: () => isShellJob,
       on: signals.on,
-      pid: 1,
       refreshSize: () => {
         knownColumns = null;
       },
       removeListener: signals.removeListener,
+      // The process stops here, and `fg` lets it go on.
+      stop: () => {
+        shellTakesOver();
+        setImmediate(() => {
+          signal("SIGCONT");
+        });
+      },
     },
     input: {
       isTTY: true,

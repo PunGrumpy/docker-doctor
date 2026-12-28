@@ -46,17 +46,20 @@ export interface TerminalOutput {
 // The parts of `process` that the terminal needs.
 export interface TerminalHost {
   exit: (code: number) => void;
-  // Windows cannot stop a process and go on with it later.
-  readonly hasJobControl: boolean;
+  // Windows does not know Ctrl-\.
+  readonly hasQuitKey: boolean;
   // Whether it may use the terminal. The system stops it if it does and may
   // not.
   readonly isInForeground: () => boolean;
-  kill: (pid: number, signal: NodeJS.Signals) => void;
+  // Whether a shell started it as a job and sees it stop. Any other program,
+  // such as npm, would wait for it and keep the terminal.
+  readonly isShellJob: () => boolean;
   on: (event: string, listener: () => void) => void;
-  readonly pid: number;
   // A command that is stopped is not told that the window changes.
   readonly refreshSize: () => void;
   removeListener: (event: string, listener: () => void) => void;
+  // Stops this process alone, until it is told to go on.
+  stop: () => void;
 }
 
 export interface TerminalIO {
@@ -90,8 +93,6 @@ export interface OpenQuestion {
   // did, not only Enter.
   readonly takesTurns: boolean;
 }
-
-type KeySignal = "SIGINT" | "SIGQUIT" | "SIGTSTP";
 
 interface CurrentQuestion {
   // Enter was pressed. It counts once the terminal has answered this query and
@@ -137,6 +138,7 @@ const QUIT = "\u001C";
 const SUSPEND = "\u001A";
 
 const INTERRUPTED_EXIT_CODE = 130;
+const QUIT_EXIT_CODE = 131;
 
 const FALLBACK_COLUMNS = 80;
 const FALLBACK_ROWS = 24;
@@ -162,23 +164,33 @@ interface Query extends CursorPosition {
 const isAt = (query: CursorPosition, reply: CursorPosition): boolean =>
   query.row === reply.row && query.column === reply.column;
 
+// The shell makes each job the leader of a group. Signal 0 is never sent, it
+// only asks whether the group is there.
+const isGroupLeader = (): boolean => {
+  try {
+    return process.kill(-process.pid, 0);
+  } catch {
+    return false;
+  }
+};
+
 const PROCESS_IO: TerminalIO = {
   host: {
     exit: (code) => process.exit(code),
-    hasJobControl: process.platform !== "win32",
+    hasQuitKey: process.platform !== "win32",
     isInForeground,
-    kill: (pid, signal) => {
-      process.kill(pid, signal);
-    },
+    isShellJob: isGroupLeader,
     on: (event, listener) => {
       process.on(event, listener);
     },
-    pid: process.pid,
     refreshSize: () => {
       process.emit("SIGWINCH", "SIGWINCH");
     },
     removeListener: (event, listener) => {
       process.removeListener(event, listener);
+    },
+    stop: () => {
+      process.kill(process.pid, "SIGTSTP");
     },
   },
   input: process.stdin,
@@ -510,31 +522,6 @@ export class QuestionTerminal {
     this.#end(new PromptClosedError(WRONG_REPLY));
   }
 
-  // Raw mode keeps the terminal from sending signals by itself. 0 is the whole
-  // foreground group, as it is for the terminal, so a script around this
-  // command ends too.
-  #signalGroup(signal: NodeJS.Signals): void {
-    this.#io.host.kill(0, signal);
-  }
-
-  // The others in the group may end at once, and then the shell has the
-  // terminal. So it is given back first.
-  async #interrupt(signal: KeySignal): Promise<void> {
-    this.#isLeaving = true;
-    await this.#readReplies();
-    this.#letGo();
-
-    if (this.#current !== null) {
-      this.#io.output.write("\n");
-    }
-
-    if (this.#io.host.hasJobControl) {
-      this.#signalGroup(signal);
-    } else {
-      this.#io.host.exit(INTERRUPTED_EXIT_CODE);
-    }
-  }
-
   async #stop(): Promise<void> {
     const stopped = Promise.withResolvers<null>();
     this.#stopped = stopped;
@@ -542,25 +529,20 @@ export class QuestionTerminal {
 
     // Another signal can have stopped it meanwhile.
     if (this.#stopped === stopped && !this.#isLeaving) {
-      this.#signalGroup("SIGTSTP");
+      this.#suspend();
     }
   }
 
-  // Which signal the terminal would send for what was typed.
-  #signalFor(control: string): KeySignal | null {
+  // How the command ends at Ctrl-C and Ctrl-\, which send no signal in raw mode.
+  // It sends none for them, because a program around it may not expect one.
+  #exitCodeFor(control: string): number | null {
     if (control.includes(INTERRUPT)) {
-      return "SIGINT";
+      return INTERRUPTED_EXIT_CODE;
     }
 
-    if (!this.#io.host.hasJobControl) {
-      return null;
-    }
-
-    if (control.includes(QUIT)) {
-      return "SIGQUIT";
-    }
-
-    return control.includes(SUSPEND) ? "SIGTSTP" : null;
+    return this.#io.host.hasQuitKey && control.includes(QUIT)
+      ? QUIT_EXIT_CODE
+      : null;
   }
 
   readonly #read = (chunk: Buffer | string): void => {
@@ -585,16 +567,23 @@ export class QuestionTerminal {
     // A terminal that never closes a paste must not lock the person in.
     const control = new Set(text).size === 1 && read.pasted ? text : read.typed;
 
-    const signal = this.#signalFor(control);
+    const exitCode = this.#exitCodeFor(control);
 
-    if (signal !== null) {
+    if (exitCode !== null) {
       this.#takeReplies(read);
 
-      if (signal === "SIGTSTP") {
-        void this.#stop();
-      } else {
-        void this.#interrupt(signal);
+      if (this.#current !== null) {
+        this.#io.output.write("\n");
       }
+
+      void this.exit(exitCode);
+
+      return;
+    }
+
+    if (control.includes(SUSPEND) && this.#io.host.isShellJob()) {
+      this.#takeReplies(read);
+      void this.#stop();
 
       return;
     }
@@ -775,7 +764,7 @@ export class QuestionTerminal {
     // Without a listener the signal stops the process, which goes on from
     // here once it is continued.
     host.removeListener("SIGTSTP", this.#suspend);
-    host.kill(host.pid, "SIGTSTP");
+    host.stop();
     host.on("SIGTSTP", this.#suspend);
     this.#takeBack("draw");
     this.#isBack = true;

@@ -37,6 +37,16 @@ const start = async (options?: FakeOptions) => {
   return { fake, terminal };
 };
 
+// Runs before the command stops itself.
+const onStop = ({ io }: FakeTerminal, listener: () => void): void => {
+  const { stop } = io.host;
+
+  io.host.stop = () => {
+    listener();
+    stop();
+  };
+};
+
 const NOT_YET = "no answer yet";
 
 interface Followed<T> {
@@ -584,20 +594,28 @@ describe("6. a terminal that is not in the state it was put in", () => {
   test("Ctrl-Z stops the program, with the terminal given back", async () => {
     const { fake } = await openConfirm();
     const states: object[] = [];
-    const { kill } = fake.io.host;
-
-    fake.io.host.kill = (pid, signal) => {
-      states.push({ ...fake.state, pid, signal });
-      kill(pid, signal);
-    };
+    onStop(fake, () => {
+      states.push({ ...fake.state });
+    });
 
     await fake.hit("\u001A");
 
-    expect(states).toMatchObject([
-      { pid: 0, signal: "SIGTSTP" },
-      { ...UNTOUCHED, pid: 1, signal: "SIGTSTP" },
-    ]);
+    expect(states).toMatchObject([UNTOUCHED]);
     expect(fake.state.rawMode).toBe(true);
+  });
+
+  test("Ctrl-Z is no key when another program than the shell waits", async () => {
+    const { answer, fake } = await openConfirm({ isShellJob: false });
+    let stops = 0;
+
+    onStop(fake, () => {
+      stops += 1;
+    });
+
+    await fake.hit("\u001A", "y", ENTER);
+
+    expect(stops).toBe(0);
+    expect(answer.value).toBe(true);
   });
 
   test("a paste that a stop cut off does not keep the person out", async () => {
@@ -624,18 +642,6 @@ describe("6. a terminal that is not in the state it was put in", () => {
     await fake.hit(UP, ENTER);
 
     expect(answer.value).toBe(1);
-  });
-
-  test("Ctrl-\\ quits as it does outside raw mode", async () => {
-    const { fake } = await openConfirm();
-    let quits = 0;
-    fake.io.host.on("SIGQUIT", () => {
-      quits += 1;
-    });
-
-    await fake.hit("\u001C");
-
-    expect(quits).toBe(1);
   });
 
   test("a command sent to the background leaves the terminal alone", async () => {
@@ -1064,17 +1070,15 @@ const startSlow = async () => {
   fake.state.holdsOutput = true;
   const terminal = new QuestionTerminal(fake.io);
   fake.exitThrough(terminal);
-  const kills: string[] = [];
-  const { kill } = fake.io.host;
+  const stops: object[] = [];
 
-  fake.io.host.kill = (pid, signal) => {
-    kills.push(signal);
-    kill(pid, signal);
-  };
+  onStop(fake, () => {
+    stops.push({ ...fake.state });
+  });
 
   await settle();
 
-  return { fake, kills, terminal };
+  return { fake, stops, terminal };
 };
 
 describe("a reply that is still on its way", () => {
@@ -1116,12 +1120,12 @@ describe("a reply that is still on its way", () => {
     "is read before %s gives the terminal back",
     async (_name, leave) => {
       const run = await startSlow();
-      const { fake, kills } = run;
+      const { fake, stops } = run;
       leave(run);
       await fake.readAll();
 
       expect(fake.state).toMatchObject({ exitCode: null, rawMode: true });
-      expect(kills).toEqual([]);
+      expect(stops).toEqual([]);
 
       const left: string[] = [];
       const { setRawMode } = fake.io.input;
@@ -1203,35 +1207,22 @@ describe("a reply that is still on its way", () => {
   });
 });
 
-describe("Ctrl-C and what runs around the command", () => {
-  const KEYS = [
-    ["\u0003", "SIGINT", 130],
-    ["\u001C", "SIGQUIT", 131],
-  ] as const;
-
-  test.each(KEYS)(
-    "%j reaches the whole group once the terminal is given back",
-    async (key, signal, exitCode) => {
+describe("Ctrl-C and Ctrl-\\ at a question", () => {
+  test.each([
+    ["\u0003", 130],
+    ["\u001C", 131],
+  ])(
+    "%j exits by itself, with the terminal given back",
+    async (key, exitCode) => {
       const { fake } = await openConfirm();
-      const kills: object[] = [];
-      const { kill } = fake.io.host;
-
-      fake.io.host.kill = (pid, name) => {
-        kills.push({ ...fake.state, name, pid });
-        kill(pid, name);
-      };
 
       await fake.hit(key);
 
-      expect(kills).toMatchObject([
-        { ...UNTOUCHED, exitCode: null, name: signal, pid: 0 },
-      ]);
-      expect(fake.state.exitCode).toBe(exitCode);
+      expect(fake.state).toMatchObject({ ...UNTOUCHED, exitCode });
     }
   );
 
-  test("Windows has no groups, so Ctrl-C ends this process alone", async () => {
-    // The fake throws at every signal there.
+  test("Ctrl-C does the same on Windows", async () => {
     const { fake } = await openConfirm({ hasJobControl: false });
 
     await fake.hit("\u0003");

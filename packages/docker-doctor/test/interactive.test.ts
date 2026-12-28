@@ -546,7 +546,7 @@ const runInTempProject = async (
   args: string[],
   steps: readonly Step[],
   env: Record<string, string> = {},
-  columns = TERMINAL_COLUMNS
+  { columns = TERMINAL_COLUMNS, program = ["node", CLI] } = {}
 ) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-rat-"));
 
@@ -569,8 +569,9 @@ const runInTempProject = async (
     let output = "";
 
     const respond = createResponder(steps);
+    const ended = Promise.withResolvers<null>();
 
-    const proc = Bun.spawn(["node", CLI, ...args], {
+    const proc = Bun.spawn([...program, ...args], {
       cwd: project,
       env: {
         ...BASE_ENV,
@@ -589,12 +590,16 @@ const runInTempProject = async (
           output += decoder.decode(data, { stream: true });
           respond(output, proc);
         },
+        exit: () => {
+          ended.resolve(null);
+        },
         rows: TERMINAL_ROWS,
       },
       timeout: RUN_TIMEOUT_MS,
     });
 
     const exitCode = await proc.exited;
+    await ended.promise;
     proc.terminal?.close();
 
     return {
@@ -907,12 +912,143 @@ describe("a reply that comes 200 ms late", () => {
   );
 });
 
+const LISTEN = `
+  const signals = [];
+
+  for (const name of ["SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM", "SIGTSTP"]) {
+    process.on(name, () => signals.push(name));
+  }
+`;
+
+// A signal that was sent before this call is in \`signals\` after two turns.
+const SETTLE = `
+  const settle = (done) => setImmediate(() => setImmediate(done));
+`;
+
+const BYSTANDER = `
+  ${LISTEN}
+  ${SETTLE}
+  process.on("message", () => {
+    settle(() => process.send(signals, () => process.disconnect()));
+  });
+  process.send("ready");
+`;
+
+// Opens no session of its own, as a test runner or an editor that starts the
+// CLI on a terminal it made. The CLI and a worker beside it are in its group.
+const OPENER = `
+  const { spawn } = require("node:child_process");
+  ${LISTEN}
+  ${SETTLE}
+  const worker = spawn("node", ["-e", process.env.BYSTANDER], {
+    stdio: ["ignore", "inherit", "inherit", "ipc"],
+  });
+
+  worker.once("message", () => {
+    const cli = spawn("node", process.argv.slice(1), { stdio: "inherit" });
+
+    cli.on("exit", (code, signal) => {
+      worker.once("message", (bystander) => {
+        settle(() => {
+          const result = { bystander, code, opener: signals, signal };
+          console.log("RESULT " + JSON.stringify(result));
+        });
+      });
+      worker.send("end");
+    });
+  });
+`;
+
+// The new session has no controlling terminal, only one as its input.
+const OUTSIDE_THE_SESSION = `
+  require("node:child_process").spawn(
+    "node",
+    ["-e", process.env.OPENER, ...process.argv.slice(1)],
+    { detached: true, stdio: "inherit" }
+  );
+`;
+
+// Listens to no signal, so one would end it.
+const RAW_PARENT = `
+  const { spawn, spawnSync } = require("node:child_process");
+  const mode = () =>
+    spawnSync("stty", ["-g"], { stdio: ["inherit", "pipe", "inherit"] })
+      .stdout.toString().trim();
+
+  process.stdin.setRawMode(true);
+  const before = mode();
+
+  spawn("node", process.argv.slice(1), { stdio: "inherit" })
+    .on("exit", (code, signal) => {
+      const isModeKept = mode() === before;
+      console.log("RESULT " + JSON.stringify({ code, isModeKept, signal }));
+      process.exit();
+    });
+`;
+
+const CTRL_C = { keys: ["\u0003"] };
+const AT_THE_SPINNER = { when: /\[6n/u };
+const PASS_THE_WORKFLOW = { keys: ["\r"], when: WORKFLOW_PROMPT };
+const PICK_THE_AGENT = { keys: ["\r"], when: HANDOFF_MENU };
+
 describe("Ctrl-C while the CLI holds the terminal", () => {
+  // 0.13.1 ends the same way at every question.
+  test.each([
+    ["the spinner", ".", [{ ...CTRL_C, ...AT_THE_SPINNER }]],
+    ["the workflow question", ".", [{ ...CTRL_C, when: WORKFLOW_PROMPT }]],
+    ["the menu", ".", [PASS_THE_WORKFLOW, { ...CTRL_C, when: HANDOFF_MENU }]],
+    [
+      "the launch question",
+      ".",
+      [PASS_THE_WORKFLOW, PICK_THE_AGENT, { ...CTRL_C, when: LAUNCH_PROMPT }],
+    ],
+    [
+      "the install question",
+      "install",
+      [{ ...CTRL_C, when: INSTALL_QUESTION }],
+    ],
+  ])(
+    "at %s exits 130 and sends no signal to the programs beside it",
+    async (_name, arg, steps) => {
+      const { output } = await runInTempProject(
+        [arg],
+        steps,
+        { BYSTANDER, OPENER },
+        { program: ["node", "-e", OUTSIDE_THE_SESSION, CLI] }
+      );
+
+      expect(output).toContain(
+        'RESULT {"bystander":[],"code":130,"opener":[],"signal":null}'
+      );
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test.each([
+    ["the spinner", AT_THE_SPINNER],
+    ["a question", { when: WORKFLOW_PROMPT }],
+  ])(
+    "at %s leaves a parent in raw mode alive and in its mode",
+    async (_name, moment) => {
+      const { output } = await runInTempProject(
+        ["."],
+        [{ ...CTRL_C, ...moment }],
+        {},
+        { program: ["node", "-e", RAW_PARENT, CLI] }
+      );
+
+      expect(output).toContain(
+        'RESULT {"code":130,"isModeKept":true,"signal":null}'
+      );
+    },
+    TEST_TIMEOUT_MS
+  );
+
   test(
-    "ends the script around it and leaves the terminal as it was",
+    "lets the script around it go on and leaves the terminal as it was",
     async () => {
       const { output } = await runInShell({
-        script: `trap : INT; stty -a > before.txt; sh -c 'node "$CLI" .; echo "next ran"'; stty -a > after.txt; cat before.txt; echo ===; cat after.txt; echo ===`,
+        script: `stty -a > before.txt; docker_doctor .; echo "next after $?"; stty -a > after.txt; cat before.txt; echo ===; cat after.txt; echo ===`,
         whenAsked: (_project, terminal) => {
           terminal?.write("\u0003");
         },
@@ -920,9 +1056,43 @@ describe("Ctrl-C while the CLI holds the terminal", () => {
 
       const modes = output.split("===");
 
-      expect(output).not.toContain("next ran");
+      expect(output).toContain("next after 130");
       expect(modes).toHaveLength(3);
       expect(modes[0].trim()).toEndWith(modes[1].trim());
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
+describe("Ctrl-Z at a question", () => {
+  test(
+    "stops a job of the shell, and fg asks again",
+    async () => {
+      const { output } = await runInTempProject(
+        [`set -m; node "$CLI" .; echo "stopped $?"; fg; echo "ended $?"`],
+        [{ keys: ["\u001A", "\u0003"], when: WORKFLOW_PROMPT }],
+        { CLI },
+        { program: ["bash", "-c"] }
+      );
+
+      expect(output).toContain("stopped 148");
+      expect(output).toContain("ended 130");
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  // It would stop the CLI alone, and the parent would wait for it for ever.
+  test(
+    "does nothing when another program started the CLI",
+    async () => {
+      const { output } = await runInTempProject(
+        [`set -m; node -e "$RAW_PARENT" "$CLI" .`],
+        [{ keys: ["y", "\u001A", "\u0003"], when: WORKFLOW_PROMPT }],
+        { CLI, RAW_PARENT },
+        { program: ["bash", "-c"] }
+      );
+
+      expect(output).toContain('RESULT {"code":130');
     },
     TEST_TIMEOUT_MS
   );
@@ -1008,7 +1178,7 @@ describe("a rough hand at the questions", () => {
         [{ keys: ["\u0004"], when: WORKFLOW_PROMPT }],
         // `bun test` sets NODE_ENV, and "test" turns the animation off.
         { NODE_ENV: "", NO_ANIMATION: "" },
-        40
+        { columns: 40 }
       );
 
       expect(output.split("/ 100")).toHaveLength(2);
