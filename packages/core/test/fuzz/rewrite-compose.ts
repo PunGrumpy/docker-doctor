@@ -179,10 +179,12 @@ const replaceStrings = (
     : value;
 };
 
-const withVariables = (replace: (value: string) => string) =>
+const withVariables = (replace: (value: string, key: string) => string) =>
   withServices((service) =>
     mapValues(service, (value, key) =>
-      WITH_VARIABLES.has(key) ? replaceStrings(value, replace) : value
+      WITH_VARIABLES.has(key)
+        ? replaceStrings(value, (item) => replace(item, key))
+        : value
     )
   );
 
@@ -262,6 +264,15 @@ const throughMergeKey = (project: ComposeMapping): string | null => {
 };
 
 const DOTENV = new Map<string, string>();
+
+// Volumes merge by the text of their target. With the target in a default, one
+// that a service inherits stays beside the one that replaces it.
+const withDefaults =
+  (replace: (value: string) => string) =>
+  (project: ComposeMapping): ComposeMapping =>
+    withVariables((value, key) =>
+      key === "volumes" && extendsService(project) ? value : replace(value)
+    )(project);
 
 const inDotEnv = (value: string): string => {
   const known = [...DOTENV].find(([, kept]) => kept === value)?.[0];
@@ -425,13 +436,13 @@ export const COMPOSE_REWRITES: readonly ComposeRewrite[] = [
   {
     keeps: "rule",
     name: "variable-default",
-    write: text(withVariables((value) => `\${ZZ_VALUE:-${value}}`)),
+    write: text(withDefaults((value) => `\${ZZ_VALUE:-${value}}`)),
   },
   {
     keeps: "rule",
     name: "nested-default",
     write: text(
-      withVariables((value) => `\${ZZ_VALUE:-\${ZZ_OTHER:-${value}}}`)
+      withDefaults((value) => `\${ZZ_VALUE:-\${ZZ_OTHER:-${value}}}`)
     ),
   },
   {

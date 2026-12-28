@@ -79,16 +79,19 @@ describe("order-layers: install commands after COPY . .", () => {
 
   // The `#` is a part of a word, so the install behind it runs.
   test.each([
-    String.raw`sed -i /^\ #/d requirements.txt && npm ci`,
-    String.raw`cat foo\ #tag && npm ci`,
-    `test -n "$(grep -v " #" f)" && npm ci`,
-    String.raw`test don\'t 'a # b' && npm ci`,
-    String.raw`test $'it\'s # x' && npm ci`,
-    `test \${L:- #} && npm ci`,
-    `test $# && npm ci`,
-    "cat a#b && npm ci",
-  ])("RUN %s is reported", (run) => {
-    expect(afterCopy(run)).toHaveLength(1);
+    String.raw`sed -i /^\ #/d requirements.txt`,
+    String.raw`cat foo\ #tag`,
+    `test -n "$(grep -v " #" f)"`,
+    String.raw`test don\'t 'a # b'`,
+    String.raw`test $'it\'s # x'`,
+    `test \${L:- #}`,
+    "test $#",
+    "cat a#b",
+  ])("RUN %s && pip install -r is reported", (command) => {
+    const install = "pip install --no-cache-dir -r requirements.txt";
+
+    expect(afterCopy(`${command} && ${install}`)).toHaveLength(1);
+    expect(afterCopy(`${command} && npm ci`)).toHaveLength(1);
   });
 
   test("a sed of a comment counts as an install before the copy", () => {

@@ -29,6 +29,8 @@ describe("use-multi-stage: go build", () => {
     "/usr/sbin/make install",
     "/usr/local/bin/go build .",
     "/usr/local/sbin/cmake .",
+    String.raw`printf %s foo\ #tag && cargo build --release`,
+    `echo \${LABEL:- #} && cargo build --release`,
   ])("one stage with RUN %s is reported", (run) => {
     expect(check(`RUN ${run}`)).toHaveLength(1);
   });
