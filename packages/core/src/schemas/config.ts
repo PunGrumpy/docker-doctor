@@ -1,5 +1,3 @@
-import { types } from "node:util";
-
 import type {
   DockerDoctorConfig,
   RuleCategory,
@@ -63,29 +61,22 @@ interface IgnoreSection {
   readonly files?: unknown;
 }
 
+export const isPlainObject = (value: unknown): value is object =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+// Nothing reads the entries of a Map, or what a promise nobody awaited holds, so
+// as a section it would turn each of its settings off without a word. One with a
+// property of its own, or of its own class, may hold settings.
+const COLLECTIONS: readonly unknown[] = [Map, Set];
+const NO_SECTIONS: readonly unknown[] = [...COLLECTIONS, Promise];
+
+const isString = (value: unknown): value is string => typeof value === "string";
+
 const CLASS_TAG_PREFIX_LENGTH = "[object ".length;
 
 // The class tag tells null and an array apart, which typeof calls "object".
 const typeName = (classTag: string): string =>
   classTag.slice(CLASS_TAG_PREFIX_LENGTH, -1).toLowerCase();
-
-// A Map or a promise a JavaScript config forgot to await has no keys to read,
-// so as an object it would turn every setting in it off without a word.
-const KEYLESS_CHECKS = [
-  Array.isArray,
-  types.isDate,
-  types.isMap,
-  types.isPromise,
-  types.isSet,
-];
-
-export const isPlainObject = (value: unknown): value is object =>
-  typeof value === "object" &&
-  value !== null &&
-  !(value instanceof Error) &&
-  !KEYLESS_CHECKS.some((isKeyless) => isKeyless(value));
-
-const isString = (value: unknown): value is string => typeof value === "string";
 
 // A config value can hold a token, so a bad severity is quoted only when it
 // is short. Anything longer, and any non-string, is named by its type.
@@ -126,9 +117,16 @@ const isRuleCategory = (key: string): key is RuleCategory =>
 // code that names a bad value's type in the message stays inside it.
 const isSectionObject = (
   value: unknown,
-  subject: string
+  subject: string,
+  refused: readonly unknown[] = NO_SECTIONS
 ): value is CategorySection & IgnoreSection => {
-  if (isPlainObject(value)) {
+  if (
+    isPlainObject(value) &&
+    !(
+      refused.includes(value.constructor) &&
+      Object.getOwnPropertyNames(value).length === 0
+    )
+  ) {
     return true;
   }
 
@@ -188,9 +186,10 @@ const validateIgnore = (
   return { files: ignore.files };
 };
 
-// Returns true or throws, like the section checks.
+// Returns true or throws, like the section checks. A config file can export a
+// promise, which the loader waits for.
 export const isConfigObject = (input: unknown): input is ConfigInput =>
-  isSectionObject(input, "The config");
+  isSectionObject(input, "The config", COLLECTIONS);
 
 export const validateConfig = (input: ConfigInput): DockerDoctorConfig => {
   const result: DockerDoctorConfig = {};

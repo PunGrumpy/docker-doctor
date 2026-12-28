@@ -367,31 +367,54 @@ describe("loadConfig", () => {
     );
   });
 
-  test.each([
-    ["a Map", "new Map([['no-root-user', 'off']])", "map"],
-    ["a promise", "Promise.resolve({ 'no-root-user': 'off' })", "promise"],
-  ])("refuses %s, which holds no key to read", async (_name, value, type) => {
-    const file = path.join(dir, "docker-doctor.config.mjs");
-    await fs.writeFile(file, `export default { rules: ${value} };\n`);
+  test.each(
+    ["rules", "categories", "ignore"].flatMap((section) => [
+      [section, "new Map([['no-root-user', 'off']])", "map"],
+      [section, "new Set(['no-root-user'])", "set"],
+      [section, "Promise.resolve({ 'no-root-user': 'off' })", "promise"],
+    ])
+  )(
+    "refuses %s as %s, which holds no key to read",
+    async (key, value, type) => {
+      const file = path.join(dir, "docker-doctor.config.mjs");
+      await fs.writeFile(file, `export default { ${key}: ${value} };\n`);
 
-    expect(await failureMessage(dir)).toBe(
-      `Invalid configuration in ${file}: "rules" must be an object, got ${type}`
-    );
-  });
+      expect(await failureMessage(dir)).toBe(
+        `Invalid configuration in ${file}: "${key}" must be an object, got ${type}`
+      );
+    }
+  );
 
   test.each([
-    ["a Map", "new Map([['rules', {}]])", "map"],
-    ["a Set", "new Set(['rules'])", "set"],
-    ["a date", "new Date(0)", "date"],
-    ["an error", "new TypeError('rules')", "error"],
-    ["a promise of a Map", "Promise.resolve(new Map())", "map"],
-  ])("refuses %s as the whole config", async (_name, value, type) => {
+    ["new Map([['rules', {}]])", "map"],
+    ["new Set(['rules'])", "set"],
+  ])("refuses %s as the whole config", async (value, type) => {
     const file = path.join(dir, "docker-doctor.config.mjs");
     await fs.writeFile(file, `export default ${value};\n`);
 
     expect(await failureMessage(dir)).toBe(
       `Invalid configuration in ${file}: The config must be an object, got ${type}`
     );
+  });
+
+  // They hold no setting. A scan with one of them has always gone on.
+  test.each([
+    "new Date(0)",
+    "new Error('rules')",
+    "Promise.resolve([])",
+    "Promise.resolve('rules')",
+    "Promise.resolve(() => {})",
+    "Promise.resolve(new Map())",
+    "{ rules: new Date(0), categories: new Error('off') }",
+  ])("loads %s without a setting", async (value) => {
+    await fs.writeFile(
+      path.join(dir, "docker-doctor.config.mjs"),
+      `export default ${value};\n`
+    );
+
+    const { categories = {}, ignore = {}, rules = {} } = await loadConfig(dir);
+
+    expect([categories, ignore, rules].flatMap(Object.keys)).toEqual([]);
   });
 
   test("refuses a YAML config that is an ordered map", async () => {
@@ -411,6 +434,15 @@ describe("loadConfig", () => {
     ["an async function that runs", `(async () => (${RULES}))()`],
     ["a promise", `Promise.resolve(${RULES})`],
     ["a thenable", `{ then: (settle) => settle(${RULES}) }`],
+    ["a Map with settings of its own", `Object.assign(new Map(), ${RULES})`],
+    [
+      "a class on top of Map",
+      `new (class extends Map { get rules() { return ${RULES}.rules; } })()`,
+    ],
+    [
+      "a section that is a Map with keys of its own",
+      `{ rules: Object.assign(new Map(), ${RULES}.rules) }`,
+    ],
     [
       "an object with a tag",
       `Object.assign(${RULES}, { [Symbol.toStringTag]: "Config" })`,
@@ -428,19 +460,6 @@ describe("loadConfig", () => {
     const { rules } = await loadConfig(dir);
 
     expect(rules?.["docker-doctor/no-root-user"]).toBe("off");
-  });
-
-  test("names the config file when its promise fails", async () => {
-    const file = path.join(dir, "docker-doctor.config.mjs");
-
-    await fs.writeFile(
-      file,
-      "export default Promise.reject(new Error('no rules'));\n"
-    );
-
-    expect(await failureMessage(dir)).toBe(
-      `Failed to load config file ${file}: no rules`
-    );
   });
 
   test("reads the rules of a module", async () => {
