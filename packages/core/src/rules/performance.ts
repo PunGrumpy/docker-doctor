@@ -234,7 +234,17 @@ const commandWords = (inst: DockerfileInstruction): string[][] =>
   ]);
 
 // A `#` behind a blank that no shell splits at, such as a no-break space.
-const ODD_HASH_RE = /[^\S \t\n]#/u;
+const ODD_HASH_RE = /[^\S \t\n]#/gu;
+
+// The RUN with a comment from such a `#` on, unless it stands in quotes.
+const withoutOddTails = (
+  inst: DockerfileInstruction
+): DockerfileInstruction => ({
+  ...inst,
+  args: inst.args.replaceAll(ODD_HASH_RE, " #"),
+  heredocHeader: inst.heredocHeader?.replaceAll(ODD_HASH_RE, " #"),
+  raw: inst.raw.replaceAll(ODD_HASH_RE, " #"),
+});
 
 // Whether the RUN is a pip install of something other than pip's own tooling.
 // Only that fills the cached layer a later `pip install .` reuses: an upgrade
@@ -250,10 +260,9 @@ const installsPipDependencies = (
       PIP_INSTALL_RE.test(command) &&
       !installsOnlyPipTooling(pipInstallWords(command))
   ) ||
-  (!ODD_HASH_RE.test(runText(inst)) &&
-    runCommandWords(inst)
-      .map(pip3InstallWords)
-      .some((words) => words !== undefined && !installsOnlyPipTooling(words)));
+  runCommandWords(withoutOddTails(inst))
+    .map(pip3InstallWords)
+    .some((words) => words !== undefined && !installsOnlyPipTooling(words));
 
 // The paths that a COPY or an ADD takes out of the build context, as BuildKit
 // reads them: from the root of the context, whatever `./`, `/` or `../` stands in

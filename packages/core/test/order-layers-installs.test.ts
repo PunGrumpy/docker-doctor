@@ -148,14 +148,23 @@ describe("order-layers: install commands after COPY . .", () => {
     ).toEqual([]);
   });
 
-  test("an install behind an odd blank and a # hides none behind the copy", () => {
-    expect(
-      report(
-        "RUN echo x\u00A0#1 && pip3 install --no-deps /tmp/tool.whl",
-        "COPY . .",
-        "RUN pip3 install ."
-      )
-    ).toHaveLength(1);
+  test.each([
+    "echo x\u00A0#1 && pip3 install --no-deps /tmp/tool.whl",
+    "echo x\u00A0#1 && pip3 install --no-deps /tmp/tool.whl && cat <<EOF\na\nEOF",
+    "<<EOF\necho x\u00A0#1 && pip3 install --no-deps /tmp/tool.whl\nEOF",
+  ])("the install behind an odd blank and a # hides none: %j", (run) => {
+    expect(report(`RUN ${run}`, "COPY . .", "RUN pip3 install .")).toHaveLength(
+      1
+    );
+  });
+
+  test.each([
+    `pip3 install -r requirements.txt && echo "x\u00A0#note"`,
+    `echo "x\u00A0#note" && pip3 install -r requirements.txt`,
+    `pip3 install -r requirements.txt && echo x\u00A0#note`,
+    `<<EOF\npip3 install -r requirements.txt\necho "x\u00A0#note"\nEOF`,
+  ])("RUN %j installs the dependencies before the copy", (run) => {
+    expect(report(`RUN ${run}`, "COPY . .", "RUN pip3 install .")).toEqual([]);
   });
 
   test("a note behind a command is no part of it", () => {
