@@ -8,10 +8,6 @@ description: >-
 
 Without a `HEALTHCHECK`, Docker's definition of a healthy container is "the process has not exited". An app that is deadlocked, out of database connections, or returning 500s on every request still shows `Up 3 hours`. This rule suggests adding a `HEALTHCHECK` instruction so the runtime can actually see whether the app works.
 
-The rule reads the final stage and the stages that it builds on, with their `ONBUILD` triggers. It reports an image that has a `CMD`, an `ENTRYPOINT` or an `EXPOSE` and no `HEALTHCHECK`. An instruction in a stage that the image leaves out does not count. Nor does the `EXPOSE` of a `FROM scratch` image that nothing starts.
-
-When a service of a Compose file in the scan builds the Dockerfile, the rule judges the stage that `build.target` names as well, and the message names the service. When the scan cannot tell which stage a service builds, as with `target: $TARGET`, the rule reads every stage as part of the image.
-
 ## What the rule catches
 
 ```dockerfile title="Dockerfile — 'running' is the only signal"
@@ -26,7 +22,7 @@ Scanning this file reports:
 
 ```text
 ℹ INFO [docker-doctor/require-healthcheck]
-  No HEALTHCHECK instruction was found for the final image. Containers running services should expose healthchecks to enable auto-healing.
+  No HEALTHCHECK instruction found. Containers running services should expose healthchecks to enable auto-healing.
 ```
 
 ## Why it matters
@@ -50,6 +46,8 @@ CMD ["node", "server.js"]
 ```
 
 The check must exist in the image — slim bases often lack `curl`, so either install it, use `wget --spider -q`, or ship a tiny built-in prober (for Node, a five-line script using `fetch` avoids any extra package). Keep the endpoint cheap and honest: it should verify the app can do real work, not just that the HTTP server accepts connections. `--start-period` gives slow-booting apps grace before failures count.
+
+The rule reads the file as a whole: one `HEALTHCHECK` in any stage is enough, unless the final image starts a service, takes in every other stage, and builds on none that has a `HEALTHCHECK`. A file with a stage that the final one does not use, a base image named by a variable or two stages of one name is left alone. The rule does not read Compose, so a `target`, a `healthcheck` or a `disable: true` of a service changes nothing.
 
 ## Rule details
 
