@@ -1278,11 +1278,6 @@ const findStringPairs = (text: string, isValue: boolean): Span[] =>
     return isKept ? [{ end, start: pair.start }] : [];
   });
 
-const VARIABLE_REFERENCE_RE = /\$(?:\w+|\{\w+\}|\([^()]*\))/gu;
-
-const hasOwnText = (value: string): boolean =>
-  /[\p{L}\p{N}]/u.test(value.replaceAll(VARIABLE_REFERENCE_RE, ""));
-
 const WORD_RE = /[^\s"'`]+/gu;
 const NAME_OF_WORD_RE = /^-{0,2}[\w.-]+=/u;
 
@@ -1323,10 +1318,10 @@ const findPairStrings = (text: string): Span[] => {
   ];
 };
 
-const findConnectionStrings: FindSpans = (text) =>
-  [...findPairStrings(text), ...findConnectionWords(text)].filter(
-    ({ end, start }) => hasOwnText(text.slice(start, end))
-  );
+const findConnectionStrings: FindSpans = (text) => [
+  ...findPairStrings(text),
+  ...findConnectionWords(text),
+];
 
 // A user name or a password with a blank, which ends a URL among other words.
 const LOOSE_USERINFO_RE = /^["']?[a-z][\w+.-]*:\/\/(?<userinfo>[^/?#\n]*)@/iu;
