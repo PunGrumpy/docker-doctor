@@ -5,12 +5,17 @@ import path from "node:path";
 
 import {
   commandsOf,
+  expand,
   isExact,
   isPath,
+  managerWords,
+  neverFetches,
   packageOf,
   packagesInstalledBy,
   packagesRunBy,
+  readCommands,
 } from "./shell-commands";
+import type { ScriptCommand } from "./shell-commands";
 
 // Runs the shell of single workflow steps in a throwaway repository, with
 // stand-ins for the tools that reach a registry, so the tests can assert an
@@ -300,6 +305,7 @@ describe.skipIf(process.platform !== "linux")("Kit Push", () => {
 interface YamlFields {
   dependencies?: unknown;
   devDependencies?: unknown;
+  env?: unknown;
   jobs?: unknown;
   name?: unknown;
   on?: unknown;
@@ -359,6 +365,8 @@ const keyLine = (lines: string[], parent: number, key: string): number =>
   ) ?? -1;
 
 interface Step {
+  /** The `env` of the workflow, the job and the step. */
+  env: Record<string, string>;
   fields: YamlFields;
   file: string;
   job: string;
@@ -377,9 +385,22 @@ const stepName = ({ name, uses }: YamlFields): string => {
   return isString(uses) ? uses.split("@")[0] : "run";
 };
 
+// The closest `env` wins, as in GitHub.
+const envOf = (...parents: unknown[]): Record<string, string> =>
+  Object.fromEntries(
+    parents
+      .flatMap((parent) =>
+        isFields(parent) && isFields(parent.env)
+          ? Object.entries<unknown>({ ...parent.env })
+          : []
+      )
+      .map(([name, value]) => [name, String(value)])
+  );
+
 const readSteps = (
   file: string,
   lines: string[],
+  workflow: YamlFields,
   [job, parent, parentLine]: [job: string, parent: unknown, line: number]
 ): Step[] => {
   const steps = isFields(parent) ? parent.steps : [];
@@ -390,6 +411,7 @@ const readSteps = (
 
   return Array.isArray(steps)
     ? steps.filter(isFields).map((fields, index) => ({
+        env: envOf(workflow, parent, fields),
         fields,
         file,
         job,
@@ -413,9 +435,9 @@ const stepsOf = (file: string, source: string): Step[] => {
     : [];
 
   return [
-    ...readSteps(file, lines, ["", content.runs, topLine("runs")]),
+    ...readSteps(file, lines, content, ["", content.runs, topLine("runs")]),
     ...jobFields.flatMap(([job, fields]) =>
-      readSteps(file, lines, [
+      readSteps(file, lines, content, [
         job,
         fields,
         keyLine(lines, topLine("jobs"), job),
@@ -539,34 +561,96 @@ const LOCKED = new Set(
     )
 );
 
-// The workflow that uses the action picks this version.
-const CHOSEN_VERSIONS = new Map([
-  ["action.yml", `@docker-doctor/cli@\${INPUT_VERSION}`],
-]);
+// The packages whose version is not in the workflow, one entry for each step.
+const CHOSEN_VERSIONS = [
+  // The workflow that uses the action picks the version.
+  {
+    file: "action.yml",
+    spec: `@docker-doctor/cli@\${INPUT_VERSION}`,
+    step: "Scan with Docker Doctor",
+  },
+];
 
-// `npm install foo` and `pnpm dlx foo` do not read our lockfile. `npx foo` runs
-// the installed one.
-const loosePackages = (words: string[]): string[] => {
-  const isLocked = (spec: string): boolean =>
-    words[1] !== "dlx" && LOCKED.has(packageOf(spec));
+// `$RUNNER_TEMP/foo`, but not `$SCOPE/foo@latest`.
+const isInVariableFolder = (spec: string): boolean =>
+  /^\$(?:\w+|\{\w+\})\//u.test(spec) &&
+  !spec.slice(spec.lastIndexOf("/")).includes("@");
 
-  return [
-    ...packagesRunBy(words).filter((spec) => !isLocked(spec)),
-    ...packagesInstalledBy(words),
-  ].filter((spec) => !(isExact(spec) || isPath(spec)));
+// What is wrong with each package that the command takes from npm, with the
+// spec as it is written.
+const looseSpecs = ({
+  variables,
+  words,
+}: ScriptCommand): [spec: string, problem: string][] => {
+  // `npm install foo` and `pnpm dlx foo` do not read our lockfile. `npx foo`
+  // runs the installed one.
+  const readsLockfile = managerWords(words)[1] !== "dlx";
+
+  const started = neverFetches(words) ? [] : packagesRunBy(words);
+
+  const taken = [
+    ...started.map((spec) => ({ isLockable: readsLockfile, spec })),
+    ...packagesInstalledBy(words).map((spec) => ({ isLockable: false, spec })),
+  ];
+
+  return taken.flatMap(({ isLockable, spec }): [string, string][] => {
+    const { texts, unknown } = expand(spec, variables);
+
+    const loose = texts.find(
+      (text) =>
+        !(
+          isExact(text) ||
+          isPath(text) ||
+          (isLockable && LOCKED.has(packageOf(text)))
+        )
+    );
+
+    if (loose !== undefined) {
+      const value = loose === spec ? "" : `, which can be ${loose},`;
+
+      return [
+        [
+          spec,
+          `takes ${spec}${value} from npm, which can be another version on each run. Write an exact version, as in name@1.2.3.`,
+        ],
+      ];
+    }
+
+    if (unknown.length === 0 || isInVariableFolder(spec)) {
+      return [];
+    }
+
+    const [name] = unknown;
+
+    return [
+      [
+        spec,
+        name === ""
+          ? `takes ${spec} from npm, which can be another version on each run. Write an exact version, as in name@1.2.3.`
+          : `takes ${spec} from npm, and this test cannot tell what ${name} holds. Set ${name} to an exact version in the workflow, or add the step to CHOSEN_VERSIONS in scripts/workflow-steps.test.ts.`,
+      ],
+    ];
+  });
 };
 
-const versionProblems = (file: string, source: string): string[] =>
+const versionProblems = (
+  file: string,
+  source: string,
+  listed = CHOSEN_VERSIONS
+): string[] =>
   stepsOf(file, source).flatMap((step) =>
-    commandsOf(isString(step.fields.run) ? step.fields.run : "")
-      .flatMap(loosePackages)
-      .flatMap((spec) =>
-        CHOSEN_VERSIONS.get(file) === spec
-          ? []
-          : [
-              `${placeOf(step, spec)} takes ${spec} from npm, which can be another version on each run. Write an exact version, as in name@1.2.3.`,
-            ]
+    readCommands(isString(step.fields.run) ? step.fields.run : "", step.env)
+      .flatMap(looseSpecs)
+      .filter(
+        ([spec]) =>
+          !listed.some(
+            (entry) =>
+              entry.file === file &&
+              entry.step === step.name &&
+              entry.spec === spec
+          )
       )
+      .map(([spec, problem]) => `${placeOf(step, spec)} ${problem}`)
   );
 
 // A workflow with one job of these lines, as a pull request could add it.
@@ -586,6 +670,9 @@ const runs = (command: string): string =>
     "  run: |",
     ...command.split("\n").map((line) => `    ${line}`)
   );
+
+const indented = (text: string, by: number): string =>
+  text.replaceAll(/^(?=.)/gmu, " ".repeat(by));
 
 describe("every workflow and the action", () => {
   const files = [
@@ -716,6 +803,24 @@ describe("every workflow and the action", () => {
     "npm install -g foo@1.2.3",
     "npm view foo version",
     "bun install --frozen-lockfile --filter @a/b",
+    "npx --no-install foo",
+    "npx --no foo",
+    "npx foo@v1.2.3",
+    "npx foo@=1.2.3",
+    "timeout -k 5 60 npx foo@1.2.3",
+    "corepack pnpm dlx foo@1.2.3",
+    "corepack enable",
+    "npm create foo@1.2.3 -- --template bar",
+    "VERSION=1.2.3\nnpx foo@$VERSION",
+    `export VERSION="1.2.3"\nnpx "foo@\${VERSION}"`,
+    'tool=foo@1.2.3\nnpx "$tool"',
+    'VERSION=1.2.3\ntool="foo@$VERSION"\nnpx "$tool"',
+    "for v in 1.2.3 2.0.0; do npx foo@$v; done",
+    'tarball="$(npm pack | tail -n1)"\nnpm install -g "$tarball"',
+    'tarball="$(npm pack)"\nnpm install -g "./$tarball"',
+    'npm install -g "$(npm pack)"',
+    "file=$(npm pack --pack-destination dist)\nnpm install $file",
+    'npm install -g "$GITHUB_WORKSPACE/pkg"',
   ])("%j is an exact version", (command) => {
     expect(versionProblems("a.yml", runs(command))).toEqual([]);
   });
@@ -726,7 +831,6 @@ describe("every workflow and the action", () => {
     ["bunx foo@^1.2.3", "foo@^1.2.3"],
     ["bun x @a/b@1.2", "@a/b@1.2"],
     ["npx github:a/b", "github:a/b"],
-    ["npx foo@$VERSION", "foo@$VERSION"],
     ["bunx oxlint@latest", "oxlint@latest"],
     ["npm exec foo@latest", "foo@latest"],
     ["npm install -g foo", "foo"],
@@ -743,6 +847,18 @@ describe("every workflow and the action", () => {
     ['echo "$(npx foo)"', "foo"],
     ["true; npx foo", "foo"],
     ["if true; then npx foo; fi", "foo"],
+    ["timeout -k 5 60 npx foo", "foo"],
+    ["nohup npx foo", "foo"],
+    ["timeout 60 nohup npx foo", "foo"],
+    ["timeout 60 env A=1 npx foo", "foo"],
+    ["env A=1 npx foo", "foo"],
+    ["/usr/bin/npx foo", "foo"],
+    ["corepack pnpm dlx foo", "foo"],
+    ["corepack pnpm dlx oxlint", "oxlint"],
+    ["npm create foo", "foo"],
+    ["npm create oxlint", "oxlint"],
+    ["npx foo --no-install", "foo"],
+    ["npm install $(npm pack foo@latest)", "foo@latest"],
   ])("%j is no exact version", (command, spec) => {
     const [problem, ...others] = versionProblems(
       "a.yml",
@@ -752,6 +868,71 @@ describe("every workflow and the action", () => {
     expect(problem).toStartWith(
       `a.yml:9, job "build", step "Tool" takes ${spec} from npm`
     );
+    expect(others).toEqual([]);
+  });
+
+  test.each([
+    ["env:\n  VERSION: 1.2.3", "", ""],
+    ["", "env:\n  VERSION: 1.2.3", ""],
+    ["", "", "env:\n  VERSION: 1.2.3"],
+    ["env:\n  VERSION: latest", "", "env:\n  VERSION: 1.2.3"],
+  ])("a version from env %j %j %j is exact", (workflow, job, step) => {
+    const source = [
+      "on: push",
+      workflow,
+      "jobs:",
+      "  build:",
+      indented(job, 4),
+      "    steps:",
+      "      - name: Tool",
+      indented(step, 8),
+      '        run: npx foo@"$VERSION"',
+    ].join("\n");
+
+    expect(versionProblems("a.yml", source)).toEqual([]);
+  });
+
+  test.each([
+    ["npx foo@$VERSION", "foo@$VERSION"],
+    ["npx foo@$VERSION\nVERSION=1.2.3", "foo@$VERSION"],
+    ["VERSION=1.2.3 npx foo@$VERSION", "foo@$VERSION"],
+    ["(VERSION=1.2.3)\nnpx foo@$VERSION", "foo@$VERSION"],
+    ["VERSION=$(cat v)\nnpx foo@$VERSION", "foo@$VERSION"],
+    ["(npm pack; VERSION=$(cat v); npx foo@$VERSION)", "foo@$VERSION"],
+    ["VERSION=1.2.3\nread VERSION\nnpx foo@$VERSION", "foo@$VERSION"],
+    ["VERSION=$VERSION\nnpx foo@$VERSION", "foo@$VERSION"],
+    [`npx foo@\${VERSION:-latest}`, `foo@\${VERSION:-latest}`],
+    ["tool=foo@$VERSION\nnpx $tool", "$tool"],
+    ["npx $VERSION/foo@latest", "$VERSION/foo@latest"],
+  ])("%j says how to fix the variable", (command, spec) => {
+    const [problem, ...others] = versionProblems("a.yml", runs(command));
+
+    expect(problem).toStartWith("a.yml:");
+    expect(problem).toContain(`takes ${spec} from npm`);
+    expect(problem).toEndWith(
+      "cannot tell what VERSION holds. Set VERSION to an exact version in the workflow, or add the step to CHOSEN_VERSIONS in scripts/workflow-steps.test.ts."
+    );
+    expect(others).toEqual([]);
+
+    const listed = [{ file: "a.yml", spec, step: "Tool" }];
+
+    expect(versionProblems("a.yml", runs(command), listed)).toEqual([]);
+    expect(versionProblems("b.yml", runs(command), listed)).toHaveLength(1);
+  });
+
+  test.each([
+    ["VERSION=latest\nnpx foo@$VERSION", "foo@latest"],
+    [
+      "if a; then VERSION=latest; else VERSION=1.2.3; fi\nnpx foo@$VERSION",
+      "foo@latest",
+    ],
+    ["VERSION=foo\nnpx $VERSION", "foo"],
+    ["VERSION=@a\nnpx $VERSION/foo", "@a/foo"],
+    ['VERSION="$(npm pack foo@latest)"\nnpm i $VERSION', "foo@latest"],
+  ])("%j says what the variable can hold", (command, value) => {
+    const [problem, ...others] = versionProblems("a.yml", runs(command));
+
+    expect(problem).toContain(`, which can be ${value}, from npm`);
     expect(others).toEqual([]);
   });
 
