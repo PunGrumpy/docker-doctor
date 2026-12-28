@@ -69,7 +69,7 @@ npx @docker-doctor/cli@latest . --verbose
 
 Secrets in the code frame and in findings are masked as `***`.
 
-By default the scan exits non-zero when any `error`-severity diagnostic is present (see [exit codes](/docs/reference/cli#exit-codes)), so it can gate CI. In a terminal, docker-doctor offers to add a GitHub Actions workflow after a scan that has a score. When `CI` is set to anything except an empty value, `0` or `false`, it asks nothing.
+By default the scan exits non-zero when any `error`-severity diagnostic is present (see [exit codes](/docs/reference/cli#exit-codes)), so it can gate CI. In a terminal, docker-doctor offers to add a GitHub Actions workflow after the report. The [CLI reference](/docs/reference/cli#when-docker-doctor-asks) says when it asks and when it does not.
 
 ## Next steps
 
