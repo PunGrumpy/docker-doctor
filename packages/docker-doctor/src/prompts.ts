@@ -1,319 +1,280 @@
-import { on } from "node:events";
-import readline from "node:readline";
-
 import chalk from "chalk";
 
+import { columnsOf } from "./question-terminal";
+import type { KeyResult, QuestionTerminal } from "./question-terminal";
 import {
   CLEAR_TO_LINE_END,
+  CLEAR_TO_SCREEN_END,
   cursorUp,
   HIDE_CURSOR,
   SHOW_CURSOR,
 } from "./terminal-control";
-
-interface KeypressKey {
-  name?: string;
-  ctrl?: boolean;
-  meta?: boolean;
-  shift?: boolean;
-}
-
-export interface PromptInput extends NodeJS.ReadableStream {
-  isTTY?: boolean;
-  setRawMode?: (mode: boolean) => void;
-}
-
-export interface PromptOutput {
-  write: (chunk: string) => void;
-}
-
-export interface PromptIO {
-  readonly input: PromptInput;
-  readonly onInterrupt?: () => never | void;
-  readonly output: PromptOutput;
-}
 
 export interface MultiSelectOption {
   label: string;
   selected: boolean;
 }
 
-const DEFAULT_IO: PromptIO = {
-  input: process.stdin,
-  output: process.stdout,
+const FIRST_WIDE_CODE_POINT = 0x11_00;
+
+// Never less than what a terminal uses: every character that can take two
+// columns counts as two.
+const widthOf = (text: string): number => {
+  let width = 0;
+
+  for (const character of text) {
+    width += (character.codePointAt(0) ?? 0) < FIRST_WIDE_CODE_POINT ? 1 : 2;
+  }
+
+  return width;
 };
 
-// Arrow keys and their vim equivalents flip a yes/no prompt.
-const TOGGLE_KEYS = new Set([
-  "left",
-  "right",
-  "up",
-  "down",
-  "h",
-  "l",
-  "j",
-  "k",
-]);
+const clip = (text: string, maxWidth: number): string => {
+  if (widthOf(text) <= maxWidth) {
+    return text;
+  }
 
-const isKeypressKey = (value: unknown): value is KeypressKey =>
-  typeof value === "object" && value !== null;
+  let clipped = "";
 
-const isString = (value: unknown): value is string => typeof value === "string";
+  // The ellipsis counts as two columns.
+  for (const character of text) {
+    if (widthOf(clipped + character) + 2 > maxWidth) {
+      break;
+    }
 
-const isSubmitKey = (str: string, key: KeypressKey): boolean =>
-  key.name === "return" || key.name === "enter" || str === "\r" || str === "\n";
+    clipped += character;
+  }
 
-const isInterruptKey = (key: KeypressKey): boolean =>
-  key.ctrl === true && key.name === "c";
+  return `${clipped}…`;
+};
 
-interface PromptSpec<T> {
-  readonly fallback: () => T;
-  readonly lineCount: number;
-  readonly onKey: (str: string, key: KeypressKey) => boolean;
+interface PromptSpec {
+  // The lines under the question. None may wrap, because the next key press
+  // moves up by their count to draw over them.
+  readonly body: (columns: number) => string[];
+  readonly hint: string;
+  readonly isSafe: () => boolean;
+  readonly onKey: (key: string) => KeyResult;
+  readonly playSafe: () => void;
   readonly question: string;
-  readonly renderBody: (write: (line: string) => void) => void;
-  readonly summary: () => string;
-  readonly value: () => T;
+  readonly summary: () => { readonly chosen: boolean; readonly text: string };
+  readonly takesTurns: boolean;
 }
 
-const exitOnInterrupt = (): never => {
-  process.exit(130);
-};
+const runPrompt = async (
+  terminal: QuestionTerminal,
+  spec: PromptSpec
+): Promise<void> => {
+  const { output } = terminal;
+  const questionLine = `  ${chalk.green("✔")} ${chalk.bold(spec.question)}`;
+  const questionWidth = widthOf(`  ✔ ${spec.question}`);
+  let firstColumns = columnsOf(output);
+  let bodyHeight = 0;
 
-const runKeypressPrompt = async <T>(
-  spec: PromptSpec<T>,
-  io: PromptIO = DEFAULT_IO
-): Promise<T> => {
-  const { input, onInterrupt = exitOnInterrupt, output } = io;
+  const bodyText = (notice: string | null): string => {
+    const columns = columnsOf(output);
 
-  if (input.isTTY !== true) {
-    return spec.fallback();
-  }
+    const lines = [
+      ...(notice === null
+        ? []
+        : [`  ${chalk.yellow(clip(notice, columns - 2))}`]),
+      ...spec.body(columns),
+    ];
 
-  const writeLine = (line: string): void => {
-    output.write(`\r${CLEAR_TO_LINE_END}${line}\n`);
+    const text = lines
+      .map((line) => `\r${CLEAR_TO_LINE_END}${line}\n`)
+      .join("");
+
+    bodyHeight = lines.length;
+
+    return `${text}${CLEAR_TO_SCREEN_END}`;
   };
 
-  const render = (firstTime = false): void => {
-    if (!firstTime) {
-      output.write(`${cursorUp(spec.lineCount)}\r`);
-    }
+  await terminal.open({
+    // The question is drawn once. It can be longer than the terminal is wide,
+    // and how many rows it then takes is not known here.
+    draw: (notice) => {
+      firstColumns = columnsOf(output);
 
-    writeLine(`  ${chalk.green("✔")} ${chalk.bold(spec.question)}`);
-    spec.renderBody(writeLine);
-  };
+      return `${HIDE_CURSOR}\r${CLEAR_TO_LINE_END}${questionLine}\n${bodyText(notice)}`;
+    },
+    hint: spec.hint,
+    isSafe: spec.isSafe,
+    onKey: spec.onKey,
+    playSafe: spec.playSafe,
+    redraw: (notice) => `${cursorUp(bodyHeight)}\r${bodyText(notice)}`,
+    takesTurns: spec.takesTurns,
+  });
 
-  readline.emitKeypressEvents(input);
-  input.setRawMode?.(true);
-  input.resume();
-  output.write(HIDE_CURSOR);
-  render(true);
+  const { chosen, text } = spec.summary();
+  const color = chosen ? chalk.cyan : chalk.dim;
+  const columns = Math.min(firstColumns, columnsOf(output));
 
-  let interrupted = false;
-
-  try {
-    for await (const [rawStr, rawKey] of on(input, "keypress")) {
-      const str = isString(rawStr) ? rawStr : "";
-      const key: KeypressKey = isKeypressKey(rawKey) ? rawKey : {};
-
-      if (isInterruptKey(key) || isSubmitKey(str, key)) {
-        interrupted = isInterruptKey(key);
-        break;
-      }
-
-      if (spec.onKey(str, key)) {
-        render();
-      }
-    }
-  } finally {
-    if (input.isTTY) {
-      input.setRawMode?.(false);
-    }
-
-    input.pause();
-    output.write(SHOW_CURSOR);
+  if (questionWidth + widthOf(` › ${text}`) <= columns) {
+    output.write(
+      `${cursorUp(bodyHeight + 1)}\r${CLEAR_TO_SCREEN_END}${questionLine} › ${color(text)}\n${SHOW_CURSOR}`
+    );
+  } else {
+    output.write(
+      `${cursorUp(bodyHeight)}\r${CLEAR_TO_SCREEN_END}  › ${color(clip(text, columns - widthOf("  › ")))}\n${SHOW_CURSOR}`
+    );
   }
-
-  if (interrupted) {
-    output.write("\n");
-    onInterrupt();
-
-    return spec.fallback();
-  }
-
-  output.write(`${cursorUp(spec.lineCount)}\r${CLEAR_TO_LINE_END}`);
-  output.write(
-    `  ${chalk.green("✔")} ${chalk.bold(spec.question)} › ${spec.summary()}\n`
-  );
-  output.write(`\r${CLEAR_TO_LINE_END}\n`.repeat(spec.lineCount - 1));
-  output.write(cursorUp(spec.lineCount - 1));
-
-  return spec.value();
 };
 
+// Enter counts once Yes is on screen. Over a slow line that takes a moment, and
+// only the screen can tell when.
+const HOW_TO_SAY_YES = "To say yes, press y, then Enter after Yes is marked.";
+const YES_IS_MARKED = "Yes is marked. Press Enter to confirm it.";
+
+const YES_KEYS = new Set(["y", "Y"]);
+const NO_KEYS = new Set(["n", "N", "backspace"]);
+
+/**
+ * Asks a question that only `y` and then Enter says yes to. Every other key
+ * leaves the answer at No or puts it back there.
+ */
 export const askConfirm = async (
   question: string,
-  defaultYes = false,
-  io?: PromptIO
+  terminal: QuestionTerminal
 ): Promise<boolean> => {
-  let value = defaultYes;
+  let value = false;
 
-  return await runKeypressPrompt(
-    {
-      fallback: () => defaultYes,
-      lineCount: 3,
-      onKey: (str, key) => {
-        if (key.name !== undefined && TOGGLE_KEYS.has(key.name)) {
-          value = !value;
+  await runPrompt(terminal, {
+    body: (columns) => [
+      `${value ? chalk.cyan("❯ ") : "  "}${value ? chalk.cyan.bold("Yes") : chalk.dim("Yes")}`,
+      `${value ? "  " : chalk.cyan("❯ ")}${value ? chalk.dim("No") : chalk.cyan.bold("No")}`,
+      `  ${chalk.dim(clip(value ? YES_IS_MARKED : HOW_TO_SAY_YES, columns - 2))}`,
+    ],
+    hint: "Press y or n, then Enter.",
+    isSafe: () => !value,
+    onKey: (key) => {
+      value = YES_KEYS.has(key);
 
-          return true;
-        }
-
-        if (str === "y" || str === "Y") {
-          value = true;
-
-          return true;
-        }
-
-        if (str === "n" || str === "N") {
-          value = false;
-
-          return true;
-        }
-
-        return false;
-      },
-      question,
-      renderBody: (writeLine) => {
-        const yesPrefix = value ? chalk.cyan("❯ ") : "  ";
-        const yesText = value ? chalk.cyan.bold("Yes") : chalk.dim("Yes");
-        writeLine(`${yesPrefix}${yesText}`);
-
-        const noPrefix = value ? "  " : chalk.cyan("❯ ");
-        const noText = value ? chalk.dim("No") : chalk.cyan.bold("No");
-        writeLine(`${noPrefix}${noText}`);
-      },
-      summary: () => (value ? chalk.cyan("Yes") : chalk.dim("No")),
-      value: () => value,
+      return value || NO_KEYS.has(key) ? "changed" : "refused";
     },
-    io
-  );
+    playSafe: () => {
+      value = false;
+    },
+    question,
+    summary: () => ({ chosen: value, text: value ? "Yes" : "No" }),
+    takesTurns: true,
+  });
+
+  return value;
 };
 
+// How far a key moves in a list.
+const STEPS = new Map([
+  ["down", 1],
+  ["j", 1],
+  ["k", -1],
+  ["up", -1],
+]);
+
+const IGNORED_IN_LISTS = new Set(["backspace", "left", "right"]);
+
+const resultInList = (key: string): KeyResult =>
+  IGNORED_IN_LISTS.has(key) ? "ignored" : "refused";
+
+/** Asks for one of `options`. The last one has to set nothing off. */
 export const askSelect = async (
   question: string,
   options: string[],
-  defaultIndex = 0,
-  io?: PromptIO
+  terminal: QuestionTerminal
 ): Promise<number> => {
-  let index = defaultIndex;
+  const safeIndex = options.length - 1;
+  let index = 0;
 
-  return await runKeypressPrompt(
-    {
-      fallback: () => defaultIndex,
-      lineCount: options.length + 1,
-      onKey: (_str, key) => {
-        if (key.name === "up" || key.name === "k") {
-          index = (index - 1 + options.length) % options.length;
+  await runPrompt(terminal, {
+    body: (columns) =>
+      options.map((option, i) => {
+        const text = clip(option, columns - widthOf("❯ "));
 
-          return true;
-        }
+        return i === index
+          ? `${chalk.cyan("❯ ")}${chalk.cyan.bold(text)}`
+          : `  ${chalk.dim(text)}`;
+      }),
+    hint: "Use the arrow keys, then Enter.",
+    isSafe: () => index === safeIndex,
+    onKey: (key) => {
+      const step = STEPS.get(key);
 
-        if (key.name === "down" || key.name === "j") {
-          index = (index + 1) % options.length;
+      if (step === undefined) {
+        return resultInList(key);
+      }
 
-          return true;
-        }
+      index = (index + step + options.length) % options.length;
 
-        return false;
-      },
-      question,
-      renderBody: (writeLine) => {
-        let i = 0;
-
-        for (const option of options) {
-          const isSelected = i === index;
-          const prefix = isSelected ? chalk.cyan("❯ ") : "  ";
-          const text = isSelected ? chalk.cyan.bold(option) : chalk.dim(option);
-          writeLine(`${prefix}${text}`);
-          i += 1;
-        }
-      },
-      summary: () => chalk.cyan(options[index]),
-      value: () => index,
+      return "changed";
     },
-    io
-  );
+    playSafe: () => {
+      index = safeIndex;
+    },
+    question,
+    summary: () => ({ chosen: true, text: options[index] }),
+    takesTurns: false,
+  });
+
+  return index;
 };
 
 export const askMultiSelect = async (
   question: string,
   options: MultiSelectOption[],
-  io?: PromptIO
+  terminal: QuestionTerminal
 ): Promise<number[]> => {
   let index = 0;
-  const selected = options.map((option) => option.selected);
+  let selected = options.map((option) => option.selected);
 
-  const selectedIndices = (): number[] =>
-    options.flatMap((_, i) => (selected[i] ? [i] : []));
+  await runPrompt(terminal, {
+    body: (columns) => [
+      ...options.map((option, i) => {
+        const cursor = i === index ? chalk.cyan("❯ ") : "  ";
+        const box = selected[i] ? chalk.cyan("[x]") : chalk.dim("[ ]");
+        const label = clip(option.label, columns - widthOf("❯ [x] "));
 
-  return await runKeypressPrompt(
-    {
-      fallback: selectedIndices,
-      lineCount: options.length + 2,
-      onKey: (str, key) => {
-        if (key.name === "up" || key.name === "k") {
-          index = (index - 1 + options.length) % options.length;
-
-          return true;
+        if (i === index) {
+          return `${cursor}${box} ${chalk.cyan.bold(label)}`;
         }
 
-        if (key.name === "down" || key.name === "j") {
-          index = (index + 1) % options.length;
+        return `${cursor}${box} ${selected[i] ? label : chalk.dim(label)}`;
+      }),
+      `  ${chalk.dim(clip("space to toggle · enter to confirm", columns - 2))}`,
+    ],
+    hint: "Use the arrow keys and space, then Enter.",
+    isSafe: () => !selected.includes(true),
+    onKey: (key) => {
+      const step = STEPS.get(key);
 
-          return true;
-        }
+      if (step !== undefined) {
+        index = (index + step + options.length) % options.length;
 
-        if (key.name === "space" || str === " ") {
-          selected[index] = !selected[index];
+        return "changed";
+      }
 
-          return true;
-        }
+      if (key === " ") {
+        selected[index] = !selected[index];
 
-        return false;
-      },
-      question,
-      renderBody: (writeLine) => {
-        let i = 0;
+        return "changed";
+      }
 
-        for (const option of options) {
-          const isCursor = i === index;
-          const cursor = isCursor ? chalk.cyan("❯ ") : "  ";
-          const box = selected[i] ? chalk.cyan("[x]") : chalk.dim("[ ]");
-          let text = chalk.dim(option.label);
-
-          if (isCursor) {
-            text = chalk.cyan.bold(option.label);
-          } else if (selected[i]) {
-            text = option.label;
-          }
-
-          writeLine(`${cursor}${box} ${text}`);
-          i += 1;
-        }
-
-        writeLine(`  ${chalk.dim("space to toggle · enter to confirm")}`);
-      },
-      summary: () => {
-        const chosen = options.flatMap((option, i) =>
-          selected[i] ? [option.label] : []
-        );
-
-        return chosen.length > 0
-          ? chalk.cyan(chosen.join(", "))
-          : chalk.dim("none");
-      },
-      value: selectedIndices,
+      return resultInList(key);
     },
-    io
-  );
+    playSafe: () => {
+      selected = selected.map(() => false);
+    },
+    question,
+    summary: () => {
+      const chosen = options.flatMap((option, i) =>
+        selected[i] ? [option.label] : []
+      );
+
+      return chosen.length > 0
+        ? { chosen: true, text: chosen.join(", ") }
+        : { chosen: false, text: "none" };
+    },
+    takesTurns: false,
+  });
+
+  return options.flatMap((_, i) => (selected[i] ? [i] : []));
 };
