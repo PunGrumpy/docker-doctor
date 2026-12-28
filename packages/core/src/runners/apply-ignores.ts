@@ -1,13 +1,10 @@
 import { splitNames } from "../parsers/ignore-comment";
 import { findRuleByName } from "../rules/index";
 import {
-  findCommentSecrets,
-  findSecretsAcross,
-  findSettingValues,
-  findTextSecrets,
-  maskSpans,
-} from "../rules/redact-secrets";
-import type { Span } from "../rules/redact-secrets";
+  showNames,
+  showReason,
+  withoutHiddenCharacters,
+} from "../rules/quote-text";
 import type {
   Diagnostic,
   FileIgnores,
@@ -29,54 +26,15 @@ interface IgnoreResult<T extends Diagnostic = Diagnostic> {
 
 const MAX_UNKNOWN_NAME_LENGTH = 80;
 
-// Controls and format characters (zero-width, bidi, tag characters) that are no
-// blanks, which part two names. The warning goes to a terminal, and the name is
-// whatever the comment's author typed.
-const HIDDEN_CHARS_RE = /(?:(?!\s)[\p{Cc}\p{Cf}\u{E0000}-\u{E007F}])+/gu;
-
-const withoutHiddenCharacters = (text: string): string =>
-  text.replaceAll(HIDDEN_CHARS_RE, "");
-
-// A hidden character can split the flag in front of a secret, and it can part
-// that flag from the word before it. The text is read with them and without.
-const findSecrets = (text: string): Span[] => [
-  ...findTextSecrets(text),
-  ...(withoutHiddenCharacters(text) === text
-    ? []
-    : findSecretsAcross(text, HIDDEN_CHARS_RE)),
-];
-
-const findReasonSecrets = (reason: string): Span[] => {
-  const start = "# ".length;
-
-  return [
-    ...findSecrets(reason),
-    ...findCommentSecrets(`# ${reason}`).map((secret) => ({
-      end: secret.end - start,
-      start: secret.start - start,
-    })),
-  ];
-};
-
 const capName = (name: string): string =>
   name.length > MAX_UNKNOWN_NAME_LENGTH
     ? `${name.slice(0, MAX_UNKNOWN_NAME_LENGTH)}…`
     : name;
 
-// The names are masked as one text, because `--password value` is two names.
-// It is read with its commas and with blanks for them. A comma parts a flag
-// from its value here, and it can also belong to a password.
+const isUnknown = (name: string): boolean => findRuleByName(name) === undefined;
+
 const describeUnknownNames = (namesText: string): string => {
-  const spaced = namesText.replaceAll(",", " ");
-
-  const secrets = [
-    ...findSecrets(namesText),
-    ...findSettingValues(namesText),
-    ...(spaced === namesText ? [] : findSecrets(spaced)),
-  ];
-
-  const shown = splitNames(maskSpans(namesText, secrets));
-  const unknown = shown.filter((name) => findRuleByName(name) === undefined);
+  const unknown = splitNames(showNames(namesText)).filter(isUnknown);
   const noun = unknown.length === 1 ? "rule" : "rules";
 
   const quoted = unknown
@@ -228,10 +186,7 @@ export const applyIgnores = <T extends Diagnostic>(
     } else {
       suppressed.push({
         ...diagnostic,
-        reason:
-          match.reason === null
-            ? null
-            : maskSpans(match.reason, findReasonSecrets(match.reason)),
+        reason: match.reason === null ? null : showReason(match.reason),
       });
     }
   }

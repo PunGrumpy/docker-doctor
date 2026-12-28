@@ -202,3 +202,85 @@ export const COUNTEREXAMPLES: [fault: string, input: FuzzInput][] = [
     compose("services:", " ? >", `  {API_TOKEN: ${SECRET}`, " : image: a"),
   ],
 ];
+
+/**
+ * Each input put a secret in a message, a reason or a warning once. The code frame still
+ * shows some of them.
+ */
+export const MESSAGE_COUNTEREXAMPLES: [fault: string, input: FuzzInput][] = [
+  [
+    "the default of a variable in a FROM",
+    dockerfile(`FROM \${DB_PASSWORD:-${SECRET}}`),
+  ],
+  [
+    "what the default of a variable in a FROM resolves to",
+    dockerfile(`ARG DB_PASSWORD=${SECRET}`, "FROM $DB_PASSWORD"),
+  ],
+  [
+    "the second word of a platform in a FROM",
+    dockerfile(`FROM --platform=DB_PASSWORD=two ${SECRET}`),
+  ],
+  [
+    "a setting with a colon in an ADD",
+    dockerfile("FROM a", `ADD API_TOKEN:${SECRET} /x`),
+  ],
+  [
+    "a setting in the place where an ADD writes",
+    dockerfile("FROM a", `ADD x /DB_PASSWORD=two ${SECRET}`),
+  ],
+  [
+    "a sentence in a reason",
+    dockerfile(
+      "FROM a",
+      `# docker-doctor-ignore pin-image-version -- the token is ${SECRET}`,
+      "FROM a"
+    ),
+  ],
+  [
+    "a name and a value in a reason",
+    dockerfile(
+      "FROM a",
+      `# docker-doctor-ignore pin-image-version -- needs DB_PASSWORD ${SECRET}`,
+      "FROM a"
+    ),
+  ],
+  [
+    "a name and a value in an unknown rule",
+    dockerfile(`# docker-doctor-ignore DB_PASSWORD ${SECRET}`, "FROM a"),
+  ],
+  [
+    "a short scheme behind a secret name in a service",
+    compose("services:", ` "PRIVATE_KEY=a://${SECRET}": {image: a}`),
+  ],
+  [
+    "the end of a value with the signs of a URL",
+    compose("services:", ` "DB_PASSWORD=${SECRET}://": {image: a}`),
+  ],
+  [
+    "the target of a volume that is cut in a password",
+    compose(
+      "services:",
+      " a:",
+      "  volumes:",
+      `   - /DB_PASSWORD=two:${SECRET}`
+    ),
+  ],
+  [
+    "the target of a volume that is cut behind a secret name",
+    compose(
+      "services:",
+      " a:",
+      "  volumes:",
+      `   - /etc:/API_TOKEN=://${SECRET}`,
+      `   - /API_TOKEN=://${SECRET}:/x`
+    ),
+  ],
+  [
+    "a password for docker login in a RUN",
+    dockerfile(
+      "FROM a",
+      "COPY . .",
+      `RUN echo ${SECRET} | docker login -u me --password-stdin && npm install`
+    ),
+  ],
+];

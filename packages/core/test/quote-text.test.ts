@@ -1,0 +1,185 @@
+import { describe, expect, test } from "bun:test";
+
+import {
+  quoteBehind,
+  quoteCommand,
+  quotePart,
+  quoteResolved,
+  showNames,
+  showReason,
+  showText,
+} from "../src/rules/quote-text";
+import { leastCpuMilliseconds } from "./cpu-time";
+
+const FAKE_VALUE = "Fk3v4lu3Zq9";
+
+// Each `·` is where a password goes.
+const fill = (text: string): string => text.replaceAll("·", FAKE_VALUE);
+
+describe("a text of the file in a message", () => {
+  test.each([
+    "web",
+    "node:22.11.0-slim",
+    `node@sha256:${"a1".repeat(32)}`,
+    "registry.example/auth/api:latest",
+    "@scope/name@1.2.0",
+    "git@github.com:me/app.git",
+    "https://example.com:8443/a.tar.gz",
+    "http://[::1]:80/",
+    `\${DB_PASSWORD}`,
+    "/run/secrets/db_password",
+    "~/.docker/token/",
+    "seccomp:unconfined",
+    "two words",
+  ])("shows %s", (text) => {
+    expect(showText(text)).toBe(text);
+  });
+
+  test.each([
+    ["DB_PASSWORD=·", "DB_PASSWORD=***"],
+    ["API_TOKEN=two ·", "API_TOKEN=***"],
+    ["https://me:·@h.test/a", "https://***@h.test/a"],
+    ["Server=db;Pwd=·;", "Server=db;Pwd=***;"],
+    ["API_TOKEN:·", "API_TOKEN:***"],
+    [`\${DB_PASSWORD:-·}`, `\${DB_PASSWORD:***`],
+    ["pass\u200Bword ·", "pass\u200Bword ***"],
+    ["postgres://$USER:$PASSWORD@db:5432/app", "postgres://***@db:5432/app"],
+  ])("hides the password alone in %s", (text, shown) => {
+    expect(showText(fill(text))).toBe(shown);
+  });
+
+  test.each([
+    "DB_PASSWORD ·",
+    "DB_PASSWORD=·://",
+    "PRIVATE_KEY=a://·",
+    "the token is ·",
+    "requirepass ·",
+    "x-·Ab12Cd34Ef56",
+    "https://two ·@h.test/a",
+    "https://·?two@h.test/a",
+    "me:·@h.test",
+    "a://me:·/x",
+    "ALTER USER a IDENTIFIED BY '·'",
+    "$Fk3v4lu3Zq9Password ·",
+    "x\u200Bpassword ·",
+  ])("is hidden as a whole when it is %s", (text) => {
+    expect(showText(fill(text))).toBe("***");
+  });
+});
+
+describe("a part of a text in a message", () => {
+  test("shows no more than the text shows of it", () => {
+    const words = fill("--platform=DB_PASSWORD=two ·");
+
+    expect(quotePart(FAKE_VALUE, words)).toBe("'***'");
+    expect(quotePart("node", "node AS build")).toBe("'node'");
+    expect(quotePart('"node"', '"node" AS build', "node")).toBe("'node'");
+  });
+
+  test("is hidden behind a text that holds a secret", () => {
+    expect(quoteBehind("/DB_PASSWORD=two", FAKE_VALUE)).toBe("'***'");
+    expect(quoteBehind("/API_TOKEN=", `//${FAKE_VALUE}`)).toBe("'***'");
+    expect(quoteBehind("/API_TOKEN=", `/${FAKE_VALUE}`)).toBe("'***'");
+    expect(quoteBehind("/API_TOKEN", FAKE_VALUE)).toBe("'***'");
+    expect(quoteBehind("/run/db_password", "/a")).toBe("'/a'");
+    expect(quoteBehind("/etc", "//a")).toBe("'//a'");
+  });
+
+  test("is hidden when a variable with a secret name gave it", () => {
+    expect(quoteResolved("$DB_PASSWORD", FAKE_VALUE)).toBe("'***'");
+    expect(quoteResolved(fill(`\${A_TOKEN:-·}`), FAKE_VALUE)).toBe("'***'");
+    expect(quoteResolved("node:$TAG", "node:22")).toBe("'node:22'");
+  });
+});
+
+describe("a command in a message", () => {
+  test.each([
+    ["curl -u me:· https://h.test", "curl -u *** https://h.test"],
+    ["echo root:· | chpasswd", "echo root:*** | chpasswd"],
+    [
+      "curl https:/\u0000/h.test/?x-amz-signature=·",
+      "curl https:/\u0000/h.test/?***",
+    ],
+    ["login --password-stdin && npm ci", "login --password-stdin && npm ci"],
+    [
+      "echo $TOKEN | docker login --password-stdin",
+      "echo $TOKEN | docker login --password-stdin",
+    ],
+  ])("keeps what is no password in %s", (command, shown) => {
+    expect(quoteCommand(fill(command))).toBe(`'${shown}'`);
+  });
+
+  test.each([
+    "echo · | docker login -u me --password-stdin",
+    "printf '%s' '·' | passwd --stdin root",
+    `chpasswd <<< "root:·"`,
+    `echo root:"$A"'·' | chpasswd`,
+    "useradd -p · me",
+    "echo requirepass · >> redis.conf",
+    "printf 'DB_PASSWORD=%s' · > .env",
+  ])("is hidden as a whole when it is %s", (command) => {
+    expect(quoteCommand(fill(command))).toBe("'***'");
+  });
+});
+
+describe("an ignore comment in the report", () => {
+  test.each([
+    ["the port is internal", "the port is internal"],
+    ["API_TOKEN: two ·", "API_TOKEN: ***"],
+    ["the token is ·", "***"],
+    ["needs DB_PASSWORD ·", "***"],
+    ["app --password ab ·", "***"],
+  ])("has the reason %s", (reason, shown) => {
+    expect(showReason(fill(reason))).toBe(shown);
+  });
+
+  test.each([
+    ["no-such-rule, x", "no-such-rule, x"],
+    ["--password,·", "--password,***"],
+    ["DB_PASSWORD ·", "***"],
+  ])("has the names %s", (names, shown) => {
+    expect(showNames(fill(names))).toBe(shown);
+  });
+});
+
+const LENGTH = 200_000;
+
+describe("a long text is judged in linear time", () => {
+  test.each([
+    "a",
+    "a ",
+    "@",
+    "a:b@c ",
+    "://",
+    "://a?",
+    "://a?@",
+    "a://b:",
+    "password ",
+    "password=",
+    "password: a, ",
+    "echo a|",
+    "echo a -stdin ",
+    "echo a:b chpasswd ",
+    "<<< a:",
+    "useradd ",
+    "identified ",
+    "$",
+    `\${A`,
+    "*** ",
+    "\u200B",
+    "a\u200B",
+    '"',
+    "'a' ",
+  ])("of %j", (unit) => {
+    const text = unit.repeat(LENGTH / unit.length);
+
+    const milliseconds = leastCpuMilliseconds(() => {
+      showText(text);
+      showReason(text);
+      showNames(text);
+      quoteCommand(text);
+    }, 3000);
+
+    expect(milliseconds).toBeLessThan(3000);
+  });
+});

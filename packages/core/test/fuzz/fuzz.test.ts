@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
-import { COUNTEREXAMPLES } from "./counterexamples";
+import { COUNTEREXAMPLES, MESSAGE_COUNTEREXAMPLES } from "./counterexamples";
 import { runHarness } from "./harness";
-import { checkInput, checkLeaks } from "./oracle";
+import { checkInput, checkLeaks, checkMessages } from "./oracle";
 import type { Outcome } from "./scan";
 import { secretFileAt } from "./secret-lines";
 import { keepExposedCanaries } from "./secrets";
@@ -22,6 +22,10 @@ const crash = (): Outcome => ({
 describe("every file keeps the invariants of a scan", () => {
   test.each(COUNTEREXAMPLES)("once %s", (_fault, input) => {
     expect([...checkInput(input), ...checkLeaks(input, "saved")]).toEqual([]);
+  });
+
+  test.each(MESSAGE_COUNTEREXAMPLES)("no message prints %s", (_text, input) => {
+    expect(checkMessages(input)).toEqual([]);
   });
 
   test("a crash in the search for secrets is a fault", () => {

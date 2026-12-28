@@ -9,6 +9,7 @@ import type { VolumeMount } from "./compose-mounts";
 import { applyFoldsAndDefaults } from "./compose-mounts";
 import type { ComposeUnit } from "./compose-services";
 import { startedContainers } from "./compose-services";
+import { quoteText } from "./quote-text";
 
 /** The host file of a top-level config or secret, in one container. */
 interface FileMount {
@@ -86,7 +87,7 @@ export const composeFileMounts = (composeContent: ComposeValue): FileMount[] =>
         ? [
             {
               mount: { readOnly: true, source, target, type: "bind" },
-              owner: `${noun} '${name}'`,
+              owner: `${noun} ${quoteText(name)}`,
               path: [root, name, "file"],
               unit,
             },

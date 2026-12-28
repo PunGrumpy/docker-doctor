@@ -45,6 +45,7 @@ import {
 } from "./compose-services";
 import { socketProxyRisk } from "./compose-socket-proxy";
 import { createDiagnostic } from "./create-diagnostic";
+import { quoteBehind, quoteResolved, quoteText } from "./quote-text";
 import { findSecretsInValue } from "./variable-secrets";
 
 export const noPrivilegedService: ComposeRule = {
@@ -79,7 +80,7 @@ export const noPrivilegedService: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `${subject} adds every Linux capability with cap_add '${entry.trim()}'. That grants the kernel powers of privileged mode, so compromising this service compromises the host.`,
+              `${subject} adds every Linux capability with cap_add ${quoteText(entry.trim())}. That grants the kernel powers of privileged mode, so compromising this service compromises the host.`,
               this.help,
               context?.locate?.([...path, "cap_add", index])
             )
@@ -225,7 +226,7 @@ export const noWeakenedConfinement: ComposeRule = {
                 file,
                 this.key,
                 this.defaultSeverity,
-                `${subject} sets ${field} '${entry.trim()}', which ${risk}.`,
+                `${subject} sets ${field} ${quoteText(entry.trim())}, which ${risk}.`,
                 this.help,
                 context?.locate?.([...path, field, index])
               )
@@ -240,7 +241,7 @@ export const noWeakenedConfinement: ComposeRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `${subject} sets ${field} '${entry}', which ${risk}.`,
+            `${subject} sets ${field} ${quoteText(entry)}, which ${risk}.`,
             this.help,
             context?.locate?.([...path, field, index])
           )
@@ -261,8 +262,8 @@ const MCP_GATEWAY_SOCKET_HELP =
 
 // A service can mount one host path twice on a line, or through one merge key.
 // The path in the container tells those mounts apart.
-const mountPlace = ({ target }: VolumeMount): string =>
-  hasText(target) ? ` at '${target}'` : "";
+const mountPlace = ({ source = "", target }: VolumeMount): string =>
+  hasText(target) ? ` at ${quoteBehind(source, target)}` : "";
 
 const socketMountMessage = (
   subject: string,
@@ -273,11 +274,11 @@ const socketMountMessage = (
   const kind = dockerSocketMount(mount);
 
   if (kind === "engine") {
-    return `${subject} bind-mounts '${mount.source}'${place}, the socket of a container engine. Anything running in this container can start containers through it, with every file that the engine can reach.`;
+    return `${subject} bind-mounts ${quoteText(mount.source ?? "")}${place}, the socket of a container engine. Anything running in this container can start containers through it, with every file that the engine can reach.`;
   }
 
   if (kind === "directory") {
-    return `${subject} bind-mounts '${mount.source}'${place}, which contains the Docker socket. A read-only mount still lets the container connect to it, so anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
+    return `${subject} bind-mounts ${quoteText(mount.source ?? "")}${place}, which contains the Docker socket. A read-only mount still lets the container connect to it, so anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`;
   }
 
   return proxyRisk === undefined
@@ -339,7 +340,7 @@ const inheritedSocketFindings = (
     const origin =
       source === undefined
         ? "gets every mount of its service"
-        : `takes the mounts of service '${source}' with volumes_from`;
+        : `takes the mounts of service ${quoteText(source)} with volumes_from`;
 
     return {
       message: `${subject} ${origin}, so it holds the raw Docker socket that only the socket proxy may have. Anything running there can control the Docker daemon: start privileged containers, read every volume, and escape to the host.`,
@@ -361,17 +362,18 @@ const fileSocketFindings = (composeContent: ComposeValue): SocketFinding[] => {
   for (const { mount, owner, path, unit } of composeFileMounts(
     composeContent
   )) {
+    const key = path.join("\n");
     const kind = dockerSocketMount(mount);
 
     if (
       kind === undefined ||
-      findings.has(owner) ||
+      findings.has(key) ||
       (kind !== "directory" && isReadOnlyProxy(unit.config))
     ) {
       continue;
     }
 
-    findings.set(owner, {
+    findings.set(key, {
       message: `${owner} bind-mounts ${SOCKET_NAMES[kind]} into each container that uses it. The mount is read-only, but a container can still connect to the socket and control the engine: start privileged containers, read every volume, and escape to the host.`,
       path,
     });
@@ -471,7 +473,7 @@ export const noWeakenedMcpGateway: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `Service '${name}' starts the MCP gateway with ${flag} turned off, so the gateway ${effect}.`,
+              `Service ${quoteText(name)} starts the MCP gateway with ${flag} turned off, so the gateway ${effect}.`,
               this.help,
               context?.locate?.(["services", name, key])
             )
@@ -485,7 +487,7 @@ export const noWeakenedMcpGateway: ComposeRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `Service '${name}' starts the MCP gateway with ${INSECURE_REMOTE_URLS} turned on, so the gateway lets remote MCP URLs use plain HTTP and reach loopback, private and cloud metadata addresses.`,
+            `Service ${quoteText(name)} starts the MCP gateway with ${INSECURE_REMOTE_URLS} turned on, so the gateway lets remote MCP URLs use plain HTTP and reach loopback, private and cloud metadata addresses.`,
             this.help,
             context?.locate?.([
               "services",
@@ -588,13 +590,15 @@ const broadFiles = (composeContent: ComposeValue): BroadFile[] => {
   const files = new Map<string, BroadFile>();
 
   for (const { mount, owner, path } of composeFileMounts(composeContent)) {
+    const key = path.join("\n");
+
     const broad =
-      files.has(owner) || dockerSocketMount(mount) !== undefined
+      files.has(key) || dockerSocketMount(mount) !== undefined
         ? null
         : broadBindMount(mount);
 
     if (broad && isBroadDirectoryOrSocket(broad.source)) {
-      files.set(owner, { broad, owner, path });
+      files.set(key, { broad, owner, path });
     }
   }
 
@@ -643,7 +647,7 @@ export const noBroadBindMount: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `${subject} bind-mounts '${broad.source}', ${broad.reason}. Everything under it is readable by the container${mountPlace(mount)}, and a writable mount is the foothold for VM-escape bugs.`,
+              `${subject} bind-mounts ${quoteText(broad.source)}, ${broad.reason}. Everything under it is readable by the container${mountPlace(mount)}, and a writable mount is the foothold for VM-escape bugs.`,
               this.help,
               context?.locate?.([...path, "volumes", index])
             )
@@ -658,7 +662,7 @@ export const noBroadBindMount: ComposeRule = {
           file,
           this.key,
           this.defaultSeverity,
-          `Volume '${name}' bind-mounts '${source}', ${reason}. Everything under it is readable by each container that mounts the volume, and a writable mount is the foothold for VM-escape bugs.`,
+          `Volume ${quoteText(name)} bind-mounts ${quoteText(source)}, ${reason}. Everything under it is readable by each container that mounts the volume, and a writable mount is the foothold for VM-escape bugs.`,
           this.help,
           context?.locate?.(["volumes", name, "driver_opts", "device"])
         )
@@ -671,7 +675,7 @@ export const noBroadBindMount: ComposeRule = {
           file,
           this.key,
           this.defaultSeverity,
-          `${owner} bind-mounts '${broad.source}', ${broad.reason}. Each container that uses it can read everything under it.`,
+          `${owner} bind-mounts ${quoteText(broad.source)}, ${broad.reason}. Each container that uses it can read everything under it.`,
           this.help,
           context?.locate?.(path)
         )
@@ -713,7 +717,7 @@ export const preferReadOnlyBindMount: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `${subject} bind-mounts host path '${source}' read-write${mountPlace(mount)}. A writable host mount lets the container change files outside the project, and is the foothold for VM-escape bugs.`,
+              `${subject} bind-mounts host path ${quoteResolved(mount.source ?? "", source)} read-write${mountPlace(mount)}. A writable host mount lets the container change files outside the project, and is the foothold for VM-escape bugs.`,
               this.help,
               context?.locate?.([...path, "volumes", index])
             )
@@ -826,7 +830,7 @@ export const noPlaintextSecrets: ComposeRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `Potential secret in service ${label} environment: '${key}'. A literal value here lives in version control in plain text.`,
+            `Potential secret in service ${label} environment: ${quoteText(key)}. A literal value here lives in version control in plain text.`,
             this.help,
             context?.locate?.([...path, "environment", position])
           )
@@ -839,7 +843,7 @@ export const noPlaintextSecrets: ComposeRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `Potential secret in service ${label} build args: '${key}'. A build arg stays in the image history, so anyone who can pull the image can read it.`,
+            `Potential secret in service ${label} build args: ${quoteText(key)}. A build arg stays in the image history, so anyone who can pull the image can read it.`,
             BUILD_ARG_SECRET_HELP,
             context?.locate?.([...path, "build", "args", position])
           )

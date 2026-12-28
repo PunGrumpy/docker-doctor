@@ -17,7 +17,8 @@ const PAIR_NAME_RES: readonly RegExp[] = [
   /(?:account|api|sharedaccess|secret)[_-]?key$/iu,
 ];
 
-const isPairName = (name: string): boolean =>
+/** Whether a name in a connection string stands for a secret. */
+export const isPairName = (name: string): boolean =>
   PAIR_NAME_RES.some((regex) => regex.test(name));
 
 const PAIR_RE = /(?<before>^|[\s;&?,"'])(?<name>[\w.-]{1,64})=/gu;

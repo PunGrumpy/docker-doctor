@@ -26,6 +26,7 @@ import type { ComposeUnit } from "../rules/compose-services";
 import { startedContainers } from "../rules/compose-services";
 import { readServiceUser } from "../rules/compose-user";
 import { allDockerfileRules, findRule } from "../rules/index";
+import { quoteText } from "../rules/quote-text";
 import { looksSecret } from "../rules/redact-secrets";
 import { isCredential } from "../rules/secret-keywords";
 import { noAddRemote, noRootUser, pinImageVersion } from "../rules/security";
@@ -138,7 +139,7 @@ const readContext = (
 };
 
 const describeContainer = ({ path }: ComposeUnit): string =>
-  `${path[0] === "jobs" ? "job" : "service"} '${path[1]}'`;
+  `${path[0] === "jobs" ? "job" : "service"} ${quoteText(String(path[1]))}`;
 
 // An argument that the Dockerfile does not declare changes nothing. One that
 // names an image of the same project counts as unknown, because that image has
@@ -434,7 +435,7 @@ const nameBuild = (
   { service, target }: DockerfileBuild
 ): Diagnostic => {
   const targetNote =
-    target === undefined ? "" : `, whose target is '${target}'`;
+    target === undefined ? "" : `, whose target is ${quoteText(target)}`;
 
   return diag.message.includes(service)
     ? diag

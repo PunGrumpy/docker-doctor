@@ -46,33 +46,40 @@ const WRAPPERS: readonly ((command: string) => string)[] = [
 const CHARACTERS = `abcXYZ019;&|,=(){}<>*?#@!%^~+:/.' "\\$`.split("");
 
 describe("a command that a message quotes", () => {
-  test.each([1, 2, 3, 4])("is masked as in the file, seed %d", (seed) => {
-    const random = createRandom(seed);
+  test.each([1, 2, 3, 4])(
+    "is masked as in the file or hidden, seed %d",
+    (seed) => {
+      const random = createRandom(seed);
 
-    const pick = <T>(items: readonly T[]): T =>
-      items[Math.floor(random() * items.length)];
+      const pick = <T>(items: readonly T[]): T =>
+        items[Math.floor(random() * items.length)];
 
-    for (let round = 0; round < 300; round += 1) {
-      const letters = Array.from({ length: 8 }, () => pick(CHARACTERS));
-      const password = pick(SPELLINGS)(`a${letters.join("")}`);
-      const command = pick(COMMANDS).replace("·", () => password);
+      for (let round = 0; round < 300; round += 1) {
+        const letters = Array.from({ length: 8 }, () => pick(CHARACTERS));
+        const password = pick(SPELLINGS)(`a${letters.join("")}`);
+        const command = pick(COMMANDS).replace("·", () => password);
 
-      const lines = [
-        "FROM node:22",
-        "COPY . .",
-        `RUN ${pick(WRAPPERS)(command)} && npm install`,
-      ];
+        const lines = [
+          "FROM node:22",
+          "COPY . .",
+          `RUN ${pick(WRAPPERS)(command)} && npm install`,
+        ];
 
-      const shown = redactSecretLines(lines).at(-1)?.slice("RUN ".length);
+        const frame = redactSecretLines(lines).at(-1)?.slice("RUN ".length);
 
-      expect({ lines, messages: messagesOf(lines, "order-layers") }).toEqual({
-        lines,
-        messages: [
-          `Running package installation command '${shown}' after copying application files (at line 2). This invalidates the cache on any code changes.`,
-        ],
-      });
+        // The frame shows a password behind a variable, as in `echo root:"$A"'<value>'`.
+        // It is for the person who has the file, and a message goes further.
+        const shown = frame?.includes("$A") === true ? "***" : frame;
+
+        expect({ lines, messages: messagesOf(lines, "order-layers") }).toEqual({
+          lines,
+          messages: [
+            `Running package installation command '${shown}' after copying application files (at line 2). This invalidates the cache on any code changes.`,
+          ],
+        });
+      }
     }
-  });
+  );
 
   test.each([
     [`'root:${FAKE_VALUE}'`, "'root:***'"],

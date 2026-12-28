@@ -38,6 +38,7 @@ import type {
 } from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
 import { readEnvFacts } from "./env-scopes";
+import { quotePart, quoteResolved, quoteText, showText } from "./quote-text";
 
 const ROOT_USER_RE = /^(?:root|[+-]?0+)$/iu;
 
@@ -144,10 +145,10 @@ const describeUser = ({ user }: Stage, build: string): string => {
   }
 
   const resolved = hasText(user.word?.text)
-    ? `'${user.word.text}'`
+    ? quoteResolved(user.written, user.word.text)
     : "no user, which is root,";
 
-  return `, since 'USER ${user.written}' resolves to ${resolved} ${build}`;
+  return `, since 'USER ${showText(user.written)}' resolves to ${resolved} ${build}`;
 };
 
 export const noRootUser: DockerfileRule = {
@@ -191,7 +192,7 @@ export const noSecretsInEnv: DockerfileRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `Potential secret found in ${inst.instruction}: '${key}'. Secrets baked into images can be extracted easily by anyone with image access.`,
+              `Potential secret found in ${inst.instruction}: ${quoteText(key)}. Secrets baked into images can be extracted easily by anyone with image access.`,
               this.help,
               inst.line
             )
@@ -232,7 +233,7 @@ const describeBasePinIssue = (
   imagePart: string,
   resolved: string,
   issue: NonNullable<ReturnType<typeof mutableRefIssue>>,
-  build: string
+  { args, build }: { args: string; build: string }
 ): string => {
   const problem =
     issue === "untagged"
@@ -241,8 +242,8 @@ const describeBasePinIssue = (
 
   // Without a variable there are only quotes and escapes to drop.
   return resolved === imagePart || !imagePart.includes("$")
-    ? `Base image '${resolved}' ${problem}.`
-    : `Base image '${imagePart}' resolves to '${resolved}' ${build}, which ${problem}.`;
+    ? `Base image ${quotePart(imagePart, args, resolved)} ${problem}.`
+    : `Base image ${quotePart(imagePart, args)} resolves to ${quoteResolved(imagePart, resolved, args)} ${build}, which ${problem}.`;
 };
 
 const COPY_FROM_FLAG = "--from=";
@@ -283,7 +284,7 @@ const describeImageSources = (
       mutableRefIssue(parseImageRef(source)) === "latest"
     ) {
       problems.push(
-        `${action} files from image '${source}', which uses the mutable 'latest' tag.`
+        `${action} files from image ${quoteText(source)}, which uses the mutable 'latest' tag.`
       );
     }
   };
@@ -353,12 +354,10 @@ export const pinImageVersion: DockerfileRule = {
         ) {
           report(
             inst.line,
-            describeBasePinIssue(
-              imagePart,
-              resolved,
-              issue,
-              describeBuild(context)
-            )
+            describeBasePinIssue(imagePart, resolved, issue, {
+              args: inst.args,
+              build: describeBuild(context),
+            })
           );
         }
       }
@@ -377,7 +376,7 @@ export const pinImageVersion: DockerfileRule = {
 // source is a local path or a Git source pinned to a commit.
 const describeUnverifiedSource = (
   { word, written }: StageWord,
-  build: string
+  { build, words }: { build: string; words: string }
 ): string | undefined => {
   const resolved = word?.text ?? written;
 
@@ -389,8 +388,8 @@ const describeUnverifiedSource = (
   }
 
   return resolved === written
-    ? `'${written}'`
-    : `'${written}', which resolves to '${resolved}' ${build},`;
+    ? quotePart(written, words)
+    : `${quotePart(written, words)}, which resolves to ${quoteResolved(written, resolved, words)} ${build},`;
 };
 
 export const noAddRemote: DockerfileRule = {
@@ -410,8 +409,10 @@ export const noAddRemote: DockerfileRule = {
         return [];
       }
 
+      const words = sources.map(({ written }) => written).join(" ");
+
       const subject = sources
-        .map((source) => describeUnverifiedSource(source, build))
+        .map((source) => describeUnverifiedSource(source, { build, words }))
         .find((described) => described !== undefined);
 
       return subject === undefined
@@ -482,7 +483,7 @@ export const noUnsafeBuildFeatures: DockerfileRule = {
           file,
           this.key,
           this.defaultSeverity,
-          `Dockerfile selects BuildKit frontend '${syntax.value}'. A frontend runs with access to the build, so an untrusted one can read or change what it builds.`,
+          `Dockerfile selects BuildKit frontend ${quoteText(syntax.value)}. A frontend runs with access to the build, so an untrusted one can read or change what it builds.`,
           this.help,
           syntax.line
         )

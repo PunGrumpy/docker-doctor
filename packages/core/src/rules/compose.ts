@@ -31,6 +31,7 @@ import {
   startedContainers,
 } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
+import { quoteResolved, quoteText, showText } from "./quote-text";
 
 export const noVersionKey: ComposeRule = {
   category: "Compose",
@@ -111,7 +112,7 @@ export const requireResourceLimits: ComposeRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `Service '${name}' does not have CPU or memory limits defined. A resource leak in this service could crash the host.`,
+            `Service ${quoteText(name)} does not have CPU or memory limits defined. A resource leak in this service could crash the host.`,
             this.help,
             context?.locate?.(["services", name])
           )
@@ -206,7 +207,7 @@ export const requireRestartPolicy: ComposeRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `Service '${name}' has no restart policy configured. It will not restart if it crashes or if the host reboots.`,
+            `Service ${quoteText(name)} has no restart policy configured. It will not restart if it crashes or if the host reboots.`,
             this.help,
             context?.locate?.(["services", name])
           )
@@ -277,7 +278,7 @@ const dependenciesWithoutHealthcheck = (
   });
 
 const withoutHealthcheckHelp = (dependencies: readonly string[]): string =>
-  `No \`healthcheck\` is set on \`${dependencies.join("`, `")}\`. Unless the image sets a \`HEALTHCHECK\`, \`condition: service_healthy\` stops \`docker compose up\` with an error. Add a \`healthcheck\` first, then use \`condition: service_healthy\`. A one-shot job that exits fits \`condition: service_completed_successfully\`, and \`condition: service_started\` waits only for the container to start, as the list does now.`;
+  `No \`healthcheck\` is set on \`${dependencies.map(showText).join("`, `")}\`. Unless the image sets a \`HEALTHCHECK\`, \`condition: service_healthy\` stops \`docker compose up\` with an error. Add a \`healthcheck\` first, then use \`condition: service_healthy\`. A one-shot job that exits fits \`condition: service_completed_successfully\`, and \`condition: service_started\` waits only for the container to start, as the list does now.`;
 
 // The entries that wait for a start only. Compose turns the list into a mapping
 // to merge it with the one of the other file, which can give an entry a
@@ -425,7 +426,7 @@ const contextImages = ({ config, path, subject }: ComposeUnit): PulledImage[] =>
           {
             path: [...path, "build", "additional_contexts", name],
             resolved: image,
-            subject: `${subject} build context '${name}'`,
+            subject: `${subject} build context ${quoteText(name)}`,
             written: contextImage(written) ?? image,
           },
         ]
@@ -471,8 +472,8 @@ const describePinIssue = (
 
   const detail =
     resolved === written
-      ? `${subject} image '${written}' ${problem}.`
-      : `${subject} image '${written}' resolves to '${resolved}' by default, which ${problem}.`;
+      ? `${subject} image ${quoteText(written)} ${problem}.`
+      : `${subject} image ${quoteText(written)} resolves to ${quoteResolved(written, resolved)} by default, which ${problem}.`;
 
   return `${detail} Every pull may fetch a different image.`;
 };

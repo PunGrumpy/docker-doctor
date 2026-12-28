@@ -19,6 +19,7 @@ import { applyFoldsAndDefaults } from "./compose-mounts";
 import { composeContainers, composeServices } from "./compose-services";
 import type { ComposeUnit } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
+import { quoteResolved, quoteText } from "./quote-text";
 
 const MODEL_VARIABLE = /\$\{?[A-Za-z_]/u;
 
@@ -72,7 +73,7 @@ export const undefinedModelReference: ComposeRule = {
           file,
           this.key,
           this.defaultSeverity,
-          `${subject} references model '${modelName}', which is not declared in the top-level models section. Compose cannot resolve it.`,
+          `${subject} references model ${quoteText(modelName)}, which is not declared in the top-level models section. Compose cannot resolve it.`,
           this.help,
           context?.locate?.([...path, "models", pathTail]) ??
             context?.locate?.(path)
@@ -150,7 +151,7 @@ const collectModelBindings = (composeContent: ComposeValue): ModelBinding[] => {
       bindings.push({
         model,
         path: ["models", name, "model"],
-        subject: `Model '${name}' artifact`,
+        subject: `Model ${quoteText(name)} artifact`,
       });
     }
   }
@@ -160,7 +161,7 @@ const collectModelBindings = (composeContent: ComposeValue): ModelBinding[] => {
       bindings.push({
         model,
         path: ["services", name, "provider", "options", "model", ...place],
-        subject: `Service '${name}' model provider`,
+        subject: `Service ${quoteText(name)} model provider`,
       });
     }
   }
@@ -195,8 +196,8 @@ export const pinModelVersion: ComposeRule = {
 
       const detail =
         resolved === model
-          ? `${subject} '${model}' ${problem}.`
-          : `${subject} '${model}' resolves to '${resolved}' by default, which ${problem}.`;
+          ? `${subject} ${quoteText(model)} ${problem}.`
+          : `${subject} ${quoteText(model)} resolves to ${quoteResolved(model, resolved)} by default, which ${problem}.`;
 
       diagnostics.push(
         createDiagnostic(

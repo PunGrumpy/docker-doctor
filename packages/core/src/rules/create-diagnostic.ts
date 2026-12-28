@@ -1,10 +1,11 @@
 import type { Diagnostic, DiagnosticSeverity } from "../types/index";
-import { redactCommand, redactMessage, redactSecrets } from "./redact-secrets";
+import { quoteCommand } from "./quote-text";
+import { redactSecrets } from "./redact-secrets";
 
 // Messages quote Dockerfile and Compose text. They reach --json output,
-// .docker-doctor/, agent prompts, CI logs and PR comments. Every rule
-// builds its findings with the functions below, so this is the one place
-// that keeps credentials out of them.
+// .docker-doctor/, agent prompts, CI logs and PR comments. A rule puts each
+// text of a file through `quoteText`, which keeps credentials out of them. The
+// whole message is read once more here, for the text that a rule forgets.
 export const createDiagnostic = (
   file: string,
   ruleKey: string,
@@ -16,7 +17,7 @@ export const createDiagnostic = (
   file,
   help: redactSecrets(help),
   line,
-  message: redactMessage(message),
+  message: redactSecrets(message),
   rule: ruleKey,
   severity,
 });
@@ -28,8 +29,9 @@ interface QuotedCommand {
 }
 
 /**
- * A finding whose message quotes a command. The command is masked by itself,
- * because the quotes around it would pair with those that it holds.
+ * A finding whose message quotes a command. The command is not read once more
+ * with the message, because the quotes around it would pair with those that it
+ * holds.
  */
 export const createCommandDiagnostic = (
   file: string,
@@ -40,5 +42,5 @@ export const createCommandDiagnostic = (
   line?: number
 ): Diagnostic => ({
   ...createDiagnostic(file, ruleKey, severity, before, help, line),
-  message: `${redactSecrets(before)} '${redactCommand(command)}'${redactSecrets(after)}`,
+  message: `${before} ${quoteCommand(command)}${redactSecrets(after)}`,
 });

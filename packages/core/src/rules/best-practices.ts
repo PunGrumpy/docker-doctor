@@ -37,6 +37,7 @@ import {
   readPackageCommands,
 } from "./package-managers";
 import type { PackageCommand } from "./package-managers";
+import { quoteText } from "./quote-text";
 import { readCopySource, readMountSource } from "./security";
 
 const BEST_PRACTICES = "Best Practices" satisfies RuleCategory;
@@ -740,7 +741,7 @@ export const absoluteWorkdir: DockerfileRule = {
             file,
             this.key,
             this.defaultSeverity,
-            `WORKDIR specifies a relative path '${shown}'. For clarity and reliability, always use absolute paths.`,
+            `WORKDIR specifies a relative path ${quoteText(shown)}. For clarity and reliability, always use absolute paths.`,
             this.help,
             inst.line
           )

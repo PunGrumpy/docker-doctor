@@ -29,6 +29,7 @@ import {
 } from "./package-cache";
 import type { PackageCommand } from "./package-managers";
 import { pipCacheRuns } from "./pip-cache";
+import { quotePart, quoteResolved, quoteText } from "./quote-text";
 
 const IMAGE_SIZE = "Image Size" satisfies RuleCategory;
 
@@ -58,7 +59,7 @@ const MINIMAL_BASE_SEGMENT_RE = /(?:^|[/_. -])(?:minimal|micro)(?:$|[/_. -])/u;
 const fullOsBase = (
   { from, parent }: BuildStage,
   argDefaults: Scope
-): { resolved: string; written: string } | null => {
+): { args: string; resolved: string; written: string } | null => {
   const imagePart = parseFromArgs(from.args).base;
 
   if (!hasText(imagePart)) {
@@ -105,7 +106,7 @@ const fullOsBase = (
     MINIMAL_BASE_MARKERS.some((marker) => haystack.includes(marker)) ||
     MINIMAL_BASE_SEGMENT_RE.test(haystack);
 
-  return isSlim ? null : { resolved, written: imagePart };
+  return isSlim ? null : { args: from.args, resolved, written: imagePart };
 };
 
 export const preferSlimBase: DockerfileRule = {
@@ -121,8 +122,8 @@ export const preferSlimBase: DockerfileRule = {
       if (base !== null) {
         const subject =
           base.resolved === base.written
-            ? `Base image '${base.written}'`
-            : `Base image '${base.written}' resolves to '${base.resolved}' by default, which`;
+            ? `Base image ${quotePart(base.written, base.args)}`
+            : `Base image ${quotePart(base.written, base.args)} resolves to ${quoteResolved(base.written, base.resolved, base.args)} by default, which`;
 
         diagnostics.push(
           createDiagnostic(
@@ -240,7 +241,7 @@ export const avoidDevDependencies: DockerfileRule = {
           const where =
             stage === finalStage
               ? "in the final stage"
-              : `in stage '${stage.name}', whose layers the final stage inherits,`;
+              : `in stage ${quoteText(stage.name ?? "")}, whose layers the final stage inherits,`;
 
           diagnostics.push(
             createCommandDiagnostic(

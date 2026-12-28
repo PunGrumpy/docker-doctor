@@ -31,7 +31,7 @@ import {
   URL_USERINFO_RE,
 } from "./secret-keywords";
 
-const REDACTED = "***";
+export const REDACTED = "***";
 
 export interface Span {
   end: number;
@@ -1777,7 +1777,7 @@ const QUOTE_RE = /["']/u;
 
 // A shell reads a string that nothing closes to the end of the command, so the
 // secrets of an instruction are also those of its text with the missing quote.
-const findInstructionSecrets: FindSpans = (text, escapeCharacter) => {
+export const findInstructionSecrets: FindSpans = (text, escapeCharacter) => {
   const secrets = findTextSecrets(text, escapeCharacter);
   const open = QUOTE_RE.exec(hideSpans(text, findShellStrings(text)));
 
@@ -2342,41 +2342,11 @@ export const findRepeatedSecrets = (
 export const redactSecrets = (text: string): string =>
   maskSpans(text, findTextSecrets(text));
 
-// A message quotes a key as it stands in the file, and a list entry cut at a colon is a
-// key to YAML: `'API_TOKEN=two words'`.
-const QUOTED_TEXT_RE = /'(?<text>[^']*)'/gu;
-const NAME_IN_FRONT_RE = /^[^\s'=]+=/u;
-
 /** The values of settings in a text that is a name to its reader. */
 export const findNamedValues = (text: string): Span[] =>
   findSettingValues(text).filter(({ end, start }) =>
     isMaskedSecretValue(text.slice(start, end).trim())
   );
-
-const findQuotedEntries = (message: string): Span[] =>
-  findMatches(message, QUOTED_TEXT_RE).flatMap(({ groups, index }) => {
-    const { text = "" } = groups ?? {};
-    const from = NAME_IN_FRONT_RE.exec(text)?.[0].length ?? 0;
-
-    return moveSpans(
-      [
-        ...findNamedValues(text),
-        ...moveSpans(findSpacedSecrets(text.slice(from)), from),
-      ],
-      index + "'".length
-    );
-  });
-
-/** The same for the message of a finding. */
-export const redactMessage = (message: string): string =>
-  maskSpans(message, [
-    ...findTextSecrets(message),
-    ...findQuotedEntries(message),
-  ]);
-
-/** The same for the command of an instruction. */
-export const redactCommand = (command: string): string =>
-  maskSpans(command, findInstructionSecrets(command, "\\"));
 
 // A secret key whose value is a YAML block scalar: `TOKEN: |`, `TOKEN: >-`,
 // `TOKEN: |2-`. The value sits on the lines below that are indented deeper

@@ -10,6 +10,7 @@ import { isComposeTrue } from "./compose-mounts";
 import type { ComposeUnit } from "./compose-services";
 import { startedContainers } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
+import { quoteText } from "./quote-text";
 import { isTrustedFrontend, noUnsafeBuildFeatures } from "./security";
 
 interface UnsafeSetting {
@@ -66,7 +67,7 @@ const unsafeSettings = ({
 
   if (hasText(frontend) && !isTrustedFrontend(frontend)) {
     settings.push({
-      message: `${subject} selects BuildKit frontend '${frontend}' with ${FRONTEND_ARGUMENT}. A frontend runs with access to the build, so an untrusted one can read or change what it builds.`,
+      message: `${subject} selects BuildKit frontend ${quoteText(frontend)} with ${FRONTEND_ARGUMENT}. A frontend runs with access to the build, so an untrusted one can read or change what it builds.`,
       path: ["build", "args", FRONTEND_ARGUMENT],
     });
   }
