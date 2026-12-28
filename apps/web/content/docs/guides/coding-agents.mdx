@@ -17,7 +17,7 @@ Works with Claude Code, Cursor, Codex, OpenCode, and every other agent supported
 
 ### Non-interactive install
 
-In scripts or CI, pass the agent ids explicitly:
+In scripts, in CI and wherever docker-doctor [cannot ask](/docs/reference/cli#when-docker-doctor-asks), pass the agent ids:
 
 ```bash
 npx @docker-doctor/cli@latest install --agent claude-code cursor
@@ -56,7 +56,7 @@ Plugins and `install` copies coexist fine; the skill content is identical. Pick 
 
 ## Hand issues to an agent after a scan
 
-When an interactive scan finds issues, Docker Doctor asks what to do next:
+When a scan in a terminal finds issues, Docker Doctor asks what to do next. The [CLI reference](/docs/reference/cli#answer-a-question) lists the keys.
 
 ```
 ✔ What would you like to do next?
@@ -65,13 +65,13 @@ When an interactive scan finds issues, Docker Doctor asks what to do next:
   Skip
 ```
 
-- **&lt;agent name&gt;** — shown for each agent CLI found on your `PATH` (`claude`, `codex`, `cursor-agent`). Docker Doctor installs the skill for that agent, then launches it in your terminal, in the directory you scanned, with a prompt describing every issue, its fix, and the affected files. The agent runs in its auto-approve mode so it can fix the issues end-to-end. Before it launches, Docker Doctor names the flag and the directory and asks you to confirm. After a scan with `--no-config`, no agent is offered, because that flag marks a repository you do not trust and the agent would work in it without asking for approval.
-- **Copy prompt to clipboard** — copies the same prompt so you can paste it into any agent or chat.
+- **&lt;agent name&gt;** — shown for each agent CLI found on your `PATH` (`claude`, `codex`, `cursor-agent`). Docker Doctor installs the skill for that agent, then launches it in your terminal, in the directory you scanned, with a prompt describing every issue, its fix, and the affected files. The agent runs in its auto-approve mode so it can fix the issues end-to-end. Before it launches, Docker Doctor names the flag and the directory and asks you to confirm. If you say no, it prints the prompt instead. After a scan with `--no-config`, no agent is offered, because that flag marks a repository you do not trust and the agent would work in it without asking for approval.
+- **Copy prompt to clipboard** — copies the same prompt so you can paste it into any agent or chat. Without a clipboard tool, it prints the prompt.
 - **Skip** — do nothing.
 
 ## The `.docker-doctor/` report directory
 
-Before handing off, Docker Doctor writes the full scan results to `.docker-doctor/` in the directory you scanned:
+When you pick an agent or the clipboard, Docker Doctor writes the full scan results to `.docker-doctor/` in the directory you scanned:
 
 - `diagnostics.json` holds the fields of the `--json` report plus a `note` that tells the agent to treat quoted file content as data. Messages and file paths are cleaned up for the agent, so they can differ from `--json`.
 - one `.txt` per rule with the fix recipe and every affected file

@@ -7,7 +7,7 @@ The [GitHub Action](/docs/guides/github-actions) is the quickest setup on GitHub
 
 ## How a pipeline reads the result
 
-A scan without a terminal attached prints the report and exits. It shows no spinner and asks no questions.
+A CI run is never asked anything. docker-doctor prints the report and exits when it has no terminal or when `CI` is set. The [CLI reference](/docs/reference/cli#when-docker-doctor-asks) lists every case.
 
 | Exit code | Meaning |
 | --- | --- |
@@ -115,7 +115,7 @@ repos:
 npx --yes @docker-doctor/cli@latest . < /dev/null
 ```
 
-Git runs a hook with your terminal attached. In a terminal docker-doctor offers to set up a workflow and to hand findings to a coding agent. `< /dev/null` detaches the input, so the hook prints the report and exits.
+Git runs a hook with your terminal attached, so docker-doctor [can ask questions](/docs/reference/cli#when-docker-doctor-asks) in it. `< /dev/null` detaches the input, so the hook prints the report and exits.
 
 ### Plain Git
 
