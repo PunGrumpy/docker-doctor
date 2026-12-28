@@ -1,4 +1,5 @@
 import type { DockerfileInstruction } from "../types/index";
+import { withoutLineEnd } from "./dockerfile-directives";
 import { findHeredocOpeners, isHeredocEnd } from "./dockerfile-parser";
 import type { HeredocOpener } from "./dockerfile-parser";
 import { parseExecForm } from "./exec-form";
@@ -565,7 +566,9 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
     (line, index) => index >= start && isHeredocEnd(line, heredoc)
   );
 
-  const body = lines.slice(start, closer === -1 ? undefined : closer);
+  const body = lines
+    .slice(start, closer === -1 ? undefined : closer)
+    .map(withoutLineEnd);
 
   if (!runsHeredoc(header, openers, heredoc, body)) {
     return null;

@@ -171,24 +171,27 @@ const BRANCH_JOINTS = new Map([
 
 const CASE_END = "esac";
 const TEST_END = "]]";
-const PLAIN_RE = /[^\s"#$&'();<>\\`|]+/uy;
+
+// A shell splits words at these three. A no-break space, a carriage return and
+// every other blank is a character of a word.
+const PLAIN_RE = /[^ \t\n"#$&'();<>\\`|]+/uy;
 const PLAIN_IN_STRING_RE = /[^"$\\`]+/uy;
 const PLAIN_IN_PARAMETER_RE = /[^"$'\\`}]+/uy;
 const PLAIN_IN_DEFAULT_RE = /[^"$\\`}]+/uy;
 const PLAIN_IN_BRACKETS_RE = /[^"$'()\\`]+/uy;
-const PLAIN_IN_ARRAY_RE = /[^\s"$'()\\`]+/uy;
+const PLAIN_IN_ARRAY_RE = /[^ \t\n"$'()\\`]+/uy;
 const DEFAULT_START_RE = /\$\{!?(?:\w+|[!#$*?@-])(?:\[[^\]"$`]*\])?:?[-+=?]/uy;
-const JOINED_BLANKS_RE = /(?:\s|\\\r?\n)+/uy;
+const JOINED_BLANKS_RE = /(?:[ \t\n]|\\\r?\n)+/uy;
 const COMMENT_LINE_RE = /^[ \t]*#[^\n]*/gmu;
 const CONTINUATION_RE = /\\\r?\n/uy;
 const COMMENT_RE = /[^\n]*/uy;
 const COMMENT_IN_BACKTICKS_RE = /(?:[^\n\\`]|\\[^\n]?)*/uy;
-const EMPTY_BRACKETS_RE = /\(\s*\)/uy;
+const EMPTY_BRACKETS_RE = /\([ \t\n]*\)/uy;
 const REDIRECT_RE = /&>>?|<<<|<<-?|<&|<>|<|>>|>&|>\||>/uy;
 const CASE_BREAK_RE = /;;&?|;&/uy;
 const ANSI_STRING_START = "$'";
 const ANSI_STRING_STOP_RE = /['\\]/gu;
-const BLANK_RE = /\s/u;
+const BLANK_RE = /[ \t\n]/u;
 const DESCRIPTOR_RE = /^\d+$/u;
 const ARRAY_START_RE = /^[A-Za-z_]\w*(?:\[[^\]]*\])?\+?=$/u;
 const PATTERN_STARTS = new Set(["!", "*", "+", "?", "@"]);

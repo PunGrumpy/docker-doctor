@@ -115,6 +115,27 @@ describe("order-layers: install commands after COPY . .", () => {
     expect(afterCopy("<<EOF\n# deps\nnpm ci\nEOF")).toHaveLength(1);
   });
 
+  // A shell splits words at a space, a tab and a line break only.
+  test.each(["\u00A0", "\r", "\v", "\f", "\u2003", "\uFEFF"])(
+    "a # behind %j is a part of the word",
+    (blank) => {
+      expect(afterCopy(`echo x${blank}#1 && npm ci`)).toHaveLength(1);
+      expect(afterCopy(`echo x${blank}#1 && npm i`)).toHaveLength(1);
+      expect(afterCopy(`a=(x${blank}#1) && npm i`)).toHaveLength(1);
+      expect(afterCopy(`a=(x ${blank}#1) && npm i`)).toHaveLength(1);
+    }
+  );
+
+  test.each([" ", "\t"])("a # behind %j starts a comment", (blank) => {
+    expect(afterCopy(`echo x${blank}#1 && npm ci`)).toEqual([]);
+  });
+
+  test("a carriage return at the end of a line in a heredoc is no part of it", () => {
+    for (const end of ["\r\n", "\r\r\n"]) {
+      expect(afterCopy(["<<EOF", "npm i", "EOF"].join(end))).toHaveLength(1);
+    }
+  });
+
   test.each([
     'sh -c "npm install"',
     "bash -c 'cd app && npm ci'",
