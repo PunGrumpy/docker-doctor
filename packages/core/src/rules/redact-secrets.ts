@@ -2212,8 +2212,44 @@ export const findSettingValues = (namesText: string): Span[] => {
   return spans;
 };
 
-const IGNORE_RE = /^[\p{White_Space}\uFEFF]*#[#\s]*docker-doctor-ignore\S*/u;
-const REASON_START_RE = /\s--\s/u;
+const HASH_RE = /^[\p{White_Space}\uFEFF]*#/u;
+const IGNORE_RE = /[#\s]*docker-doctor-ignore\S*/uy;
+const REASON_START_RE = /\s--(?=\s)/gu;
+
+interface IgnoreComment {
+  // Where the reason starts, or the comment when it ignores no rule.
+  reasonStart: number;
+  secrets: Span[];
+}
+
+// A reason can be an ignore comment too, as often as the file likes, so this is a loop
+// that reads each character once.
+const readIgnores = (comment: string): IgnoreComment => {
+  const secrets: Span[] = [];
+  let reasonStart = 0;
+
+  IGNORE_RE.lastIndex = HASH_RE.exec(comment)?.[0].length ?? comment.length;
+
+  while (IGNORE_RE.test(comment)) {
+    const start = IGNORE_RE.lastIndex;
+
+    REASON_START_RE.lastIndex = start;
+
+    const end = REASON_START_RE.exec(comment)?.index ?? comment.length;
+
+    for (const secret of moveSpans(
+      findSettingValues(comment.slice(start, end)),
+      start
+    )) {
+      secrets.push(secret);
+    }
+
+    reasonStart = Math.min(end + " --".length, comment.length);
+    IGNORE_RE.lastIndex = reasonStart;
+  }
+
+  return { reasonStart, secrets };
+};
 
 /**
  * The secrets of an instruction or a setting that is commented out. The value of a
@@ -2223,24 +2259,14 @@ export const findCommentSecrets = (
   comment: string,
   { escapeCharacter = "\\", isYaml = false }: CommentContext = {}
 ): Span[] => {
-  const ignore = IGNORE_RE.exec(comment)?.[0];
+  const { reasonStart, secrets } = readIgnores(comment);
 
-  if (ignore !== undefined) {
-    const names = comment.slice(ignore.length);
-    const end = REASON_START_RE.exec(names)?.index ?? names.length;
-    const reason = `#${names.slice(end + " --".length)}`;
+  // A reason is read like a comment of its own.
+  const written =
+    reasonStart === 0 ? comment : `#${comment.slice(reasonStart)}`;
 
-    return [
-      ...moveSpans(findSettingValues(names.slice(0, end)), ignore.length),
-      ...moveSpans(
-        findCommentSecrets(reason, { escapeCharacter, isYaml }),
-        comment.length - reason.length
-      ),
-    ];
-  }
-
-  const marks = COMMENT_MARKS_RE.exec(comment)?.[0] ?? "";
-  const text = comment.slice(marks.length).trimEnd();
+  const marks = COMMENT_MARKS_RE.exec(written)?.[0] ?? "";
+  const text = written.slice(marks.length).trimEnd();
 
   const {
     key = "",
@@ -2253,20 +2279,23 @@ export const findCommentSecrets = (
   const isWhole =
     isYaml || sign === ":" || marks.includes("-") || !SHELL_SIGN_RE.test(value);
 
-  return moveSpans(
-    [
-      ...(isWhole && isSettingSecret(key, value)
-        ? [{ end: text.length, start }]
-        : []),
-      ...(isWhole ? moveSpans(findSpacedSecrets(value), start) : []),
-      ...findEnvInstructionSecrets(text, {
-        escapeCharacter,
-        isInstruction: false,
-      }),
-      ...findWords(text, UNNAMED_VALUE_RE, isMixed),
-    ],
-    marks.length
-  );
+  return [
+    ...secrets,
+    ...moveSpans(
+      [
+        ...(isWhole && isSettingSecret(key, value)
+          ? [{ end: text.length, start }]
+          : []),
+        ...(isWhole ? moveSpans(findSpacedSecrets(value), start) : []),
+        ...findEnvInstructionSecrets(text, {
+          escapeCharacter,
+          isInstruction: false,
+        }),
+        ...findWords(text, UNNAMED_VALUE_RE, isMixed),
+      ],
+      comment.length - written.length + marks.length
+    ),
+  ];
 };
 
 const PIECE_RE = /[^\s"'`,;()[\]{}<>=:]{4,}/gu;
