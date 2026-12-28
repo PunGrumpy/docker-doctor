@@ -309,6 +309,41 @@ const HIDDEN_PLACES: readonly (readonly [
     ),
     "in stage '***'",
   ],
+  [
+    "a base image built from a secret",
+    inDockerfile(
+      `ARG DB_PASSWORD=${VALUE}\nARG IMG=acme/$DB_PASSWORD\nFROM $IMG\nUSER 1\n`
+    ),
+    "'$IMG' resolves to '***'",
+  ],
+  [
+    "a slim base image built from a secret",
+    inDockerfile(
+      `ARG DB_PASSWORD=${VALUE}\nARG IMG=ubuntu:$DB_PASSWORD\nFROM $IMG\nUSER 1\n`
+    ),
+    "'$IMG' resolves to '***' by default, which may be",
+  ],
+  [
+    "a download built from a secret",
+    inDockerfile(
+      `FROM a:1\nARG API_TOKEN=${VALUE}\nARG U=https://h.test/$API_TOKEN/a\nADD $U /a\nUSER 1\n`
+    ),
+    "'$U', which resolves to '***'",
+  ],
+  [
+    "a download built from a secret with a dollar sign in front",
+    inDockerfile(
+      `FROM a:1\nARG API_TOKEN="$${VALUE}"\nARG U=https://h.test/$API_TOKEN/a\nADD $U /a\nUSER 1\n`
+    ),
+    "'$U', which resolves to '***'",
+  ],
+  [
+    "a user built from a secret",
+    inDockerfile(
+      `FROM a:1\nARG API_TOKEN=${VALUE}\nARG U=0:$API_TOKEN\nUSER $U\n`
+    ),
+    "'USER $U' resolves to '***'",
+  ],
 ];
 
 describe("a message hides a value under the name of a secret", () => {

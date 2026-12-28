@@ -38,6 +38,7 @@ import type {
 } from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
 import { readEnvFacts } from "./env-scopes";
+import { lazily, maskVariables } from "./masked-variables";
 import { quotePart, quoteResolved, quoteText, showText } from "./quote-text";
 
 const ROOT_USER_RE = /^(?:root|[+-]?0+)$/iu;
@@ -139,13 +140,29 @@ const describeBuild = (context: RuleContext): string =>
     : `in the build of ${context.build.service}`;
 
 // Why a USER that does not say root is root.
-const describeUser = ({ user }: Stage, build: string): string => {
+const describeUser = (
+  { user }: Stage,
+  instructions: DockerfileInstruction[],
+  context: RuleContext
+): string => {
   if (user === undefined || user.word?.text === user.written) {
     return "";
   }
 
+  const build = describeBuild(context);
+
+  const masked = resolveStages(
+    maskVariables(instructions),
+    buildOptions(context)
+  ).at(-1);
+
   const resolved = hasText(user.word?.text)
-    ? quoteResolved(user.written, user.word.text)
+    ? quoteResolved(
+        user.written,
+        user.word.text,
+        user.written,
+        masked?.user?.word?.text
+      )
     : "no user, which is root,";
 
   return `, since 'USER ${showText(user.written)}' resolves to ${resolved} ${build}`;
@@ -166,7 +183,7 @@ export const noRootUser: DockerfileRule = {
         file,
         this.key,
         this.defaultSeverity,
-        `The container runs as root${describeUser(stage, describeBuild(context))}. Running as root allows potential container breakout vulnerabilities.`,
+        `The container runs as root${describeUser(stage, instructions, context)}. Running as root allows potential container breakout vulnerabilities.`,
         this.help,
         stage.line
       ),
@@ -233,7 +250,7 @@ const describeBasePinIssue = (
   imagePart: string,
   resolved: string,
   issue: NonNullable<ReturnType<typeof mutableRefIssue>>,
-  { args, build }: { args: string; build: string }
+  { args, build, masked }: { args: string; build: string; masked: () => string }
 ): string => {
   const problem =
     issue === "untagged"
@@ -243,7 +260,7 @@ const describeBasePinIssue = (
   // Without a variable there are only quotes and escapes to drop.
   return resolved === imagePart || !imagePart.includes("$")
     ? `Base image ${quotePart(imagePart, args, resolved)} ${problem}.`
-    : `Base image ${quotePart(imagePart, args)} resolves to ${quoteResolved(imagePart, resolved, args)} ${build}, which ${problem}.`;
+    : `Base image ${quotePart(imagePart, args)} resolves to ${quoteResolved(imagePart, resolved, args, masked())} ${build}, which ${problem}.`;
 };
 
 const COPY_FROM_FLAG = "--from=";
@@ -311,6 +328,10 @@ export const pinImageVersion: DockerfileRule = {
     const escapeCharacter = context?.directives?.escape;
     const globalScope = readGlobalScope(instructions, buildOptions(context));
 
+    const maskedScope = lazily(() =>
+      readGlobalScope(maskVariables(instructions), buildOptions(context))
+    );
+
     const report = (line: number, problem: string): void => {
       diagnostics.push(
         createDiagnostic(
@@ -357,6 +378,8 @@ export const pinImageVersion: DockerfileRule = {
             describeBasePinIssue(imagePart, resolved, issue, {
               args: inst.args,
               build: describeBuild(context),
+              masked: () =>
+                resolveFromVariables(imagePart, maskedScope(), escapeCharacter),
             })
           );
         }
@@ -376,7 +399,11 @@ export const pinImageVersion: DockerfileRule = {
 // source is a local path or a Git source pinned to a commit.
 const describeUnverifiedSource = (
   { word, written }: StageWord,
-  { build, words }: { build: string; words: string }
+  {
+    build,
+    masked,
+    words,
+  }: { build: string; masked: () => string | undefined; words: string }
 ): string | undefined => {
   const resolved = word?.text ?? written;
 
@@ -389,19 +416,27 @@ const describeUnverifiedSource = (
 
   return resolved === written
     ? quotePart(written, words)
-    : `${quotePart(written, words)}, which resolves to ${quoteResolved(written, resolved, words)} ${build},`;
+    : `${quotePart(written, words)}, which resolves to ${quoteResolved(written, resolved, words, masked())} ${build},`;
 };
 
 export const noAddRemote: DockerfileRule = {
   category: "Security",
   check(instructions, file, context) {
-    const adds = resolveStages(instructions, buildOptions(context)).flatMap(
+    const options = buildOptions(context);
+
+    const adds = resolveStages(instructions, options).flatMap(
       (stage) => stage.adds
+    );
+
+    const maskedAdds = lazily(() =>
+      resolveStages(maskVariables(instructions), options).flatMap(
+        (stage) => stage.adds
+      )
     );
 
     const build = describeBuild(context);
 
-    return adds.flatMap(({ checksum, line, sources }) => {
+    return adds.flatMap(({ checksum, line, sources }, addIndex) => {
       const hasFlag = checksum !== undefined;
 
       // BuildKit checks nothing when the value is empty.
@@ -412,7 +447,13 @@ export const noAddRemote: DockerfileRule = {
       const words = sources.map(({ written }) => written).join(" ");
 
       const subject = sources
-        .map((source) => describeUnverifiedSource(source, { build, words }))
+        .map((source, index) =>
+          describeUnverifiedSource(source, {
+            build,
+            masked: () => maskedAdds()[addIndex]?.sources[index]?.word?.text,
+            words,
+          })
+        )
         .find((described) => described !== undefined);
 
       return subject === undefined

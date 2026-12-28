@@ -156,6 +156,12 @@ describe("a part of a text in a message", () => {
     );
   });
 
+  test("is hidden when a variable with a secret is a part of it", () => {
+    expect(quoteResolved("$A", `a/${PLAIN_VALUE}`, "$A", "a/***")).toBe(
+      "'***'"
+    );
+  });
+
   test("is hidden when a variable stands in a secret", () => {
     expect(quoteResolved("https://two$A@h.test", PLAIN_VALUE)).toBe("'***'");
     expect(quoteResolved("$A", PLAIN_VALUE, "--platform=Pwd=two $A")).toBe(
@@ -325,7 +331,6 @@ describe("a long text is judged in linear time", () => {
     "echo a:b chpasswd ",
     "pwd a ",
     "auth:latest ",
-    "--mount=id=a ",
     "token.json /a ",
     "<<< a:",
     "useradd ",
@@ -358,10 +363,11 @@ describe("a long text is judged in linear time", () => {
     "auth:latest ",
     "--mount=id=a ",
     "token.json /a ",
-  ])("of the arguments %j", (unit) => {
+  ])("of the instruction %j", (unit) => {
     const text = unit.repeat(LENGTH / unit.length);
 
     const milliseconds = leastCpuMilliseconds(() => {
+      quoteCommand(text);
       quoteArguments(text);
     }, 3000);
 

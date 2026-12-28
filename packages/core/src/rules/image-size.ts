@@ -20,6 +20,7 @@ import type {
 } from "../types/index";
 import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
 import { devDependencyRuns } from "./dev-dependencies";
+import { lazily, maskVariables } from "./masked-variables";
 import {
   APK_CACHE,
   APT_CACHE,
@@ -120,6 +121,10 @@ export const preferSlimBase: DockerfileRule = {
     const diagnostics: Diagnostic[] = [];
     const argDefaults = collectGlobalArgDefaults(instructions);
 
+    const maskedScope = lazily(() =>
+      collectGlobalArgDefaults(maskVariables(instructions))
+    );
+
     for (const stage of shippedStages(collectStages(instructions))) {
       const { from } = stage;
       const base = fullOsBase(stage, argDefaults);
@@ -128,7 +133,7 @@ export const preferSlimBase: DockerfileRule = {
         const subject =
           base.resolved === base.written
             ? `Base image ${quotePart(base.written, base.args)}`
-            : `Base image ${quotePart(base.written, base.args)} resolves to ${quoteResolved(base.written, base.resolved, base.args)} by default, which`;
+            : `Base image ${quotePart(base.written, base.args)} resolves to ${quoteResolved(base.written, base.resolved, base.args, resolveFromVariables(base.written, maskedScope()))} by default, which`;
 
         diagnostics.push(
           createDiagnostic(

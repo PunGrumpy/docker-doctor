@@ -94,6 +94,13 @@ const NAMED_ELSEWHERE: readonly (readonly [FuzzInput["kind"], string])[] = [
     "compose",
     `${SERVICE}build: {context: ., additional_contexts: ["pwd=docker-image://·"]}`,
   ],
+  ["dockerfile", 'ARG DB_PASSWORD="·"\nARG I="a/$DB_PASSWORD"\nFROM $I'],
+  ["dockerfile", 'ARG DB_PASSWORD="·"\nARG I="a:$DB_PASSWORD"\nFROM $I'],
+  [
+    "dockerfile",
+    'FROM a\nARG API_TOKEN="·"\nARG U="https://h.test/$API_TOKEN"\nADD $U /a',
+  ],
+  ["dockerfile", 'FROM a\nENV API_TOKEN="·"\nARG U="root:$API_TOKEN"\nUSER $U'],
 ];
 
 const LETTERS = "bcdfghjkmnpqrstvwxz";

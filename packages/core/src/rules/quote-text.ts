@@ -393,15 +393,18 @@ const namesSecretVariable = (written: string): boolean =>
 
 /**
  * The same for what a text with variables stands for. The value of a variable has lost
- * the name in front of it, so the text as it is written decides too.
+ * the name in front of it, so the text as it is written decides too. `masked` is what it
+ * stands for once the secrets that the file gives its variables are masked.
  */
 export const quoteResolved = (
   written: string,
   resolved: string,
-  whole = written
+  whole = written,
+  masked = resolved
 ): string =>
   quoteIf(
-    isShownIn(whole, written) &&
+    masked === resolved &&
+      isShownIn(whole, written) &&
       isPlain(written) &&
       !namesSecretVariable(written),
     resolved

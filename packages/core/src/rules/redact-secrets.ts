@@ -1810,10 +1810,10 @@ const LAST_COLON_RE = /:$/u;
 
 // The variables that an ENV or ARG sets, or the labels of a LABEL. `ENV KEY value`
 // sets one, and its value is the rest of the text.
-const findVariables = (
+export const findVariables = (
   instruction: string,
   args: string,
-  escapeCharacter: EscapeCharacter
+  escapeCharacter: string
 ): EnvVariable[] => {
   const words = splitEnvWords(args, escapeCharacter);
 
