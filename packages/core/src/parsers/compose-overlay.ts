@@ -1,6 +1,10 @@
 import nodePath from "node:path";
 
 import type { ComposeMapping, ComposeValue } from "../types/index";
+import {
+  fillSplitDefaults,
+  resolveHostVariables,
+} from "./compose-host-variables";
 import type { ComposeFile, ComposePath } from "./compose-parser";
 import {
   composeField,
@@ -8,6 +12,7 @@ import {
   isComposeSequence,
   isComposeString,
 } from "./compose-value";
+import { joinPaths } from "./posix-path";
 import { splitVolumeSpec } from "./volume-spec";
 
 const { posix } = nodePath;
@@ -171,6 +176,18 @@ const volumeKey: EntryKey = (entry) => {
   return stringField(entry, "target") ?? textOf(entry);
 };
 
+// The same once each default is known to be the value. Compose fills in the
+// variables of a file before it merges it, and cleans the target of a string.
+const filledVolumeKey: EntryKey = (entry) => {
+  if (!isComposeString(entry)) {
+    return resolveHostVariables(volumeKey(entry));
+  }
+
+  const [source, target] = splitVolumeSpec(fillSplitDefaults(entry));
+
+  return joinPaths(resolveHostVariables(target ?? source ?? entry), ".");
+};
+
 const portKey: EntryKey = (entry) => {
   if (!isComposeMapping(entry)) {
     return scalarKey(entry);
@@ -230,11 +247,14 @@ const identity = (entry: ComposeValue): ComposeValue => entry;
  * of many documents would take time quadratic in their number.
  */
 interface OwnedValues {
+  /** Whether a default in an entry is its value, as in `mergeEntries`. */
+  isFilled: boolean;
   lists: WeakMap<readonly ComposeValue[], ComposeValue[]>;
   mappings: WeakSet<ComposeMapping>;
 }
 
-export const newOwnedValues = (): OwnedValues => ({
+export const newOwnedValues = (isFilled: boolean): OwnedValues => ({
+  isFilled,
   lists: new WeakMap(),
   mappings: new WeakSet(),
 });
@@ -394,6 +414,8 @@ export interface MergeRule {
   merge?: MergeKind;
   entryDefault?: ComposeValue;
   entryKey?: EntryKey;
+  /** The key where a default in an entry is its value. */
+  filledKey?: EntryKey;
 }
 
 const KEY_VALUE: MergeRule = { merge: "keyValue" };
@@ -445,7 +467,7 @@ const CONTAINER_RULES: [string, MergeRule][] = [
   ["secrets", { entryKey: mountKey("/run/secrets") }],
   ["sysctls", KEY_VALUE],
   ["tmpfs", sequenceOf(keyValueKey)],
-  ["volumes", { entryKey: volumeKey }],
+  ["volumes", { entryKey: volumeKey, filledKey: filledVolumeKey }],
 ];
 
 const MERGE_RULES: [string[], MergeRule][] = [
@@ -474,14 +496,23 @@ export const mergeRuleAt = (
       )
   )?.[1];
 
+const entryKeyOf = (
+  rule: MergeRule | undefined,
+  isFilled: boolean
+): EntryKey | undefined =>
+  (isFilled ? rule?.filledKey : undefined) ?? rule?.entryKey;
+
 /**
  * The entries of lists merged in order at `path`, as Compose merges them.
- * `read` gives the value of an entry that carries more than its value.
+ * `read` gives the value of an entry that carries more than its value. The
+ * lists are filled once the `.env` file is read. The documents of one file merge
+ * before that, and then a default says nothing about the value.
  */
 export const mergeEntries = <Entry>(
   lists: readonly (readonly Entry[])[],
   read: (entry: Entry) => ComposeValue,
-  path: readonly (string | number)[]
+  path: readonly (string | number)[],
+  isFilled: boolean
 ): Entry[] => {
   const rule = mergeRuleAt(path);
 
@@ -489,7 +520,7 @@ export const mergeEntries = <Entry>(
     return [...(lists.at(-1) ?? [])];
   }
 
-  return foldEntries(lists, read, rule?.entryKey);
+  return foldEntries(lists, read, entryKeyOf(rule, isFilled));
 };
 
 // `override/merge.go:320-342`: the short list form becomes a mapping, each
@@ -703,7 +734,7 @@ const mergeValue = (
   }
 
   return isComposeSequence(left) && isComposeSequence(right)
-    ? foldLists(left, right, rule?.entryKey, owned)
+    ? foldLists(left, right, entryKeyOf(rule, owned.isFilled), owned)
     : right;
 };
 
@@ -720,7 +751,7 @@ export const extendService = (
     parent,
     child,
     ["services", name],
-    newOwnedValues()
+    newOwnedValues(true)
   );
 
   return isComposeMapping(merged) ? merged : child;
@@ -763,7 +794,7 @@ const withoutPath = (
 export const overlayCompose = (
   base: Pick<ComposeFile, "document">,
   override: Pick<ComposeFile, "document" | "replacedPaths">,
-  owned = newOwnedValues()
+  owned = newOwnedValues(true)
 ): ComposeValue => {
   let cleared = base.document;
 

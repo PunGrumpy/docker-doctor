@@ -103,7 +103,7 @@ const service = (volume: string): string => `services:
     volumes: [${JSON.stringify(volume)}]
 `;
 
-const rulesOfProject = (files: Record<string, string>, env = ""): string[] => {
+const findingsOfProject = (files: Record<string, string>, env = "") => {
   const dotenv = parseDotEnv(env);
 
   const reports = runComposeFiles(
@@ -115,10 +115,13 @@ const rulesOfProject = (files: Record<string, string>, env = ""): string[] => {
     }))
   );
 
-  return [...reports.values()]
-    .flat()
-    .map(({ rule }) => rule.replace("docker-doctor/", ""));
+  return [...reports.values()].flat();
 };
+
+const rulesOfProject = (files: Record<string, string>, env = ""): string[] =>
+  findingsOfProject(files, env).map(({ rule }) =>
+    rule.replace("docker-doctor/", "")
+  );
 
 const WINDOWS_PATH = String.raw`C:\x`;
 const WINDOWS_TARGET = `\${T:-${WINDOWS_PATH}}`;
@@ -145,6 +148,35 @@ describe("entries of one service that merge", () => {
         "compose.yaml": service(`/var/run/docker.sock:${WINDOWS_TARGET}`),
       })
     ).toContain(SOCKET);
+  });
+
+  // `docker compose config` keeps both, since the default holds the path in
+  // the container.
+  test("an override mounted at a path in its default keeps the socket", () => {
+    expect(
+      rulesOfProject({
+        "compose.override.yaml": service(
+          `\${D:-/tmp:/two}:/var/run/docker.sock`
+        ),
+        "compose.yaml": service("/var/run/docker.sock:/var/run/docker.sock"),
+      })
+    ).toContain(SOCKET);
+  });
+
+  test.each([
+    `/srv/none.sock:\${T:-/var/run/docker.sock}`,
+    `\${D:-/srv/none.sock:/var/run/docker.sock}`,
+    "/srv/none.sock:/var/run/docker.sock/",
+    "/srv/none.sock:/var/run/../run/docker.sock",
+  ])("the override %s takes the place of the socket", (volume) => {
+    expect(
+      findingsOfProject({
+        "compose.override.yaml": service(volume),
+        "compose.yaml": service("/var/run/docker.sock:/var/run/docker.sock"),
+      }).filter(
+        ({ file, rule }) => file === FILE && rule === `docker-doctor/${SOCKET}`
+      )
+    ).toEqual([]);
   });
 });
 
@@ -224,6 +256,87 @@ test.each([
       expect([written, ...rulesOf(key, written)]).toEqual([
         written,
         ...rulesOf(key, filled),
+      ]);
+    }
+  },
+  TIMEOUT_MS
+);
+
+const PAIRS = 1500;
+
+const places = (files: Record<string, string>): string[] =>
+  findingsOfProject(files).map(
+    ({ file, line, rule }) => `${file}:${line} ${rule}`
+  );
+
+const EXTENDING = `services:
+  app:
+    extends: { file: base.yaml, service: app }
+`;
+
+test(
+  "a merged pair says the same with its defaults filled in by hand",
+  () => {
+    const random = createRandom(SEED);
+
+    const pick = (values: readonly string[]) =>
+      values[Math.floor(random() * values.length)] ?? "";
+
+    // An entry with a default around some part of it, and the same without.
+    const write = (): [written: string, filled: string] => {
+      const source = pick(["/var/run/docker.sock", "/etc", "/tmp", "data"]);
+      const target = pick(["/one", "/one/", "/a/../one", "/two", "/run/x"]);
+      const filled = `${source}:${target}${pick(["", ":ro"])}`;
+
+      const [start, end] = [random(), random()]
+        .map((share) => Math.floor(share * (filled.length + 1)))
+        .toSorted((left, right) => left - right);
+
+      return [
+        `${filled.slice(0, start)}\${${pick(["A", "B"])}:-${filled.slice(start, end)}}${filled.slice(end)}`,
+        filled,
+      ];
+    };
+
+    for (let index = 0; index < PAIRS; index += 1) {
+      const [base, plainBase] = write();
+      const [next, plainNext] = write();
+
+      // Two entries that say the same give one finding, on either line.
+      if (plainBase === plainNext) {
+        continue;
+      }
+
+      expect([
+        base,
+        next,
+        ...places({
+          "compose.override.yaml": service(next),
+          "compose.yaml": service(base),
+        }),
+      ]).toEqual([
+        base,
+        next,
+        ...places({
+          "compose.override.yaml": service(plainNext),
+          "compose.yaml": service(plainBase),
+        }),
+      ]);
+
+      const extending = (volume: string) =>
+        EXTENDING + service(volume).split("\n").slice(3).join("\n");
+
+      expect([
+        base,
+        next,
+        ...places({ "base.yaml": service(base), [FILE]: extending(next) }),
+      ]).toEqual([
+        base,
+        next,
+        ...places({
+          "base.yaml": service(plainBase),
+          [FILE]: extending(plainNext),
+        }),
       ]);
     }
   },
