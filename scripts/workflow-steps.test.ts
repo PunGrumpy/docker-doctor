@@ -754,4 +754,25 @@ describe("every workflow and the action", () => {
     );
     expect(others).toEqual([]);
   });
+
+  // With a reader that finds no commands, every workflow would pass.
+  test("the commands of a long script are read", () => {
+    const file = "preview-release.yml";
+    const source = fs.readFileSync(path.join(WORKFLOWS, file), "utf-8");
+
+    const packages = stepsOf(file, source).flatMap(({ fields }) =>
+      commandsOf(isString(fields.run) ? fields.run : "").flatMap(packagesRunBy)
+    );
+
+    expect(packages).toEqual(["pkg-pr-new@0.0.96"]);
+  });
+
+  test.each(["for name in a b", "until false"])(
+    "the command inside `%s` is read",
+    (loop) => {
+      const script = `set -e\n${loop}; do\n  npx foo\ndone\necho done`;
+
+      expect(commandsOf(script)).toContainEqual(["npx", "foo"]);
+    }
+  );
 });
