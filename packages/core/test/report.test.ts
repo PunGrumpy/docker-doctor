@@ -306,4 +306,26 @@ describe("JSON report with a baseline", () => {
     expect(report.baseline).toEqual({ existing: 1, new: 1, resolved: 1 });
     expect(report.diagnostics.map((d) => d.new)).toEqual([false, true]);
   });
+
+  test("counts a finding the baseline knows apart from one that is gone", () => {
+    const report = toJsonReport({
+      analyzedFiles: 1,
+      baseline: new Set([
+        "aaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbb",
+        "cccccccccccccccc",
+      ]),
+      diagnostics: [
+        findingWith("aaaaaaaaaaaaaaaa"),
+        findingWith("bbbbbbbbbbbbbbbb"),
+      ],
+      failures: [],
+      label: "Critical 🚨",
+      project: EMPTY_PROJECT,
+      score: 0,
+      suppressed: [],
+    });
+
+    expect(report.baseline).toEqual({ existing: 2, new: 0, resolved: 1 });
+  });
 });

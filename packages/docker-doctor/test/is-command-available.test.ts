@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 
 import { isCommandAvailable } from "../src/agents/is-command-available";
+import { detectLaunchableAgents } from "../src/agents/launchable-agents";
 
 describe.skipIf(process.platform === "win32")("isCommandAvailable", () => {
   let bin: string;
@@ -34,5 +35,15 @@ describe.skipIf(process.platform === "win32")("isCommandAvailable", () => {
 
   test("returns false when no PATH directory has the command", () => {
     expect(isCommandAvailable("agent")).toBe(false);
+  });
+
+  test.each([
+    ["claude", "claude-code"],
+    ["codex", "codex"],
+    ["cursor-agent", "cursor"],
+  ] as const)("%s on PATH can be launched", (binary, agent) => {
+    fs.writeFileSync(path.join(bin, binary), "#!/bin/sh\n", { mode: 0o755 });
+
+    expect(detectLaunchableAgents()).toEqual([agent]);
   });
 });

@@ -84,6 +84,8 @@ describe("a config or secret that mounts a host path", () => {
       "$HOME",
       "~/.ssh",
       "/home/alice/.aws",
+      "~/.azure",
+      "/Users/alice/.config",
       "..",
       "../..",
       "/proc/1/root",

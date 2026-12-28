@@ -271,6 +271,14 @@ describe("incomplete scans", () => {
     expect(outputs["status-description"]).toContain("1 unanalyzed");
   });
 
+  test("the notice and the score stand in paragraphs of their own", () => {
+    const { body } = render({}, makeReport({ failures: [HEREDOC_FAILURE] }));
+
+    expect(body).toMatch(
+      /\n\n\*\*1 file could not be analyzed\.\*\*.*\n\n\*\*Score:\*\*/u
+    );
+  });
+
   test("an unanalyzed file sorts above files with errors", () => {
     const { body } = render(
       { DOCTOR_BLOCKING: "none" },
@@ -1216,6 +1224,57 @@ describe("the first sentence of a message", () => {
   });
 });
 
+describe("the findings of one file", () => {
+  test("stand by severity and then by line, and one without a line comes first", () => {
+    const { body } = render(
+      {},
+      makeReport({
+        diagnostics: [
+          { ...diagnostic("warning"), line: 12, message: "On line 12." },
+          { ...diagnostic("warning"), line: 1, message: "On line 1." },
+          {
+            category: "Security",
+            file: "Dockerfile",
+            help: "Fix it.",
+            message: "On the whole file.",
+            rule: "docker-doctor/no-root-user",
+            severity: "warning",
+          },
+          { ...diagnostic("error"), line: 20, message: "An error." },
+        ],
+      })
+    );
+
+    const found = [
+      ...body.matchAll(
+        /^- .*(?<text>An error|On line \d+|On the whole file)/gmu
+      ),
+    ].map(({ groups }) => groups?.text);
+
+    expect(found).toEqual([
+      "An error",
+      "On the whole file",
+      "On line 1",
+      "On line 12",
+    ]);
+  });
+
+  test.each([
+    [["error"], "1 error"],
+    [["warning"], "1 warning"],
+    [["info"], "1 info"],
+    [["error", "warning", "warning", "info"], "1 error, 2 warnings, 1 info"],
+    [[], "—"],
+  ] as const)("%j are counted as %s", (severities, counts) => {
+    const { body } = render(
+      {},
+      makeReport({ diagnostics: severities.map(diagnostic) })
+    );
+
+    expect(dockerfileRow(body)).toContain(` | ${counts} | `);
+  });
+});
+
 describe("comment size", () => {
   // GitHub rejects an issue comment longer than this.
   const GITHUB_COMMENT_LIMIT = 65_536;
@@ -1236,6 +1295,16 @@ describe("comment size", () => {
     );
   });
 
+  test("a table that is folded but whole says nothing of files left out", () => {
+    const { body } = renderComment(context, parseReport(manyFiles(21, "svc")));
+
+    expect(body).toContain("<summary>1 more file</summary>");
+    expect(body).not.toContain("not listed here");
+    // The files past 20 and the findings are folded, and each fold ends.
+    expect(body.match(/^<details/gmu)).toHaveLength(2);
+    expect(body.match(/^<\/details>$/gmu)).toHaveLength(2);
+  });
+
   test("a 300-file report drops table rows until the comment fits", () => {
     const report = parseReport(manyFiles(300, "services/svc"));
     const full = renderReport(context, report);
@@ -1247,6 +1316,20 @@ describe("comment size", () => {
     expect(comment.body).toContain("**Score:**");
     // The gate and the counts never depend on how much was rendered.
     expect(comment.outputs).toEqual(full.outputs);
+  });
+
+  // The first 20 files stand in the table that is always open.
+  test.each([
+    [23, 100],
+    [80, 40],
+    [160, 0],
+  ])("paths of %i more letters leave %i folded rows", (letters, folded) => {
+    const report = parseReport(manyFiles(300, `${"d".repeat(letters)}/svc`));
+    const { body } = renderComment(context, report);
+    const rows = body.match(/^\| \[/gmu) ?? [];
+
+    expect(rows).toHaveLength(20 + folded);
+    expect(body).toContain(`…and ${280 - folded} more files not listed here.`);
   });
 
   test("very long paths fall back to the score line", () => {
@@ -1270,6 +1353,9 @@ describe("renderFailure", () => {
     );
 
     expect(body).toContain("could not produce a scan report");
+    expect(body).toContain(
+      '<a href="https://github.com/PunGrumpy/docker-doctor/issues/new">open an issue</a>'
+    );
     expect(outputs["gate-status"]).toBe("1");
     expect(outputs["status-state"]).toBe("failure");
   });

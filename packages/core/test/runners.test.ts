@@ -481,6 +481,43 @@ describe("runComposeFiles", () => {
     ]);
   });
 
+  test.each([
+    [
+      "cpus",
+      "    cpus: 1\n    restart: always\n",
+      "    cpus: !reset null\n",
+      "require-resource-limits",
+    ],
+    [
+      "deploy.resources.limits.cpus",
+      "    deploy: {resources: {limits: {cpus: '1'}}}\n    restart: always\n",
+      "    deploy: {resources: {limits: {cpus: !reset null}}}\n",
+      "require-resource-limits",
+    ],
+    [
+      "deploy.restart_policy",
+      "    deploy: {restart_policy: {condition: any}}\n    mem_limit: 1g\n",
+      "    deploy: {restart_policy: !reset null}\n",
+      "require-restart-policy",
+    ],
+  ])(
+    "a reset of %s is reported at the reset too",
+    (_name, set, reset, rule) => {
+      const results = runComposeFiles([
+        source(
+          "compose.yaml",
+          `services:\n  web:\n    image: nginx:1.27-alpine\n${set}`
+        ),
+        source("compose.override.yaml", `services:\n  web:\n${reset}`),
+      ]);
+
+      expect(findingsOf(results, "compose.yaml")).toEqual([]);
+      expect(findingsOf(results, "compose.override.yaml")).toEqual([
+        `docker-doctor/${rule}:3`,
+      ]);
+    }
+  );
+
   test("limits the override replaces with !override are reported at that tag", () => {
     const results = runComposeFiles([
       source("compose.yaml", healthyBase),

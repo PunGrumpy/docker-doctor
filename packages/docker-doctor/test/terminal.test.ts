@@ -48,6 +48,35 @@ describe("terminal report", () => {
     expect(stdout).not.toContain("across 15 files");
   });
 
+  test("migration notice starts at five findings of one rule", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-migration-"));
+
+    const scanServices = async (count: number): Promise<string> => {
+      const services = Array.from(
+        { length: count },
+        (_, i) => `  svc${i}:\n    image: nginx:1.27.0\n`
+      );
+
+      fs.writeFileSync(
+        path.join(root, "compose.yaml"),
+        `services:\n${services.join("")}`
+      );
+
+      const { stdout } = await runPlain([root]);
+
+      return stdout;
+    };
+
+    try {
+      expect(await scanServices(4)).not.toContain("Migration-scale change");
+      expect(await scanServices(5)).toContain(
+        "require-resource-limits ×5 across 1 file\n"
+      );
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   test("default output lists category counts and the verbose hint", async () => {
     const { stdout } = await runPlain([fixture("with-error")]);
     expect(stdout).toContain("Security ›");
@@ -108,17 +137,35 @@ describe("terminal report", () => {
   });
 
   test("a scan that analyzed no file prints no score", async () => {
-    const { exitCode, stdout } = await runPlain([
+    const { exitCode, stderr, stdout } = await runPlain([
       fixture("unterminated-heredoc"),
     ]);
 
     expect(exitCode).toBe(2);
+    expect(stderr).toContain("could not analyze 1 file.\n");
+    expect(stdout).toContain("could not be read or parsed are listed above");
     expect(stdout).toContain(
       "Docker Doctor checked none of the 1 discovered file, so there is no score."
     );
     expect(stdout).not.toContain("/ 100");
     expect(stdout).not.toContain("looks healthy");
     expect(stdout).not.toContain("Share:");
+  });
+
+  test("a file with nothing to check is not said to have failed", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-nothing-"));
+
+    try {
+      fs.writeFileSync(path.join(root, "Dockerfile"), "# later\n");
+
+      const { exitCode, stdout } = await runPlain([root]);
+
+      expect(exitCode).toBe(0);
+      expect(stdout).toContain("there is no score");
+      expect(stdout).not.toContain("listed above");
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
   });
 
   test("a complete scan still offers the share link", async () => {

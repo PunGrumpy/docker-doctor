@@ -68,6 +68,11 @@ const sourceCases = [
     title: "Markdown with Dockerfile and Python examples",
   },
   {
+    content: "use strict;\nuse warnings;\n\nprint 'Dockerfile';\n",
+    name: "dockerfile.pl",
+    title: "a Perl script",
+  },
+  {
     content: "# Dockerfile reference\n\nWrite one instruction per line.\n",
     name: "dockerfile.txt",
     title: "prose",

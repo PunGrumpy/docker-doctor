@@ -16,6 +16,18 @@ const messages = (...lines: string[]): string[] =>
     .filter(({ rule }) => rule === RULE)
     .map(({ message }) => message);
 
+test("a file without one is reported at its first line", () => {
+  const lines = runDockerfileRules(
+    parseDockerfile("# syntax=docker/dockerfile:1\n\nFROM a:1\nEXPOSE 80"),
+    "Dockerfile",
+    []
+  )
+    .filter(({ rule }) => rule === RULE)
+    .map(({ line }) => line);
+
+  expect(lines).toEqual([1]);
+});
+
 describe("a HEALTHCHECK in a stage the final image does not build on", () => {
   test("is reported when the final image starts a service", () => {
     expect(

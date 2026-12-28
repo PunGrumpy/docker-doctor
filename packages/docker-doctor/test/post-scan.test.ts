@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, expect, mock, spyOn, test } from "bun:test";
 
 import { runPostScanSteps } from "../src/post-scan";
-import type { PostScanActions } from "../src/post-scan";
+import type { PostScanActions, PostScanContext } from "../src/post-scan";
 import { askMultiSelect } from "../src/prompts";
 import { QuestionTerminal } from "../src/question-terminal";
 import { createFakeTerminal, replyFrom, settle } from "./fake-terminal";
@@ -27,7 +27,9 @@ const pressAll = (fake: FakeTerminal, keys: readonly string[]): void => {
 const start = async (
   rootDir = "/home/someone/shop",
   answersQueries = true,
-  skillError: string | null = null
+  skillError: string | null = null,
+  overrides: Partial<PostScanContext> = {},
+  workflowError: Error | null = null
 ) => {
   const fake = createFakeTerminal({ answersQueries, columns: 200 });
   const done: string[] = [];
@@ -68,6 +70,10 @@ const start = async (
     scaffoldActionWorkflow: async ({ confirmOverwrite }) => {
       await note("workflow", null);
 
+      if (workflowError !== null) {
+        throw workflowError;
+      }
+
       return (await confirmOverwrite())
         ? await note("overwrite", "updated")
         : "kept";
@@ -83,7 +89,11 @@ const start = async (
 
   const run = async (): Promise<void> => {
     results.push(
-      await runPostScanSteps(createContext(rootDir), terminal, actions)
+      await runPostScanSteps(
+        { ...createContext(rootDir), ...overrides },
+        terminal,
+        actions
+      )
     );
   };
 
@@ -149,6 +159,24 @@ test.each(STEPS.map((step, i) => [step.question, i] as const))(
   }
 );
 
+test("a scan with no finding offers the workflow and no agent", async () => {
+  const { ask, done, fake, results } = await start(
+    undefined,
+    undefined,
+    undefined,
+    { diagnostics: [] }
+  );
+
+  ask();
+  await fake.readAll();
+  await fake.hit("n", ENTER);
+  await settle();
+
+  expect(fake.state.lastQuestion).toContain("GitHub Actions?");
+  expect(done).toEqual([]);
+  expect(results).toEqual([true]);
+});
+
 test("a folder name cannot redraw the launch question", async () => {
   const { ask, fake } = await start("/home/someone/shop\u001B[2J\nand more");
 
@@ -177,6 +205,29 @@ test("a skill that cannot be installed cannot redraw the screen", async () => {
   expect(done).toContain("launch");
   expect(printedErrors).toHaveLength(1);
   expect(printedErrors[0]).toEndWith("no access to /a [2J ::error::forged");
+});
+
+test("a workflow that cannot be written is said and fails the run", async () => {
+  const { ask, done, fake, results } = await start(
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    new Error("no access to .github")
+  );
+
+  printedErrors.length = 0;
+  ask();
+  await fake.readAll();
+  await fake.hit("y", ENTER);
+  await settle();
+
+  expect(done).toEqual(["workflow"]);
+  expect(results).toEqual([false]);
+  expect(printedErrors).toHaveLength(1);
+  expect(printedErrors[0]).toEndWith(
+    "Post-scan step failed: no access to .github"
+  );
 });
 
 test("the agent gets the terminal as it was before the command", async () => {

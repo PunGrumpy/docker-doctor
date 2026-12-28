@@ -84,6 +84,21 @@ describe("no-plaintext-secrets with an interpolation default", () => {
     ).toHaveLength(1);
   });
 
+  // Behind a variable, the same characters start the rest of an address.
+  test.each(["@", "#", "/", "."])(
+    "a text that starts with %s is a secret in front of a variable only",
+    (start) => {
+      const text = `${start}hunter2hunter2`;
+
+      expect(
+        checkCompose(composeWithMapValue(`${text}\${SUFFIX}`))
+      ).toHaveLength(1);
+      expect(
+        checkCompose(composeWithMapValue(`\${PREFIX}${text}`))
+      ).toHaveLength(0);
+    }
+  );
+
   test.each([`\${POSTGRES_PASSWORD}`, `\${POSTGRES_PASSWORD:?set it}`])(
     "accepts %s",
     (value) => {
@@ -101,6 +116,21 @@ describe("no-secrets-in-env with an interpolation default", () => {
 
   test("accepts a plain reference", () => {
     expect(checkDockerfile(`ENV API_KEY=\${API_KEY}`)).toHaveLength(0);
+  });
+
+  test.each([`\${STAGE+hunter2hunter2}`, `\${STAGE:+hunter2hunter2}`])(
+    "reports the literal in %s, used when the variable is set",
+    (value) => {
+      expect(
+        checkDockerfile(`ENV STAGE=production\nENV DB_PASSWORD=${value}`)
+      ).toHaveLength(1);
+    }
+  );
+
+  test("accepts a command, which no shell runs, with an address behind it", () => {
+    expect(
+      checkDockerfile("ENV DB_PASSWORD=$(get)@db.example.com")
+    ).toHaveLength(0);
   });
 
   test("accepts a build argument declared empty", () => {

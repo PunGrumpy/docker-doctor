@@ -51,6 +51,21 @@ describe("a compose.<env>.yaml overlay", () => {
     ).toEqual({ "compose.gpu.yaml": [], "compose.yaml": [] });
   });
 
+  test("reads the job of its base that it adds to", () => {
+    expect(
+      findings({
+        "compose.prod.yaml": lines(
+          "jobs:",
+          "  seed: {device_cgroup_rules: ['b 8:* rwm']}"
+        ),
+        "compose.yaml": lines(
+          "jobs:",
+          "  seed: {image: myorg/seed:1.0.0, cap_drop: [MKNOD]}"
+        ),
+      })["compose.prod.yaml"]
+    ).toEqual([]);
+  });
+
   test("reports the ports it publishes on the base's services", () => {
     expect(
       findings({
