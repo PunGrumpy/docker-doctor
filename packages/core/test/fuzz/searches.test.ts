@@ -77,18 +77,23 @@ describe("a file that says the same gives the same findings", () => {
 
 const SEARCH = path.join(import.meta.dirname, "search.ts");
 
-test.each([["10_000"], ["-5"], ["1.5"], ["ten"], [""]])(
-  "the search refuses %j as a number of inputs",
-  (inputs) => {
-    const { exitCode, stderr } = Bun.spawnSync([
-      process.execPath,
-      SEARCH,
-      "dockerfile-rewrites",
-      "1",
-      inputs,
-    ]);
+test.each([
+  ["10_000"],
+  ["-5"],
+  ["1.5"],
+  ["ten"],
+  [""],
+  ["9007199254740993"],
+  ["9".repeat(309)],
+])("the search refuses %j as a number of inputs", (inputs) => {
+  const { exitCode, stderr } = Bun.spawnSync([
+    process.execPath,
+    SEARCH,
+    "dockerfile-rewrites",
+    "1",
+    inputs,
+  ]);
 
-    expect(exitCode).not.toBe(0);
-    expect(stderr.toString()).toContain("is not a whole number");
-  }
-);
+  expect(exitCode).not.toBe(0);
+  expect(stderr.toString()).toContain("is not a whole number");
+});
