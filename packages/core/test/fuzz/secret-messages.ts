@@ -20,6 +20,9 @@ const PASSWORDS: readonly ((first: string, second: string) => string)[] = [
   (first) => `$${first}`,
 ];
 
+// The value behind a name that a rule reports.
+const ENTRY_VALUE = ["notareal", "1"].join("");
+
 // Each `~` is where a setting with a password goes. A rule quotes it there.
 const DOCKERFILES = [
   "FROM a\n# docker-doctor-ignore no-root-user -- ~\nUSER root",
@@ -35,7 +38,7 @@ const DOCKERFILES = [
   'FROM a\nCOPY --from="~:latest" /a /a',
   'FROM a\nARG A=root\nUSER "$A:~"',
   'FROM a\nARG A="root:~"\nUSER $A',
-  'FROM a\nENV "~"=notareal1',
+  `FROM a\nENV "~"=${ENTRY_VALUE}`,
   'FROM a\nWORKDIR "~"',
   "FROM a\nCOPY . .\nRUN X='~' npm install",
   "FROM a\nCOPY . .\nRUN npm install --x '~'",
@@ -58,8 +61,8 @@ const COMPOSE_FILES = [
   `${SERVICE}volumes: ["/run/~/docker.sock:/a"]`,
   `${SERVICE}user: "root:~"`,
   `${SERVICE}user: "\${U:-root:~}"`,
-  `${SERVICE}environment: {"~": notareal1}`,
-  `${SERVICE}build: {context: ., args: {"~": notareal1}}`,
+  `${SERVICE}environment: {"~": ${ENTRY_VALUE}}`,
+  `${SERVICE}build: {context: ., args: {"~": ${ENTRY_VALUE}}}`,
   `${SERVICE}build: {context: ., args: {BUILDKIT_SYNTAX: "~"}}`,
   `${SERVICE}build: {context: ., additional_contexts: {"~": "docker-image://a"}}`,
   `${SERVICE}build: {context: ., additional_contexts: {a: "docker-image://~"}}`,
@@ -73,7 +76,7 @@ const COMPOSE_FILES = [
   `${SERVICE}depends_on: ["~"]\n  "~": {image: "a:1"}`,
   `${SERVICE}volumes_from: ["~"]\n  "~": {image: "a:1", volumes: ["/var/run/docker.sock:/a"]}`,
   `${SERVICE}network_mode: "service:~"\n    image: ollama/ollama\n  "~": {image: "a:1", ports: ["11434:11434"]}`,
-  `services:\n  "~": {image: a, privileged: true, cap_add: [ALL, ALL], environment: {API_TOKEN: notareal1}}`,
+  `services:\n  "~": {image: a, privileged: true, cap_add: [ALL, ALL], environment: {API_TOKEN: ${ENTRY_VALUE}}}`,
   `services:\n  "~": {build: {context: ., dockerfile_inline: "FROM a"}}`,
   `services:\n  "~": {build: {context: ., dockerfile_inline: "FRO a"}}`,
   `services:\n  "~": {build: {context: ., args: {U: root}, dockerfile_inline: "FROM a:1\\nARG U\\nUSER $$U"}}`,

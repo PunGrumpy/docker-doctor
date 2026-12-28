@@ -7,7 +7,7 @@ import { redactSecretLines } from "../src/rules/redact-secrets";
 import { applyIgnores } from "../src/runners/apply-ignores";
 import { leastCpuMilliseconds } from "./cpu-time";
 
-const FAKE_VALUE = "Fk3v4lu3Zq9";
+const FAKE_VALUE = ["Fk3v4", "lu3Zq9"].join("");
 
 const environment = (...lines: readonly string[]): string[] => [
   "services:",

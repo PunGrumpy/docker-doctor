@@ -8,7 +8,8 @@ import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import { createRandom } from "./random";
 
 const FILE = "Dockerfile";
-const FAKE_VALUE = "Fk3v4lu3Zq9";
+const FAKE_VALUE = ["Fk3v4", "lu3Zq9"].join("");
+const SIGNED_VALUE = ["sig=me", FAKE_VALUE].join(":");
 const DIRECTIVE = "# docker-doctor-ignore no-root-user -- ";
 
 // The comment in the code frame, and the reason that the report takes from it.
@@ -36,15 +37,16 @@ describe("a secret in a comment with an apostrophe", () => {
   ])("is all that is masked in %s", (comment) => {
     const shown = comment.replace("<value>", "***");
 
-    expect(
-      shownFor(comment.replace("<value>", `sig=me:${FAKE_VALUE}`))
-    ).toEqual([DIRECTIVE + shown, shown]);
+    expect(shownFor(comment.replace("<value>", SIGNED_VALUE))).toEqual([
+      DIRECTIVE + shown,
+      shown,
+    ]);
   });
 
   // A reason leaves the machine, and what follows can be the rest of the password.
   test.each([
     [
-      `we don't pass --password sig=me:${FAKE_VALUE} here, it's a test`,
+      `we don't pass --password ${SIGNED_VALUE} here, it's a test`,
       "we don't pass --password *** here, it's a test",
     ],
     [

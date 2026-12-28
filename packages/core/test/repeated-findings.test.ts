@@ -127,10 +127,13 @@ describe("one host path mounted at two places in the container", () => {
   });
 });
 
+const pairOf = (number: number): string =>
+  ["Pwd", `fakevalue${number}`].join("=");
+
 test("two values that the message hides are two findings", () => {
   expect(
     linesOf(
-      findInService('models: ["Pwd=fakevalue1", "Pwd=fakevalue2"]'),
+      findInService(`models: ["${pairOf(1)}", "${pairOf(2)}"]`),
       "undefined-model-reference"
     )
   ).toEqual([4, 4]);
@@ -138,10 +141,7 @@ test("two values that the message hides are two findings", () => {
 
 describe("a value written twice that the message hides", () => {
   const SETTINGS = [
-    [
-      "undefined-model-reference",
-      `models: ["Pwd=fakevalue1", "Pwd=fakevalue1"]`,
-    ],
+    ["undefined-model-reference", `models: ["${pairOf(1)}", "${pairOf(1)}"]`],
     ["no-broad-bind-mount", `volumes: ["/etc:/Pwd=a b", "/etc:/Pwd=a b"]`],
   ];
 

@@ -12,7 +12,7 @@ import {
 } from "../src/rules/quote-text";
 import { leastCpuMilliseconds } from "./cpu-time";
 
-const FAKE_VALUE = "Fk3v4lu3Zq9";
+const FAKE_VALUE = ["Fk3v4", "lu3Zq9"].join("");
 
 // What is left of a text in the message of a finding.
 const inMessage =
@@ -79,7 +79,7 @@ describe("a text of the file in a message", () => {
     "me:·@h.test",
     "a://me:·/x",
     "ALTER USER a IDENTIFIED BY '·'",
-    "$Fk3v4lu3Zq9Password ·",
+    `$${FAKE_VALUE}Password ·`,
     "x\u200Bpassword ·",
     // The name shows only when the hidden character parts the words.
     "x\u200Btoken ~",

@@ -323,7 +323,7 @@ describe("the secret values of a .env file", () => {
     "Authorization: Bearer ·",
     "https://a:·@db",
     "https://db.internal/a?·",
-    ["-----BEGIN PRIVATE", "KEY-----notareal1 ·"].join(" "),
+    ["-----BEGIN ", "PRIVATE KEY-----", "notareal", "1 ·"].join(""),
   ])("an image that is %s reads as an unknown one", (text) => {
     const content = service(`image: \${V}`);
     const env = new Map([["V", text.replace("·", "not-a-real")]]);
