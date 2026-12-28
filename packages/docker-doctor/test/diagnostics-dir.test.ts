@@ -121,6 +121,34 @@ describe("writeDiagnosticsDirectory", () => {
     });
   });
 
+  test("a rule file holds the finding, its fix and a line for each place", async () => {
+    await withTempRoot(async (root) => {
+      const diagnostics = [
+        makeDiagnostic({ line: 3 }),
+        makeDiagnostic({ file: "api/Dockerfile" }),
+      ];
+
+      await writeDiagnosticsDirectory(
+        diagnostics,
+        makeReport(diagnostics),
+        root
+      );
+
+      const [note, ...lines] = readRuleFile(root).split("\n");
+
+      expect(note).not.toBe("");
+      expect(lines).toEqual([
+        "docker-doctor/no-root-user (warning)",
+        "default message",
+        "Fix: Fix it.",
+        "",
+        "Dockerfile:3",
+        "api/Dockerfile",
+        "",
+      ]);
+    });
+  });
+
   test("the directory ignores itself", async () => {
     await withTempRoot(async (root) => {
       const diagnostics = [makeDiagnostic()];

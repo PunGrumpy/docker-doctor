@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { createRandom } from "../packages/core/test/random";
@@ -143,6 +144,57 @@ test("the committed kit descriptor and docs match kits/docker-doctor/package.jso
 
   expect(result.stderr.toString()).toBe("");
   expect(result.exitCode).toBe(0);
+});
+
+test("a new kit version reaches every page that names the kit", () => {
+  const manifest = fs.readFileSync(KIT_MANIFEST, "utf-8");
+  const version = MANIFEST_VERSION.exec(manifest)?.groups?.version ?? "";
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-kit-"));
+
+  const pages = Bun.spawnSync(
+    ["git", "grep", "-lF", `docker-doctor-kit:${version}`],
+    { cwd: ROOT }
+  )
+    .stdout.toString()
+    .trim()
+    .split("\n");
+
+  try {
+    for (const file of [
+      ...pages,
+      "scripts/sync-kit-spec.ts",
+      ...[CI_GUIDE, CLI_MANIFEST, DESCRIPTOR, KIT_MANIFEST].map((source) =>
+        path.relative(ROOT, source)
+      ),
+    ]) {
+      fs.cpSync(path.join(ROOT, file), path.join(root, file));
+    }
+
+    fs.writeFileSync(
+      path.join(root, path.relative(ROOT, KIT_MANIFEST)),
+      manifest.replace(`"version": "${version}"`, '"version": "9.9.9"')
+    );
+
+    const { exitCode } = Bun.spawnSync(
+      [process.execPath, path.join(root, "scripts/sync-kit-spec.ts")],
+      { cwd: root }
+    );
+
+    const moved = pages.filter((file) => {
+      const text = fs.readFileSync(path.join(root, file), "utf-8");
+
+      return (
+        text.includes("docker-doctor-kit:9.9.9") &&
+        !text.includes(`docker-doctor-kit:${version}`)
+      );
+    });
+
+    expect(exitCode).toBe(0);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(moved).toEqual(pages);
+  } finally {
+    fs.rmSync(root, { force: true, recursive: true });
+  }
 });
 
 const syncAll = (

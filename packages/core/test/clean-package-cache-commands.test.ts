@@ -18,6 +18,7 @@ const MANAGERS = [
       "rm -rfv /var/lib/apt/l*",
       "find /var/lib/apt/lists -mindepth 1 -delete",
       "find /var/lib/apt/lists -type f -exec rm -f {} +",
+      "find /var/lib/apt/lists -type f -execdir rm -f {} +",
       "apt-get distclean",
     ],
     fills: [
@@ -34,6 +35,7 @@ const MANAGERS = [
       "rm -rf /var/cache/apt/archives",
       "apt-get clean",
       "find /var/lib -name '*.log' -delete",
+      "find /var/lib/apt/lists -exec ls {} +",
       "echo rm -rf /var/lib/apt/lists",
     ],
   },
@@ -46,6 +48,7 @@ const MANAGERS = [
     fills: [
       "apk add curl",
       "apk -X https://example.com/main add curl",
+      "apk --repository https://example.com/main add curl",
       "apk --update add curl",
       "apk upgrade",
       "apk update",

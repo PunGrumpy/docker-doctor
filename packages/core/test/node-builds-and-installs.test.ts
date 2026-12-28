@@ -50,6 +50,10 @@ describe("order-layers reads every spelling of an install", () => {
   test("a store that is only preferred is no local store", () => {
     expect(installs("npm ci --prefer-offline")).toBe(1);
   });
+
+  test("a command inside of such an install may use the network", () => {
+    expect(installs("pip install --no-index $(pip install a)")).toBe(1);
+  });
 });
 
 describe("use-multi-stage reads every spelling of a build", () => {

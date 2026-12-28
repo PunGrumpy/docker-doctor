@@ -59,6 +59,13 @@ describe("combine-apt-update-install reads the commands of a RUN", () => {
     expect(missing(run)).toEqual([]);
   });
 
+  test.each([
+    ["RUN echo apt-get update | sh", "install"],
+    ["RUN echo apt-get install -y curl | sh", "update"],
+  ])("a command printed into a shell runs: %s", (run, partner) => {
+    expect(missing(run)).toEqual([partner]);
+  });
+
   test("the update has to come before the last install", () => {
     expect(missing("RUN apt-get install -y curl && apt-get update")).toEqual([
       "update",

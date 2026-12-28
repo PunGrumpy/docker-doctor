@@ -62,10 +62,13 @@ describe("ignore comment syntax", () => {
     });
   });
 
-  test("an empty reason is no reason", () => {
-    expect(
-      parseIgnoreComment("# docker-doctor-ignore a --")?.reason
-    ).toBeNull();
+  test("an empty reason is no reason and no name", () => {
+    expect(parseIgnoreComment("# docker-doctor-ignore a --")).toEqual({
+      form: "line",
+      names: ["a"],
+      namesText: "a",
+      reason: null,
+    });
   });
 
   test("other comments are not directives", () => {

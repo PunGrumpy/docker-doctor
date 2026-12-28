@@ -265,6 +265,23 @@ describe("where a folder cannot be swapped", () => {
       ).not.toBe("old");
     }
   );
+
+  test.skipIf(!isPlainUser)(
+    "a skill that nothing may write to fails with the reason of the system",
+    async () => {
+      writeOldSkill(project);
+      fs.chmodSync(path.join(project, SKILL, "SKILL.md"), 0o400);
+      lock(path.join(project, SKILL));
+      lock(path.join(project, ".claude/skills"));
+
+      const result = await installClaude();
+
+      expect(result?.installed).toEqual([]);
+      expect(result?.failed.map(({ error }) => error)).toEqual([
+        expect.stringMatching(/\b(?:EACCES|EPERM)\b/u),
+      ]);
+    }
+  );
 });
 
 const overwriteWorkflow = async (
@@ -365,6 +382,29 @@ describe("installSkillForAgents", () => {
 
     expect(await proc.exited).toBe(0);
     expect(listFiles(path.join(project, SKILL))).toEqual(SKILL_FILES);
+  });
+
+  test("a package that lost its skill says so and fails", async () => {
+    const copy = copyPackage();
+    fs.rmSync(path.join(copy, "skill"), { recursive: true });
+
+    const proc = Bun.spawn(
+      [
+        "node",
+        path.join(copy, "dist", "cli.mjs"),
+        "install",
+        "--agent",
+        "claude-code",
+      ],
+      { cwd: project, env: cleanEnv(), stderr: "pipe", stdout: "pipe" }
+    );
+
+    expect(await new Response(proc.stdout).text()).toBe("");
+    expect(await new Response(proc.stderr).text()).toBe(
+      "Bundled skill not found — this looks like a broken installation.\n"
+    );
+    expect(await proc.exited).toBe(1);
+    expect(fs.readdirSync(project)).toEqual([]);
   });
 
   test("leaves a link to the skill of this package alone", async () => {

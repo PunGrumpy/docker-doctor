@@ -76,6 +76,24 @@ describe("checkFileText", () => {
     ]);
   });
 
+  test("reads a count of two words", () => {
+    const text = [
+      "Twenty-two of the 38 rules check Dockerfiles.",
+      "Twenty-one of the 38 rules check Dockerfiles.",
+      "Most of the 38 rules check Dockerfiles.",
+    ].join("\n");
+
+    const { problems } = checkFileText(
+      "apps/web/content/docs/guides/new-guide.mdx",
+      text,
+      counts
+    );
+
+    expect(problems).toEqual([
+      "apps/web/content/docs/guides/new-guide.mdx:2: says Twenty-one Dockerfile rules, but the CLI registers 22. Update the count to 22.",
+    ]);
+  });
+
   test("allows the documented Dockadvisor third-party rule count in comparison.mdx", () => {
     const line =
       "[Dockadvisor](https://github.com/deckrun/dockadvisor) is a Dockerfile linter written in Go. It has more than 60 rules.";
