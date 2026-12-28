@@ -72,6 +72,14 @@ describe("every file keeps the invariants of a scan", () => {
     ['services: {a: {"{API_TOKEN: fakevalue1"}}', false],
     ['services: {a: {" {API_TOKEN: fakevalue1"}}', false],
     ["services: {a: {'b, API_TOKEN: fakevalue1'}}", false],
+    ["services: {a: {NOTE: pr'od, API_TOKEN: fakevalue1}}", true],
+    ["services: {a: {NOTE: pr''od, API_TOKEN: fakevalue1}}", true],
+    ['services: {a: {NOTE: 5" x, API_TOKEN: fakevalue1}}', true],
+    ["services: {a: {NOTE: pr'od, B: 'c, API_TOKEN: fakevalue1'}}", false],
+    ["services: {a: ['it''s, API_TOKEN: fakevalue1']}", false],
+    ['services: {"a":"b, API_TOKEN: fakevalue1"}', false],
+    ['services: {a: !!str "b, API_TOKEN: fakevalue1"}', false],
+    ['- "b, API_TOKEN: fakevalue1"', false],
   ])(
     "the search knows whether the Compose file %j holds a secret",
     (content, isSecret) => {

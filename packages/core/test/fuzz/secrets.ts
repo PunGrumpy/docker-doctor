@@ -30,8 +30,11 @@ const SECRET_SPELLINGS = [
   ` mysql -u root -p${MARKER} `,
 ].map((source) => new RegExp(source, "gu"));
 
+// A quote opens a string only where a value starts. In `pr'od` it is a letter.
+const VALUE_START = String.raw`(?:(?<![^\n])[ \t]*(?:-[ \t]+)*|[{[,][ \t]*|["']:[ \t]*|:[ \t]+)(?:[!&][^\s,]*[ \t]+)*`;
+
 // Whether what stands before is no part of a string that a quote of the line opens.
-const UNQUOTED = String.raw`(?<=(?<![^\n])(?:[^"'\n]|"[^"\n]*"|'[^'\n]*')*)`;
+const UNQUOTED = String.raw`(?<=(?<![^\n])(?:[^"'\n]|(?<!${VALUE_START})["']|(?<=${VALUE_START})(?:"[^"\n]*"|'(?:[^'\n]|'')*'(?!')))*)`;
 
 // The spellings of YAML. In a Dockerfile, `ENV {API_KEY: x` sets `{API_KEY:`.
 const COMPOSE_SPELLINGS = [
