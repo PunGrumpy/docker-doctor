@@ -36,7 +36,7 @@ const SHELL_KEYWORDS: ReadonlySet<string> = new Set([
 // with its value attached (`-n1`, `-I{}`) needs no entry.
 const COMMAND_WRAPPERS = new Map<string, ReadonlySet<string>>([
   ["command", new Set<string>()],
-  ["env", new Set(["-u", "--unset", "-C", "--chdir"])],
+  ["env", new Set(["-a", "--argv0", "-u", "--unset", "-C", "--chdir"])],
   ["exec", new Set(["-a"])],
   ["nice", new Set(["-n", "--adjustment"])],
   [
@@ -222,17 +222,19 @@ const findProgram = (
   return { command, start: programIndex(command.words, keywords) };
 };
 
-/** The words of one command in shell text, from the one that names it. */
-export const commandWords = (text: string): string[] => {
-  const words = splitShellWords(text);
-
-  const { command, start } = findProgram(
-    { patterns: words, words },
-    SHELL_KEYWORDS
-  );
+/** The words of a command from the one that names its program. */
+export const programWords = (
+  words: string[],
+  keywords?: ReadonlySet<string>
+): string[] => {
+  const { command, start } = findProgram({ patterns: words, words }, keywords);
 
   return command.words.slice(start);
 };
+
+/** The words of one command in shell text, from the one that names it. */
+export const commandWords = (text: string): string[] =>
+  programWords(splitShellWords(text), SHELL_KEYWORDS);
 
 // BuildKit runs a `RUN <<EOF` body that starts with `#!` through the program
 // that line names, which may be found through env: `#!/usr/bin/env python3`.
@@ -634,30 +636,35 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
   return [...(wholeCommand ? [] : [command]), ...body].join("\n");
 };
 
-const heredocScripts = new WeakMap<DockerfileInstruction, string>();
+const heredocScripts = new WeakMap<DockerfileInstruction, string | null>();
+
+/**
+ * The lines that a shell reads for a RUN with a heredoc, or null when the body is
+ * data, such as a file that `cat` writes or a script that `python3` runs.
+ */
+export const readHeredocScript = (
+  inst: DockerfileInstruction
+): string | null => {
+  // Every shell rule asks for the same RUN, and a header with thousands of
+  // openers takes milliseconds to read.
+  let script = heredocScripts.get(inst);
+
+  if (script === undefined) {
+    script = heredocScript(inst);
+    heredocScripts.set(inst, script);
+  }
+
+  return script;
+};
 
 /**
  * The text a shell parses for a RUN. A heredoc body is part of it only when
- * a shell runs the body. Otherwise the body is data, such as a file that
- * `cat` writes or a script that `python3` runs, and only the line that opens
- * the heredoc counts.
+ * a shell runs the body. Otherwise only the line that opens the heredoc counts.
  */
-const runShellText = (inst: DockerfileInstruction): string => {
-  if (inst.heredocHeader === undefined) {
-    return inst.args;
-  }
-
-  // Every shell rule asks for the same RUN, and a header with thousands of
-  // openers takes milliseconds to read.
-  let text = heredocScripts.get(inst);
-
-  if (text === undefined) {
-    text = heredocScript(inst) ?? stripRunFlags(inst.heredocHeader);
-    heredocScripts.set(inst, text);
-  }
-
-  return text;
-};
+const runShellText = (inst: DockerfileInstruction): string =>
+  inst.heredocHeader === undefined
+    ? inst.args
+    : (readHeredocScript(inst) ?? stripRunFlags(inst.heredocHeader));
 
 /**
  * The words of a RUN in exec form, or null when a shell reads it. BuildKit takes
@@ -745,6 +752,10 @@ const innerScript = (words: string[]): InnerScript | undefined => {
     ? undefined
     : { text, words: words.slice(0, operand + 1) };
 };
+
+/** The script that a command gives to a shell, as in `sudo sh -c "npm ci"`. */
+export const readInnerScript = (words: string[]): string | undefined =>
+  innerScript(programWords(words))?.text;
 
 // Whether the command runs its stdin, as in `sudo bash -e <<EOF`.
 const runsStdin: RunsStdin = (words) => {

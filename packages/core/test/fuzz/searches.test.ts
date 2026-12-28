@@ -58,9 +58,7 @@ describe("a file that says the same gives the same findings", () => {
     ).toEqual([]);
   });
 
-  // order-layers does not split a quoted script at its `||`, so it reads the
-  // second command as packages of the first.
-  test.failing("an install of the project with a fallback in sh -c", () => {
+  test("an install of the project with a fallback in sh -c", () => {
     expect(
       checkRewrites({
         content: [
