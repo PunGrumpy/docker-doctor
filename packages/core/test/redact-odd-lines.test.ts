@@ -182,6 +182,13 @@ describe("the code frame of a Compose file hides", () => {
       inComment("[A=postgres://app:two{·@db/app]"),
       [" # [A=***@db/app]"],
     ],
+    [
+      "the end of a string that a comment sign cuts",
+      environment(
+        "   - ConnectionStrings__Default\u200B='Authorization: Bearer two #·'"
+      ),
+      ["   - ConnectionStrings__Default\u200B=*** ***'"],
+    ],
     ["a commented ENV", inComment("ENV A_TOKEN ·"), [" # ENV A_TOKEN ***"]],
     [
       "a secret that a comment on another line repeats",

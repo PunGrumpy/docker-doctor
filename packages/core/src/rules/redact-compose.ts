@@ -685,6 +685,33 @@ const findValuesBeside = (text: string, { end, start }: Span): Span[] => {
     : [];
 };
 
+const QUOTE_RE = /["']/u;
+
+// To YAML, ` #` ends a value that opens a quote after its start, as in
+// `- A='Authorization: Bearer two #<value>'`. The string goes on to its other quote.
+const findStringRest = (
+  text: string,
+  { end, start }: Span,
+  valuesByEnd: ReadonlyMap<number, Span>
+): Span[] => {
+  const line = text.slice(text.lastIndexOf("\n", start - 1) + 1, start);
+  const blanks = line.length - line.trimEnd().length;
+  const secret = valuesByEnd.get(start - blanks);
+
+  const value =
+    secret === undefined ? "" : text.slice(secret.start, secret.end);
+
+  const quote = QUOTE_RE.exec(value)?.[0];
+
+  if (quote === undefined || value.split(quote).length % 2 === 1) {
+    return [];
+  }
+
+  const rest = text.slice(start, end).indexOf(quote);
+
+  return [{ end: rest === -1 ? end : start + rest, start }];
+};
+
 const COMMENT_START_RE = /^#+/u;
 const COMMENT_BLOCK = "environment:\n  ";
 
@@ -733,7 +760,12 @@ const findSecretsInComments = (
     return isComment(token) ? [{ end: start + token.text.length, start }] : [];
   });
 
+  const valuesByEnd = new Map(secrets.map((secret) => [secret.end, secret]));
+
   return [
+    ...comments.flatMap((comment) =>
+      findStringRest(text, comment, valuesByEnd)
+    ),
     ...comments.flatMap(({ end, start }) => {
       const comment = text.slice(start, end);
       const found = findCommentSecrets(comment, { isYaml: true });
