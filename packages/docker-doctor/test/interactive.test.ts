@@ -57,43 +57,89 @@ const CURSOR_QUERY = new RegExp(
   "gu"
 );
 
+// It does so more than once for each thing it draws.
+const CURSOR_QUERIES = new RegExp(
+  `${ESCAPE}7(?:${ESCAPE}\\[\\d+;\\d+H${ESCAPE}\\[6n)+${ESCAPE}8`,
+  "gu"
+);
+
+interface Keyboard {
+  readonly kill: (signal: NodeJS.Signals) => void;
+  readonly write: (text: string) => void;
+}
+
+const keyboardOf = (proc: Bun.Subprocess): Keyboard => ({
+  kill: (signal) => {
+    proc.kill(signal);
+  },
+  write: (text) => {
+    proc.terminal?.write(text);
+  },
+});
+
 // The part of a terminal that Bun's does not have: it says where the cursor
-// is. Returns what to call after each piece of output.
+// is. Returns what to call after each piece of output, which can end between
+// two queries.
 const createResponder = (steps: readonly Step[]) => {
-  const pending = steps.flatMap(({ keys = [""], signal: name, when }) =>
-    keys.map((key) => ({ key, name, when }))
+  const pending = steps.flatMap(({ keys = [""], signal, ...step }) =>
+    keys.map((key) => ({ ...step, key, signal }))
   );
 
   let answered = 0;
 
-  return (output: string, proc: Bun.Subprocess): void => {
-    const queries = [...output.matchAll(CURSOR_QUERY)].slice(answered);
+  return (output: string, keyboard: Keyboard): void => {
+    const drawn = [...output.matchAll(CURSOR_QUERIES)].slice(answered);
+    answered += drawn.length;
 
-    if (queries.length === 0) {
-      return;
-    }
-
-    answered += queries.length;
-
-    for (const query of queries) {
-      proc.terminal?.write(`${ESCAPE}[${query.groups?.place}R`);
+    for (const [queries] of drawn) {
+      for (const query of queries.matchAll(CURSOR_QUERY)) {
+        keyboard.write(`${ESCAPE}[${query.groups?.place}R`);
+      }
     }
 
     const [next] = pending;
 
-    if (!next?.when.test(output)) {
+    if (drawn.length === 0 || !next?.when.test(output)) {
       return;
     }
 
     pending.shift();
 
-    if (next.name === undefined) {
-      proc.terminal?.write(next.key);
+    if (next.signal === undefined) {
+      keyboard.write(next.key);
     } else {
-      proc.kill(next.name);
+      keyboard.kill(next.signal);
     }
   };
 };
+
+test("the terminal of these tests answers every query before it sends a key", () => {
+  const sent: string[] = [];
+
+  const respond = createResponder([{ keys: ["y"], when: /Launch/u }]);
+
+  const queries = [
+    `${ESCAPE}[5;20H${ESCAPE}[6n`,
+    `${ESCAPE}[6;30H${ESCAPE}[6n`,
+  ];
+
+  const output = `Launch?${ESCAPE}7${queries.join("")}${ESCAPE}8`;
+
+  const keyboard: Keyboard = {
+    kill: (signal) => {
+      sent.push(signal);
+    },
+    write: (text) => {
+      sent.push(text);
+    },
+  };
+
+  for (let end = 1; end <= output.length; end += 1) {
+    respond(output.slice(0, end), keyboard);
+  }
+
+  expect(sent).toEqual([`${ESCAPE}[5;20R`, `${ESCAPE}[6;30R`, "y"]);
+});
 
 // The handoff prompt after the report waits for a key press, so a run that
 // does not answer it never exits by itself. Stop it once the output the test
@@ -117,7 +163,7 @@ const runOnTerminal = async (
       data: (_terminal, data) => {
         output += decoder.decode(data, { stream: true });
 
-        respond(output, proc);
+        respond(output, keyboardOf(proc));
 
         if (until !== "exit" && until.test(output)) {
           matched.resolve(true);
@@ -588,7 +634,7 @@ const runInTempProject = async (
         cols: columns,
         data: (_terminal, data) => {
           output += decoder.decode(data, { stream: true });
-          respond(output, proc);
+          respond(output, keyboardOf(proc));
         },
         exit: () => {
           ended.resolve(null);
