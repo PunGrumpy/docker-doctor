@@ -1,5 +1,6 @@
 import { isComposeMapping, isComposeString } from "../parsers/compose-value";
-import { looksSecret, redactSecrets } from "../rules/redact-secrets";
+import { looksSecret } from "../rules/redact-secrets";
+import { isCredential } from "../rules/secret-keywords";
 import type { ComposeValue } from "../types/index";
 
 // Compose's variable names (compose-go template.go, `substitutionNamed`).
@@ -328,14 +329,13 @@ const interpolateValue = (
 const MAX_VALUE_LENGTH = 4096;
 
 // A secret name keeps its variable out whatever the value holds, as a
-// password can look like a reference or a plain URL. Under any other name,
-// a value the code frame would mask in part stays out too: a provider
-// token, a URL with userinfo or a query. Such a variable reads as it does
-// without the `.env`, so no rule can quote its value in any form.
+// password can look like a reference or a plain URL. Under any other name, a
+// credential stays out too. Such a variable reads as it does without the
+// `.env`, so no rule can quote its value in any form.
 const isUsable = (name: string, value: string): boolean =>
   value.length <= MAX_VALUE_LENGTH &&
   !looksSecret(name) &&
-  redactSecrets(value) === value;
+  !isCredential(value);
 
 /**
  * How the rules read a Compose value with the `.env` file beside it: each

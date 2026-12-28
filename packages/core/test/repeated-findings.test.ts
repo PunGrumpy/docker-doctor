@@ -125,6 +125,15 @@ describe("one host path mounted at two places in the container", () => {
   });
 });
 
+test("two values that the message hides are two findings", () => {
+  expect(
+    linesOf(
+      findInService('models: ["Pwd=fakevalue1", "Pwd=fakevalue2"]'),
+      "undefined-model-reference"
+    )
+  ).toEqual([4, 4]);
+});
+
 test("the same value on two lines is two findings", () => {
   const setting = "cap_add:\n      - ALL\n      - ALL";
 

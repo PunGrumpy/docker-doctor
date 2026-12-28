@@ -26,7 +26,8 @@ import type { ComposeUnit } from "../rules/compose-services";
 import { startedContainers } from "../rules/compose-services";
 import { readServiceUser } from "../rules/compose-user";
 import { allDockerfileRules, findRule } from "../rules/index";
-import { looksSecret, redactSecrets } from "../rules/redact-secrets";
+import { looksSecret } from "../rules/redact-secrets";
+import { isCredential } from "../rules/secret-keywords";
 import { noAddRemote, noRootUser, pinImageVersion } from "../rules/security";
 import type {
   ComposeLocator,
@@ -80,9 +81,7 @@ const readArgument = (
 ): string | null => {
   const text = settledText(value);
 
-  return text === null || looksSecret(name) || redactSecrets(text) !== text
-    ? null
-    : text;
+  return text === null || looksSecret(name) || isCredential(text) ? null : text;
 };
 
 const DECLARED_NAME_RE = /[^\s=]+/gu;

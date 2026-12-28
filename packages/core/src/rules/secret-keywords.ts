@@ -276,7 +276,8 @@ const FILE_NAME =
 const BASE64_RE = /^[A-Za-z\d+/]+(?<padding>={0,2})$/u;
 const MIN_KEY_SEGMENT = 16;
 
-const isMixed = (text: string): boolean =>
+/** Whether a word mixes capitals, small letters and digits. */
+export const isMixed = (text: string): boolean =>
   /[a-z]/u.test(text) && /[A-Z]/u.test(text) && /\d/u.test(text);
 
 // One in 64 base64 keys starts with `/`. A path has no `=` at its end, and no long part
@@ -552,3 +553,53 @@ export const findPrivateKeys = (text: string): SecretPlace[] => {
 
   return places;
 };
+
+const hasQuery = (word: string): boolean => {
+  const scheme = word.indexOf("://");
+  const query = scheme === -1 ? -1 : word.indexOf("?", scheme);
+
+  return query !== -1 && query < word.length - 1;
+};
+
+// `KEY=`, `KEY: ` and `"KEY":`. The tag of `auth:1.2` is no value.
+const SETTING_RE =
+  /(?<![\w.:@/-])(?<key>[\w.-]{1,64})(?:["']?=|(?::[ \t]|["']:)[ \t]{0,9})/gu;
+
+const VALUE_RE = /^["']?[^\s;&|"'][^\s;&|"',]*/u;
+const HEADER_VALUE_RE = /^["']?[^\s;&|"',]+(?:[ \t]+[^\s;&|"',]+)?/u;
+const HEADER_KEY_RE = /^(?:proxy-)?authorization$/iu;
+const SCHEME_RE = /[\w+.-]:\/\//u;
+const MAX_VALUE_START = 256;
+
+// A URL is no value of a secret, and `://` without a scheme is only text.
+const isLiteral = (text: string): boolean =>
+  !SCHEME_RE.test(text) && (text.includes("://") || isMaskedSecretValue(text));
+
+const holdsSecretSetting = (value: string): boolean =>
+  findMatches(value, SETTING_RE).some(({ 0: setting, groups, index }) => {
+    const { key = "" } = groups ?? {};
+    const start = index + setting.length;
+    const text = value.slice(start, start + MAX_VALUE_START);
+    const isHeader = HEADER_KEY_RE.test(key);
+
+    return (
+      (isHeader || isSecretKey(key)) &&
+      isLiteral((isHeader ? HEADER_VALUE_RE : VALUE_RE).exec(text)?.[0] ?? "")
+    );
+  });
+
+const CREDENTIAL_SIGNS: readonly ((value: string) => boolean)[] = [
+  (value) => findMatches(value, URL_USERINFO_RE).length > 0,
+  (value) => value.split(/\s/u).some(hasQuery),
+  (value) => findProviderTokens(value).length > 0,
+  (value) => findPrivateKeys(value).length > 0,
+  holdsSecretSetting,
+];
+
+/**
+ * Whether a value is a credential by itself, whatever its name is: a URL with a user or
+ * a query, a token of a provider, a private key or `API_TOKEN=<value>`. The rules leave
+ * such a value out, so what the masks hide must not decide it.
+ */
+export const isCredential = (value: string): boolean =>
+  CREDENTIAL_SIGNS.some((isFound) => isFound(value));

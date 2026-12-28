@@ -1,5 +1,7 @@
 import type { FingerprintedDiagnostic } from "../types/index";
 
+const HIDDEN_TEXT_RE = /\*{3}/u;
+
 /**
  * Leaves out a finding that says the same about the same line as another one.
  * `cap_add: [ALL, ALL]` writes a risky value twice, and that is one problem to
@@ -16,8 +18,10 @@ export const dropRepeats = (
 
   for (const diagnostic of diagnostics) {
     const { file, fingerprint, line, message, rule } = diagnostic;
-    // Nothing says that two findings without a line stand at one place.
-    const place = line ?? fingerprint;
+    // Nothing says that two findings without a line stand at one place, or that two
+    // hidden texts are the same.
+    const isHidden = HIDDEN_TEXT_RE.test(message);
+    const place = isHidden ? fingerprint : (line ?? fingerprint);
 
     kept.set(JSON.stringify([rule, file, place, message]), diagnostic);
   }

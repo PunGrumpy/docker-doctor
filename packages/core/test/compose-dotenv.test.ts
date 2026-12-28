@@ -304,6 +304,31 @@ describe("the secret values of a .env file", () => {
     expect(text).not.toContain(`${SECRET}.internal`);
   });
 
+  test.each(["Pwd=·;Server=db", "API_TOKEN= ·"])(
+    "an image that is %s is found and hidden",
+    (text) => {
+      const content = service(`image: \${V}`);
+      const env = new Map([["V", text.replace("·", "not-a-real")]]);
+
+      expect(rulesOf(scan(content, env))).toContain("pin-service-image:5");
+      expect(findingsText(content, env)).not.toContain("not-a-real");
+    }
+  );
+
+  test.each([
+    "API_TOKEN=·",
+    "API_TOKEN=,·",
+    "host=db password=://· dbname=a",
+    `{"user":"a","password":"://·"}`,
+    "Authorization: Bearer ·",
+    "https://a:·@db",
+  ])("an image that is %s reads as an unknown one", (text) => {
+    const content = service(`image: \${V}`);
+    const env = new Map([["V", text.replace("·", "not-a-real")]]);
+
+    expect(scan(content, env)).toEqual(scan(content));
+  });
+
   test("a value that is not secret is substituted and may be quoted", () => {
     const findings = scan(
       service(`image: nginx:\${TAG}`),
