@@ -139,6 +139,8 @@ describe("order-layers: install commands after COPY . .", () => {
     "pip install --no-deps /tmp/tool.whl",
     "/usr/bin/pip install --no-deps .",
     "./pip install --no-deps .",
+    "pip install --no-deps -r requirements.txt",
+    "pip3 install poetry",
   ])("RUN %s before the copy hides no install with a note", (run) => {
     expect(
       report(`RUN ${run}`, "COPY . .", "RUN pip install . # the app")
@@ -146,6 +148,25 @@ describe("order-layers: install commands after COPY . .", () => {
     expect(
       report(`RUN ${run}`, "COPY . .", "RUN pip install . && true # the app")
     ).toEqual([]);
+  });
+
+  test.each([
+    "pip install -r requirements.txt",
+    "pip3 install --no-cache-dir -r requirements.txt # locked",
+    "pip install --requirement=requirements.txt",
+  ])("RUN %s before the copy hides an install with a note", (run) => {
+    const install = "RUN pip install . # the app";
+
+    expect(report(`RUN ${run}`, "COPY . .", install)).toEqual([]);
+    expect(
+      report(
+        `RUN ${run}`,
+        "FROM python:3.12",
+        "RUN pip install --no-deps .",
+        "COPY . .",
+        install
+      )
+    ).toHaveLength(1);
   });
 
   test.each([

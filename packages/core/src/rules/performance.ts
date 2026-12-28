@@ -264,6 +264,18 @@ const installsPipDependencies = (
     .map(pip3InstallWords)
     .some((words) => words !== undefined && !installsOnlyPipTooling(words));
 
+const PIP_RE = /^pip3?$/u;
+
+// Whether the RUN installs a list of packages and all that they need.
+const installsRequirements = (inst: DockerfileInstruction): boolean =>
+  runCommandWords(withoutOddTails(inst)).some(
+    ([program = "", verb, ...words]) =>
+      PIP_RE.test(program) &&
+      verb === "install" &&
+      words.some(isRequirementsOption) &&
+      !words.some((word) => NO_DEPS_FLAGS.has(word))
+  );
+
 // The paths that a COPY or an ADD takes out of the build context, as BuildKit
 // reads them: from the root of the context, whatever `./`, `/` or `../` stands in
 // front. The whole context is ``. A variable has the value of a plain build.
@@ -319,10 +331,11 @@ const copiesOf = (
 const refetchesPackages = (
   inst: DockerfileInstruction,
   posixRuns: ReadonlySet<DockerfileInstruction>,
-  dependenciesInstalled: boolean
+  dependenciesInstalled: boolean,
+  requirementsInstalled: boolean
 ): boolean => {
   // An earlier install may have left out the dependencies, as `--no-deps` does, so
-  // it silences no command that has a comment.
+  // only one of a list of packages silences a command that has a comment.
   const written = new Set(splitAtSeparators(runText(inst)));
 
   return (
@@ -332,7 +345,8 @@ const refetchesPackages = (
         !isOfflineText(command) &&
         !installsOnlyTheProject(
           pipInstallWords(command),
-          dependenciesInstalled && written.has(command)
+          dependenciesInstalled &&
+            (requirementsInstalled || written.has(command))
         )
     ) ||
     commandWords(inst).some(
@@ -438,11 +452,13 @@ export const orderLayers: DockerfileRule = {
     const sourceCopies = copiesOf(instructions, isApplicationSource);
     let copyAllLine = -1;
     let installedBeforeCopy = false;
+    let requirementsBeforeCopy = false;
 
     for (const inst of instructions) {
       if (inst.instruction === "FROM") {
         copyAllLine = -1;
         installedBeforeCopy = false;
+        requirementsBeforeCopy = false;
       }
 
       if (copyAllLine === -1 && sourceCopies.has(inst)) {
@@ -452,7 +468,15 @@ export const orderLayers: DockerfileRule = {
       if (inst.instruction === "RUN") {
         if (copyAllLine === -1) {
           installedBeforeCopy ||= installsPipDependencies(inst, posixRuns);
-        } else if (refetchesPackages(inst, posixRuns, installedBeforeCopy)) {
+          requirementsBeforeCopy ||= installsRequirements(inst);
+        } else if (
+          refetchesPackages(
+            inst,
+            posixRuns,
+            installedBeforeCopy,
+            requirementsBeforeCopy
+          )
+        ) {
           diagnostics.push(
             createCommandDiagnostic(
               file,
