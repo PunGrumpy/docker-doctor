@@ -839,7 +839,7 @@ describe("a reply that comes 200 ms late", () => {
     ["\u0003", 130],
     ["\u001C", 131],
   ])(
-    "does not reach the shell after %j",
+    "does not reach the shell after %j, and no report is printed",
     async (key, code) => {
       const { output } = await runInShell({
         // The shell lives on, as the one that a person types in does.
@@ -851,7 +851,7 @@ describe("a reply that comes 200 ms late", () => {
 
       expect(output).toContain(`code ${code}`);
       expect(output).toContain("left []");
-      expect(output).not.toMatch(WORKFLOW_PROMPT);
+      expect(output).not.toMatch(SCORE_BOX);
     },
     TEST_TIMEOUT_MS
   );
@@ -861,7 +861,7 @@ describe("a reply that comes 200 ms late", () => {
     ["SIGINT", 130],
     ["SIGTERM", 143],
   ] as const)(
-    "does not reach the shell after %s",
+    "does not reach the shell after %s, and no report is printed",
     async (signal, code) => {
       const { output } = await runInShell({
         script: `sh -c 'echo $$ > pid.txt; exec node "$CLI" .'; echo "code $?"; ${READ_WHAT_IS_LEFT}`,
@@ -873,7 +873,7 @@ describe("a reply that comes 200 ms late", () => {
 
       expect(output).toContain(`code ${code}`);
       expect(output).toContain("left []");
-      expect(output).not.toMatch(WORKFLOW_PROMPT);
+      expect(output).not.toMatch(SCORE_BOX);
     },
     TEST_TIMEOUT_MS
   );
