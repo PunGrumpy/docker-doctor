@@ -37,6 +37,31 @@ test("a terminal that is not set back at the first try gets a second one", () =>
   expect(calls).toEqual(["found", "found"]);
 });
 
+// Raw mode of Node goes back to the mode it was entered from.
+test.each([
+  ["cannot be set back either", null, false],
+  ["is set back", "", true],
+])(
+  "a mode that stty could not set and that %s is told to the caller",
+  (_name, restored, isBack) => {
+    const mode = new TerminalMode(
+      ignoreRawMode,
+      (args) => {
+        if (args.includes("-g")) {
+          return "found\n";
+        }
+
+        return args.includes("found") ? restored : null;
+      },
+      true
+    );
+
+    mode.hold();
+
+    expect(mode.release()).toBe(isBack);
+  }
+);
+
 // Ctrl-Z stops the whole group of the CLI. Node never comes back from the start
 // of a child that is stopped there.
 test("no stty is started in the group of the CLI", async () => {

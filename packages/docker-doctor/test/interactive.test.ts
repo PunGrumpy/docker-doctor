@@ -846,6 +846,8 @@ interface ShellRun {
   // Runs once the scan has started. It has to send a key or a signal, which the
   // scan waits for.
   readonly inScan?: (project: string, terminal?: Bun.Terminal) => void;
+  // Runs after each piece of output, before the replies to it.
+  readonly onOutput?: (output: string, terminal: Bun.Terminal) => void;
   // Runs once a query is on its way to the terminal.
   readonly whenAsked?: (project: string, terminal?: Bun.Terminal) => void;
 }
@@ -854,6 +856,7 @@ interface ShellRun {
 // one Dockerfile and next to an empty folder.
 const runInShell = async ({
   inScan,
+  onOutput,
   script,
   typedAhead,
   whenAsked,
@@ -895,6 +898,7 @@ const runInShell = async ({
           cols: TERMINAL_COLUMNS,
           data: (terminal, data) => {
             output += decoder.decode(data, { stream: true });
+            onOutput?.(output, terminal);
 
             const queries = [...output.matchAll(CURSOR_QUERY)].slice(answered);
             answered += queries.length;
@@ -969,6 +973,30 @@ describe("a run that has nothing to ask", () => {
     TEST_TIMEOUT_MS
   );
 });
+
+test(
+  "Enter on its way while the question is drawn does not answer it",
+  async () => {
+    const typed: string[] = [];
+
+    const { output } = await runInShell({
+      onOutput: (text, terminal) => {
+        if (typed.length === 0 && WORKFLOW_PROMPT.test(text)) {
+          typed.push("\r");
+          terminal.write("\r");
+        } else if (typed.length === 1 && /came too early|do next/u.test(text)) {
+          typed.push("\u0003");
+          terminal.write("\u0003");
+        }
+      },
+      script: "docker_doctor .",
+    });
+
+    expect(output).toContain("Keys that came too early were dropped");
+    expect(output).not.toContain("What would you like to do next?");
+  },
+  TEST_TIMEOUT_MS
+);
 
 describe("the end of a run over a link of 200 ms", () => {
   const MOMENTS = ["inScan", "whenAsked"] as const;

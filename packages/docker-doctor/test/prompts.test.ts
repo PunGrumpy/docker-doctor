@@ -394,6 +394,41 @@ describe("2. keys from before the question", () => {
     expect(answer.value).toBe(true);
   });
 
+  test.each([
+    [
+      "a yes or no question",
+      async (terminal: QuestionTerminal) => await askConfirm("Next?", terminal),
+    ],
+    [
+      "the menu",
+      async (terminal: QuestionTerminal) =>
+        await askSelect("Next?", ["First", "Skip"], terminal),
+    ],
+    [
+      "the agent list",
+      async (terminal: QuestionTerminal) =>
+        await askMultiSelect("Next?", AGENTS, terminal),
+    ],
+  ])(
+    "Enter from before %s was on screen does not answer it",
+    async (_, ask) => {
+      const { fake, terminal } = await startAfterQuestion();
+
+      fake.state.holdsOutput = true;
+      const answer = follow<unknown>(ask(terminal));
+      await settle();
+      await fake.hit(ENTER);
+
+      expect(answer.value).toBe(NOT_YET);
+
+      fake.showHeld();
+      await fake.readAll();
+
+      expect(answer.value).toBe(NOT_YET);
+      expect(fake.screen()).toContain(EARLY_NOTICE);
+    }
+  );
+
   test("Enter from before Yes was on screen does not confirm it", async () => {
     const { answer, fake } = await openConfirm();
 
