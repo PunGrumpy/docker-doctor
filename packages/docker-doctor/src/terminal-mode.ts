@@ -71,6 +71,8 @@ export class TerminalMode {
   #canSignal: boolean;
   // What `stty` needs to put the terminal back, or null in raw mode of Node.
   #found: string | null = null;
+  // Raw mode of Node was entered from a mode that could not be set back.
+  #isLost = false;
 
   constructor(
     setRawMode: (isRaw: boolean) => void,
@@ -90,7 +92,7 @@ export class TerminalMode {
         return;
       }
 
-      this.release();
+      this.#isLost = !this.release();
       this.#found = null;
       this.#canSignal = false;
     }
@@ -101,13 +103,22 @@ export class TerminalMode {
     this.#setRawMode(true);
   }
 
-  release(mayBeStopped = false): void {
+  /** Says whether the terminal is as it was found. */
+  release(mayBeStopped = false): boolean {
     if (this.#found === null) {
       this.#setRawMode(false);
-    } else if (this.#stty([this.#found], mayBeStopped) === null) {
-      // It worked before, so the machine is slow. Without it the shell shows no
-      // key that is typed.
-      this.#stty([this.#found], mayBeStopped);
+
+      return !this.#isLost;
     }
+
+    const found = [this.#found];
+
+    if (this.#stty(found, mayBeStopped) !== null) {
+      return true;
+    }
+
+    // It worked before, so the machine may be slow. Node cannot help, because
+    // it does not know the mode that `stty` found.
+    return this.#stty(found, mayBeStopped) !== null;
   }
 }

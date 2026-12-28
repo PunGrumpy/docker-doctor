@@ -131,6 +131,9 @@ const NOTHING_TYPED: TerminalRead = {
   typedBeforeAnswer: false,
 };
 
+const NOT_SET_BACK =
+  "The terminal could not be set back. If it does not show what you type, run: stty sane";
+
 // For the first reply, and for the last ones before the shell gets the terminal
 // back. So a line that is fast enough to get a question leaves nothing behind.
 const REPLY_MS = 3000;
@@ -392,8 +395,8 @@ export class QuestionTerminal {
     this.#isMarkingPastes = false;
 
     if (this.#io.host.isInForeground()) {
-      if (this.#isReading) {
-        this.#mode.release(mayBeStopped);
+      if (this.#isReading && !this.#mode.release(mayBeStopped)) {
+        this.#io.output.write(`\n  ${NOT_SET_BACK}\n`);
       }
 
       this.#io.output.write(STOP_MARKING_PASTES);

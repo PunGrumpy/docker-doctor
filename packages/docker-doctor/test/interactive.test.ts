@@ -1250,6 +1250,30 @@ describe("a program that the project or PATH puts in place of stty", () => {
 });
 
 describe("stty", () => {
+  // Node sets the mode back itself, but only at the exit.
+  test(
+    "that cannot set the mode back says so before the agent starts",
+    async () => {
+      const { output } = await runInTempProject(
+        ["."],
+        [
+          PASS_THE_WORKFLOW,
+          PICK_THE_AGENT,
+          { keys: ["y", "\r"], when: LAUNCH_PROMPT },
+        ],
+        { CLI },
+        {
+          program: SCRIPT,
+          stty: `case "$*" in *icanon* | -g) exec stty "$@" ;; esac; exit 1`,
+        }
+      );
+
+      expect(output).toMatch(/could not be set back.*stty sane.*Handing off/su);
+      expect(output).toContain("same mode");
+    },
+    TEST_TIMEOUT_MS
+  );
+
   test.each([
     ["is not there", null],
     ["fails", "exit 1"],
