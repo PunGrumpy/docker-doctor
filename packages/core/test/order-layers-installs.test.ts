@@ -38,6 +38,8 @@ describe("order-layers: install commands after COPY . .", () => {
     "{ go mod download; }",
     "env CI=1 npm i",
     "sudo pip3 install flask",
+    "/usr/local/bin/pip3 install flask",
+    "/usr/bin/env npm i",
     '["pip3", "install", "flask"]',
     "yarn --network-timeout 100000",
     "yarn --cwd app --frozen-lockfile",
@@ -48,6 +50,8 @@ describe("order-layers: install commands after COPY . .", () => {
   });
 
   test.each([
+    "./pip3 install flask",
+    "/app/pip3 install flask",
     "yarn build",
     "yarn run build",
     "yarn start",
@@ -71,6 +75,157 @@ describe("order-layers: install commands after COPY . .", () => {
     "cat <<EOF > /setup.sh\ncd /app; npm i\nEOF",
   ])("RUN %s is not reported", (run) => {
     expect(afterCopy(run)).toHaveLength(0);
+  });
+
+  // The `#` is a part of a word, so the install behind it runs.
+  test.each([
+    String.raw`sed -i /^\ #/d requirements.txt`,
+    String.raw`cat foo\ #tag`,
+    `test -n "$(grep -v " #" f)"`,
+    String.raw`test don\'t 'a # b'`,
+    String.raw`test $'it\'s # x'`,
+    `test \${L:- #}`,
+    "test $#",
+    "cat a#b",
+  ])("RUN %s && pip install -r is reported", (command) => {
+    const install = "pip install --no-cache-dir -r requirements.txt";
+
+    expect(afterCopy(`${command} && ${install}`)).toHaveLength(1);
+    expect(afterCopy(`${command} && npm ci`)).toHaveLength(1);
+  });
+
+  test("a sed of a comment counts as an install before the copy", () => {
+    const run = String.raw`RUN sed -i /^\ #/d a && pip install -r requirements.txt`;
+
+    expect(report(run, "COPY . .", "RUN pip install .")).toEqual([]);
+  });
+
+  // Nobody knows whether an install by path put the dependencies in place, so the
+  // install behind the copy is reported.
+  test.each([
+    "/usr/bin/pip3 install --no-deps .",
+    "/usr/local/bin/pip3 install --no-deps /tmp/tool.whl",
+    "/usr/local/bin/pip3 install poetry",
+    "/usr/bin/pip3 install flask",
+  ])("RUN %s before the copy hides no install behind it", (run) => {
+    for (const install of ["pip install .", "pip3 install ."]) {
+      const reports = report(`RUN ${run}`, "COPY . .", `RUN ${install}`);
+
+      expect(reports.map(({ line }) => line)).toEqual([4]);
+    }
+  });
+
+  // Only pip has an install that an earlier one can hide.
+  test.each([
+    ["npm ci", "npm ci"],
+    ["npm install", "npm i"],
+    ["yarn install", "yarn"],
+    ["pnpm install", "pnpm install"],
+    ["bun install", "bun install"],
+    ["go mod download", "go mod download"],
+    ["bundle install", "bundle install"],
+    ["cargo fetch", "cargo fetch"],
+  ])("RUN %s before the copy hides no install behind it", (first, second) => {
+    for (const folder of ["", "/usr/local/bin/"]) {
+      expect(
+        report(`RUN ${folder}${first}`, "COPY . .", `RUN ${second}`)
+      ).toHaveLength(1);
+    }
+  });
+
+  // The first install may have left the dependencies out, so a note keeps the
+  // finding, as an install by path does.
+  test.each([
+    "pip install --no-deps /tmp/tool.whl",
+    "/usr/bin/pip install --no-deps .",
+    "./pip install --no-deps .",
+    "pip install --no-deps -r requirements.txt",
+    "pip3 install poetry",
+  ])("RUN %s before the copy hides no install with a note", (run) => {
+    expect(
+      report(`RUN ${run}`, "COPY . .", "RUN pip install . # the app")
+    ).toHaveLength(1);
+    expect(
+      report(`RUN ${run}`, "COPY . .", "RUN pip install . && true # the app")
+    ).toEqual([]);
+  });
+
+  test.each([
+    "pip install -r requirements.txt",
+    "pip3 install --no-cache-dir -r requirements.txt # locked",
+    "pip install --requirement=requirements.txt",
+  ])("RUN %s before the copy hides an install with a note", (run) => {
+    const install = "RUN pip install . # the app";
+
+    expect(report(`RUN ${run}`, "COPY . .", install)).toEqual([]);
+    expect(
+      report(
+        `RUN ${run}`,
+        "FROM python:3.12",
+        "RUN pip install --no-deps .",
+        "COPY . .",
+        install
+      )
+    ).toHaveLength(1);
+  });
+
+  test.each([
+    "echo x\u00A0#1 && pip3 install --no-deps /tmp/tool.whl",
+    "echo x\u00A0#1 && pip3 install --no-deps /tmp/tool.whl && cat <<EOF\na\nEOF",
+    "<<EOF\necho x\u00A0#1 && pip3 install --no-deps /tmp/tool.whl\nEOF",
+  ])("the install behind an odd blank and a # hides none: %j", (run) => {
+    expect(report(`RUN ${run}`, "COPY . .", "RUN pip3 install .")).toHaveLength(
+      1
+    );
+  });
+
+  test.each([
+    `pip3 install -r requirements.txt && echo "x\u00A0#note"`,
+    `echo "x\u00A0#note" && pip3 install -r requirements.txt`,
+    `pip3 install -r requirements.txt && echo x\u00A0#note`,
+    `<<EOF\npip3 install -r requirements.txt\necho "x\u00A0#note"\nEOF`,
+  ])("RUN %j installs the dependencies before the copy", (run) => {
+    expect(report(`RUN ${run}`, "COPY . .", "RUN pip3 install .")).toEqual([]);
+  });
+
+  test("a note behind a command is no part of it", () => {
+    expect(afterCopy("pip install --no-deps . # the app itself")).toEqual([]);
+    expect(afterCopy("true # and not npm ci")).toEqual([]);
+    expect(afterCopy("npm ci # from the lockfile")).toHaveLength(1);
+    expect(afterCopy("echo '# deps' && npm ci")).toHaveLength(1);
+    expect(afterCopy('["sh", "-c", "# deps\\nnpm ci"]')).toHaveLength(1);
+    expect(afterCopy("<<EOF\n# deps\nnpm ci\nEOF")).toHaveLength(1);
+  });
+
+  // `args` holds a heredoc on one line, and an exec form can start any program, so
+  // a cut at the `#` would take the install with it.
+  test.each([
+    "<<EOF\n# deps\npip install -r requirements.txt\nEOF",
+    '["cmd", "/C", "echo #1 && pip install -r requirements.txt"]',
+    '["pwsh", "-Command", "<# deps #> pip install -r requirements.txt"]',
+  ])("the # in it hides no install: %j", (run) => {
+    expect(afterCopy(run)).toHaveLength(1);
+  });
+
+  // A shell splits words at a space, a tab and a line break only.
+  test.each(["\u00A0", "\r", "\v", "\f", "\u2003", "\uFEFF"])(
+    "a # behind %j is a part of the word",
+    (blank) => {
+      expect(afterCopy(`echo x${blank}#1 && npm ci`)).toHaveLength(1);
+      expect(afterCopy(`echo x${blank}#1 && npm i`)).toHaveLength(1);
+      expect(afterCopy(`a=(x${blank}#1) && npm i`)).toHaveLength(1);
+      expect(afterCopy(`a=(x ${blank}#1) && npm i`)).toHaveLength(1);
+    }
+  );
+
+  test.each([" ", "\t"])("a # behind %j starts a comment", (blank) => {
+    expect(afterCopy(`echo x${blank}#1 && npm ci`)).toEqual([]);
+  });
+
+  test("a carriage return at the end of a line in a heredoc is no part of it", () => {
+    for (const end of ["\r\n", "\r\r\n"]) {
+      expect(afterCopy(["<<EOF", "npm i", "EOF"].join(end))).toHaveLength(1);
+    }
   });
 
   test.each([

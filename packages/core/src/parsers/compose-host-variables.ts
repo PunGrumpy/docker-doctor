@@ -140,6 +140,8 @@ export const fillVariables = (
     : resolved + text.slice(unclosed.start);
 };
 
+const ESCAPED_DOLLAR = "$$";
+
 /**
  * A host path with its variables filled in as far as the file says. `$HOME`
  * and `$PWD` become `~` and `.` in every form that requires or defaults them,
@@ -148,4 +150,31 @@ export const fillVariables = (
  * path keeps its other segments.
  */
 export const resolveHostVariables = (text: string): string =>
-  fillVariables(text, substitute, "$$");
+  fillVariables(text, substitute, ESCAPED_DOLLAR);
+
+const PLAIN_COLON_RE = /(?<!(?:^|:)[A-Za-z](?=:[\\/])):/gu;
+
+// The colons that split an entry. The one of a Windows drive does not.
+const countColons = (entry: string): number =>
+  entry.match(PLAIN_COLON_RE)?.length ?? 0;
+
+/**
+ * An entry such as `HOST:CONTAINER` with its defaults in place, when one of them
+ * holds a colon. Compose fills in the variables before it splits an entry, so in
+ * `${BIND:-127.0.0.1:8080}:80` the default names two parts. The entry stays as
+ * written when a value that only the environment knows is left in it, since that
+ * one can hold a colon too.
+ */
+export const fillSplitDefaults = (entry: string): string => {
+  if (!entry.includes("{")) {
+    return entry;
+  }
+
+  const filled = resolveHostVariables(entry);
+  const isSettled = !/[${]/u.test(filled.replaceAll(ESCAPED_DOLLAR, ""));
+  const outside = fillVariables(entry, () => "", ESCAPED_DOLLAR);
+
+  return isSettled && countColons(filled) > countColons(outside)
+    ? filled
+    : entry;
+};

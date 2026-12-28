@@ -1,3 +1,4 @@
+import { fillSplitDefaults } from "../parsers/compose-host-variables";
 import {
   composeField,
   isComposeMapping,
@@ -97,7 +98,9 @@ const portAddress = (entry: ComposeValue): string | undefined => {
   }
 
   if (isComposeString(entry)) {
-    return splitOnTopLevelColons(entry).slice(0, -PORT_PART_COUNT).join(":");
+    return splitOnTopLevelColons(fillSplitDefaults(entry))
+      .slice(0, -PORT_PART_COUNT)
+      .join(":");
   }
 
   if (isComposeMapping(entry)) {
