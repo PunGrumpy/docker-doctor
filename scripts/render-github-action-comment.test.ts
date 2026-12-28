@@ -1424,10 +1424,14 @@ describe("comment size", () => {
   // (AttachmentSizeLimit in actions/runner, FileCommandManager.cs).
   const GITHUB_SUMMARY_LIMIT = 1_048_576;
 
-  // A Thai letter is one UTF-16 unit and three bytes, and nine in a link.
+  const THAI_DIRECTORY = `${"\u0E01".repeat(60)}/svc`;
+
+  // A Thai letter is one UTF-16 unit and three bytes, and nine in a link. The
+  // table of 1,000 such files is under the limit in letters and over it in bytes.
   test.each([
     ["short paths", 5000, "services/svc"],
-    ["paths in Thai", 2000, `${"\u0E01".repeat(60)}/svc`],
+    ["paths in Thai", 2000, THAI_DIRECTORY],
+    ["paths in Thai that fit when letters are counted", 1000, THAI_DIRECTORY],
     ["long paths", 1000, `${"d".repeat(900)}/svc`],
   ])(
     "a job summary of too many files with %s stays under the limit",
