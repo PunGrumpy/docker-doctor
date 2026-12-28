@@ -9,7 +9,11 @@ import {
   runText,
   splitAtSeparators,
 } from "../parsers/printed-commands";
-import { runCommandWords, runExecForm } from "../parsers/run-commands";
+import {
+  commandWords as wordsOfText,
+  runCommandWords,
+  runExecForm,
+} from "../parsers/run-commands";
 import { readShellScript } from "../parsers/shell-script";
 import { splitShellWords } from "../parsers/shell-words";
 import { visitWithVariables } from "../parsers/stage-variables";
@@ -122,13 +126,47 @@ const withoutComments = (
   return kept + text.slice(at);
 };
 
+const HELP_OPTION_RE = /(?:^|\s)-(?:-help|-version|[hv])(?!\S)/u;
+const HELP_OPTIONS = new Set(["--help", "-h"]);
+
+const NPM_LIKE_INSTALL_RE =
+  /^(?:npm (?:ci|i|install)|pnpm (?:i|install)|yarn install) /u;
+
+const OTHER_INSTALL_RE =
+  /^(?:bun (?:i|install)|bundle install|cargo fetch|go mod download|pip3? install) /u;
+
+// Whether an install prints its help and installs nothing. `pip install --version`
+// and `bun install --version` do install.
+const printsHelp = (words: string[]): boolean => {
+  const command = words.join(" ");
+  const end = words.indexOf("--");
+  const options = end === -1 ? words : words.slice(0, end);
+
+  return (
+    (NPM_LIKE_INSTALL_RE.test(command) &&
+      readNodeCommand(words) === undefined) ||
+    (OTHER_INSTALL_RE.test(command) &&
+      options.some((word) => HELP_OPTIONS.has(word)))
+  );
+};
+
+// A text that holds a second command may install with that one.
+const isHelpText = (command: string): boolean =>
+  HELP_OPTION_RE.test(command) &&
+  readShellScript(command).events.length === 1 &&
+  printsHelp(wordsOfText(command));
+
 // The text commands of a RUN. A heredoc keeps all, because `args` joins its lines
 // and the next command may follow an `echo` there.
 const shellCommands = (
   inst: DockerfileInstruction,
   posixRuns: ReadonlySet<DockerfileInstruction>
 ): string[] =>
-  onlyPrints(inst) ? [] : splitAtSeparators(withoutComments(inst, posixRuns));
+  onlyPrints(inst)
+    ? []
+    : splitAtSeparators(withoutComments(inst, posixRuns)).filter(
+        (command) => inst.heredocHeader !== undefined || !isHelpText(command)
+      );
 
 // An install from a local store, which `pnpm fetch` or `pip wheel` has filled in a
 // layer above the copy. A `$(…)` in it may run another command.
@@ -172,10 +210,10 @@ const pipInstallWords = (command: string): string[] | undefined => {
   return pipArgs.split(WHITESPACE_RE).filter(Boolean);
 };
 
-const pip3InstallWords = ([command, verb, ...pipArgs]: string[]):
-  | string[]
-  | undefined =>
-  command === "pip3" && verb === "install" ? pipArgs : undefined;
+const pip3InstallWords = (words: string[]): string[] | undefined =>
+  words[0] === "pip3" && words[1] === "install" && !printsHelp(words)
+    ? words.slice(2)
+    : undefined;
 
 const pipTargets = (words: string[]): string[] =>
   words.flatMap((word) =>
@@ -352,6 +390,7 @@ const refetchesPackages = (
     commandWords(inst).some(
       (words) =>
         startsWithInstall(words) &&
+        !printsHelp(words) &&
         !isOffline(words) &&
         !installsOnlyTheProject(pip3InstallWords(words), dependenciesInstalled)
     )

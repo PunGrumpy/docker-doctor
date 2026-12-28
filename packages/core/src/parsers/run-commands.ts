@@ -222,7 +222,8 @@ const findProgram = (
   return { command, start: programIndex(command.words, keywords) };
 };
 
-const commandWords = (text: string): string[] => {
+/** The words of one command in shell text, from the one that names it. */
+export const commandWords = (text: string): string[] => {
   const words = splitShellWords(text);
 
   const { command, start } = findProgram(
