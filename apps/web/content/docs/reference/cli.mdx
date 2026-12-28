@@ -29,7 +29,7 @@ Findings, code frames and ignore-comment warnings replace secrets with `***`. A 
 
 ## Piped / CI output
 
-`--score` and `--json` both suppress the interactive spinner and prompts, so they're safe to pipe or run in CI:
+`--score` and `--json` print no spinner and ask no questions, so they're safe to pipe or run in CI:
 
 ```bash
 npx @docker-doctor/cli@latest . --score
@@ -76,7 +76,7 @@ Scan the same directory both times, because fingerprints include each file's pat
 | --- | --- |
 | `NO_COLOR` | Disable colors in the terminal report. Any non-empty value counts, as [no-color.org](https://no-color.org) says, and it wins over `FORCE_COLOR`. |
 | `FORCE_COLOR=0` | Disable colors in the terminal report. `TERM=dumb` and a stdout that isn't a TTY also turn them off, unless `FORCE_COLOR=1` is set. |
-| `CI`, `NO_ANIMATION`, `TERM=dumb` | Print the score box without animating it. This also happens when stdout isn't a TTY. |
+| `CI`, `NO_ANIMATION`, `TERM=dumb` | Print the score box without animating it. Any non-empty value of the first two counts. This also happens when stdout isn't a TTY. `CI` and `TERM=dumb` also turn off [the questions](#when-docker-doctor-asks). |
 
 ## JSON report
 
@@ -112,13 +112,13 @@ Reports from before 0.3.0 have no `schemaVersion` field. Treat them as version 1
 
 ## Install for agents
 
-Install the Docker Doctor agent skill for your coding agents (interactive multi-select in a TTY):
+Install the Docker Doctor agent skill for your coding agents. In a terminal, docker-doctor asks which ones:
 
 ```bash
 npx @docker-doctor/cli@latest install
 ```
 
-Non-interactive runs must name the agents:
+Where docker-doctor [cannot ask](#when-docker-doctor-asks), name the agents:
 
 ```bash
 npx @docker-doctor/cli@latest install --agent claude-code cursor
@@ -126,8 +126,10 @@ npx @docker-doctor/cli@latest install --agent claude-code cursor
 
 | Flag | Alias | Description |
 | --- | --- | --- |
-| `--agent <agents...>` | `-a` | Agent id(s) to install for; required when not running in a TTY or when `CI` is set. An empty id is an error and exits `1`. |
+| `--agent <agents...>` | `-a` | Agent id(s) to install for. Required where docker-doctor cannot ask. An empty id is an error. |
 | `--global` | `-g` | Install into each agent's global skills directory (e.g. `~/.claude/skills`) instead of the current project |
+
+`install` exits `0` when it installed the skill or when you chose no agent. It exits `1` when it cannot ask and has no `--agent`, when an agent id is empty or unknown, and when a skill cannot be written.
 
 See the [Coding Agents guide](/docs/guides/coding-agents) for details.
 
@@ -147,6 +149,52 @@ npx @docker-doctor/cli@latest rules explain docker-doctor/no-root-user
 
 ## Interactive mode
 
-When run in a TTY without `--score` or `--json`, docker-doctor shows a spinner while scanning and, after printing results, offers to scaffold a `.github/workflows/docker-doctor.yml` CI workflow for you. It writes the workflow at the root of the repository that contains the scanned directory. When you scan a subdirectory, the workflow passes that path as the action's `directory` input. When `CI` is set to anything except an empty value, `0` or `false`, docker-doctor prints the report and asks nothing.
+In a terminal, docker-doctor shows a spinner while it scans. After the report it can ask what to do next:
 
-If the scan found issues, it then offers to hand them to a coding agent detected on your machine — launching the agent with the issues as its prompt — or to copy that prompt to your clipboard. After `--no-config` it offers only the clipboard, because a launched agent would work in that repository without asking for approval. See the [Coding Agents guide](/docs/guides/coding-agents).
+1. It offers to write a `.github/workflows/docker-doctor.yml` CI workflow. The file goes to the root of the repository that contains the scanned directory. When you scan a subdirectory, the workflow passes that path as the action's `directory` input. If the file exists, docker-doctor asks before it overwrites it.
+2. If the scan found issues, it offers to hand them to a coding agent on your machine or to copy the prompt for one. See [Hand issues to an agent](/docs/guides/coding-agents#hand-issues-to-an-agent-after-a-scan).
+
+Your answers do not change the exit code of the scan. Only a file that cannot be written does, as the [table](#exit-codes) says.
+
+### When docker-doctor asks
+
+docker-doctor asks only in the foreground of a terminal that answers it. It asks nothing in these cases:
+
+- `CI` is set to anything except an empty value, `0` or `false`.
+- The input or the output is not a terminal, as with a pipe, a redirect or most CI jobs.
+- `TERM` is `dumb`.
+- It runs in the background, as with `docker-doctor . &`.
+- You pass `--score` or `--json`.
+- The scan has no score.
+
+`docker-doctor install` follows the same rules, except for the last two. Where it cannot ask, it needs `--agent`.
+
+When the terminal does not answer within about three seconds, a scan prints this line and keeps its exit code:
+
+```text
+⚠ The terminal did not answer, so no question was asked.
+```
+
+### Answer a question
+
+| Question | Yes or choose | No |
+| --- | --- | --- |
+| Yes or no | `y`, then Enter once Yes is marked | Enter, `n` and Enter, or Escape |
+| What to do next | Arrow keys, then Enter | Escape, which means Skip |
+| Agents in `install` | Arrow keys and space, then Enter | Escape, which means no agents |
+
+A key you press before the question is on screen does not answer it. Do not paste at a question. docker-doctor drops pasted text, but some terminals send a paste as if you typed it.
+
+### Stop or pause
+
+These keys do the same during a scan and at a question:
+
+| Key | Effect |
+| --- | --- |
+| Ctrl-C | Ends docker-doctor with exit code `130`. |
+| Ctrl-\\ | Ends docker-doctor with exit code `131`. |
+| Ctrl-Z | Pauses docker-doctor. `fg` continues the scan or asks the question again. |
+
+Ctrl-C and Ctrl-\\ also stop `make` around docker-doctor. A Bash script goes on to its next line unless it uses `set -e`.
+
+If docker-doctor cannot set the terminal back, it says so. When your shell then does not show what you type, run `stty sane`.
