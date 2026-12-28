@@ -25,6 +25,15 @@ const BASES = [
   "$TARGET",
 ];
 
+const WINDOWS_BASES = [
+  "mcr.microsoft.com/windows/servercore:ltsc2022",
+  "mcr.microsoft.com/windows/nanoserver:1809",
+  "mcr.microsoft.com/windows:1909",
+  "mcr.microsoft.com/powershell:lts-nanoserver-1809",
+  "mcr.microsoft.com/dotnet/framework/sdk:4.8",
+  "golang:1.24-windowsservercore",
+];
+
 const PROGRAMS = [
   "make",
   "make build",
@@ -38,8 +47,11 @@ const PROGRAMS = [
   "pip3 install .",
   "pip3 install flask",
   "pip3 install --no-deps .",
+  "pip3 install --no-deps /tmp/tool.whl",
+  "pip3 install poetry",
   "apt-get install -y curl",
   "npm install",
+  "cargo build --release",
 ];
 
 const FOLDERS = [
@@ -58,7 +70,8 @@ const FOLDERS = [
 const program: Generate = (random) =>
   random.pick(FOLDERS) + random.pick(PROGRAMS);
 
-// A `#` in every place of a command, as a comment and as a part of a word.
+// A `#` in every place of a command, as a comment and as a part of a word, and as
+// cmd and PowerShell read it.
 const HASHES: readonly Generate[] = [
   (random) => `true # ${program(random)}`,
   (random) => `${program(random)} # a note`,
@@ -78,6 +91,10 @@ const HASHES: readonly Generate[] = [
   (random) => `a=(b # c) ; ${program(random)}`,
   (random) => `cat <#x ; ${program(random)}`,
   (random) => `true;# x ; ${program(random)}`,
+  (random) => `echo #1 && ${program(random)}`,
+  (random) => `<# locked #> ${program(random)}`,
+  (random) => `echo x\u00A0#1 && ${program(random)}`,
+  (random) => `a=(x \u00A0#1) ; ${program(random)}`,
 ];
 
 const FLAGS = ["", "", "", "--mount=type=bind,from=build,target=/b "];
@@ -113,8 +130,20 @@ const SETTINGS = [
   "COPY --from=0 /a /a",
 ];
 
+const SHELLS = [
+  'SHELL ["cmd", "/S", "/C"]',
+  String.raw`SHELL ["C:\\Windows\\System32\\CMD.exe", "/C"]`,
+  'SHELL ["powershell", "-Command"]',
+  'SHELL ["/usr/bin/pwsh", "-Command"]',
+  'SHELL ["/bin/sh", "-c"]',
+  'SHELL ["/bin/bash", "-o", "pipefail", "-c"]',
+];
+
+const setting: Generate = (random) =>
+  random.pick(random.chance(0.12) ? SHELLS : SETTINGS);
+
 const instruction: Generate = (random) => {
-  const written = random.chance(0.45) ? run(random) : random.pick(SETTINGS);
+  const written = random.chance(0.45) ? run(random) : setting(random);
 
   return random.chance(0.1) && !written.includes("<<")
     ? `ONBUILD ${written}`
@@ -123,7 +152,8 @@ const instruction: Generate = (random) => {
 
 const dockerfile: Generate = (random) => {
   const stages = Array.from({ length: 1 + random.below(4) }, () => {
-    const base = random.pick(random.chance(0.5) ? DOCKERFILE_NAMES : BASES);
+    const images = random.chance(0.15) ? WINDOWS_BASES : BASES;
+    const base = random.pick(random.chance(0.5) ? DOCKERFILE_NAMES : images);
 
     const name = random.chance(0.7)
       ? ` AS ${random.pick(DOCKERFILE_NAMES)}`
@@ -137,7 +167,11 @@ const dockerfile: Generate = (random) => {
     random.chance(0.3) ? "ARG TARGET=build\n" : "",
   ];
 
-  return `${args.join("")}${stages.join("\n")}\n`;
+  const content = `${args.join("")}${stages.join("\n")}\n`;
+
+  return random.chance(0.05)
+    ? `# escape=\`\n${content.replaceAll("\\\n", "`\n")}`
+    : content;
 };
 
 // Each form in which Compose reads a variable. An `.env` file may set A and B.
