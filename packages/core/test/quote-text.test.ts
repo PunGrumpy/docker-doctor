@@ -2,10 +2,12 @@ import { describe, expect, test } from "bun:test";
 
 import { withoutMarks } from "../src/rules/finding-identity";
 import {
+  quoteArguments as markArguments,
   quoteBehind as markBehind,
   quoteCommand as markCommand,
   quotePart as markPart,
   quoteResolved as markResolved,
+  quoteUnder,
   showNames,
   showReason,
   showText as markText,
@@ -20,6 +22,7 @@ const inMessage =
   (...texts: Texts): string =>
     withoutMarks(quote(...texts));
 
+const quoteArguments = inMessage(markArguments);
 const quoteBehind = inMessage(markBehind);
 const quoteCommand = inMessage(markCommand);
 const quotePart = inMessage(markPart);
@@ -48,6 +51,15 @@ describe("a text of the file in a message", () => {
     "~/.docker/token/",
     "seccomp:unconfined",
     "two words",
+    "acme/password-reset:latest",
+    "acme/auth:1.2",
+    "acme/auth:22-bookworm",
+    `acme/auth:\${TAG:-latest}`,
+    `\${AUTH_IMAGE:-acme/auth}`,
+    `\${TOKEN_SERVICE_IMAGE:-acme/token:latest}`,
+    "mytoken:5000/app",
+    "KubernetesOperator2Worker",
+    "pwd",
   ])("shows %s", (text) => {
     expect(showText(text)).toBe(text);
   });
@@ -91,6 +103,12 @@ describe("a text of the file in a message", () => {
     "Pwd= ~",
     "***~",
     "https://two ~@h.test",
+    "pwd ~",
+    "/PWD ~",
+    "/pass ~",
+    "jwtsecret=~",
+    "jwtsecret:~",
+    "https://h.test/?sig=two'~",
     // What looks like the mark behind a hidden text.
     "a\uFFFF1\uFFFF",
   ])("is hidden as a whole when it is %s", (text) => {
@@ -123,6 +141,21 @@ describe("a part of a text in a message", () => {
     expect(quoteResolved("node:$TAG", "node:22")).toBe("'node:22'");
   });
 
+  test("shows when the text names a secret and no variable does", () => {
+    expect(quoteResolved("/home/me/token", "/home/me/token")).toBe(
+      "'/home/me/token'"
+    );
+    expect(quoteResolved("$HOME/.aws/credentials", "~/.aws/credentials")).toBe(
+      "'~/.aws/credentials'"
+    );
+    expect(quoteResolved("acme/auth:$AUTH_TAG", "acme/auth:latest")).toBe(
+      "'acme/auth:latest'"
+    );
+    expect(quotePart("acme/auth:latest", "acme/auth:latest AS build")).toBe(
+      "'acme/auth:latest'"
+    );
+  });
+
   test("is hidden when a variable stands in a secret", () => {
     expect(quoteResolved("https://two$A@h.test", PLAIN_VALUE)).toBe("'***'");
     expect(quoteResolved("$A", PLAIN_VALUE, "--platform=Pwd=two $A")).toBe(
@@ -130,6 +163,57 @@ describe("a part of a text in a message", () => {
     );
     expect(quoteResolved("$A", "node", "--platform=arm64 $A")).toBe("'node'");
   });
+});
+
+const quoteImage = (name: string, image: string, isSetting = true): string =>
+  withoutMarks(
+    quoteUnder(name, image, `'${image}'`, { takesBareName: !isSetting })
+  );
+
+describe("an image under a name", () => {
+  test.each([
+    ["DB_PASSWORD", PLAIN_VALUE],
+    ["DB_PASSWORD", FAKE_VALUE],
+    ["pwd", PLAIN_VALUE],
+    ["auth", `two${FAKE_VALUE}/two`],
+    ["auth", `two:${PLAIN_VALUE}`],
+  ])("is hidden when %s has the value %s", (name, image) => {
+    expect(quoteImage(name, image)).toBe("'***'");
+  });
+
+  test.each([
+    ["web", "nginx"],
+    ["auth", "acme/auth"],
+    ["auth", "auth:latest"],
+    ["auth", "ghcr.io/Acme/auth:latest"],
+    ["auth", "localhost:5000/auth"],
+  ])("shows when %s has the value %s", (name, image) => {
+    expect(quoteImage(name, image)).toBe(`'${image}'`);
+  });
+
+  test("can be one word where only an image goes", () => {
+    expect(quoteImage("auth", "nginx", false)).toBe("'nginx'");
+    expect(quoteImage("auth", FAKE_VALUE, false)).toBe("'***'");
+  });
+});
+
+describe("the arguments of an ADD in a message", () => {
+  test.each([
+    "token.json /etc/",
+    "./api_token.sh /usr/bin/",
+    "auth.conf auth2.conf /etc/",
+    "--chown=app:app auth /auth",
+    "secrets/ /run/secrets/",
+  ])("show %s", (text) => {
+    expect(quoteArguments(text)).toBe(`'${text}'`);
+  });
+
+  test.each(["DB_PASSWORD ~ /a", "DB_PASSWORD · /a", "x /DB_PASSWORD=two ~"])(
+    "are hidden when they are %s",
+    (text) => {
+      expect(quoteArguments(fill(text))).toBe("'***'");
+    }
+  );
 });
 
 describe("a command in a message", () => {
@@ -142,6 +226,11 @@ describe("a command in a message", () => {
     ],
     ["login --password-stdin && npm ci", "login --password-stdin && npm ci"],
     ["API_TOKEN=· npm ci", "API_TOKEN=*** npm ci"],
+    ["pwd && npm ci", "pwd && npm ci"],
+    [
+      "--mount=type=secret,id=npm_token,target=/run/token npm ci",
+      "--mount=type=secret,id=npm_token,target=/run/token npm ci",
+    ],
     ["API_TOKEN=$TOKEN npm ci", "API_TOKEN=$TOKEN npm ci"],
     [
       "echo $TOKEN | docker login --password-stdin",
@@ -167,6 +256,9 @@ describe("a command in a message", () => {
     `chpasswd <<< "root:·"`,
     `echo root:"$A"'·' | chpasswd`,
     "useradd -p · me",
+    "--mount=type=secret,id=npm_token echo requirepass · >> redis.conf",
+    "--mount=type=bind,from=API_TOKEN:~,target=/a npm ci",
+    "echo pwd ~ >> .env && npm ci",
     "echo requirepass · >> redis.conf",
     "printf 'DB_PASSWORD=%s' · > .env",
     "DB_PASSWORD='$~' npm ci",
@@ -231,6 +323,10 @@ describe("a long text is judged in linear time", () => {
     "echo a|",
     "echo a -stdin ",
     "echo a:b chpasswd ",
+    "pwd a ",
+    "auth:latest ",
+    "--mount=id=a ",
+    "token.json /a ",
     "<<< a:",
     "useradd ",
     "identified ",
@@ -249,6 +345,24 @@ describe("a long text is judged in linear time", () => {
       showReason(text);
       showNames(text);
       quoteCommand(text);
+    }, 3000);
+
+    expect(milliseconds).toBeLessThan(3000);
+  });
+
+  test.each([
+    "a ",
+    "a:b@c ",
+    "password: a, ",
+    "pwd a ",
+    "auth:latest ",
+    "--mount=id=a ",
+    "token.json /a ",
+  ])("of the arguments %j", (unit) => {
+    const text = unit.repeat(LENGTH / unit.length);
+
+    const milliseconds = leastCpuMilliseconds(() => {
+      quoteArguments(text);
     }, 3000);
 
     expect(milliseconds).toBeLessThan(3000);

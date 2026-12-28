@@ -19,7 +19,7 @@ import { applyFoldsAndDefaults } from "./compose-mounts";
 import { composeContainers, composeServices } from "./compose-services";
 import type { ComposeUnit } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
-import { quoteResolved, quoteText } from "./quote-text";
+import { quoteResolved, quoteText, quoteUnder } from "./quote-text";
 
 const MODEL_VARIABLE = /\$\{?[A-Za-z_]/u;
 
@@ -110,7 +110,8 @@ export const undefinedModelReference: ComposeRule = {
 interface ModelBinding {
   subject: string;
   model: string;
-  path: (string | number)[];
+  /** The second part is the name that the model stands under. */
+  path: [root: string, name: string, ...rest: (string | number)[]];
 }
 
 // The models a `provider: { type: model, options: { model } }` block names, each
@@ -194,10 +195,13 @@ export const pinModelVersion: ComposeRule = {
           ? "does not specify a tag"
           : "uses the mutable 'latest' tag";
 
+      const quote = (text: string): string =>
+        quoteUnder(path[1], resolved, text, { takesBareName: true });
+
       const detail =
         resolved === model
-          ? `${subject} ${quoteText(model)} ${problem}.`
-          : `${subject} ${quoteText(model)} resolves to ${quoteResolved(model, resolved)} by default, which ${problem}.`;
+          ? `${subject} ${quote(quoteText(model))} ${problem}.`
+          : `${subject} ${quote(quoteText(model))} resolves to ${quote(quoteResolved(model, resolved))} by default, which ${problem}.`;
 
       diagnostics.push(
         createDiagnostic(

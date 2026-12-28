@@ -31,7 +31,7 @@ import {
   startedContainers,
 } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
-import { quoteResolved, quoteText, showText } from "./quote-text";
+import { quoteResolved, quoteText, quoteUnder, showText } from "./quote-text";
 
 export const noVersionKey: ComposeRule = {
   category: "Compose",
@@ -397,6 +397,8 @@ interface PulledImage {
   /** With each variable at its default. */
   resolved: string;
   subject: string;
+  /** The name that the image stands under. */
+  under: string;
   written: string;
 }
 
@@ -409,6 +411,7 @@ const ownImage = ({ config, path, subject }: ComposeUnit): PulledImage[] =>
           path: [...path, "image"],
           resolved: applyFoldsAndDefaults(config.image),
           subject,
+          under: String(path[1]),
           written: config.image,
         },
       ]
@@ -427,6 +430,7 @@ const contextImages = ({ config, path, subject }: ComposeUnit): PulledImage[] =>
             path: [...path, "build", "additional_contexts", name],
             resolved: image,
             subject: `${subject} build context ${quoteText(name)}`,
+            under: name,
             written: contextImage(written) ?? image,
           },
         ]
@@ -455,6 +459,7 @@ const volumeImages = (
               path: [...path, "volumes", index, "source"],
               resolved,
               subject: `${subject} volume`,
+              under: String(path[1]),
               written,
             },
           ];
@@ -462,7 +467,7 @@ const volumeImages = (
   );
 
 const describePinIssue = (
-  { resolved, subject, written }: Omit<PulledImage, "path">,
+  { path, resolved, subject, under, written }: PulledImage,
   issue: NonNullable<ReturnType<typeof mutableRefIssue>>
 ): string => {
   const problem =
@@ -470,10 +475,15 @@ const describePinIssue = (
       ? "does not specify a tag"
       : "uses the mutable 'latest' tag";
 
+  const quote = (text: string): string =>
+    quoteUnder(under, resolved, text, {
+      takesBareName: path.at(-2) !== "additional_contexts",
+    });
+
   const detail =
     resolved === written
-      ? `${subject} image ${quoteText(written)} ${problem}.`
-      : `${subject} image ${quoteText(written)} resolves to ${quoteResolved(written, resolved)} by default, which ${problem}.`;
+      ? `${subject} image ${quote(quoteText(written))} ${problem}.`
+      : `${subject} image ${quote(quoteText(written))} resolves to ${quote(quoteResolved(written, resolved))} by default, which ${problem}.`;
 
   return `${detail} Every pull may fetch a different image.`;
 };
@@ -490,9 +500,10 @@ export const pinServiceImage: ComposeRule = {
     const reported = new Set<string>();
 
     const report = (
-      { path, resolved, subject, written }: PulledImage,
+      image: PulledImage,
       policyHolder: ComposeMapping
     ): Diagnostic[] => {
+      const { path, resolved, written } = image;
       const ref = parseImageRef(resolved);
 
       const issue =
@@ -509,7 +520,7 @@ export const pinServiceImage: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              describePinIssue({ resolved, subject, written }, issue),
+              describePinIssue(image, issue),
               this.help,
               context?.locate?.(path)
             ),
