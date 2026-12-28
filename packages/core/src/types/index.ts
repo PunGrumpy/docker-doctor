@@ -107,6 +107,8 @@ export interface DockerfileRule extends RuleDefinition {
       /** The build to judge. Undefined for a plain `docker build`. */
       build?: DockerfileBuild;
       directives?: DockerfileDirectives;
+      /** Set when the file writes the text in a form that hides its lines. */
+      hidesLines?: boolean;
       projectFiles?: string[];
     }
   ) => Diagnostic[];

@@ -32,12 +32,20 @@ interface DockerfileCheck {
   build?: DockerfileBuild;
   directives?: DockerfileDirectives;
   file: string;
+  hidesLines?: boolean;
   instructions: DockerfileInstruction[];
   projectFiles?: string[];
 }
 
 export const checkDockerfile = (
-  { build, directives, file, instructions, projectFiles }: DockerfileCheck,
+  {
+    build,
+    directives,
+    file,
+    hidesLines,
+    instructions,
+    projectFiles,
+  }: DockerfileCheck,
   { categoriesConfig, rulesConfig }: RuleSettings,
   rules: readonly DockerfileRule[] = allDockerfileRules
 ): Diagnostic[] => {
@@ -64,7 +72,7 @@ export const checkDockerfile = (
     const ruleDiagnostics = rule.check(
       onbuildTriggerRules.has(rule) ? withTriggers : instructions,
       file,
-      { build, directives, projectFiles }
+      { build, directives, hidesLines, projectFiles }
     );
 
     for (const diag of ruleDiagnostics) {
