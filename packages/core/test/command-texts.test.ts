@@ -204,3 +204,16 @@ test("cmd reads no quotes as a shell does", () => {
   expect(count("COPY . .", run)).toBe(0);
   expect(count('SHELL ["cmd", "/C"]', "COPY . .", run)).toBe(1);
 });
+
+test("a heredoc of cmd is searched line by line", () => {
+  const run = "RUN <<EOF\nnpm ci --help\nEOF";
+
+  expect(count("COPY . .", run)).toBe(0);
+  expect(count('SHELL ["cmd", "/C"]', "COPY . .", run)).toBe(1);
+});
+
+test("the closing line of one heredoc is no line of the next", () => {
+  const run = "cat <<yarn > /notes && sh <<B\nhello\nyarn\necho done\nB";
+
+  expect(afterCopy(run)).toBe(0);
+});
