@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { FocusEvent, ReactNode } from "react";
 
+import { needsTabStop } from "@/components/mdx/tab-stop";
 import { cn } from "@/lib/utils";
 
 interface ScrollBoxProps {
@@ -16,13 +17,13 @@ interface ScrollBoxProps {
 // then leaves it, because there is nothing to scroll.
 export const ScrollBox = ({ children, className, label }: ScrollBoxProps) => {
   const boxRef = useRef<HTMLDivElement>(null);
-  const [scrolls, setScrolls] = useState(true);
+  const [isTabStop, setIsTabStop] = useState(true);
 
   useEffect(() => {
     const box = boxRef.current;
 
     const observer = new ResizeObserver(() => {
-      setScrolls(box !== null && box.scrollWidth > box.clientWidth);
+      setIsTabStop(box !== null && needsTabStop(box));
     });
 
     // The web font can widen the content and leave the box as it is.
@@ -37,16 +38,22 @@ export const ScrollBox = ({ children, className, label }: ScrollBoxProps) => {
     };
   }, []);
 
+  const handleFocusChange = (event: FocusEvent<HTMLDivElement>) => {
+    setIsTabStop(needsTabStop(event.currentTarget));
+  };
+
   return (
     <div
-      aria-label={scrolls ? label : undefined}
+      aria-label={isTabStop ? label : undefined}
       className={cn(
         "focus-visible:outline-ring overflow-x-auto focus-visible:outline-2 focus-visible:-outline-offset-2",
         className
       )}
+      onBlur={handleFocusChange}
+      onFocus={handleFocusChange}
       ref={boxRef}
-      role={scrolls ? "group" : undefined}
-      tabIndex={scrolls ? 0 : undefined}
+      role={isTabStop ? "group" : undefined}
+      tabIndex={isTabStop ? 0 : undefined}
     >
       {children}
     </div>
