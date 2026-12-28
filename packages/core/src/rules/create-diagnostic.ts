@@ -1,5 +1,5 @@
 import type { Diagnostic, DiagnosticSeverity } from "../types/index";
-import { redactCommand, redactSecrets } from "./redact-secrets";
+import { redactCommand, redactMessage, redactSecrets } from "./redact-secrets";
 
 // Messages quote Dockerfile and Compose text. They reach --json output,
 // .docker-doctor/, agent prompts, CI logs and PR comments. Every rule
@@ -16,7 +16,7 @@ export const createDiagnostic = (
   file,
   help: redactSecrets(help),
   line,
-  message: redactSecrets(message),
+  message: redactMessage(message),
   rule: ruleKey,
   severity,
 });

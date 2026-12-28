@@ -19,6 +19,7 @@ import {
 import { readDockerfileValue } from "../parsers/variable-value";
 import { findMatches } from "../text";
 import type { DockerfileInstruction } from "../types";
+import { findConnectionSecrets, findPairs } from "./connection-secrets";
 import type { EnvFacts } from "./env-scopes";
 import { readEnvFacts } from "./env-scopes";
 import { readEnvSecrets } from "./env-secrets";
@@ -40,6 +41,8 @@ export interface Span {
 // The span is that of the value.
 interface EnvVariable extends Span {
   key: string;
+  /** Where its word starts. */
+  wordStart: number;
 }
 
 interface EnvArguments {
@@ -217,11 +220,12 @@ const PAIRS_RE = new RegExp(
 
 const QUOTING_RE = /["'\\`]/gu;
 
-// `--password value`, or `-password value` as Go and Java tools spell it. A
-// flag starts a word, so a long word such as `--a--a--a` is read once and
-// not again from each of its dashes. The value is read apart, because the
-// value of one flag can hold another: `sh -c 'login --password value'`.
-const SPACED_FLAG_RE = /(?<![\w-])(?<flag>--?[a-z][\w-]*)\s+(?!-)/giu;
+// `--password value`, or `-password value` as Go and Java tools spell it, or
+// `--password: value` as in YAML. A flag starts a word, so a long word such as
+// `--a--a--a` is read once and not again from each of its dashes. The value is
+// read apart, because the value of one flag can hold another:
+// `sh -c 'login --password value'`.
+const SPACED_FLAG_RE = /(?<![\w-])(?<flag>--?[a-z][\w-]*):?\s+(?!-)/giu;
 
 // `npm config set //registry.npmjs.org/:_authToken <value>`, and the same
 // form in yarn and pnpm. The lead is `config` at the start of a word, which
@@ -1220,7 +1224,136 @@ const findSettingsInCommand: FindSpans = (text) => {
   });
 };
 
+// Most texts hold no pair of a connection string.
+const PAIR_HINT_RE = /(?:pass|passw(?:or)?d|pwd|secret|token|key)=/iu;
+
+// `DSN=Pwd=<value>` holds a pair behind a name of its own. The finder of pairs wants a
+// blank there.
+const NAME_BEFORE_PAIR_RE = /(?<=[\w.-])=(?=[\w.-]{1,64}=)/gu;
+
+const PAIR_NAME_RE = /(?<name>[\w.-]{1,64})=["']?$/u;
+const VALUE_OPENING_RE = /[=:][ \t]*$/u;
+const MAX_PAIR_OPENING = 80;
+
+// `MAX_TOKEN=4096` is a number of tokens.
+const TOKEN_NAME_RE = /token$/iu;
+
+// The words behind a value up to the next pair, as `b` in `Pwd=a b;Server=db`.
+const REST_OF_PAIR_RE = /(?:[ \t]+(?![\w.-]+[ \t]*=)[^\s;"']+)*/uy;
+
+const restOfPair = (text: string, end: number): number =>
+  end + readAt(REST_OF_PAIR_RE, text, end).length;
+
+// The pairs of a connection string in a command, or in a string that `isValue` says is
+// the value of a name. A blank ends a value there, unless a `;` or the end of that
+// string comes first. A pair with the name of a secret variable is found with the
+// other assignments, up to a blank.
+const findStringPairs = (text: string, isValue: boolean): Span[] =>
+  findPairs(text.replaceAll(NAME_BEFORE_PAIR_RE, " ")).flatMap((pair) => {
+    const before = text.slice(
+      Math.max(0, pair.start - MAX_PAIR_OPENING),
+      pair.start
+    );
+
+    const opening = PAIR_NAME_RE.exec(before);
+    const name = opening?.groups?.name ?? "";
+    const lead = before.slice(0, opening?.index);
+
+    const last =
+      lead === "" || VALUE_OPENING_RE.test(lead)
+        ? restOfPair(text, pair.end)
+        : pair.end;
+
+    const isClosed = (at: number): boolean =>
+      text[at] === ";" || (isValue && at === text.length);
+
+    const end = isClosed(last) ? last : pair.end;
+
+    const isKept = looksSecret(name)
+      ? isClosed(end)
+      : !TOKEN_NAME_RE.test(name);
+
+    return isKept ? [{ end, start: pair.start }] : [];
+  });
+
+const VARIABLE_REFERENCE_RE = /\$(?:\w+|\{\w+\}|\([^()]*\))/gu;
+
+const hasOwnText = (value: string): boolean =>
+  /[\p{L}\p{N}]/u.test(value.replaceAll(VARIABLE_REFERENCE_RE, ""));
+
+const WORD_RE = /[^\s"'`]+/gu;
+const NAME_OF_WORD_RE = /^-{0,2}[\w.-]+=/u;
+
+// `app:<value>@tcp(db)/app` and its like are one word.
+const findConnectionWords = (text: string): Span[] =>
+  findMatches(text, WORD_RE).flatMap(({ 0: word, index }) => {
+    const start = NAME_OF_WORD_RE.exec(word)?.[0].length ?? 0;
+
+    return word.includes("@")
+      ? moveSpans(findConnectionSecrets("", word.slice(start)), index + start)
+      : [];
+  });
+
+const findPairStrings = (text: string): Span[] => {
+  if (!PAIR_HINT_RE.test(text)) {
+    return [];
+  }
+
+  const strings = findShellStrings(text).filter(({ start }) =>
+    isQuote(text[start])
+  );
+
+  const outside = replaceSpans(text, strings, (string) =>
+    string.replaceAll(NOT_A_LINE_BREAK_RE, " ")
+  );
+
+  return [
+    ...findStringPairs(outside, false),
+    ...strings.flatMap(({ end, start }) =>
+      moveSpans(
+        findStringPairs(
+          text.slice(start + 1, end - 1),
+          VALUE_OPENING_RE.test(text.slice(Math.max(0, start - 2), start))
+        ),
+        start + 1
+      )
+    ),
+  ];
+};
+
+const findConnectionStrings: FindSpans = (text) =>
+  [...findPairStrings(text), ...findConnectionWords(text)].filter(
+    ({ end, start }) => hasOwnText(text.slice(start, end))
+  );
+
+// A user name or a password with a blank, which ends a URL among other words.
+const LOOSE_USERINFO_RE = /^["']?[a-z][\w+.-]*:\/\/(?<userinfo>[^/?#\n]*)@/iu;
+
+/**
+ * The secrets of a value that is known to be one text. No blank ends a password in it,
+ * in front of the next pair or the host.
+ */
+export const findSpacedSecrets = (
+  value: string,
+  secrets: readonly Span[] = findConnectionSecrets("", value)
+): Span[] => {
+  const url = LOOSE_USERINFO_RE.exec(value);
+  const userinfo = url?.groups?.userinfo ?? "";
+  const end = (url?.[0].length ?? 0) - "@".length;
+
+  return [
+    ...secrets.map((secret) => ({
+      end: restOfPair(value, secret.end),
+      start: secret.start,
+    })),
+    ...(userinfo.includes(":") && WHITESPACE_RE.test(userinfo)
+      ? [{ end, start: end - userinfo.length }]
+      : []),
+  ];
+};
+
 const TEXT_FINDERS: readonly Finder[] = [
+  { find: findConnectionStrings, needs: "" },
   { find: findQueries(true), needs: "?" },
   { find: findValues(DOUBLE_QUOTED_VARIABLE_RE, isSecretEnv), needs: '"' },
   { find: findValues(SINGLE_QUOTED_VARIABLE_RE, isSecretEnv), needs: "'" },
@@ -1675,6 +1808,9 @@ export const findSecretsAcross = (text: string, gap: RegExp): Span[] => {
 const withPlainBlanks = (text: string): string =>
   replaceNextLine(text).replaceAll("\r", " ");
 
+// `ENV API_TOKEN: <value>`, as in YAML.
+const LAST_COLON_RE = /:$/u;
+
 // The variables that an ENV or ARG sets, or the labels of a LABEL. `ENV KEY value`
 // sets one, and its value is the rest of the text.
 const findVariables = (
@@ -1689,17 +1825,21 @@ const findVariables = (
 
     return {
       end,
-      key: name.replaceAll(QUOTING_RE, ""),
+      key: name.replaceAll(QUOTING_RE, "").replace(LAST_COLON_RE, ""),
       start: start + name.length + "=".length,
+      wordStart: start,
     };
   });
 
   const [first] = variables;
 
   return instruction !== "ARG" && first !== undefined && first.start > first.end
-    ? words
-        .slice(1, 2)
-        .map(({ start }) => ({ end: args.length, key: first.key, start }))
+    ? words.slice(1, 2).map(({ start }) => ({
+        end: args.length,
+        key: first.key,
+        start,
+        wordStart: first.wordStart,
+      }))
     : variables;
 };
 
@@ -1772,7 +1912,7 @@ const createEndReader = (
 
     // The rule takes a byte order mark for a blank, so it may find a value where
     // BuildKit sees one word.
-    const variable = variables.at(at) ?? { end, start };
+    const variable: Span = variables.at(at) ?? { end, start };
 
     return variable.start === start
       ? variable.end
@@ -1857,6 +1997,40 @@ const findPairSecrets = (
   return spans;
 };
 
+const CONSTANT_RE = /^[A-Z_][A-Z\d_]*$/u;
+
+// Docker refuses `ENV API_TOKEN=two words`, or takes the second word of an ARG for a
+// name. A word without a `=` behind a secret is a part of that secret.
+const findStrayWords = (
+  instruction: string,
+  variables: readonly EnvVariable[],
+  secrets: readonly Span[]
+): Span[] => {
+  const ordered = inOrder(secrets);
+  let at = 0;
+  let isBehindSecret = false;
+
+  return variables.flatMap(({ end, key, start, wordStart }) => {
+    const hasValue = start <= end;
+
+    while (at < ordered.length && ordered[at].end <= wordStart) {
+      at += 1;
+    }
+
+    const isStray =
+      isBehindSecret &&
+      !hasValue &&
+      !(instruction === "ARG" && CONSTANT_RE.test(key));
+
+    const isEmpty = !hasValue || start === end;
+    const isFound = at < ordered.length && ordered[at].start < end;
+
+    isBehindSecret = isStray || isFound || (isEmpty && looksSecret(key));
+
+    return isStray ? [{ end, start: wordStart }] : [];
+  });
+};
+
 // The secret values of an ENV or ARG, those that `no-secrets-in-env` reports
 // included, and those that a reported secret in another line is made of.
 const findVariableSecrets = (line: EnvLine): Span[] => {
@@ -1878,11 +2052,16 @@ const findVariableSecrets = (line: EnvLine): Span[] => {
       (looksSecret(key) && holdsText(args.slice(start, end)))
   );
 
-  return [
+  const secrets = [
     ...findReportedSecrets(line, variables),
     ...findPairSecrets(args, variables),
+    ...variables.flatMap(({ end, start }) =>
+      moveSpans(findSpacedSecrets(args.slice(start, end), []), start)
+    ),
     ...named,
   ];
+
+  return [...secrets, ...findStrayWords(instruction, variables, secrets)];
 };
 
 const PAIR_KEYWORDS: ReadonlySet<string> = new Set(["ARG", "ENV", "LABEL"]);
@@ -1965,6 +2144,114 @@ const findEnvInstructionSecrets = (
   return placeSpans(moveSpans(spans, joined.indexOf(written)), places);
 };
 
+// The marks in front of the text of a comment, and those of a YAML list in it.
+const COMMENT_MARKS_RE =
+  /^[\p{White_Space}\uFEFF]*#[#\s]*(?:[-?][ \t]+)*(?:[&!]\S*[ \t]+)?/u;
+
+const COMMENTED_SETTING_RE =
+  /^["']?(?<key>[\w.-]+)["']?[ \t]*(?<sign>=|:(?=[ \t]))[ \t]*(?<value>\S[^\n]*)$/u;
+
+// Behind a value that is no plain text, a command or a sentence goes on.
+const SHELL_SIGN_RE = /["'`&|<>$]|\s;|(?:^|\s)-/u;
+
+const isSettingSecret = (key: string, value: string): boolean => {
+  const [word] = value.split(WHITESPACE_RE, 1);
+
+  return looksSecret(key) && isMaskedSecretValue(word);
+};
+
+interface CommentContext {
+  escapeCharacter?: EscapeCharacter;
+  /** In a YAML file, a quote or a sign of the shell is a part of a value. */
+  isYaml?: boolean;
+}
+
+/**
+ * The secrets of an instruction or a setting that is commented out. The value of a
+ * setting is the rest of its line.
+ */
+export const findCommentSecrets = (
+  comment: string,
+  { escapeCharacter = "\\", isYaml = false }: CommentContext = {}
+): Span[] => {
+  const marks = COMMENT_MARKS_RE.exec(comment)?.[0] ?? "";
+  const text = comment.slice(marks.length).trimEnd();
+
+  const {
+    key = "",
+    sign,
+    value = "",
+  } = COMMENTED_SETTING_RE.exec(text)?.groups ?? {};
+
+  const start = text.length - value.length;
+
+  const isWhole =
+    isYaml || sign === ":" || marks.includes("-") || !SHELL_SIGN_RE.test(value);
+
+  return moveSpans(
+    [
+      ...(isWhole && isSettingSecret(key, value)
+        ? [{ end: text.length, start }]
+        : []),
+      ...(isWhole ? moveSpans(findSpacedSecrets(value), start) : []),
+      ...findEnvInstructionSecrets(text, {
+        escapeCharacter,
+        isInstruction: false,
+      }),
+    ],
+    marks.length
+  );
+};
+
+const PIECE_RE = /[^\s"'`,;()[\]{}<>=:]{4,}/gu;
+const SENTENCE_END_RE = /[.!?]$/u;
+
+const placePieces = (
+  text: string,
+  { end, start }: Span,
+  isFound: (piece: string) => boolean
+): Span[] =>
+  findMatches(text.slice(start, end), PIECE_RE).flatMap(
+    ({ 0: piece, index }) =>
+      isFound(piece)
+        ? [{ end: start + index + piece.length, start: start + index }]
+        : []
+  );
+
+/** The words of the comments that a secret outside of them holds too. */
+export const findRepeatedSecrets = (
+  text: string,
+  comments: readonly Span[],
+  secrets: readonly Span[]
+): Span[] => {
+  const pieces = new Set<string>();
+  let at = 0;
+
+  for (const secret of comments.length === 0 ? [] : inOrder(secrets)) {
+    while (at < comments.length && comments[at].end <= secret.start) {
+      at += 1;
+    }
+
+    if (at === comments.length || secret.start < comments[at].start) {
+      for (const [piece] of findMatches(
+        text.slice(secret.start, secret.end),
+        PIECE_RE
+      )) {
+        pieces.add(piece);
+      }
+    }
+  }
+
+  return comments.flatMap((comment) =>
+    placePieces(
+      text,
+      comment,
+      (piece) =>
+        pieces.has(piece) || pieces.has(piece.replace(SENTENCE_END_RE, ""))
+    )
+  );
+};
+
 /**
  * Masks credentials in text quoted from a scanned file before it becomes
  * part of a diagnostic. Detection stays with the secrets rules. This only
@@ -1973,6 +2260,28 @@ const findEnvInstructionSecrets = (
  */
 export const redactSecrets = (text: string): string =>
   maskSpans(text, findTextSecrets(text));
+
+// A message quotes a key as it stands in the file, and a list entry cut at a colon is a
+// key to YAML: `'API_TOKEN=two words'`.
+const QUOTED_ENTRY_RE = /'(?<key>[^\s'=]+)=(?<value>[^']*)'/gu;
+
+const findQuotedEntries = (text: string): Span[] =>
+  findMatches(text, QUOTED_ENTRY_RE).flatMap(({ 0: entry, groups, index }) => {
+    const { key = "", value = "" } = groups ?? {};
+    const end = index + entry.length - 1;
+    const start = end - value.length;
+
+    return looksSecret(key) && isMaskedSecretValue(value)
+      ? [{ end, start }]
+      : moveSpans(findSpacedSecrets(value), start);
+  });
+
+/** The same for the message of a finding. */
+export const redactMessage = (message: string): string =>
+  maskSpans(message, [
+    ...findTextSecrets(message),
+    ...findQuotedEntries(message),
+  ]);
 
 /** The same for the command of an instruction. */
 export const redactCommand = (command: string): string =>
@@ -2191,6 +2500,8 @@ const moveToFile = (
 // Outside a command, a quote can be a part of the value.
 const findSettingLines = findValues(SETTING_LINE_RE, isSecretSetting);
 
+const COMMENT_LINE_RE = /^[\p{White_Space}\uFEFF]*#/u;
+
 // The secrets of a file, each run of joined lines read as one text.
 const findLineSecrets = (
   lines: readonly string[],
@@ -2205,8 +2516,13 @@ const findLineSecrets = (
     const runLines = run.map((index) => lines[index]);
     const isInstruction = starts.has(run[0]);
 
+    const comment = COMMENT_LINE_RE.test(runLines[0])
+      ? findCommentSecrets(runLines[0], { escapeCharacter })
+      : [];
+
     return moveToFile(
       [
+        ...comment,
         ...findRunSecrets(runLines, {
           escapeCharacter,
           facts: facts.get(run[0] + 1),
@@ -2300,6 +2616,50 @@ const findHeredocs = (
     });
   });
 
+// A key without a value on its line, as in YAML and JSON.
+const OPEN_KEY_RE =
+  /^(?<lead>[ \t{[,-]*)(?<quote>["']?)(?<key>\w[\w.-]*)["']?[ \t]*:(?:[ \t]+#.*)?$/u;
+
+const LIST_ITEM_RE = /^-(?:[ \t]|$)/u;
+
+/** The lines below a secret key that hold its value: those of a list or a mapping. */
+export const findOpenKeySecrets = (lines: readonly string[]): Span[] => {
+  const spans: Span[] = [];
+  let lineStart = 0;
+  let keyColumn: number | undefined;
+  let isNext = false;
+
+  for (const line of lines) {
+    const text = line.trim();
+    const indent = line.length - line.trimStart().length;
+
+    // A list may stand as far left as its key.
+    const depth = LIST_ITEM_RE.test(text) ? indent + 1 : indent;
+    const isBelowKey = keyColumn !== undefined && depth > keyColumn;
+
+    if (text !== "" && (isNext || isBelowKey)) {
+      const start = lineStart + indent;
+
+      spans.push({ end: start + text.length, start });
+      isNext = false;
+    } else if (text !== "") {
+      const {
+        key = "",
+        lead = "",
+        quote,
+      } = OPEN_KEY_RE.exec(line.trimEnd())?.groups ?? {};
+
+      keyColumn = looksSecret(key) ? lead.length : undefined;
+      // JSON gives a line break and the blanks behind it no meaning.
+      isNext = keyColumn !== undefined && quote !== "";
+    }
+
+    lineStart += line.length + "\n".length;
+  }
+
+  return spans;
+};
+
 // A heredoc holds a script of its own, whose strings can span lines and whose
 // lines go on after a backslash, whatever the `escape` directive says.
 const findHeredocSecrets = (
@@ -2307,12 +2667,14 @@ const findHeredocSecrets = (
   lineStarts: readonly number[],
   instructions: readonly DockerfileInstruction[]
 ): Span[] =>
-  findHeredocs(lines, instructions).flatMap(({ end, start }) =>
-    moveSpans(
-      findLongCommandSecrets(lines.slice(start, end).join("\n")),
+  findHeredocs(lines, instructions).flatMap(({ end, start }) => {
+    const body = lines.slice(start, end);
+
+    return moveSpans(
+      [...findLongCommandSecrets(body.join("\n")), ...findOpenKeySecrets(body)],
       lineStarts[start]
-    )
-  );
+    );
+  });
 
 /** The secrets of a file by their place in it, without those of a YAML block. */
 export const findFileSecrets = (
@@ -2335,12 +2697,22 @@ export const findFileSecrets = (
  */
 export const findDockerfileSecrets = (lines: readonly string[]): Span[] => {
   const escapeCharacter = escapeCharacterOf(lines);
+  const text = lines.join("\n");
+  const lineStarts = findLineStarts(lines);
 
-  return findFileSecrets(
+  const secrets = findFileSecrets(
     lines,
-    readKnownInstructions(lines.join("\n"), escapeCharacter),
+    readKnownInstructions(text, escapeCharacter),
     escapeCharacter
   );
+
+  const comments = lines.flatMap((line, index) =>
+    COMMENT_LINE_RE.test(line)
+      ? [{ end: lineStarts[index] + line.length, start: lineStarts[index] }]
+      : []
+  );
+
+  return [...secrets, ...findRepeatedSecrets(text, comments, secrets)];
 };
 
 /**

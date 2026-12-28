@@ -130,7 +130,8 @@ const readValue = (text: string, from: number, ends: RegExp): PairValue => {
   };
 };
 
-const findPairs = (text: string): SecretPlace[] => {
+/** The secrets of a text that stand behind a name, as in `Server=db;Password=...`. */
+export const findPairs = (text: string): SecretPlace[] => {
   const places: SecretPlace[] = [];
   let readTo = 0;
 
