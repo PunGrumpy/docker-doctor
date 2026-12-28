@@ -225,18 +225,24 @@ const commandWords = (inst: DockerfileInstruction): string[][] =>
     ...words,
   ]);
 
+// A `#` behind a blank that no shell splits at, such as a no-break space.
+const ODD_HASH_RE = /[^\S \t\n]#/u;
+
 // Whether the RUN is a pip install of something other than pip's own tooling.
 // Only that fills the cached layer a later `pip install .` reuses: an upgrade
-// of pip installs no dependency, and `npm ci` caches nothing for Python.
+// of pip installs no dependency, and `npm ci` caches nothing for Python. A `pip3`
+// with its path counts as none, and neither does one behind an odd `#`: nobody
+// knows what it installed, and it would silence the install behind the copy.
 const installsPipDependencies = (inst: DockerfileInstruction): boolean =>
   shellCommands(inst).some(
     (command) =>
       PIP_INSTALL_RE.test(command) &&
       !installsOnlyPipTooling(pipInstallWords(command))
   ) ||
-  commandWords(inst)
-    .map(pip3InstallWords)
-    .some((words) => words !== undefined && !installsOnlyPipTooling(words));
+  (!ODD_HASH_RE.test(runText(inst)) &&
+    runCommandWords(inst)
+      .map(pip3InstallWords)
+      .some((words) => words !== undefined && !installsOnlyPipTooling(words)));
 
 // The paths that a COPY or an ADD takes out of the build context, as BuildKit
 // reads them: from the root of the context, whatever `./`, `/` or `../` stands in
@@ -293,19 +299,29 @@ const copiesOf = (
 const refetchesPackages = (
   inst: DockerfileInstruction,
   dependenciesInstalled: boolean
-): boolean =>
-  shellCommands(inst).some(
-    (command) =>
-      matchedInstallCommands(command).length > 0 &&
-      !isOfflineText(command) &&
-      !installsOnlyTheProject(pipInstallWords(command), dependenciesInstalled)
-  ) ||
-  commandWords(inst).some(
-    (words) =>
-      startsWithInstall(words) &&
-      !isOffline(words) &&
-      !installsOnlyTheProject(pip3InstallWords(words), dependenciesInstalled)
+): boolean => {
+  // An earlier install may have left out the dependencies, as `--no-deps` does, so
+  // it silences no command that has a comment.
+  const written = new Set(splitAtSeparators(runText(inst)));
+
+  return (
+    shellCommands(inst).some(
+      (command) =>
+        matchedInstallCommands(command).length > 0 &&
+        !isOfflineText(command) &&
+        !installsOnlyTheProject(
+          pipInstallWords(command),
+          dependenciesInstalled && written.has(command)
+        )
+    ) ||
+    commandWords(inst).some(
+      (words) =>
+        startsWithInstall(words) &&
+        !isOffline(words) &&
+        !installsOnlyTheProject(pip3InstallWords(words), dependenciesInstalled)
+    )
   );
+};
 
 const BUILD_TOOLS = new Set(["make", "cmake"]);
 

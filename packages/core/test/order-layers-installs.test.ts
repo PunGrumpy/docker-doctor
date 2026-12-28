@@ -100,10 +100,62 @@ describe("order-layers: install commands after COPY . .", () => {
     expect(report(run, "COPY . .", "RUN pip install .")).toEqual([]);
   });
 
-  test("an install with its path counts as one before the copy", () => {
+  // Nobody knows whether an install by path put the dependencies in place, so the
+  // install behind the copy is reported.
+  test.each([
+    "/usr/bin/pip3 install --no-deps .",
+    "/usr/local/bin/pip3 install --no-deps /tmp/tool.whl",
+    "/usr/local/bin/pip3 install poetry",
+    "/usr/bin/pip3 install flask",
+  ])("RUN %s before the copy hides no install behind it", (run) => {
+    for (const install of ["pip install .", "pip3 install ."]) {
+      const reports = report(`RUN ${run}`, "COPY . .", `RUN ${install}`);
+
+      expect(reports.map(({ line }) => line)).toEqual([4]);
+    }
+  });
+
+  // Only pip has an install that an earlier one can hide.
+  test.each([
+    ["npm ci", "npm ci"],
+    ["npm install", "npm i"],
+    ["yarn install", "yarn"],
+    ["pnpm install", "pnpm install"],
+    ["bun install", "bun install"],
+    ["go mod download", "go mod download"],
+    ["bundle install", "bundle install"],
+    ["cargo fetch", "cargo fetch"],
+  ])("RUN %s before the copy hides no install behind it", (first, second) => {
+    for (const folder of ["", "/usr/local/bin/"]) {
+      expect(
+        report(`RUN ${folder}${first}`, "COPY . .", `RUN ${second}`)
+      ).toHaveLength(1);
+    }
+  });
+
+  // The first install may have left the dependencies out, so a note keeps the
+  // finding, as an install by path does.
+  test.each([
+    "pip install --no-deps /tmp/tool.whl",
+    "/usr/bin/pip install --no-deps .",
+    "./pip install --no-deps .",
+  ])("RUN %s before the copy hides no install with a note", (run) => {
     expect(
-      report("RUN /usr/bin/pip3 install flask", "COPY . .", "RUN pip install .")
+      report(`RUN ${run}`, "COPY . .", "RUN pip install . # the app")
+    ).toHaveLength(1);
+    expect(
+      report(`RUN ${run}`, "COPY . .", "RUN pip install . && true # the app")
     ).toEqual([]);
+  });
+
+  test("an install behind an odd blank and a # hides none behind the copy", () => {
+    expect(
+      report(
+        "RUN echo x\u00A0#1 && pip3 install --no-deps /tmp/tool.whl",
+        "COPY . .",
+        "RUN pip3 install ."
+      )
+    ).toHaveLength(1);
   });
 
   test("a note behind a command is no part of it", () => {
