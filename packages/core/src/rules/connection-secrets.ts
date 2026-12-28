@@ -275,12 +275,13 @@ interface GoPassword extends SecretPlace {
 // Behind an empty password or a usual network, a comma starts the next string instead:
 // `root:@tcp(a)/app,ro@tcp(b)/app`.
 const findGoPasswords = (text: string): GoPassword[] => {
-  const users = findMatches(text, USER_RE);
+  const addresses = findGoAddresses(text);
+  const users = addresses.length === 0 ? [] : findMatches(text, USER_RE);
   const passwords: GoPassword[] = [];
   let next = 0;
   let readTo = 0;
 
-  for (const address of findGoAddresses(text)) {
+  for (const address of addresses) {
     while (next < users.length && users[next].index < readTo) {
       next += 1;
     }
