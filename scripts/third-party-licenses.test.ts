@@ -8,6 +8,7 @@ import {
   buildCli,
   bundledPackages,
   packageDirectory,
+  renderNotices,
 } from "./sync-third-party-licenses";
 
 describe("the CLI's third-party licence notices", () => {
@@ -46,6 +47,16 @@ describe("the CLI's third-party licence notices", () => {
   test("the published package includes the notices file", () => {
     expect(cliManifest.files).toContain("THIRD-PARTY-LICENSES.md");
   });
+});
+
+test("a licence with a code block in it stays in its own", () => {
+  const licenseText = "Use it so:\n\n````sh\nnpm test\n````";
+
+  const notices = renderNotices([
+    { license: "MIT", licenseText, name: "example", version: "1.2.3" },
+  ]);
+
+  expect(notices).toEndWith(`\n\`\`\`\`\`text\n${licenseText}\n\`\`\`\`\`\n`);
 });
 
 test("a scoped package keeps both segments of its name", () => {

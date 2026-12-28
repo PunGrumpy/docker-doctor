@@ -813,12 +813,14 @@ describe("every workflow and the action", () => {
     "npm create foo@1.2.3 -- --template bar",
     "VERSION=1.2.3\nnpx foo@$VERSION",
     `export VERSION="1.2.3"\nnpx "foo@\${VERSION}"`,
+    "declare VERSION=1.2.3\nnpx foo@$VERSION",
     'tool=foo@1.2.3\nnpx "$tool"',
     'VERSION=1.2.3\ntool="foo@$VERSION"\nnpx "$tool"',
     "for v in 1.2.3 2.0.0; do npx foo@$v; done",
     'tarball="$(npm pack | tail -n1)"\nnpm install -g "$tarball"',
     'tarball="$(npm pack)"\nnpm install -g "./$tarball"',
     'npm install -g "$(npm pack)"',
+    'npm install -g "$(basename "$(npm pack)")"',
     "file=$(npm pack --pack-destination dist)\nnpm install $file",
     'npm install -g "$GITHUB_WORKSPACE/pkg"',
   ])("%j is an exact version", (command) => {
@@ -903,6 +905,7 @@ describe("every workflow and the action", () => {
     ["VERSION=$VERSION\nnpx foo@$VERSION", "foo@$VERSION"],
     [`npx foo@\${VERSION:-latest}`, `foo@\${VERSION:-latest}`],
     ["tool=foo@$VERSION\nnpx $tool", "$tool"],
+    ["tool=foo\nnpx $tool@$VERSION", "$tool@$VERSION"],
     ["npx $VERSION/foo@latest", "$VERSION/foo@latest"],
   ])("%j says how to fix the variable", (command, spec) => {
     const [problem, ...others] = versionProblems("a.yml", runs(command));
