@@ -1,5 +1,9 @@
 import { parseCopyArgs } from "../parsers/add-args";
+import { collectStages, shippedStages } from "../parsers/build-stages";
+import type { BuildStage } from "../parsers/build-stages";
+import { splitBuilderFlags } from "../parsers/builder-flags";
 import { splitBuildKitWords } from "../parsers/buildkit-words";
+import { DEFAULT_ESCAPE } from "../parsers/dockerfile-directives";
 import { parseExecForm } from "../parsers/exec-form";
 import {
   collectGlobalArgDefaults,
@@ -7,6 +11,7 @@ import {
   parseFromArgs,
   resolveFromVariables,
 } from "../parsers/image-ref";
+import { toTriggerInstruction } from "../parsers/onbuild-trigger";
 import { stringCommands } from "../parsers/printed-commands";
 import {
   baseName,
@@ -32,13 +37,98 @@ import {
   readPackageCommands,
 } from "./package-managers";
 import type { PackageCommand } from "./package-managers";
+import { readCopySource, readMountSource } from "./security";
 
 const BEST_PRACTICES = "Best Practices" satisfies RuleCategory;
+
+// What the COPY or the RUN takes files from.
+const fileSources = (inst: DockerfileInstruction): (string | undefined)[] => {
+  const { args, heredocHeader, instruction } =
+    toTriggerInstruction(inst) ?? inst;
+
+  const header = heredocHeader ?? args;
+
+  if (instruction === "COPY") {
+    return [readCopySource(header)];
+  }
+
+  return instruction === "RUN"
+    ? splitBuilderFlags(header, DEFAULT_ESCAPE).flags.map(readMountSource)
+    : [];
+};
+
+// Whether the last stage takes in every other one, through a FROM or a `from=`.
+// Any stage that it leaves alone is there for a build with a `--target`.
+const usesEveryStage = (stages: BuildStage[]): boolean => {
+  const byName = new Map(stages.map(({ name }, index) => [name, index]));
+  const used = new Set([stages.length - 1]);
+
+  for (const index of used) {
+    const { instructions, parent } = stages[index];
+
+    const sources = instructions.flatMap(fileSources);
+
+    for (const next of [
+      parent,
+      ...sources.map((name) =>
+        hasText(name) ? (byName.get(name.toLowerCase()) ?? Number(name)) : -1
+      ),
+    ]) {
+      if (stages[next] !== undefined) {
+        used.add(next);
+      }
+    }
+  }
+
+  return used.size === stages.length;
+};
+
+const hasRepeatedName = (stages: BuildStage[]): boolean => {
+  const names = stages.flatMap(({ name }) => name ?? []);
+
+  return new Set(names).size < names.length;
+};
+
+const SERVICE_KEYWORDS = new Set(["CMD", "ENTRYPOINT", "EXPOSE"]);
+
+const HEALTHCHECK_TRIGGER_RE = /^healthcheck\b/iu;
+
+// A build argument can name a stage of the file.
+const hasVariableBase = ({ from }: BuildStage): boolean =>
+  parseFromArgs(from.args).base?.includes("$") === true;
+
+// Whether the image of the only build of the file starts a service, and each
+// HEALTHCHECK stands in a stage that this image does not build on.
+const leavesOutHealthcheck = (
+  instructions: DockerfileInstruction[]
+): boolean => {
+  const stages = collectStages(instructions);
+
+  if (
+    stages.length === 0 ||
+    stages.some(hasVariableBase) ||
+    hasRepeatedName(stages) ||
+    !usesEveryStage(stages)
+  ) {
+    return false;
+  }
+
+  const shipped = shippedStages(stages).flatMap((stage) => stage.instructions);
+
+  return (
+    shipped.some(({ instruction }) => SERVICE_KEYWORDS.has(instruction)) &&
+    !shipped.some(
+      ({ args, instruction }) =>
+        instruction === "HEALTHCHECK" ||
+        (instruction === "ONBUILD" && HEALTHCHECK_TRIGGER_RE.test(args))
+    )
+  );
+};
 
 export const requireHealthcheck: DockerfileRule = {
   anchor: "file",
   category: BEST_PRACTICES,
-  check(instructions, file) {
+  check(instructions, file, context) {
     const hasHealthcheck = instructions.some(
       (inst) => inst.instruction === "HEALTHCHECK"
     );
@@ -57,6 +147,24 @@ export const requireHealthcheck: DockerfileRule = {
           this.key,
           this.defaultSeverity,
           "No HEALTHCHECK instruction found. Containers running services should expose healthchecks to enable auto-healing.",
+          this.help,
+          1
+        ),
+      ];
+    }
+
+    // A Compose service that writes its own Dockerfile may name a target.
+    if (
+      hasHealthcheck &&
+      context?.build === undefined &&
+      leavesOutHealthcheck(instructions)
+    ) {
+      return [
+        createDiagnostic(
+          file,
+          this.key,
+          this.defaultSeverity,
+          "The final image has no HEALTHCHECK, because the one in this file is in a stage that it does not build on. Containers running services should expose healthchecks to enable auto-healing.",
           this.help,
           1
         ),

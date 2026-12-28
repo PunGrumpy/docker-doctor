@@ -1,4 +1,7 @@
-import { resolveHostVariables } from "../parsers/compose-host-variables";
+import {
+  fillSplitDefaults,
+  resolveHostVariables,
+} from "../parsers/compose-host-variables";
 import {
   composeField,
   isComposeMapping,
@@ -147,7 +150,7 @@ export const volumeMount = (
   volume: ComposeValue | undefined
 ): VolumeMount | undefined => {
   if (isComposeString(volume)) {
-    const [source, target, mode] = splitVolumeSpec(volume);
+    const [source, target, mode] = splitVolumeSpec(fillSplitDefaults(volume));
 
     // A lone path is an anonymous volume at that target, not a bind mount.
     if (target === undefined) {

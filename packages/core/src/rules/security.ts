@@ -249,14 +249,14 @@ const COPY_FROM_FLAG = "--from=";
 const MOUNT_FLAG = "--mount=";
 const MOUNT_FROM_RE = /^from=(?<source>.*)$/isu;
 
-const readCopySource = (args: string): string | undefined =>
+export const readCopySource = (args: string): string | undefined =>
   parseCopyArgs(args)
     .flags.find((flag) => flag.startsWith(COPY_FROM_FLAG))
     ?.slice(COPY_FROM_FLAG.length);
 
 // The `from=` of a `--mount`. BuildKit reads the keys in any case, and the last
 // of two counts.
-const readMountSource = (flag: string): string | undefined => {
+export const readMountSource = (flag: string): string | undefined => {
   const fields = flag.startsWith(MOUNT_FLAG)
     ? flag.slice(MOUNT_FLAG.length).split(",")
     : [];

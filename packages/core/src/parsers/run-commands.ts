@@ -1,4 +1,5 @@
 import type { DockerfileInstruction } from "../types/index";
+import { withoutLineEnd } from "./dockerfile-directives";
 import { findHeredocOpeners, isHeredocEnd } from "./dockerfile-parser";
 import type { HeredocOpener } from "./dockerfile-parser";
 import { parseExecForm } from "./exec-form";
@@ -13,7 +14,7 @@ import type {
 import { splitShellCommands, splitShellWords } from "./shell-words";
 
 const ENV_ASSIGNMENT_WORD_RE = /^[A-Za-z_]\w*=/u;
-const SHELL_NAME_RE = /(?:^|\/)(?:ba|da|a|z|mk|k)?sh$/u;
+export const SHELL_NAME_RE = /(?:^|\/)(?:ba|da|a|z|mk|k)?sh$/u;
 const SHORT_OPTIONS_RE = /^[-+]\w/u;
 
 // Words that open a command without being the command. In POSIX grammar the
@@ -565,7 +566,9 @@ const heredocScript = (inst: DockerfileInstruction): string | null => {
     (line, index) => index >= start && isHeredocEnd(line, heredoc)
   );
 
-  const body = lines.slice(start, closer === -1 ? undefined : closer);
+  const body = lines
+    .slice(start, closer === -1 ? undefined : closer)
+    .map(withoutLineEnd);
 
   if (!runsHeredoc(header, openers, heredoc, body)) {
     return null;
