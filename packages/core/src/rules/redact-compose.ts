@@ -760,7 +760,10 @@ export const redactComposeLines = (lines: readonly string[]): string[] => {
 
   const values = findYamlSecrets(text);
   const secrets = [...values, ...findSecretsInComments(text, values)];
-  const rest = hideSpans(text, secrets).split("\n");
+
+  // Not what the comments hold. A part of a line that is hidden here changes how the
+  // rest of it reads, and the comments are no YAML.
+  const rest = hideSpans(text, values).split("\n");
 
   return maskLines(lines, [...secrets, ...findFileSecrets(rest)]);
 };
