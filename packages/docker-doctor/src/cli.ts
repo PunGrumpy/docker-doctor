@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
+import { format } from "node:util";
 
 import type {
   Diagnostic,
@@ -68,6 +69,14 @@ process.stdout.on("error", (error: NodeJS.ErrnoException) => {
   );
   process.exit(SCAN_FAILURE_EXIT_CODE);
 });
+
+// Once stdout is in use, console.log of Bun 1.3 drops what a full pipe does not
+// take, so a slow reader such as `less` missed findings without a word.
+if (process.versions.bun !== undefined) {
+  console.log = (...values: unknown[]): void => {
+    process.stdout.write(`${format(...values)}\n`);
+  };
+}
 
 // agent-install is only needed by `install` and the handoff, so a scan loads
 // it on demand rather than at startup.
