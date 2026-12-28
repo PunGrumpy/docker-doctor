@@ -7,6 +7,7 @@ import {
   redactSecretLines,
 } from "../../src/index";
 import type { FingerprintedDiagnostic } from "../../src/index";
+import { identityOf } from "../../src/rules/finding-identity";
 import { respellings } from "./respell";
 import type { FuzzInput, InputKind, Outcome, Scan } from "./scan";
 import { scan } from "./scan";
@@ -129,9 +130,10 @@ const checkFindings = (
   for (const finding of findings) {
     const { line, message, rule } = finding;
 
+    // Two texts that are hidden read the same, and they can be two findings.
     const key = isAboutFile(kind, rule)
       ? rule
-      : JSON.stringify([rule, line, message]);
+      : JSON.stringify([rule, line, identityOf(finding)]);
 
     const wrongLine = checkLine(finding, lines);
 
@@ -139,8 +141,7 @@ const checkFindings = (
       violations.push(wrongLine);
     }
 
-    // Two texts that are hidden read the same, so these can be two findings.
-    if (seen.has(key) && !message.includes("***")) {
+    if (seen.has(key)) {
       violations.push({
         detail: `line ${line} is reported twice: ${message}`,
         signature: `duplicate|${ruleName(rule)}`,

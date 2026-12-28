@@ -1,4 +1,5 @@
 import { ParseError } from "../errors";
+import { withoutMarks } from "../rules/finding-identity";
 import { quoteText } from "../rules/quote-text";
 import type {
   ComposeText,
@@ -175,7 +176,7 @@ export const refuseBrokenDockerfiles = (
         throw error instanceof ParseError
           ? new ParseError({
               file,
-              message: `The dockerfile_inline of ${quoteText(name)} cannot be read, counting its lines from 1. ${error.message}`,
+              message: `The dockerfile_inline of ${withoutMarks(quoteText(name))} cannot be read, counting its lines from 1. ${error.message}`,
             })
           : error;
       }

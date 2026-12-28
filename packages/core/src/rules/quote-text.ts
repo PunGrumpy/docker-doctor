@@ -1,5 +1,6 @@
 import { includesText } from "../text";
 import { isPairName } from "./connection-secrets";
+import { MARK_SIGN, markHidden } from "./finding-identity";
 import {
   findInstructionSecrets,
   findNamedValues,
@@ -211,7 +212,11 @@ const show = (text: string, find: FindSecrets): string => {
     ["", GAP].map((gap) => masked.replaceAll(HIDDEN_CHARS_RE, gap))
   );
 
-  return holdsCutUser(text) || [...readings].some(isUnsure) ? REDACTED : masked;
+  return text.includes(MARK_SIGN) ||
+    holdsCutUser(text) ||
+    [...readings].some(isUnsure)
+    ? REDACTED
+    : masked;
 };
 
 // What a text holds when it is read without its hidden characters.
@@ -255,12 +260,7 @@ const isPlainWord = (text: string): boolean =>
 // Many rules quote the same name.
 const masks = new Map<string, string>();
 
-/**
- * A text of the scanned file as a message or a hint may show it. These leave the
- * machine in the JSON report, a pull request comment or a prompt, so each text goes
- * through here, or through one of the functions below.
- */
-export const showText = (text: string): string => {
+const mask = (text: string): string => {
   if (isPlainWord(text)) {
     return text;
   }
@@ -272,21 +272,30 @@ export const showText = (text: string): string => {
   return masked;
 };
 
+/**
+ * A text of the scanned file as a message or a hint may show it. These leave the
+ * machine in the JSON report, a pull request comment or a prompt, so each text goes
+ * through here, or through one of the functions below. Behind a text that is hidden
+ * stands a mark, which `createDiagnostic` takes out.
+ */
+export const showText = (text: string): string => markHidden(mask(text), text);
+
 /** The same in quotes. */
 export const quoteText = (text: string): string => `'${showText(text)}'`;
 
-const HIDDEN = `'${REDACTED}'`;
+const quoteIf = (isShown: boolean, text: string): string =>
+  isShown ? quoteText(text) : `'${markHidden(REDACTED, text)}'`;
 
 // A part of a text has lost what stood in front of it, so it shows no more than that
 // text shows of it.
 const isShownIn = (whole: string, part: string): boolean =>
-  whole === part || includesText(showText(whole), showText(part));
+  whole === part || includesText(mask(whole), mask(part));
 
 /** The same for a part of a text, as `text` says it, such as one word of `FROM`. */
 export const quotePart = (part: string, whole: string, text = part): string =>
-  isShownIn(whole, part) ? quoteText(text) : HIDDEN;
+  quoteIf(isShownIn(whole, part), text);
 
-const isPlain = (text: string): boolean => showText(text) === text;
+const isPlain = (text: string): boolean => mask(text) === text;
 
 const OPEN_SETTING_RE = /[=:]$/u;
 const ABSOLUTE_RE = /^\/(?!\/)/u;
@@ -297,9 +306,11 @@ const ABSOLUTE_RE = /^\/(?!\/)/u;
  */
 export const quoteBehind = (before: string, text: string): string => {
   const isApart = ABSOLUTE_RE.test(text) && !OPEN_SETTING_RE.test(before);
-  const isShown = isApart || isShownIn(`${before}:${text}`, text);
 
-  return isPlain(before) && isShown ? quoteText(text) : HIDDEN;
+  return quoteIf(
+    isPlain(before) && (isApart || isShownIn(`${before}:${text}`, text)),
+    text
+  );
 };
 
 const NAME_RE = /[\w.-]+/gu;
@@ -313,11 +324,12 @@ export const quoteResolved = (
   resolved: string,
   whole = written
 ): string =>
-  isShownIn(whole, written) &&
-  isPlain(written) &&
-  !(written.match(NAME_RE) ?? []).some(looksSecret)
-    ? quoteText(resolved)
-    : HIDDEN;
+  quoteIf(
+    isShownIn(whole, written) &&
+      isPlain(written) &&
+      !(written.match(NAME_RE) ?? []).some(looksSecret),
+    resolved
+  );
 
 const findCommandSecrets: FindSecrets = (command) => [
   ...findInstructionSecrets(command, "\\"),
@@ -326,7 +338,7 @@ const findCommandSecrets: FindSecrets = (command) => [
 
 /** The same for the command of an instruction. */
 export const quoteCommand = (command: string): string =>
-  `'${show(command, findCommandSecrets)}'`;
+  `'${markHidden(show(command, findCommandSecrets), command)}'`;
 
 /** The same for the reason of an ignore comment. */
 export const showReason = (reason: string): string => show(reason, findSecrets);

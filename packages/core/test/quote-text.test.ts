@@ -1,17 +1,30 @@
 import { describe, expect, test } from "bun:test";
 
+import { withoutMarks } from "../src/rules/finding-identity";
 import {
-  quoteBehind,
-  quoteCommand,
-  quotePart,
-  quoteResolved,
+  quoteBehind as markBehind,
+  quoteCommand as markCommand,
+  quotePart as markPart,
+  quoteResolved as markResolved,
   showNames,
   showReason,
-  showText,
+  showText as markText,
 } from "../src/rules/quote-text";
 import { leastCpuMilliseconds } from "./cpu-time";
 
 const FAKE_VALUE = "Fk3v4lu3Zq9";
+
+// What is left of a text in the message of a finding.
+const inMessage =
+  <Texts extends string[]>(quote: (...texts: Texts) => string) =>
+  (...texts: Texts): string =>
+    withoutMarks(quote(...texts));
+
+const quoteBehind = inMessage(markBehind);
+const quoteCommand = inMessage(markCommand);
+const quotePart = inMessage(markPart);
+const quoteResolved = inMessage(markResolved);
+const showText = inMessage(markText);
 
 // Each `·` is where a password goes.
 const fill = (text: string): string => text.replaceAll("·", FAKE_VALUE);
@@ -62,6 +75,8 @@ describe("a text of the file in a message", () => {
     "ALTER USER a IDENTIFIED BY '·'",
     "$Fk3v4lu3Zq9Password ·",
     "x\u200Bpassword ·",
+    // What looks like the mark behind a hidden text.
+    "a\uFFFF1\uFFFF",
   ])("is hidden as a whole when it is %s", (text) => {
     expect(showText(fill(text))).toBe("***");
   });

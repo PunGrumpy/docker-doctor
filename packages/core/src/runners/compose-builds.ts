@@ -25,6 +25,12 @@ import { builtImageTest, oneShotTest } from "../rules/compose";
 import type { ComposeUnit } from "../rules/compose-services";
 import { startedContainers } from "../rules/compose-services";
 import { readServiceUser } from "../rules/compose-user";
+import {
+  copyFinding,
+  identityOf,
+  withIdentity,
+  withoutMarks,
+} from "../rules/finding-identity";
 import { allDockerfileRules, findRule } from "../rules/index";
 import { quoteText } from "../rules/quote-text";
 import { looksSecret } from "../rules/redact-secrets";
@@ -302,12 +308,13 @@ const placeDiagnostic = (
   file: string,
   place: ComposeText | undefined,
   shift: number | undefined
-): Diagnostic => ({
-  ...diag,
-  file,
-  // A rule about the whole file can point at line 1.
-  line: shift === undefined ? place?.line : Math.max(diag.line ?? 0, shift + 1),
-});
+): Diagnostic =>
+  copyFinding(diag, {
+    file,
+    // A rule about the whole file can point at line 1.
+    line:
+      shift === undefined ? place?.line : Math.max(diag.line ?? 0, shift + 1),
+  });
 
 /**
  * Judges each `dockerfile_inline` of a project with every Dockerfile rule, as
@@ -438,12 +445,18 @@ const nameBuild = (
   const targetNote =
     target === undefined ? "" : `, whose target is ${quoteText(target)}`;
 
-  return diag.message.includes(service)
-    ? diag
-    : {
-        ...diag,
-        message: `${diag.message} This is the build of ${service}${targetNote}.`,
-      };
+  const said = identityOf(diag);
+
+  if (said.includes(service)) {
+    return diag;
+  }
+
+  const note = ` This is the build of ${service}${targetNote}.`;
+
+  return withIdentity(
+    { ...diag, message: diag.message + withoutMarks(note) },
+    said + note
+  );
 };
 
 const lengthOf = (instructions: readonly DockerfileInstruction[]): number =>

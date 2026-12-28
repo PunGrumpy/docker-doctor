@@ -1,4 +1,5 @@
 import type { Diagnostic, DiagnosticSeverity } from "../types/index";
+import { withIdentity, withoutMarks } from "./finding-identity";
 import { quoteCommand } from "./quote-text";
 import { redactSecrets } from "./redact-secrets";
 
@@ -13,14 +14,18 @@ export const createDiagnostic = (
   message: string,
   help: string,
   line?: number
-): Diagnostic => ({
-  file,
-  help: redactSecrets(help),
-  line,
-  message: redactSecrets(message),
-  rule: ruleKey,
-  severity,
-});
+): Diagnostic =>
+  withIdentity(
+    {
+      file,
+      help: redactSecrets(withoutMarks(help)),
+      line,
+      message: redactSecrets(withoutMarks(message)),
+      rule: ruleKey,
+      severity,
+    },
+    message
+  );
 
 interface QuotedCommand {
   after: string;
@@ -40,7 +45,14 @@ export const createCommandDiagnostic = (
   { after, before, command }: QuotedCommand,
   help: string,
   line?: number
-): Diagnostic => ({
-  ...createDiagnostic(file, ruleKey, severity, before, help, line),
-  message: `${before} ${quoteCommand(command)}${redactSecrets(after)}`,
-});
+): Diagnostic => {
+  const message = `${before} ${quoteCommand(command)}${redactSecrets(after)}`;
+
+  return withIdentity(
+    {
+      ...createDiagnostic(file, ruleKey, severity, before, help, line),
+      message: withoutMarks(message),
+    },
+    message
+  );
+};
