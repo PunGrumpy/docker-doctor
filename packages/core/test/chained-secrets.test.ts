@@ -94,6 +94,14 @@ const DOCKERFILES: readonly (readonly [route: string, content: string])[] = [
     `ARG BASE=acme/${VAR}{DB_PASSWORD:-~}\nFROM ${VAR}{BASE:-a}\nUSER 1`,
   ],
   [
+    "a default without a colon",
+    `FROM a:1\nARG U=0:${VAR}{DB_PASSWORD-~}\nUSER $U`,
+  ],
+  [
+    "the second secret of one line",
+    "FROM a:1\nENV API_TOKEN=x DB_PASSWORD=~\nARG U=0:$DB_PASSWORD\nUSER $U",
+  ],
+  [
     "a required variable",
     `FROM a:1\nARG DB_PASSWORD=~\nARG U=0:${VAR}{DB_PASSWORD:?no}\nUSER ${VAR}{U:?no}`,
   ],
