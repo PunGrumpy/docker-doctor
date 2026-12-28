@@ -26,8 +26,12 @@ const quotePart = inMessage(markPart);
 const quoteResolved = inMessage(markResolved);
 const showText = inMessage(markText);
 
-// Each `·` is where a password goes.
-const fill = (text: string): string => text.replaceAll("·", FAKE_VALUE);
+// Nothing but the text around it says that this one is a password.
+const PLAIN_VALUE = ["plain", "word"].join("");
+
+// Each `·` is where a password goes, and each `~` is where one of small letters goes.
+const fill = (text: string): string =>
+  text.replaceAll("·", FAKE_VALUE).replaceAll("~", PLAIN_VALUE);
 
 describe("a text of the file in a message", () => {
   test.each([
@@ -54,6 +58,8 @@ describe("a text of the file in a message", () => {
     ["https://me:·@h.test/a", "https://***@h.test/a"],
     ["Server=db;Pwd=·;", "Server=db;Pwd=***;"],
     ["API_TOKEN:·", "API_TOKEN:***"],
+    ["DB_PASSWORD=two;~", "DB_PASSWORD=***"],
+    ["https://h.test/a?page=2 two", "https://h.test/a?*** two"],
     [`\${DB_PASSWORD:-·}`, `\${DB_PASSWORD:***`],
     ["pass\u200Bword ·", "pass\u200Bword ***"],
     ["postgres://$USER:$PASSWORD@db:5432/app", "postgres://***@db:5432/app"],
@@ -75,6 +81,9 @@ describe("a text of the file in a message", () => {
     "ALTER USER a IDENTIFIED BY '·'",
     "$Fk3v4lu3Zq9Password ·",
     "x\u200Bpassword ·",
+    "DB_PASSWORD=two, ~",
+    "DB_PASSWORD=$~",
+    `DB_PASSWORD=\${~}`,
     // What looks like the mark behind a hidden text.
     "a\uFFFF1\uFFFF",
   ])("is hidden as a whole when it is %s", (text) => {
@@ -116,9 +125,21 @@ describe("a command in a message", () => {
       "curl https:/\u0000/h.test/?***",
     ],
     ["login --password-stdin && npm ci", "login --password-stdin && npm ci"],
+    ["API_TOKEN=· npm ci", "API_TOKEN=*** npm ci"],
+    ["API_TOKEN=$TOKEN npm ci", "API_TOKEN=$TOKEN npm ci"],
     [
       "echo $TOKEN | docker login --password-stdin",
       "echo $TOKEN | docker login --password-stdin",
+    ],
+    ["sh -c 'API_TOKEN=· npm ci'", "sh -c 'API_TOKEN=*** npm ci'"],
+    ["npm ci --x 'API_TOKEN=·'", "npm ci --x 'API_TOKEN=***"],
+    [
+      String.raw`sh -c "npm ci --x \"API_TOKEN=·\""`,
+      String.raw`sh -c "npm ci --x \"API_TOKEN=***`,
+    ],
+    [
+      String.raw`sh -c "npm ci --x \"API_TOKEN=$TOKEN\""`,
+      String.raw`sh -c "npm ci --x \"API_TOKEN=$TOKEN\""`,
     ],
   ])("keeps what is no password in %s", (command, shown) => {
     expect(quoteCommand(fill(command))).toBe(`'${shown}'`);
@@ -132,6 +153,13 @@ describe("a command in a message", () => {
     "useradd -p · me",
     "echo requirepass · >> redis.conf",
     "printf 'DB_PASSWORD=%s' · > .env",
+    "DB_PASSWORD='$~' npm ci",
+    "npm ci --x 'DB_PASSWORD=two ~'",
+    "npm ci --x 'API_TOKEN=·' 'DB_PASSWORD=two ~'",
+    "npm ci --x 'DSN=Server=db;Pwd=two;~'",
+    `sh -c "npm ci --x 'DB_PASSWORD=two ~'"`,
+    String.raw`sh -c "npm ci --x \"DB_PASSWORD=two ~\""`,
+    `sh -c 'npm ci --x "DB_PASSWORD=two ~"'`,
   ])("is hidden as a whole when it is %s", (command) => {
     expect(quoteCommand(fill(command))).toBe("'***'");
   });
@@ -144,6 +172,11 @@ describe("an ignore comment in the report", () => {
     ["the token is ·", "***"],
     ["needs DB_PASSWORD ·", "***"],
     ["app --password ab ·", "***"],
+    ["API_TOKEN=two ~", "***"],
+    ["API_TOKEN=two;~", "***"],
+    ["API_TOKEN=$~", "***"],
+    ["API_TOKEN=$TOKEN", "API_TOKEN=$TOKEN"],
+    ["https://h.test/a?token=two ~", "***"],
   ])("has the reason %s", (reason, shown) => {
     expect(showReason(fill(reason))).toBe(shown);
   });
@@ -152,6 +185,7 @@ describe("an ignore comment in the report", () => {
     ["no-such-rule, x", "no-such-rule, x"],
     ["--password,·", "--password,***"],
     ["DB_PASSWORD ·", "***"],
+    ["DB_PASSWORD=two, ~", "***"],
   ])("has the names %s", (names, shown) => {
     expect(showNames(fill(names))).toBe(shown);
   });

@@ -5,11 +5,13 @@ import { runHarness } from "./harness";
 import { checkInput, checkLeaks, checkMessages } from "./oracle";
 import type { Outcome } from "./scan";
 import { secretFileAt } from "./secret-lines";
+import { secretMessageAt } from "./secret-messages";
 import { keepExposedCanaries } from "./secrets";
 
 const SEED = 20_261_225;
 const INPUTS = 400;
 const SECRET_FILES = 1500;
+const SECRET_MESSAGES = 3000;
 const TIMEOUT_MS = 120_000;
 
 const crash = (): Outcome => ({
@@ -68,6 +70,18 @@ describe("every file keeps the invariants of a scan", () => {
       }).flat();
 
       expect(leaks).toEqual([]);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "no message prints a password in two parts or repeats a hidden one",
+    () => {
+      const faults = Array.from({ length: SECRET_MESSAGES }, (_, index) =>
+        checkMessages(secretMessageAt(SEED, index))
+      ).flat();
+
+      expect(faults).toEqual([]);
     },
     TIMEOUT_MS
   );

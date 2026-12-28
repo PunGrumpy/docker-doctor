@@ -388,16 +388,23 @@ export const checkLeaks = (
 
 /**
  * The outputs that leave the machine or that a program reads, and that print a planted
- * secret. The code frame is for the person who has the file.
+ * secret, and the findings that the report lists twice. The code frame is for the
+ * person who has the file.
  */
 export const checkMessages = (input: FuzzInput): Violation[] => {
   const outcome = scan(input);
 
-  return outcome.kind === "crash"
-    ? [describeCrash(input, outcome)]
-    : checkSecrets(input, outcome).filter(
-        ({ signature }) => !signature.endsWith("|frame")
-      );
+  if (outcome.kind === "crash") {
+    return [describeCrash(input, outcome)];
+  }
+
+  const shown = checkSecrets(input, outcome).filter(
+    ({ signature }) => !signature.endsWith("|frame")
+  );
+
+  return outcome.kind === "scan"
+    ? [...checkFindings(input, outcome.scan), ...shown]
+    : shown;
 };
 
 const checkDeterminism = (input: FuzzInput, { json }: Scan): Violation[] => {

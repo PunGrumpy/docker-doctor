@@ -37,7 +37,7 @@ import {
   readPackageCommands,
 } from "./package-managers";
 import type { PackageCommand } from "./package-managers";
-import { quoteText } from "./quote-text";
+import { quoteArguments, quoteText } from "./quote-text";
 import { readCopySource, readMountSource } from "./security";
 
 const BEST_PRACTICES = "Best Practices" satisfies RuleCategory;
@@ -260,7 +260,7 @@ export const preferCopyOverAdd: DockerfileRule = {
             {
               after: ". COPY is simpler and less prone to magic side effects.",
               before: "ADD instruction used for regular files:",
-              command: inst.heredocHeader ?? inst.args,
+              command: quoteArguments(inst.heredocHeader ?? inst.args),
             },
             this.help,
             inst.line

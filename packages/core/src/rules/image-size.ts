@@ -29,7 +29,12 @@ import {
 } from "./package-cache";
 import type { PackageCommand } from "./package-managers";
 import { pipCacheRuns } from "./pip-cache";
-import { quotePart, quoteResolved, quoteText } from "./quote-text";
+import {
+  quoteCommand,
+  quotePart,
+  quoteResolved,
+  quoteText,
+} from "./quote-text";
 
 const IMAGE_SIZE = "Image Size" satisfies RuleCategory;
 
@@ -251,7 +256,7 @@ export const avoidDevDependencies: DockerfileRule = {
               {
                 after: ` ${where} without omitting devDependencies.`,
                 before: "Running package install",
-                command: inst.heredocHeader ?? inst.args,
+                command: quoteCommand(inst.heredocHeader ?? inst.args),
               },
               this.help,
               inst.line

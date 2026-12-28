@@ -1,4 +1,9 @@
-import { includesText } from "../text";
+import { findQuotedCommands } from "../parsers/quoted-commands";
+import {
+  findCommandStringEnd,
+  findShellStrings,
+} from "../parsers/shell-strings";
+import { findMatches, includesText } from "../text";
 import { isPairName } from "./connection-secrets";
 import { MARK_SIGN, markHidden } from "./finding-identity";
 import {
@@ -8,6 +13,7 @@ import {
   findSettingValues,
   findSpacedSecrets,
   findTextSecrets,
+  hideSpans,
   looksSecret,
   maskSpans,
   moveSpans,
@@ -18,23 +24,25 @@ import { isMixed } from "./secret-keywords";
 
 // Controls and format characters (zero-width, bidi, tag characters) that are no
 // blanks. One of them can split the name in front of a secret, or part it from the
-// word before it. The three signs below count too, so no text can hold one.
+// word before it. The four signs below count too, so no text can hold one.
 const HIDDEN_CHARS_RE =
-  /(?:(?!\s)[\p{Cc}\p{Cf}\u{E0000}-\u{E007F}\uE000-\uE002])+/gu;
+  /(?:(?!\s)[\p{Cc}\p{Cf}\u{E0000}-\u{E007F}\uE000-\uE003])+/gu;
 
 export const withoutHiddenCharacters = (text: string): string =>
   text.replaceAll(HIDDEN_CHARS_RE, "");
 
-// They stand for a mask, a variable and hidden characters in a text that is judged.
+// They stand for a mask, a variable, hidden characters and a variable in small letters
+// in a text that is judged.
 const MASK = "\uE000";
 const VARIABLE = "\uE001";
 const GAP = "\uE002";
+const LOWER_VARIABLE = "\uE003";
 
 // `$NPM_TOKEN` names a secret that is not in the file. `$kR4t9` can be one that is.
-const REFERENCE_RES: readonly RegExp[] = [
-  /\$(?:[A-Z_][A-Z\d_]*|[a-z_]+)(?!\w)/gu,
-  /\$\{(?:[A-Z_][A-Z\d_]*|[a-z_]+)\}/gu,
-];
+const REFERENCE_RE = /\$(?:[A-Z_][A-Z\d_]*(?!\w)|\{[A-Z_][A-Z\d_]*\})/gu;
+
+// Behind the name of a secret, `$qwerty` can be one too.
+const LOWER_REFERENCE_RE = /\$(?:[a-z_]+(?!\w)|\{[a-z_]+\})/gu;
 
 const WORD_RE = /[\w.-]+/gu;
 
@@ -48,12 +56,23 @@ const HARMLESS_RES: readonly RegExp[] = [
   /["'`)\]}>]{0,3}\//uy,
   // The tag of an image such as `auth:1.2`.
   /:(?:latest|v?\d{1,2}(?:\.\d{1,3}){0,3})(?=$|@sha256:)/uy,
-  // A variable, or what is hidden already.
+  // The name goes on behind a hidden character.
+  /\uE002/uy,
+];
+
+// A variable, or what is hidden already. A password can have a blank or any sign in it,
+// so what stands behind a mask can be the rest of one.
+const HARMLESS_IN_TEXT_RES: readonly RegExp[] = [
+  ...HARMLESS_RES,
+  /["']?\s{0,9}[=:,]?\s{0,9}["']?(?:(?:basic|bearer|token)\s{1,9})?[\uE000\uE001][\s"'`,;)\]}>]*$/iuy,
+];
+
+// The shell says where a value ends, so more words can follow it.
+const HARMLESS_IN_COMMAND_RES: readonly RegExp[] = [
+  ...HARMLESS_RES,
   /["']?\s{0,9}[=:,]?\s{0,9}["']?(?:(?:basic|bearer|token)\s{1,9})?[\uE000\uE001]/iuy,
   // The end of a command, as in `echo "$A" | chpasswd && ls`.
   /["'`]{0,2}\)|[\s"'`)]*(?:&&|\|\||[;|])(?=\s)/uy,
-  // The name goes on behind a hidden character.
-  /\uE002/uy,
 ];
 
 // A mask ends where a word can end. More text right behind it can be the rest of the
@@ -73,13 +92,13 @@ const isNameAt = (text: string, name: string, end: number): boolean =>
   OTHER_NAME_RE.test(name) ||
   (isPairName(name) && matchesAt(PAIR_SIGN_RE, text, end));
 
-const holdsNamedText = (text: string): boolean => {
+const holdsNamedText = (text: string, harmless: readonly RegExp[]): boolean => {
   for (const { 0: name, index } of text.matchAll(WORD_RE)) {
     const end = index + name.length;
 
     if (
       isNameAt(text, name, end) &&
-      !HARMLESS_RES.some((regex) => matchesAt(regex, text, end))
+      !harmless.some((regex) => matchesAt(regex, text, end))
     ) {
       return true;
     }
@@ -87,6 +106,9 @@ const holdsNamedText = (text: string): boolean => {
 
   return false;
 };
+
+const holdsOpenName = (text: string): boolean =>
+  holdsNamedText(text, HARMLESS_IN_TEXT_RES);
 
 const LONG_WORD_RE = /(?<![A-Za-z\d]|sha256:)[A-Za-z\d]{16,}/gu;
 
@@ -168,7 +190,6 @@ const holdsAccount = (text: string): boolean =>
     .some((command) => PRINT_RE.test(command) && ACCOUNT_RE.test(command));
 
 const SIGNS: readonly ((text: string) => boolean)[] = [
-  holdsNamedText,
   holdsRandomWord,
   holdsAddress,
   holdsAccount,
@@ -179,15 +200,21 @@ const SIGNS: readonly ((text: string) => boolean)[] = [
   (text) => PASSWORD_COMMAND_RE.test(text),
 ];
 
+const withSigns = (text: string): string =>
+  text
+    .replaceAll(REDACTED, MASK)
+    .replaceAll(REFERENCE_RE, VARIABLE)
+    .replaceAll(LOWER_REFERENCE_RE, LOWER_VARIABLE);
+
 // Whether a text may hold a secret that no finder found.
-const isUnsure = (text: string): boolean => {
-  let bare = text.replaceAll(REDACTED, MASK);
+const isUnsure = (
+  text: string,
+  isNamed: (text: string) => boolean
+): boolean => {
+  const bare = withSigns(text);
+  const plain = bare.replaceAll(LOWER_VARIABLE, VARIABLE);
 
-  for (const reference of REFERENCE_RES) {
-    bare = bare.replaceAll(reference, VARIABLE);
-  }
-
-  return SIGNS.some((hasSign) => hasSign(bare));
+  return isNamed(bare) || SIGNS.some((hasSign) => hasSign(plain));
 };
 
 const URL_START_RE = /:\/\/[^/?#\s@]*[?#]/gu;
@@ -201,20 +228,39 @@ const holdsCutUser = (text: string): boolean =>
     return [...word.matchAll(URL_START_RE)].some(({ index }) => index < at);
   });
 
+const QUERY_NAME_RE = /[?&](?<name>[\w.-]+)=/gu;
+const QUERY_MASK_RE = /(?<=[?&])\*{3}/gu;
+
+// The mask of `?token=<value>` takes the name with it, and the name says that what
+// follows can be the rest of the value.
+const nameQueries = (masked: string, text: string): string =>
+  findMatches(withoutHiddenCharacters(text), QUERY_NAME_RE).some(({ groups }) =>
+    looksSecret(groups?.name ?? "")
+  )
+    ? masked.replaceAll(QUERY_MASK_RE, `token${REDACTED}`)
+    : masked;
+
+// A hidden character can split a name, or part it from the word before it.
+const readingsOf = (text: string): string[] => [
+  ...new Set(["", GAP].map((gap) => text.replaceAll(HIDDEN_CHARS_RE, gap))),
+];
+
 type FindSecrets = (text: string) => Span[];
 
 // The one place that decides what a text of the scanned file may show. It hides what
 // the finder names, and the whole text when what is left may still hold a secret.
-const show = (text: string, find: FindSecrets): string => {
+const show = (
+  text: string,
+  find: FindSecrets,
+  isNamed = holdsOpenName
+): string => {
   const masked = maskSpans(text, find(text));
 
-  const readings = new Set(
-    ["", GAP].map((gap) => masked.replaceAll(HIDDEN_CHARS_RE, gap))
-  );
+  const readings = readingsOf(nameQueries(masked, text));
 
   return text.includes(MARK_SIGN) ||
     holdsCutUser(text) ||
-    [...readings].some(isUnsure)
+    readings.some((reading) => isUnsure(reading, isNamed))
     ? REDACTED
     : masked;
 };
@@ -336,9 +382,80 @@ const findCommandSecrets: FindSecrets = (command) => [
   ...findSplitSecrets(command),
 ];
 
-/** The same for the command of an instruction. */
-export const quoteCommand = (command: string): string =>
-  `'${markHidden(show(command, findCommandSecrets), command)}'`;
+const SHELL_ARGUMENT_RE =
+  /\b(?:(?:[a-z]*sh|su)\s(?:[^\s"']{1,40}\s){0,4}-[a-z]*c|eval)\s+$/u;
+
+const SHELL_ARGUMENT_REACH = 200;
+const COMMAND_IN_STRING_RE = /\$\(|`/u;
+const NESTED_QUOTE_RE = /'(?:\\'|"'")'|\\["\\$`]/gu;
+const HIDDEN_RUN_RE = /\*+/gu;
+
+// A quote that one more level of quotes escapes, with the blanks that keep its place.
+const openNestedQuotes = (text: string): string =>
+  text.replaceAll(NESTED_QUOTE_RE, (mark) =>
+    (mark.startsWith("'") ? "'" : mark.slice(1)).padStart(mark.length)
+  );
+
+// Whether a name has more behind it than its value. In `text` each secret is masked at
+// its length.
+const isOpenText = (text: string): boolean =>
+  readingsOf(text.replaceAll(HIDDEN_RUN_RE, REDACTED)).some((reading) =>
+    holdsOpenName(withSigns(reading))
+  );
+
+// A shell does not say where a value inside of an argument in quotes ends, as in
+// `--set 'DB_PASSWORD=two words'`, so that is a text. The one of `sh -c` is a command.
+// `hidden` is the same command with each secret masked at its length.
+const holdsOpenArgument = (command: string, hidden: string): boolean =>
+  findQuotedCommands(command).some((part) => {
+    const inner = part.inner.map(({ end, start }) => ({
+      end: end - part.start,
+      start: start - part.start,
+    }));
+
+    const [text, masked] = [command, hidden].map((whole) =>
+      hideSpans(whole.slice(part.start, part.end), inner)
+    );
+
+    return findShellStrings(text, findCommandStringEnd).some(
+      ({ end, start }) => {
+        const from = Math.max(0, start - SHELL_ARGUMENT_REACH);
+        const shown = masked.slice(start + 1, end - 1);
+
+        if (SHELL_ARGUMENT_RE.test(text.slice(from, start))) {
+          return holdsOpenArgument(
+            openNestedQuotes(text.slice(start + 1, end - 1)),
+            openNestedQuotes(shown)
+          );
+        }
+
+        const [argument = ""] = shown.split(COMMAND_IN_STRING_RE, 1);
+
+        return isOpenText(argument);
+      }
+    );
+  });
+
+/** The same for the command of a `RUN`. */
+export const quoteCommand = (command: string): string => {
+  const secrets = findCommandSecrets(command);
+
+  // Few commands name a secret, so most have no argument to look at.
+  const shown = show(
+    command,
+    () => secrets,
+    (text) =>
+      holdsOpenName(text) &&
+      (holdsNamedText(text, HARMLESS_IN_COMMAND_RES) ||
+        holdsOpenArgument(command, hideSpans(command, secrets)))
+  );
+
+  return `'${markHidden(shown, command)}'`;
+};
+
+/** The same for the arguments of an instruction that no shell reads, such as `ADD`. */
+export const quoteArguments = (text: string): string =>
+  `'${markHidden(show(text, findCommandSecrets), text)}'`;
 
 /** The same for the reason of an ignore comment. */
 export const showReason = (reason: string): string => show(reason, findSecrets);

@@ -25,6 +25,7 @@ import type {
   DockerfileRule,
 } from "../types/index";
 import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
+import { quoteCommand } from "./quote-text";
 
 // `npm run build-info` prints something about a build. A script such as
 // `build:prod` or `build-storybook` is one.
@@ -527,7 +528,7 @@ export const orderLayers: DockerfileRule = {
               {
                 after: ` after copying application files${place}. This invalidates the cache on any code changes.`,
                 before: "Running package installation command",
-                command: inst.heredocHeader ?? inst.args,
+                command: quoteCommand(inst.heredocHeader ?? inst.args),
               },
               this.help,
               inst.line

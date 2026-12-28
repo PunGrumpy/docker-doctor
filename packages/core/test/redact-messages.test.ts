@@ -102,7 +102,8 @@ describe("a command that a message quotes", () => {
     ]).toEqual([
       `Running package install '${command}' in stage 'build', whose layers the final stage inherits, without omitting devDependencies.`,
       `Running package install '${command}' in the final stage without omitting devDependencies.`,
-      `ADD instruction used for regular files: '"it's here" 'a;token=*** "/app/a b/"'. COPY is simpler and less prone to magic side effects.`,
+      // No shell reads these words, so what follows can be the rest of the token.
+      "ADD instruction used for regular files: '***'. COPY is simpler and less prone to magic side effects.",
     ]);
   });
 });

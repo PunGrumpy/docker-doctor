@@ -123,8 +123,13 @@ describe("a secret beside a hidden character in an ignore comment", () => {
     ],
     [
       "parts its flag from a word",
+      `x\u200B--password ${FAKE_VALUE}`,
+      "x\u200B--password ***",
+    ],
+    [
+      "stands in front of two of them",
       `x\u200B--password ${FAKE_VALUE} API_TOKEN=${FAKE_VALUE}`,
-      "x\u200B--password *** API_TOKEN=***",
+      "***",
     ],
   ])(
     "is masked in the reason when the character %s",

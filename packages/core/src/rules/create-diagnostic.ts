@@ -1,6 +1,5 @@
 import type { Diagnostic, DiagnosticSeverity } from "../types/index";
 import { withIdentity, withoutMarks } from "./finding-identity";
-import { quoteCommand } from "./quote-text";
 import { redactSecrets } from "./redact-secrets";
 
 // Messages quote Dockerfile and Compose text. They reach --json output,
@@ -30,6 +29,7 @@ export const createDiagnostic = (
 interface QuotedCommand {
   after: string;
   before: string;
+  /** As a function of `quote-text.ts` returns it. */
   command: string;
 }
 
@@ -46,7 +46,7 @@ export const createCommandDiagnostic = (
   help: string,
   line?: number
 ): Diagnostic => {
-  const message = `${before} ${quoteCommand(command)}${redactSecrets(after)}`;
+  const message = `${before} ${command}${redactSecrets(after)}`;
 
   return withIdentity(
     {
