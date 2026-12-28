@@ -10,7 +10,8 @@ import { maskQuotedText } from "./shell-quotes";
 import { readShellScript } from "./shell-script";
 import { splitShellWords } from "./shell-words";
 
-const SHELL_SEPARATOR_RE = /&&|\|\||[;|\n]/gu;
+// The `&` of a redirection, as in `2>&1` and `&> log`, ends no command.
+const SHELL_SEPARATOR_RE = /&&|\|\||[;|\n]|(?<![<>])&(?!>)/gu;
 
 /** Commands that only print their words. */
 export const PRINTERS = new Set(["echo", "printf"]);
@@ -80,8 +81,8 @@ const isPlainScript = (script: string): boolean => {
 };
 
 /**
- * The commands of a script, split at `&&`, `||`, `;`, `|` and each line break
- * outside quotes.
+ * The commands of a script, split at `&&`, `||`, `;`, `|`, `&` and each line
+ * break outside quotes.
  */
 export const splitAtSeparators = (script: string): string[] => {
   // A file in a heredoc can hold thousands of lines with nothing to split.

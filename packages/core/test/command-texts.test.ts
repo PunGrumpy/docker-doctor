@@ -112,6 +112,9 @@ describe("the lines of a heredoc are commands of their own", () => {
     "cat <<EOF > /setup.sh\npip install --no-index a\npip install b\nEOF",
     "cat <<EOF > /setup.sh\nset -e; pnpm install --offline\nnpm ci\nEOF",
     "(bash -e) <<EOF\npnpm install --offline\nnpm ci\nEOF",
+    // `&` ends a command as `;` does.
+    heredoc("pnpm install --offline & pip install flask"),
+    "pnpm install --offline & pip install flask 2>&1",
   ])("RUN %j is reported", (run) => {
     expect(afterInstall(run)).toBe(1);
   });
