@@ -446,7 +446,7 @@ export const useMultiStage: DockerfileRule = {
 
 export const orderLayers: DockerfileRule = {
   category: "Performance",
-  check(instructions, file) {
+  check(instructions, file, context) {
     const diagnostics: Diagnostic[] = [];
     const posixRuns = findPosixRuns(instructions);
     const sourceCopies = copiesOf(instructions, isApplicationSource);
@@ -477,13 +477,16 @@ export const orderLayers: DockerfileRule = {
             requirementsBeforeCopy
           )
         ) {
+          const place =
+            context?.hidesLines === true ? "" : ` (at line ${copyAllLine})`;
+
           diagnostics.push(
             createCommandDiagnostic(
               file,
               this.key,
               this.defaultSeverity,
               {
-                after: ` after copying application files (at line ${copyAllLine}). This invalidates the cache on any code changes.`,
+                after: ` after copying application files${place}. This invalidates the cache on any code changes.`,
                 before: "Running package installation command",
                 command: inst.heredocHeader ?? inst.args,
               },
@@ -528,7 +531,7 @@ const consecutiveRuns = (
 
 export const minimizeLayers: DockerfileRule = {
   category: "Performance",
-  check(instructions, file) {
+  check(instructions, file, context) {
     const stages = collectStages(instructions);
 
     // A fragment with no FROM has no stage to discard.
@@ -541,12 +544,15 @@ export const minimizeLayers: DockerfileRule = {
 
     for (const { count, line } of shipped.flatMap(consecutiveRuns)) {
       if (count > 2) {
+        const place =
+          context?.hidesLines === true ? "" : ` starting at line ${line}`;
+
         diagnostics.push(
           createDiagnostic(
             file,
             this.key,
             this.defaultSeverity,
-            `Found ${count} consecutive RUN instructions starting at line ${line}. Consider combining them into a single RUN layer.`,
+            `Found ${count} consecutive RUN instructions${place}. Consider combining them into a single RUN layer.`,
             this.help,
             line
           )
