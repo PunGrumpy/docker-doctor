@@ -84,6 +84,11 @@ const isPlainScript = (script: string): boolean => {
  * outside quotes.
  */
 export const splitAtSeparators = (script: string): string[] => {
+  // A file in a heredoc can hold thousands of lines with nothing to split.
+  if (script.search(SHELL_SEPARATOR_RE) === -1) {
+    return [script];
+  }
+
   const masked = maskQuotedText(script);
   const commands: string[] = [];
   let start = 0;

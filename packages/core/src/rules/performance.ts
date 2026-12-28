@@ -126,6 +126,8 @@ const isHelpText = (command: string): boolean =>
   readShellScript(command).events.length === 1 &&
   printsHelp(wordsOfText(command));
 
+// A file is searched for the text of an install only, which an `npm i` in it does
+// not have. So an `npm ci --help` beside it still counts.
 const shellCommands = (
   inst: DockerfileInstruction,
   posixRuns: ReadonlySet<DockerfileInstruction>
@@ -133,17 +135,21 @@ const shellCommands = (
   onlyPrints(inst)
     ? []
     : readCommandTexts(inst, posixRuns).filter(
-        ({ isJoined, text }) => isJoined || !isHelpText(text)
+        ({ isData, text }) => isData || !isHelpText(text)
       );
+
+const skipsIndex = (words: string[]): boolean =>
+  words.includes("--no-index") && words.includes("install");
 
 // An install from a local store, which `pnpm fetch` or `pip wheel` has filled in a
 // layer above the copy. A `$(…)` in it may run another command.
 const isOffline = (words: string[]): boolean =>
   (words.includes("--offline") && readNodeCommand(words) !== undefined) ||
-  (words.includes("--no-index") && words.includes("install"));
+  skipsIndex(words);
 
-const isOfflineText = (command: string): boolean =>
-  !COMMAND_SUBSTITUTION_RE.test(command) && isOffline(splitShellWords(command));
+const isOfflineText = ({ isData, text }: CommandText): boolean =>
+  !COMMAND_SUBSTITUTION_RE.test(text) &&
+  (isData ? skipsIndex : isOffline)(splitShellWords(text));
 
 const startsWithInstall = (words: string[]): boolean =>
   installsNodeProject(readNodeCommand(words)) ||
@@ -154,7 +160,15 @@ const startsWithInstall = (words: string[]): boolean =>
 const singleSpaced = (command: string): string =>
   command.replaceAll(WHITESPACE_RUNS_RE, " ");
 
+// A word of each of the `INSTALL_COMMANDS`. A file in a heredoc can hold thousands of
+// lines with none.
+const INSTALL_WORD_RE = /ci|fetch|install/iu;
+
 const matchedInstallCommands = (command: string): string[] => {
+  if (!INSTALL_WORD_RE.test(command)) {
+    return [];
+  }
+
   const lowered = singleSpaced(command).toLowerCase();
 
   return INSTALL_COMMANDS.filter((install) => lowered.includes(install));
@@ -389,12 +403,13 @@ const refetchesPackages = (
   // An earlier install may have left out the dependencies, as `--no-deps` does, so
   // only one of a list of packages silences a command that has a comment.
   shellCommands(inst, posixRuns).some(
-    ({ hasComment, text }) =>
-      matchedInstallCommands(text).length > 0 &&
-      !isOfflineText(text) &&
+    (command) =>
+      matchedInstallCommands(command.text).length > 0 &&
+      !isOfflineText(command) &&
       !installsOnlyTheProject(
-        pipInstallWords(text),
-        installs.hasRequirements || (installs.hasPackages && !hasComment)
+        pipInstallWords(command.text),
+        installs.hasRequirements ||
+          (installs.hasPackages && !command.hasComment)
       )
   ) ||
   runCommandWords(inst).some((command) => {

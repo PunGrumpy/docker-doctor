@@ -1,10 +1,6 @@
 import type { DockerfileInstruction } from "../types/index";
 import { splitAtSeparators } from "./printed-commands";
-import {
-  readHeredocScript,
-  readInnerScript,
-  runExecForm,
-} from "./run-commands";
+import { readHeredocTexts, readInnerScript, runExecForm } from "./run-commands";
 import { stripRunFlags } from "./run-flags";
 import { readShellScript } from "./shell-script";
 
@@ -13,10 +9,10 @@ export interface CommandText {
   /** Whether a comment stood in it, which is cut out. */
   hasComment: boolean;
   /**
-   * Whether the text can hold more than one command, as the lines of a heredoc do
-   * that stand in a row.
+   * Whether it stands in a text that no shell is known to run, such as a file that
+   * `cat` writes.
    */
-  isJoined: boolean;
+  isData: boolean;
   text: string;
 }
 
@@ -73,9 +69,23 @@ const readShellCall = (text: string): ShellCall | undefined => {
 
 const plainText = (text: string): CommandText => ({
   hasComment: false,
-  isJoined: false,
+  isData: false,
   text,
 });
+
+// The commands of a text that need not be a shell script, such as a file that `cat`
+// writes. A quote in it may end nowhere, so each line is read on its own.
+const readLines = (text: string): CommandText[] => {
+  const texts: CommandText[] = [];
+
+  for (const line of text.replaceAll(CONTINUATION_RE, "").split("\n")) {
+    for (const command of splitAtSeparators(line)) {
+      texts.push({ hasComment: false, isData: true, text: command });
+    }
+  }
+
+  return texts;
+};
 
 // The commands of a script that a POSIX shell reads. A `sh -c "…"` in it is read
 // as the commands that it runs.
@@ -94,7 +104,7 @@ const readScript = (first: string): CommandText[] => {
 
       if (call === undefined) {
         const hasComment = written?.has(text) === false;
-        texts.push({ hasComment, isJoined: false, text });
+        texts.push({ hasComment, isData: false, text });
       } else {
         scripts.push(call.script);
         texts.push(plainText(call.words.join(" ")));
@@ -126,20 +136,17 @@ export const readCommandTexts = (
   }
 
   const isPosix = posixRuns.has(inst);
-  const isHeredoc = inst.heredocHeader !== undefined;
-  const heredoc = isHeredoc && isPosix ? readHeredocScript(inst) : null;
 
-  if (heredoc !== null) {
-    return readScript(heredoc);
+  if (inst.heredocHeader === undefined) {
+    const args = stripRunFlags(inst.args);
+
+    return isPosix ? readScript(args) : splitAtSeparators(args).map(plainText);
   }
 
-  const args = stripRunFlags(inst.args);
+  const { data, scripts } = readHeredocTexts(inst);
 
-  return isPosix && !isHeredoc
-    ? readScript(args)
-    : splitAtSeparators(args).map((text) => ({
-        hasComment: false,
-        isJoined: isHeredoc,
-        text,
-      }));
+  return [
+    ...scripts.flatMap(isPosix ? readScript : readLines),
+    ...data.flatMap(readLines),
+  ];
 };
