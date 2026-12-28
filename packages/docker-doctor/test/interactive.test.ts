@@ -723,10 +723,34 @@ const sendLate = (
   }, milliseconds);
 };
 
+// Node loads this before the CLI. The scan reads the Dockerfile once a key or a
+// signal has come, so on a busy machine it does not end before that.
+const HOLD_THE_SCAN = `
+  const fs = require("node:fs/promises");
+  const { readFile } = fs;
+  const { promise, resolve } = Promise.withResolvers();
+
+  for (const name of ["SIGHUP", "SIGINT", "SIGTERM"]) {
+    process.once(name, resolve);
+  }
+
+  // Unlike "on", this does not start to read.
+  process.stdin.prependListener("data", resolve);
+
+  fs.readFile = async (file, ...options) => {
+    if (String(file).endsWith("Dockerfile")) {
+      await promise;
+    }
+
+    return await readFile(file, ...options);
+  };
+`;
+
 interface ShellRun {
   readonly script: string;
   // Sent before the CLI starts.
   readonly typedAhead?: string;
+  // Has to send a key or a signal, which the scan waits for.
   readonly whenAsked?: (project: string, terminal?: Bun.Terminal) => void;
 }
 
@@ -744,6 +768,9 @@ const runInShell = async ({ script, typedAhead, whenAsked }: ShellRun) => {
 
     fs.cpSync(fixture("with-error"), project, { recursive: true });
 
+    const hold = path.join(temp, "hold.cjs");
+    fs.writeFileSync(hold, whenAsked === undefined ? "" : HOLD_THE_SCAN);
+
     let output = "";
     let answered = 0;
     let hasAsked = false;
@@ -759,6 +786,7 @@ const runInShell = async ({ script, typedAhead, whenAsked }: ShellRun) => {
           ...STILL_ENV,
           CLI,
           HOME: path.join(temp, "home"),
+          NODE_OPTIONS: `--require ${hold}`,
           TERM: "xterm-256color",
         },
         terminal: {
