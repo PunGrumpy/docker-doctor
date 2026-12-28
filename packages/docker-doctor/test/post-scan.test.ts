@@ -250,10 +250,13 @@ test.each([
     const { ask, done, fake, results } = await start(undefined, answersQueries);
 
     printed.length = 0;
-    await fake.hit(
-      ...(answersQueries ? [replyFrom({ column: 40, row: 3 })] : [])
-    );
+
+    if (answersQueries) {
+      fake.press(replyFrom({ column: 40, row: 3 }));
+    }
+
     ask();
+    await fake.readAll();
     await fake.passTime(3000);
 
     expect(results).toEqual([true]);

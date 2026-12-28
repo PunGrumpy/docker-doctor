@@ -37,6 +37,16 @@ const start = async (options?: FakeOptions) => {
   return { fake, terminal };
 };
 
+// The first question is behind it, so each step from here on asks once.
+const startAfterQuestion = async (options?: FakeOptions) => {
+  const run = await start(options);
+  void askConfirm("First?", run.terminal);
+  await run.fake.readAll();
+  await run.fake.hit(ENTER);
+
+  return run;
+};
+
 // Runs before the command stops itself.
 const onStop = ({ io }: FakeTerminal, listener: () => void): void => {
   const { stop } = io.host;
@@ -46,6 +56,13 @@ const onStop = ({ io }: FakeTerminal, listener: () => void): void => {
     stop();
   };
 };
+
+// Whether the keys come as signals or as text.
+const KEY_MODES: [string, FakeOptions][] = [
+  ["sends signals", {}],
+  ["is held raw by another program", { sendsSignals: false }],
+  ["has no stty", { hasStty: false }],
+];
 
 const NOT_YET = "no answer yet";
 
@@ -600,19 +617,65 @@ describe("6. a terminal that is not in the state it was put in", () => {
 
     await fake.hit("\u001A");
 
-    expect(states).toMatchObject([UNTOUCHED]);
-    expect(fake.state.rawMode).toBe(true);
+    expect(states).toMatchObject([{ ...UNTOUCHED, sendsSignals: true }]);
+    expect(fake.state).toMatchObject({ rawMode: true, sendsSignals: true });
   });
 
-  test("Ctrl-Z is no key when another program than the shell waits", async () => {
-    const { answer, fake } = await openConfirm({ isShellJob: false });
+  test.each([{ hasStty: false }, { sendsSignals: false }])(
+    "Ctrl-Z is no key where it sends no signal: %j",
+    async (options) => {
+      const { answer, fake } = await openConfirm(options);
+      let stops = 0;
+
+      onStop(fake, () => {
+        stops += 1;
+      });
+
+      await fake.hit("\u001A", "y", ENTER);
+
+      expect(stops).toBe(0);
+      expect(answer.value).toBe(true);
+    }
+  );
+
+  // Ctrl-Z stopped npm, and the shell did not wait for the command.
+  test("a shell that has the terminal at Ctrl-Z keeps its own mode", async () => {
+    const { fake } = await openConfirm();
+    let releases = 0;
+    let stops = 0;
+
+    fake.onRelease(() => {
+      releases += 1;
+    });
+    onStop(fake, () => {
+      stops += 1;
+    });
+
+    fake.state.isInForeground = false;
+    fake.signal("SIGTSTP");
+    await settle();
+
+    expect({ releases, stops }).toEqual({ releases: 0, stops: 1 });
+    expect(fake.state.wasStopped).toBe(false);
+  });
+
+  // The kernel stopped it while it gave the terminal back.
+  test("a command that already went on is not stopped again", async () => {
+    const { answer, fake } = await openConfirm();
     let stops = 0;
 
     onStop(fake, () => {
       stops += 1;
     });
+    fake.onRelease(() => {
+      setImmediate(() => {
+        fake.signal("SIGCONT");
+      });
+    });
 
-    await fake.hit("\u001A", "y", ENTER);
+    fake.signal("SIGTSTP");
+    await fake.readAll();
+    await fake.hit("y", ENTER);
 
     expect(stops).toBe(0);
     expect(answer.value).toBe(true);
@@ -774,14 +837,14 @@ describe("keys that answer nothing", () => {
   test.each(KEYS)(
     "%j before a question is not a key too early",
     async (key) => {
-      const { fake, terminal } = await start();
+      const { fake, terminal } = await startAfterQuestion();
 
       await fake.hit(key);
       fake.press(key);
       const answer = follow(askSelect("Next?", ["First", "Skip"], terminal));
       await fake.readAll();
 
-      expect(fake.screen()).toBe("  ✔ Next?\n❯ First\n  Skip");
+      expect(fake.screen()).toEndWith("  ✔ Next?\n❯ First\n  Skip");
 
       await fake.hit(ENTER);
 
@@ -810,7 +873,12 @@ const WRONG_REPLY_NOTICE =
 // What a terminal says to a run with this seed, from the question to its yes.
 // The same seed always asks in the same places.
 const repliesToRun = async (seed: number): Promise<string[]> => {
-  const { fake, terminal } = await start({ columns: 100, rows: 40, seed });
+  const { fake, terminal } = await startAfterQuestion({
+    columns: 100,
+    rows: 40,
+    seed,
+  });
+
   const askedBefore = fake.asked.length;
   follow(askConfirm("Launch?", terminal));
   await fake.readAll();
@@ -827,7 +895,11 @@ describe("a reply that the terminal did not send", () => {
     ["the last right reply of two is", 1, [1]],
   ])("%s not enough", async (_name, seed, taken) => {
     const replies = await repliesToRun(seed);
-    const { fake, terminal } = await start({ columns: 100, rows: 40 });
+
+    const { fake, terminal } = await startAfterQuestion({
+      columns: 100,
+      rows: 40,
+    });
 
     const forStep = (step: number): string =>
       taken.map((i) => replies[step * 2 + i]).join("");
@@ -851,7 +923,11 @@ describe("a reply that the terminal did not send", () => {
   test.each([1, 2, 3])(
     "column after column, %i at a time, does not open a question",
     async (size) => {
-      const { fake, terminal } = await start({ columns: 100, rows: 40 });
+      const { fake, terminal } = await startAfterQuestion({
+        columns: 100,
+        rows: 40,
+      });
+
       fake.state.holdsOutput = true;
       const answer = follow(askConfirm("Launch?", terminal));
       await settle();
@@ -876,7 +952,12 @@ describe("a reply that the terminal did not send", () => {
 
   test("the first of the two that confirm a yes is not enough", async () => {
     const replies = await repliesToRun(1);
-    const { fake, terminal } = await start({ columns: 100, rows: 40 });
+
+    const { fake, terminal } = await startAfterQuestion({
+      columns: 100,
+      rows: 40,
+    });
+
     fake.state.holdsOutput = true;
     const answer = follow(askConfirm("Launch?", terminal));
     await settle();
@@ -917,10 +998,10 @@ describe("a reply that the terminal did not send", () => {
 
   test("during a scan it ends every question that would follow", async () => {
     const { fake, terminal } = await start();
-    await fake.hit(replyFrom({ column: 30, row: 5 }));
+    fake.press(replyFrom({ column: 30, row: 5 }));
 
     const answer = follow(askConfirm("Launch?", terminal));
-    await settle();
+    await fake.readAll();
 
     expect(answer.value).toMatchObject({ notice: WRONG_REPLY_NOTICE });
     expect(fake.screen()).toBe("");
@@ -928,10 +1009,18 @@ describe("a reply that the terminal did not send", () => {
 
   test.each([20, 26, 80, 116, 250])(
     "a guess is right less than once in a million, %i columns wide",
-    (columns) => {
-      const chances = Array.from({ length: 60 }, (_, i) => {
+    async (columns) => {
+      const fakes = Array.from({ length: 60 }, (_, i) => {
         const fake = createFakeTerminal({ columns, rows: i + 1 });
-        void new QuestionTerminal(fake.io).close();
+        void askConfirm("Launch?", new QuestionTerminal(fake.io));
+
+        return fake;
+      });
+
+      await settle();
+
+      const chances = fakes.map((fake) => {
+        expect(fake.drawnFrom.length).toBeGreaterThan(0);
 
         return fake.drawnFrom.reduce((all, places) => all * places, 1);
       });
@@ -968,12 +1057,11 @@ describe("asking where the cursor is", () => {
 
       const before = { cursor: fake.cursor(), screen: fake.screen() };
       const terminal = new QuestionTerminal(fake.io);
-      await fake.readAll();
+      void askConfirm("Launch?", terminal);
+      await settle();
 
       expect(fake.asked.length).toBeGreaterThan(1);
       expect({ cursor: fake.cursor(), screen: fake.screen() }).toEqual(before);
-
-      await terminal.close();
     }
   );
 });
@@ -1065,11 +1153,12 @@ describe("no answer", () => {
 });
 
 // The first query is out, and the terminal has not got it yet.
-const startSlow = async () => {
-  const fake = createFakeTerminal();
+const startSlow = async (options?: FakeOptions) => {
+  const fake = createFakeTerminal(options);
   fake.state.holdsOutput = true;
   const terminal = new QuestionTerminal(fake.io);
   fake.exitThrough(terminal);
+  follow(askConfirm("First?", terminal));
   const stops: object[] = [];
 
   onStop(fake, () => {
@@ -1080,6 +1169,82 @@ const startSlow = async () => {
 
   return { fake, stops, terminal };
 };
+
+test("the keys belong to the terminal during the scan", async () => {
+  const { fake } = await start();
+  fake.press("y\r");
+  await fake.readAll();
+
+  expect(fake.state).toMatchObject({ isRead: false, rawMode: false });
+  expect(fake.leftForTheShell()).toBe("y\n");
+  expect(fake.asked).toEqual([]);
+  // The system stops the command when nothing listens.
+  expect(fake.handles("SIGTSTP")).toBe(false);
+
+  fake.shellTakesOver();
+  fake.signal("SIGCONT");
+
+  expect(fake.state).toMatchObject({ marksPastes: true, rawMode: false });
+  expect(fake.asked).toEqual([]);
+});
+
+test.each([
+  ["y and Enter", ["y", ENTER]],
+  ["y, Enter and Enter", ["y", ENTER, ENTER]],
+  ["a paste", [`${PASTE_START}y\r${PASTE_END}`, ENTER]],
+])("%s from the scan do not answer the first question", async (_name, keys) => {
+  const { fake, terminal } = await start();
+
+  for (const key of keys) {
+    fake.press(key);
+  }
+
+  const answer = follow(askConfirm("Launch?", terminal));
+  await fake.readAll();
+
+  expect(answer.value).toBe(NOT_YET);
+  expect(fake.screen()).toContain("❯ No");
+});
+
+test("a Ctrl-C that came while the scan was busy ends the run before a question", async () => {
+  const { fake, terminal } = await start();
+  // It waits until the scan lets go of the event loop.
+  setImmediate(() => {
+    fake.press("\u0003");
+  });
+  follow(askConfirm("Launch?", terminal));
+  await settle();
+
+  expect(fake.asked).toEqual([]);
+  expect(fake.state).toMatchObject({ ...UNTOUCHED, exitCode: 130 });
+});
+
+test("a question that opens in the background leaves the terminal to the shell", async () => {
+  const { fake, terminal } = await start();
+  fake.shellTakesOver();
+  fake.state.isInForeground = false;
+  const answer = follow(askConfirm("Launch?", terminal));
+  await settle();
+
+  expect(answer.value).toBeInstanceOf(PromptClosedError);
+  expect(fake.asked).toEqual([]);
+  expect(fake.state).toMatchObject({ rawMode: false, wasStopped: false });
+});
+
+test.each(["SIGTSTP", "SIGINT"])(
+  "%s asks nothing more once the shell has the terminal",
+  async (name) => {
+    const { fake } = await startSlow();
+    fake.state.isInForeground = false;
+    fake.signal(name);
+    await settle();
+    fake.showHeld();
+
+    // The two that were out already.
+    expect(fake.asked).toHaveLength(2);
+    expect(fake.state.wasStopped).toBe(false);
+  }
+);
 
 describe("a reply that is still on its way", () => {
   // Every way out of a run, and what is left to do when it is taken.
@@ -1103,9 +1268,9 @@ describe("a reply that is still on its way", () => {
       },
     ],
     [
-      "Ctrl-Z",
+      "a stop",
       ({ fake }) => {
-        fake.press("\u001A");
+        fake.signal("SIGTSTP");
       },
     ],
     [
@@ -1116,10 +1281,14 @@ describe("a reply that is still on its way", () => {
     ],
   ];
 
-  test.each(EXITS)(
-    "is read before %s gives the terminal back",
-    async (_name, leave) => {
-      const run = await startSlow();
+  const EXITS_IN_EACH_MODE = KEY_MODES.flatMap(([mode, options]) =>
+    EXITS.map(([name, leave]) => [name, mode, leave, options] as const)
+  );
+
+  test.each(EXITS_IN_EACH_MODE)(
+    "is read before %s gives back a terminal that %s",
+    async (_name, _mode, leave, options) => {
+      const run = await startSlow(options);
       const { fake, stops } = run;
       leave(run);
       await fake.readAll();
@@ -1128,12 +1297,10 @@ describe("a reply that is still on its way", () => {
       expect(stops).toEqual([]);
 
       const left: string[] = [];
-      const { setRawMode } = fake.io.input;
 
-      fake.io.input.setRawMode = (mode) => {
+      fake.onRelease(() => {
         left.push(fake.leftForTheShell());
-        setRawMode?.(mode);
-      };
+      });
 
       fake.showHeld();
       await fake.readAll();
@@ -1143,18 +1310,16 @@ describe("a reply that is still on its way", () => {
     }
   );
 
-  test.each(EXITS)(
-    "holds up %s for 3 seconds at most",
-    async (_name, leave) => {
-      const run = await startSlow();
+  test.each(EXITS_IN_EACH_MODE)(
+    "holds up %s for 3 seconds at most, on a terminal that %s",
+    async (_name, _mode, leave, options) => {
+      const run = await startSlow(options);
       const { fake } = run;
       let releases = 0;
-      const { setRawMode } = fake.io.input;
 
-      fake.io.input.setRawMode = (mode) => {
-        releases += mode ? 0 : 1;
-        setRawMode?.(mode);
-      };
+      fake.onRelease(() => {
+        releases += 1;
+      });
 
       leave(run);
       await fake.readAll();
@@ -1165,6 +1330,29 @@ describe("a reply that is still on its way", () => {
       await fake.passTime(1);
 
       expect(releases).toBeGreaterThan(0);
+    }
+  );
+
+  test.each(
+    KEY_MODES.flatMap(([mode, options]) =>
+      [
+        ["\u0003", 130],
+        ["\u001C", 131],
+      ].map(([key, code]) => [key, mode, code, options] as const)
+    )
+  )(
+    "does not keep %j from ending a stop that waits, on a terminal that %s",
+    async (key, _mode, exitCode, options) => {
+      const { fake, stops } = await startSlow(options);
+      fake.signal("SIGTSTP");
+      await settle();
+      fake.press(String(key));
+      fake.showHeld();
+      await fake.readAll();
+
+      expect(stops).toEqual([]);
+      expect(fake.state).toMatchObject({ ...UNTOUCHED, exitCode });
+      expect(fake.leftForTheShell()).toBe("");
     }
   );
 
@@ -1208,17 +1396,39 @@ describe("a reply that is still on its way", () => {
 });
 
 describe("Ctrl-C and Ctrl-\\ at a question", () => {
-  test.each([
-    ["\u0003", 130],
-    ["\u001C", 131],
-  ])(
-    "%j exits by itself, with the terminal given back",
-    async (key, exitCode) => {
-      const { fake } = await openConfirm();
+  test.each(
+    KEY_MODES.flatMap(([mode, options]) =>
+      [
+        ["\u0003", 130],
+        ["\u001C", 131],
+      ].map(([key, code]) => [String(key), mode, code, options] as const)
+    )
+  )(
+    "%j exits, and a terminal that %s is as it was",
+    async (key, _mode, exitCode, options) => {
+      const { fake } = await openConfirm(options);
+      const { sendsSignals } = createFakeTerminal(options).state;
 
       await fake.hit(key);
 
-      expect(fake.state).toMatchObject({ ...UNTOUCHED, exitCode });
+      expect(fake.state).toMatchObject({
+        ...UNTOUCHED,
+        exitCode,
+        sendsSignals,
+      });
+    }
+  );
+
+  test.each(KEY_MODES)(
+    "a terminal that %s sends no other signals while the CLI has it",
+    async (_mode, options) => {
+      const { fake } = await openConfirm(options);
+      const sendsSignals = options === undefined || !("hasStty" in options);
+
+      expect(fake.state).toMatchObject({
+        rawMode: true,
+        sendsSignals: sendsSignals && options?.sendsSignals !== false,
+      });
     }
   );
 

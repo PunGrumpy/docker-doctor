@@ -65,6 +65,8 @@ interface FakeState {
   pressed: string[];
   rawMode: boolean;
   rows: number;
+  // The terminal sends the signals of Ctrl-C, Ctrl-Z and Ctrl-\.
+  sendsSignals: boolean;
   // The system stopped it, because it used the terminal from the background.
   wasStopped: boolean;
 }
@@ -73,17 +75,25 @@ interface FakeTerminalOptions {
   readonly answersQueries?: boolean;
   readonly columns?: number;
   readonly hasJobControl?: boolean;
-  // Whether a shell started it, and not another program.
-  readonly isShellJob?: boolean;
+  // Whether there is an `stty`.
+  readonly hasStty?: boolean;
   readonly marksPastes?: boolean;
   readonly rows?: number;
   readonly seed?: number;
+  // How it was before the command started.
+  readonly sendsSignals?: boolean;
 }
 
 interface Wait {
   readonly end: () => void;
   readonly until: number;
 }
+
+const SIGNAL_OF = new Map([
+  ["\u0003", "SIGINT"],
+  ["\u001A", "SIGTSTP"],
+  ["\u001C", "SIGQUIT"],
+]);
 
 /** What a terminal sends when its cursor is there. */
 export const replyFrom = ({ column, row }: Place): string =>
@@ -101,10 +111,11 @@ export const createFakeTerminal = ({
   answersQueries = true,
   columns = 80,
   hasJobControl = true,
-  isShellJob = hasJobControl,
+  hasStty = hasJobControl,
   marksPastes = true,
   rows = 24,
   seed = 1,
+  sendsSignals = hasJobControl,
 }: FakeTerminalOptions = {}) => {
   const random = createRandom(seed);
   const input = createListeners<(chunk: Buffer) => void>();
@@ -125,6 +136,7 @@ export const createFakeTerminal = ({
   let column = 0;
   // Node keeps the mode it set last and skips a call that asks for the same.
   let modeInNode = false;
+  let beforeRelease: (() => void) | null = null;
 
   const state: FakeState = {
     columns,
@@ -138,12 +150,36 @@ export const createFakeTerminal = ({
     pressed: [],
     rawMode: false,
     rows,
+    sendsSignals,
     wasStopped: false,
   };
 
-  // The line discipline of a terminal that is not in raw mode.
+  const signal = (name: string): void => {
+    for (const listener of signals.of(name)) {
+      listener();
+    }
+  };
+
   const receive = (text: string): void => {
-    received += state.rawMode ? text : text.replaceAll("\r", "\n");
+    const places = [...SIGNAL_OF.keys()].flatMap((key) => {
+      const place = text.indexOf(key);
+
+      return place === -1 ? [] : [place];
+    });
+
+    const at =
+      state.sendsSignals && places.length > 0 ? Math.min(...places) : -1;
+
+    const kept = at === -1 ? text : text.slice(0, at);
+    // The line discipline of a terminal that is not in raw mode.
+    received += state.rawMode ? kept : kept.replaceAll("\r", "\n");
+
+    if (at !== -1) {
+      // Along with the signal, all that was not read is lost.
+      received = "";
+      signal(SIGNAL_OF.get(text[at]) ?? "");
+      receive(text.slice(at + 1));
+    }
   };
 
   // The first row on the screen. The ones above it have scrolled away.
@@ -238,8 +274,13 @@ export const createFakeTerminal = ({
     }
   };
 
-  const shellTakesOver = (): void => {
+  const giveBack = (): void => {
     state.rawMode = false;
+    state.sendsSignals = sendsSignals;
+  };
+
+  const shellTakesOver = (): void => {
+    giveBack();
     state.marksPastes = false;
     state.cursorShown = true;
     received = "";
@@ -249,10 +290,21 @@ export const createFakeTerminal = ({
     state.wasStopped ||= !state.isInForeground;
   };
 
-  const signal = (name: string): void => {
-    for (const listener of signals.of(name)) {
-      listener();
+  const stty = (args: readonly string[]): string | null => {
+    touchTerminal();
+
+    if (!hasStty) {
+      return null;
     }
+
+    if (args.includes("found")) {
+      beforeRelease?.();
+      giveBack();
+    } else if (!args.includes("-g")) {
+      state.rawMode = args.includes("-icanon") && args.includes("-echo");
+    }
+
+    return "found\n";
   };
 
   // Nothing runs after an exit but its listeners.
@@ -270,7 +322,7 @@ export const createFakeTerminal = ({
       exit,
       hasQuitKey: hasJobControl,
       isInForeground: () => state.isInForeground,
-      isShellJob: () => isShellJob,
+      isSignalled: () => hasJobControl,
       on: signals.on,
       refreshSize: () => {
         knownColumns = null;
@@ -283,6 +335,7 @@ export const createFakeTerminal = ({
           signal("SIGCONT");
         });
       },
+      stty,
     },
     input: {
       isTTY: true,
@@ -295,11 +348,16 @@ export const createFakeTerminal = ({
         state.isRead = true;
       },
       setRawMode: (mode) => {
+        if (!mode) {
+          beforeRelease?.();
+        }
+
         touchTerminal();
 
         if (mode !== modeInNode && state.exitCode === null) {
           modeInNode = mode;
           state.rawMode = mode;
+          state.sendsSignals = !mode && sendsSignals;
         }
       },
     },
@@ -328,6 +386,12 @@ export const createFakeTerminal = ({
       return Math.floor(random() * limit);
     },
     wait: async (milliseconds) => {
+      if (milliseconds === 0) {
+        await nextTurn();
+
+        return;
+      }
+
       const { promise, resolve } = Promise.withResolvers<null>();
       waits.push({
         end: () => {
@@ -340,14 +404,16 @@ export const createFakeTerminal = ({
   };
 
   // What cli.ts does with the signals.
-  const exitThrough = (terminal: Pick<QuestionTerminal, "exit">): void => {
+  const exitThrough = (terminal: Pick<QuestionTerminal, "leave">): void => {
     for (const [name, code] of [
       ["SIGINT", 130],
       ["SIGQUIT", 131],
       ["SIGTERM", 143],
     ] as const) {
       signals.on(name, () => {
-        void terminal.exit(code);
+        void terminal.leave(() => {
+          exit(code);
+        });
       });
     }
   };
@@ -424,11 +490,17 @@ export const createFakeTerminal = ({
     },
     drawnFrom,
     exitThrough,
+    /** Whether the program listens to a signal. */
+    handles: (name: string): boolean => signals.of(name).length > 0,
     hit,
     io,
     /** What the next command would read. */
     leftForTheShell: () => received,
     listeners: () => input.of("data").length,
+    /** Runs before the program puts the terminal back. */
+    onRelease: (listener: () => void): void => {
+      beforeRelease = listener;
+    },
     /** Lets time go by. Nothing else here takes any. */
     passTime: async (milliseconds: number): Promise<void> => {
       await settle();

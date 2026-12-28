@@ -46,10 +46,15 @@ const decoder = new TextDecoder();
 // Each key is sent on its own, once its text shows and the terminal has
 // answered for everything drawn so far.
 interface Step {
+  // Does not wait for a question.
+  readonly inScan?: boolean;
   readonly keys?: readonly string[];
   readonly signal?: NodeJS.Signals;
   readonly when: RegExp;
 }
+
+// What the CLI writes when a scan starts that can end in a question.
+const SCAN_STARTED = `${ESCAPE}[?2004h`;
 
 // The CLI puts the cursor somewhere and asks for it.
 const CURSOR_QUERY = new RegExp(
@@ -99,7 +104,10 @@ const createResponder = (steps: readonly Step[]) => {
 
     const [next] = pending;
 
-    if (drawn.length === 0 || !next?.when.test(output)) {
+    if (
+      !next?.when.test(output) ||
+      (drawn.length === 0 && next.inScan !== true)
+    ) {
       return;
     }
 
@@ -592,7 +600,16 @@ const runInTempProject = async (
   args: string[],
   steps: readonly Step[],
   env: Record<string, string> = {},
-  { columns = TERMINAL_COLUMNS, program = ["node", CLI] } = {}
+  {
+    columns = TERMINAL_COLUMNS,
+    program = ["node", CLI],
+    stty,
+  }: {
+    readonly columns?: number;
+    readonly program?: readonly string[];
+    // A script in place of the real one, or null for none at all.
+    readonly stty?: string | null;
+  } = {}
 ) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-rat-"));
 
@@ -611,6 +628,16 @@ const runInTempProject = async (
       fs.writeFileSync(path.join(bin, command), FAKE_AGENT, { mode: 0o755 });
     }
 
+    if (stty === null) {
+      for (const command of ["node", "sh"]) {
+        fs.symlinkSync(Bun.which(command) ?? command, path.join(bin, command));
+      }
+    } else if (stty !== undefined) {
+      fs.writeFileSync(path.join(bin, "stty"), `#!/bin/sh\n${stty}\n`, {
+        mode: 0o755,
+      });
+    }
+
     const filesBefore = fs.readdirSync(project);
     let output = "";
 
@@ -625,7 +652,10 @@ const runInTempProject = async (
         CLAUDE_CONFIG_DIR: "",
         CODEX_HOME: "",
         HOME: home,
-        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+        PATH:
+          stty === null
+            ? bin
+            : `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
         TERM: "xterm-256color",
         XDG_CONFIG_HOME: path.join(home, ".config"),
         ...env,
@@ -781,7 +811,7 @@ const HOLD_THE_SCAN = `
   const { readFile } = fs;
   const { promise, resolve } = Promise.withResolvers();
 
-  for (const name of ["SIGHUP", "SIGINT", "SIGTERM"]) {
+  for (const name of ["SIGCONT", "SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM"]) {
     process.once(name, resolve);
   }
 
@@ -801,13 +831,21 @@ interface ShellRun {
   readonly script: string;
   // Sent before the CLI starts.
   readonly typedAhead?: string;
-  // Has to send a key or a signal, which the scan waits for.
+  // Runs once the scan has started. It has to send a key or a signal, which the
+  // scan waits for.
+  readonly inScan?: (project: string, terminal?: Bun.Terminal) => void;
+  // Runs once a query is on its way to the terminal.
   readonly whenAsked?: (project: string, terminal?: Bun.Terminal) => void;
 }
 
 // Runs a script that calls `docker-doctor` over a slow link, in a project with
 // one Dockerfile and next to an empty folder.
-const runInShell = async ({ script, typedAhead, whenAsked }: ShellRun) => {
+const runInShell = async ({
+  inScan,
+  script,
+  typedAhead,
+  whenAsked,
+}: ShellRun) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-shell-"));
 
   try {
@@ -820,11 +858,12 @@ const runInShell = async ({ script, typedAhead, whenAsked }: ShellRun) => {
     fs.cpSync(fixture("with-error"), project, { recursive: true });
 
     const hold = path.join(temp, "hold.cjs");
-    fs.writeFileSync(hold, whenAsked === undefined ? "" : HOLD_THE_SCAN);
+    fs.writeFileSync(hold, inScan === undefined ? "" : HOLD_THE_SCAN);
 
     let output = "";
     let answered = 0;
     let hasAsked = false;
+    let isScanning = false;
     let isNextReady = false;
     const ended = Promise.withResolvers<null>();
 
@@ -855,6 +894,11 @@ const runInShell = async ({ script, typedAhead, whenAsked }: ShellRun) => {
                 .join(""),
               ROUND_TRIP_MS
             );
+
+            if (!isScanning && output.includes(SCAN_STARTED)) {
+              isScanning = true;
+              inScan?.(project, terminal);
+            }
 
             if (!hasAsked && output.includes(FIRST_QUERY)) {
               hasAsked = true;
@@ -908,43 +952,60 @@ describe("a run that has nothing to ask", () => {
 
       expect(output).toContain("next reads [echo next]");
       expect(output).not.toContain(FIRST_QUERY);
+      expect(output).not.toContain(SCAN_STARTED);
     },
     TEST_TIMEOUT_MS
   );
 });
 
-describe("a reply that comes 200 ms late", () => {
-  test.each([
+describe("the end of a run over a link of 200 ms", () => {
+  const MOMENTS = ["inScan", "whenAsked"] as const;
+
+  const KEYS = [
     ["\u0003", 130],
     ["\u001C", 131],
-  ])(
-    "does not reach the shell after %j, and no report is printed",
-    async (key, code) => {
+    // Before the stop, which waits for the reply.
+    ["\u001A\u0003", 130],
+  ] as const;
+
+  test.each(
+    MOMENTS.flatMap((moment) =>
+      KEYS.map(([keys, code]) => [keys, moment, code] as const)
+    )
+  )(
+    "leaves nothing for the shell after %j %s",
+    async (keys, moment, code) => {
       const { output } = await runInShell({
         // The shell lives on, as the one that a person types in does.
         script: `trap : INT QUIT; docker_doctor .; echo "code $?"; ${READ_WHAT_IS_LEFT}`,
-        whenAsked: (_project, terminal) => {
-          terminal?.write(key);
+        [moment]: (_project: string, terminal?: Bun.Terminal) => {
+          terminal?.write(keys);
         },
       });
 
       expect(output).toContain(`code ${code}`);
       expect(output).toContain("left []");
-      expect(output).not.toMatch(SCORE_BOX);
+      expect(SCORE_BOX.test(output)).toBe(moment === "whenAsked");
     },
     TEST_TIMEOUT_MS
   );
 
-  test.each([
+  const SIGNALS = [
     ["SIGHUP", 129],
     ["SIGINT", 130],
     ["SIGTERM", 143],
-  ] as const)(
-    "does not reach the shell after %s, and no report is printed",
-    async (signal, code) => {
+  ] as const;
+
+  test.each(
+    MOMENTS.flatMap((moment) =>
+      SIGNALS.map(([signal, code]) => [signal, moment, code] as const)
+    )
+  )(
+    "leaves nothing for the shell after %s %s",
+    async (signal, moment, code) => {
       const { output } = await runInShell({
         script: `sh -c 'echo $$ > pid.txt; exec node "$CLI" .'; echo "code $?"; ${READ_WHAT_IS_LEFT}`,
-        whenAsked: (project) => {
+        [moment]: (project: string) => {
           const pid = fs.readFileSync(path.join(project, "pid.txt"), "utf-8");
           process.kill(Number(pid), signal);
         },
@@ -952,7 +1013,7 @@ describe("a reply that comes 200 ms late", () => {
 
       expect(output).toContain(`code ${code}`);
       expect(output).toContain("left []");
-      expect(output).not.toMatch(SCORE_BOX);
+      expect(SCORE_BOX.test(output)).toBe(moment === "whenAsked");
     },
     TEST_TIMEOUT_MS
   );
@@ -1032,8 +1093,16 @@ const RAW_PARENT = `
     });
 `;
 
+// Waits for the CLI and ends as it does, like npm.
+const PARENT = `
+  process.on("SIGINT", () => undefined);
+  require("node:child_process")
+    .spawn("node", process.argv.slice(1), { stdio: "inherit" })
+    .on("exit", (code) => process.exit(code));
+`;
+
 const CTRL_C = { keys: ["\u0003"] };
-const AT_THE_SPINNER = { when: /\[6n/u };
+const AT_THE_SPINNER = { inScan: true, when: /\[\?2004h/u };
 const PASS_THE_WORKFLOW = { keys: ["\r"], when: WORKFLOW_PROMPT };
 const PICK_THE_AGENT = { keys: ["\r"], when: HANDOFF_MENU };
 
@@ -1090,34 +1159,120 @@ describe("Ctrl-C while the CLI holds the terminal", () => {
     TEST_TIMEOUT_MS
   );
 
-  test(
-    "lets the script around it go on and leaves the terminal as it was",
-    async () => {
+  test.each(["inScan", "whenAsked"] as const)(
+    "ends the script around it %s, and the terminal is as it was",
+    async (moment) => {
       const { output } = await runInShell({
-        script: `stty -a > before.txt; docker_doctor .; echo "next after $?"; stty -a > after.txt; cat before.txt; echo ===; cat after.txt; echo ===`,
-        whenAsked: (_project, terminal) => {
+        script: `trap : INT; before=$(stty -g); sh -c 'node "$CLI" .; echo "next runs"'; echo "script ended with $?"; [ "$before" = "$(stty -g)" ] && echo "same mode"`,
+        [moment]: (_project: string, terminal?: Bun.Terminal) => {
           terminal?.write("\u0003");
         },
       });
 
-      const modes = output.split("===");
-
-      expect(output).toContain("next after 130");
-      expect(modes).toHaveLength(3);
-      expect(modes[0].trim()).toEndWith(modes[1].trim());
+      expect(output).toContain("script ended with 130");
+      expect(output).not.toContain("next runs");
+      expect(output).toContain("same mode");
     },
     TEST_TIMEOUT_MS
   );
 });
 
-describe("Ctrl-Z at a question", () => {
-  test(
-    "stops a job of the shell, and fg asks again",
-    async () => {
+const REAL_STTY = Bun.which("stty") ?? "stty";
+
+// Says whether the script goes on, which it does not after a signal.
+const SCRIPT = [
+  "sh",
+  "-c",
+  `before=$("$REAL_STTY" -g); node "$CLI" "$@"; echo "next after $?"; [ "$before" = "$("$REAL_STTY" -g)" ] && echo "same mode"`,
+  "sh",
+];
+
+describe("stty", () => {
+  test.each([
+    ["is not there", null],
+    ["fails", "exit 1"],
+    ["fails to set the mode", `[ $# -gt 1 ] && exit 1; exec "$REAL_STTY" "$@"`],
+    ["hangs", "exec sleep 60"],
+  ])(
+    "that %s leaves Ctrl-C to the CLI, which ends alone",
+    async (_name, stty) => {
       const { output } = await runInTempProject(
-        [`set -m; node "$CLI" .; echo "stopped $?"; fg; echo "ended $?"`],
-        [{ keys: ["\u001A", "\u0003"], when: WORKFLOW_PROMPT }],
-        { CLI },
+        ["."],
+        [{ ...CTRL_C, when: WORKFLOW_PROMPT }],
+        { CLI, REAL_STTY },
+        { program: SCRIPT, stty }
+      );
+
+      expect(output).toContain("next after 130");
+      expect(output).toContain("same mode");
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test.each([
+    ["CI=1", { CI: "1" }, ""],
+    ["TERM=dumb", { TERM: "dumb" }, ""],
+    ["piped output", {}, " | cat"],
+    ["piped input", {}, " < /dev/null"],
+    ["--json", {}, " --json"],
+  ])(
+    "does not run with %s",
+    async (_name, env, rest) => {
+      const { newFiles, output } = await runInTempProject(
+        [`node "$CLI" .${rest}; echo ended`],
+        [],
+        { CLI, ...env },
+        { program: ["sh", "-c"], stty: "echo run >> stty.txt; exit 1" }
+      );
+
+      expect(output).toContain("ended");
+      expect(newFiles).toEqual([]);
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
+test.each([
+  ["a job of the shell", `node "$CLI" .`],
+  ["a job of the shell in a program", `node -e '${PARENT}' "$CLI" .`],
+])(
+  "Ctrl-Z during a scan stops %s, and the scan ends after fg",
+  async (_name, job) => {
+    const { output } = await runInShell({
+      inScan: (_project, terminal) => {
+        terminal?.write("\u001A");
+      },
+      script: `before=$(stty -g); set -m; ${job}; echo "stopped $?"; [ "$before" = "$(stty -g)" ] && echo "same mode"; fg; echo "ended $?"`,
+      whenAsked: (_project, terminal) => {
+        terminal?.write("\u0003");
+      },
+    });
+
+    const [scan, rest] = output.split(/stopped \d+/u);
+
+    expect(scan).not.toMatch(SCORE_BOX);
+    expect(rest).toContain("same mode");
+    expect(rest).toMatch(SCORE_BOX);
+    expect(rest).toContain("ended 130");
+  },
+  TEST_TIMEOUT_MS
+);
+
+describe("Ctrl-Z at a question", () => {
+  test.each([
+    ["a job of the shell", `node "$CLI" .`],
+    // The shell does not wait for the CLI, only for the program.
+    ["a job of the shell in a program", `node -e "$PARENT" "$CLI" .`],
+  ])(
+    "stops %s, and fg asks again",
+    async (_name, job) => {
+      const { output } = await runInTempProject(
+        [`set -m; ${job}; echo "stopped $?"; fg; echo "ended $?"`],
+        [
+          { keys: ["\u001A"], when: WORKFLOW_PROMPT },
+          { ...CTRL_C, when: /stopped \d+/u },
+        ],
+        { CLI, PARENT },
         { program: ["bash", "-c"] }
       );
 
@@ -1129,7 +1284,7 @@ describe("Ctrl-Z at a question", () => {
 
   // It would stop the CLI alone, and the parent would wait for it for ever.
   test(
-    "does nothing when another program started the CLI",
+    "does nothing when a parent in raw mode started the CLI",
     async () => {
       const { output } = await runInTempProject(
         [`set -m; node -e "$RAW_PARENT" "$CLI" .`],

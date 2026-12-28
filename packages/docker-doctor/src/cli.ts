@@ -815,8 +815,8 @@ const findScanTargetProblem = async (
 // Set once a run may ask something.
 let questionTerminal: QuestionTerminal | null = null;
 
-// Changes the terminal and takes what is typed. A run that ends before it has
-// something to ask never calls this, and leaves the input to the next command.
+// A run that ends before it has something to ask never calls this, and leaves
+// what is typed to the next command.
 const takeTerminal = (hasQuestions: boolean): QuestionTerminal | null => {
   questionTerminal =
     hasQuestions && canAskQuestions() ? new QuestionTerminal() : null;
@@ -828,17 +828,24 @@ const giveTerminalBack = async (): Promise<void> => {
   await questionTerminal?.close();
 };
 
-// After a Ctrl-C this never resolves, and the run exits meanwhile.
-const goOnUnlessExiting = async (): Promise<void> => {
-  await questionTerminal?.goOn();
+const endWith = (end: () => void): void => {
+  if (questionTerminal === null) {
+    end();
+  } else {
+    void questionTerminal.leave(end);
+  }
 };
 
-const exitWith = (exitCode: number): void => {
-  if (questionTerminal === null) {
-    process.exit(exitCode);
+// Nothing else handles SIGQUIT, so whoever waits for this run sees the signal.
+const endByQuit = (): void => {
+  if (process.stdout.isTTY && !isDumbTerminal()) {
+    process.stdout.write(SHOW_CURSOR);
   }
 
-  void questionTerminal.exit(exitCode);
+  process.removeAllListeners("SIGQUIT");
+  process.kill(process.pid, "SIGQUIT");
+  // The first process of a container is not ended by it.
+  process.exit(131);
 };
 
 // A signal that ends the process by itself runs no exit handler, and those
@@ -847,13 +854,16 @@ const exitOnSignals = (): void => {
   for (const [signal, exitCode] of [
     ["SIGHUP", 129],
     ["SIGINT", 130],
-    ["SIGQUIT", 131],
     ["SIGTERM", 143],
   ] as const) {
     process.on(signal, () => {
-      exitWith(exitCode);
+      endWith(() => process.exit(exitCode));
     });
   }
+
+  process.on("SIGQUIT", () => {
+    endWith(endByQuit);
+  });
 };
 
 const program = new Command();
@@ -1054,8 +1064,6 @@ program
           // --no-config turns both off.
           options.config !== false
         );
-
-        await goOnUnlessExiting();
 
         const { analyzedFileCount, failures } = engine;
 

@@ -4,7 +4,7 @@ import {
   setImmediate as nextTurn,
 } from "node:timers/promises";
 
-import { isInForeground } from "./foreground";
+import { isAtControllingTerminal, isInForeground } from "./foreground";
 import { PromptClosedError } from "./prompt-closed-error";
 import {
   ASK_CURSOR_POSITION,
@@ -15,6 +15,8 @@ import {
   SHOW_CURSOR,
   STOP_MARKING_PASTES,
 } from "./terminal-control";
+import { runStty, TerminalMode } from "./terminal-mode";
+import type { RunStty } from "./terminal-mode";
 import {
   CELLS_THAT_LOOK_LIKE_KEYS,
   createReadParser,
@@ -51,15 +53,15 @@ export interface TerminalHost {
   // Whether it may use the terminal. The system stops it if it does and may
   // not.
   readonly isInForeground: () => boolean;
-  // Whether a shell started it as a job and sees it stop. Any other program,
-  // such as npm, would wait for it and keep the terminal.
-  readonly isShellJob: () => boolean;
+  // Whether Ctrl-C and the like can reach it as signals.
+  readonly isSignalled: () => boolean;
   on: (event: string, listener: () => void) => void;
   // A command that is stopped is not told that the window changes.
   readonly refreshSize: () => void;
   removeListener: (event: string, listener: () => void) => void;
   // Stops this process alone, until it is told to go on.
   stop: () => void;
+  readonly stty: RunStty;
 }
 
 export interface TerminalIO {
@@ -135,7 +137,6 @@ const REPLY_MS = 3000;
 
 const INTERRUPT = "\u0003";
 const QUIT = "\u001C";
-const SUSPEND = "\u001A";
 
 const INTERRUPTED_EXIT_CODE = 130;
 const QUIT_EXIT_CODE = 131;
@@ -164,22 +165,12 @@ interface Query extends CursorPosition {
 const isAt = (query: CursorPosition, reply: CursorPosition): boolean =>
   query.row === reply.row && query.column === reply.column;
 
-// The shell makes each job the leader of a group. Signal 0 is never sent, it
-// only asks whether the group is there.
-const isGroupLeader = (): boolean => {
-  try {
-    return process.kill(-process.pid, 0);
-  } catch {
-    return false;
-  }
-};
-
 const PROCESS_IO: TerminalIO = {
   host: {
     exit: (code) => process.exit(code),
     hasQuitKey: process.platform !== "win32",
     isInForeground,
-    isShellJob: isGroupLeader,
+    isSignalled: isAtControllingTerminal,
     on: (event, listener) => {
       process.on(event, listener);
     },
@@ -192,12 +183,14 @@ const PROCESS_IO: TerminalIO = {
     stop: () => {
       process.kill(process.pid, "SIGTSTP");
     },
+    stty: runStty,
   },
   input: process.stdin,
   output: process.stdout,
   randomBelow: (limit) => randomInt(limit),
   wait: async (milliseconds) => {
-    await sleep(milliseconds, undefined, { ref: false });
+    // The timer of a reply that came in time must not hold up the exit.
+    await sleep(milliseconds, undefined, { ref: milliseconds === 0 });
     // On a busy machine the timer can end before the input was read once.
     await nextTurn();
   },
@@ -207,8 +200,9 @@ const hasEnded = (input: TerminalInput): boolean =>
   input.readableEnded === true || input.destroyed === true;
 
 /**
- * Holds the terminal from the start of a command until it exits, so that every
- * question knows what came before it.
+ * Holds the terminal from the first question until the command exits. During a
+ * scan it leaves the mode and the keys as they are, so Ctrl-C and Ctrl-Z do what
+ * they do for any command.
  *
  * After it draws a question it asks the terminal where the cursor is. The
  * terminal answers in order, so everything up to that answer was sent before
@@ -223,6 +217,7 @@ export class QuestionTerminal {
   readonly output: TerminalOutput;
 
   readonly #io: TerminalIO;
+  readonly #mode: TerminalMode;
   #reads = createReadParser();
   #current: CurrentQuestion | null = null;
   // Why something was thrown away since the last answer. The rest of it may
@@ -245,7 +240,9 @@ export class QuestionTerminal {
   #waiting: Query[] = [];
   #lastAsked = 0;
   #answered = 0;
-  #isHeld = false;
+  #isMarkingPastes = false;
+  // From the first question on it reads the keys, in a mode of its own.
+  #isReading = false;
   // The question is on screen again before SIGCONT is handled.
   #isBack = false;
   #holdsEscape = false;
@@ -254,12 +251,17 @@ export class QuestionTerminal {
   constructor(io: TerminalIO = PROCESS_IO) {
     this.#io = io;
     this.output = io.output;
+    this.#mode = new TerminalMode(
+      (isRaw) => {
+        io.input.setRawMode?.(isRaw);
+      },
+      io.host.stty,
+      io.host.isSignalled()
+    );
 
     for (const [event, listener] of this.#hostListeners) {
       io.host.on(event, listener);
     }
-
-    io.input.on("data", this.#read);
 
     for (const event of ["close", "end", "error"]) {
       io.input.on(event, this.#endInput);
@@ -269,9 +271,13 @@ export class QuestionTerminal {
       this.#endInput();
     }
 
-    this.#hold();
-    io.input.resume();
-    this.#ask();
+    if (io.host.isSignalled()) {
+      // A paste that begins now can end after the first question.
+      this.#markPastes();
+    } else {
+      // Here Ctrl-C arrives as text, so it has to read from the start.
+      this.#startReading();
+    }
   }
 
   /**
@@ -279,6 +285,14 @@ export class QuestionTerminal {
    * PromptClosedError when nobody can answer it any more.
    */
   async open(question: OpenQuestion): Promise<void> {
+    // A signal that came while the scan was busy is handled first.
+    await this.#io.wait(0);
+    await this.#goOn();
+
+    if (this.#ending === null && this.#lastAsked === 0) {
+      this.#askFirst();
+    }
+
     await this.#waitUntil(
       () => this.#ending !== null || this.#answered > 0,
       REPLY_MS
@@ -289,7 +303,7 @@ export class QuestionTerminal {
       this.#end(new PromptClosedError(NO_REPLY));
     }
 
-    await this.goOn();
+    await this.#goOn();
 
     if (this.#ending !== null) {
       throw this.#ending;
@@ -318,12 +332,10 @@ export class QuestionTerminal {
     await promise;
   }
 
-  /**
-   * Never resolves once the command is about to exit, so that it prints and
-   * asks nothing more while the last replies are read. After Ctrl-Z it resolves
-   * when the command goes on.
-   */
-  async goOn(): Promise<void> {
+  // Never resolves once the command is about to exit, so that it prints and asks
+  // nothing more while the last replies are read. After Ctrl-Z it resolves when
+  // the command goes on.
+  async #goOn(): Promise<void> {
     await this.#stopped?.promise;
 
     if (this.#isLeaving) {
@@ -333,7 +345,7 @@ export class QuestionTerminal {
 
   /** Gives the terminal back, as it was found. */
   async close(): Promise<void> {
-    await this.goOn();
+    await this.#goOn();
     await this.#readReplies();
 
     // Ctrl-C or Ctrl-Z came meanwhile, and it asks again after Ctrl-Z.
@@ -354,31 +366,73 @@ export class QuestionTerminal {
     for (const [event, listener] of this.#hostListeners) {
       this.#io.host.removeListener(event, listener);
     }
+
+    this.#io.host.removeListener("SIGTSTP", this.#suspend);
   }
 
-  /** Exits once the last replies are read. */
-  async exit(code: number): Promise<void> {
+  /** Calls `end`, which exits, once the last replies are read. */
+  async leave(end: () => void): Promise<void> {
+    if (this.#current !== null && !this.#isLeaving) {
+      this.#io.output.write("\n");
+    }
+
     this.#isLeaving = true;
     await this.#readReplies();
-    this.#io.host.exit(code);
+    this.#letGo();
+    end();
   }
 
-  readonly #letGo = (): void => {
-    if (!this.#isHeld) {
+  // Ctrl-C ends a script around the command at once, and Ctrl-Z stops it. The
+  // shell then has the terminal in a mode of its own, which has to stay.
+  readonly #letGo = (mayBeStopped = false): void => {
+    if (!this.#isMarkingPastes) {
       return;
     }
 
-    this.#isHeld = false;
-    this.#io.input.setRawMode?.(false);
-    this.#io.output.write(`${STOP_MARKING_PASTES}${SHOW_CURSOR}`);
+    this.#isMarkingPastes = false;
+
+    if (this.#io.host.isInForeground()) {
+      if (this.#isReading) {
+        this.#mode.release(mayBeStopped);
+      }
+
+      this.#io.output.write(STOP_MARKING_PASTES);
+    }
+
+    this.#io.output.write(SHOW_CURSOR);
   };
 
+  #markPastes(): void {
+    this.#isMarkingPastes = true;
+    this.#io.output.write(MARK_PASTES);
+  }
+
   #hold(): void {
-    // Node skips a mode it believes is set, and another program may have
-    // changed it since.
-    this.#io.input.setRawMode?.(false);
-    this.#io.input.setRawMode?.(true);
-    this.#isHeld = true;
+    this.#mode.hold();
+    this.#markPastes();
+  }
+
+  #startReading(): void {
+    const { host, input } = this.#io;
+    this.#isReading = true;
+    host.on("SIGTSTP", this.#suspend);
+    this.#hold();
+    input.on("data", this.#read);
+    input.resume();
+  }
+
+  #askFirst(): void {
+    if (!this.#isReading) {
+      if (!this.#io.host.isInForeground()) {
+        this.#leave();
+
+        return;
+      }
+
+      this.#startReading();
+    }
+
+    this.#ask();
   }
 
   // One place out of a few thousand is easy to hit by chance, so it asks more
@@ -421,9 +475,7 @@ export class QuestionTerminal {
       )
       .join("");
 
-    this.#io.output.write(
-      `${drawn}${MARK_PASTES}${SAVE_CURSOR}${text}${RESTORE_CURSOR}`
-    );
+    this.#io.output.write(`${drawn}${SAVE_CURSOR}${text}${RESTORE_CURSOR}`);
   }
 
   // Returns false for a reply that the terminal cannot have sent.
@@ -449,11 +501,33 @@ export class QuestionTerminal {
 
   // Whether there is no reply left to wait for.
   #hasReplies(): boolean {
-    return this.#isGone || this.#isSilent || this.#waiting.length === 0;
+    return (
+      this.#isGone ||
+      this.#isSilent ||
+      this.#waiting.length === 0 ||
+      !this.#io.host.isInForeground()
+    );
+  }
+
+  // The kernel throws away what was not read when a key sends a signal, and a
+  // shell may have got the rest. The reply to a new query comes after all that
+  // is still on its way.
+  #askAgain(): void {
+    if (this.#waiting.length > 0) {
+      this.#waiting = this.#waiting.map((query) => ({
+        ...query,
+        mayBeLost: true,
+      }));
+      this.#ask();
+    }
   }
 
   // A reply that comes later would show up in the shell.
   async #readReplies(): Promise<void> {
+    if (!this.#hasReplies()) {
+      this.#askAgain();
+    }
+
     const asked = this.#lastAsked;
 
     await this.#waitUntil(() => this.#hasReplies(), REPLY_MS);
@@ -522,19 +596,9 @@ export class QuestionTerminal {
     this.#end(new PromptClosedError(WRONG_REPLY));
   }
 
-  async #stop(): Promise<void> {
-    const stopped = Promise.withResolvers<null>();
-    this.#stopped = stopped;
-    await this.#readReplies();
-
-    // Another signal can have stopped it meanwhile.
-    if (this.#stopped === stopped && !this.#isLeaving) {
-      this.#suspend();
-    }
-  }
-
-  // How the command ends at Ctrl-C and Ctrl-\, which send no signal in raw mode.
-  // It sends none for them, because a program around it may not expect one.
+  // How the command ends at Ctrl-C and Ctrl-\ where the terminal sends no signal
+  // for them. Nor does the command, because a program around it may not expect
+  // one.
   #exitCodeFor(control: string): number | null {
     if (control.includes(INTERRUPT)) {
       return INTERRUPTED_EXIT_CODE;
@@ -550,7 +614,27 @@ export class QuestionTerminal {
     const read = this.#reads.parse(text);
     this.#wakeWaiting();
 
-    if (this.#isLeaving || this.#stopped !== null) {
+    if (this.#isLeaving) {
+      this.#takeReplies(read);
+
+      return;
+    }
+
+    // A terminal that never closes a paste must not lock the person in.
+    const control = new Set(text).size === 1 && read.pasted ? text : read.typed;
+
+    const exitCode = this.#exitCodeFor(control);
+
+    if (exitCode !== null) {
+      this.#takeReplies(read);
+      void this.leave(() => {
+        this.#io.host.exit(exitCode);
+      });
+
+      return;
+    }
+
+    if (this.#stopped !== null) {
       this.#takeReplies(read);
 
       return;
@@ -562,30 +646,6 @@ export class QuestionTerminal {
       if (!read.continuesEscape) {
         this.#take("escape");
       }
-    }
-
-    // A terminal that never closes a paste must not lock the person in.
-    const control = new Set(text).size === 1 && read.pasted ? text : read.typed;
-
-    const exitCode = this.#exitCodeFor(control);
-
-    if (exitCode !== null) {
-      this.#takeReplies(read);
-
-      if (this.#current !== null) {
-        this.#io.output.write("\n");
-      }
-
-      void this.exit(exitCode);
-
-      return;
-    }
-
-    if (control.includes(SUSPEND) && this.#io.host.isShellJob()) {
-      this.#takeReplies(read);
-      void this.#stop();
-
-      return;
     }
 
     // In raw mode Enter is a carriage return. A line feed means that the
@@ -759,8 +819,32 @@ export class QuestionTerminal {
   }
 
   readonly #suspend = (): void => {
-    const { host } = this.#io;
-    this.#letGo();
+    if (this.#stopped === null && !this.#isLeaving) {
+      void this.#stop();
+    }
+  };
+
+  async #stop(): Promise<void> {
+    const { host, wait } = this.#io;
+    const stopped = Promise.withResolvers<null>();
+    const isOver = (): boolean => this.#stopped !== stopped || this.#isLeaving;
+
+    this.#stopped = stopped;
+    await this.#readReplies();
+
+    if (isOver()) {
+      return;
+    }
+
+    this.#letGo(true);
+    // Ctrl-Z can have stopped a program around it first, such as npm. With a
+    // quick `fg` this one is told to go on before it stops.
+    await wait(0);
+
+    if (isOver()) {
+      return;
+    }
+
     // Without a listener the signal stops the process, which goes on from
     // here once it is continued.
     host.removeListener("SIGTSTP", this.#suspend);
@@ -768,7 +852,7 @@ export class QuestionTerminal {
     host.on("SIGTSTP", this.#suspend);
     this.#takeBack("draw");
     this.#isBack = true;
-  };
+  }
 
   readonly #continue = (): void => {
     this.#takeBack(this.#isBack ? "redraw" : "draw");
@@ -786,26 +870,41 @@ export class QuestionTerminal {
     }
 
     if (!this.#io.host.isInForeground()) {
-      this.#leave();
+      if (this.#isReading) {
+        this.#leave();
+      }
 
       return;
     }
 
     this.#io.host.refreshSize();
+
+    if (!this.#isReading) {
+      this.#markPastes();
+
+      return;
+    }
+
     this.#hold();
     this.#reads = createReadParser();
+    this.#holdsEscape = false;
+
+    if (this.#isLeaving) {
+      return;
+    }
+
+    const current = this.#current;
+
+    if (current === null) {
+      this.#askAgain();
+
+      return;
+    }
+
     this.#waiting = this.#waiting.map((query) => ({
       ...query,
       mayBeLost: true,
     }));
-    this.#holdsEscape = false;
-    const current = this.#current;
-
-    if (current === null) {
-      this.#ask();
-
-      return;
-    }
 
     current.confirmAfter = null;
     current.notice = null;
@@ -816,14 +915,18 @@ export class QuestionTerminal {
 
   // It was sent to the background, where the terminal is no longer its own.
   #leave(): void {
-    this.#isHeld = false;
+    this.#isMarkingPastes = false;
     this.#io.input.pause();
     this.#endInput();
   }
 
   readonly #hostListeners = [
     ["SIGCONT", this.#continue],
-    ["SIGTSTP", this.#suspend],
-    ["exit", this.#letGo],
+    [
+      "exit",
+      () => {
+        this.#letGo();
+      },
+    ],
   ] as const;
 }
