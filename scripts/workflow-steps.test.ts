@@ -3,6 +3,20 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import {
+  commandsOf,
+  expand,
+  isExact,
+  isPath,
+  managerWords,
+  neverFetches,
+  packageOf,
+  packagesInstalledBy,
+  packagesRunBy,
+  readCommands,
+} from "./shell-commands";
+import type { ScriptCommand } from "./shell-commands";
+
 // Runs the shell of single workflow steps in a throwaway repository, with
 // stand-ins for the tools that reach a registry, so the tests can assert an
 // exit code without a GitHub runner.
@@ -288,6 +302,378 @@ describe.skipIf(process.platform !== "linux")("Kit Push", () => {
   });
 });
 
+interface YamlFields {
+  dependencies?: unknown;
+  devDependencies?: unknown;
+  env?: unknown;
+  jobs?: unknown;
+  name?: unknown;
+  on?: unknown;
+  "persist-credentials"?: unknown;
+  run?: unknown;
+  runs?: unknown;
+  steps?: unknown;
+  uses?: unknown;
+  with?: unknown;
+}
+
+const isFields = (value: unknown): value is YamlFields =>
+  typeof value === "object" && value !== null;
+
+const readYaml = (source: string): YamlFields => {
+  const parsed: unknown = Bun.YAML.parse(source);
+
+  if (!isFields(parsed)) {
+    throw new Error("the YAML is not a map");
+  }
+
+  return parsed;
+};
+
+const isString = (value: unknown): value is string => typeof value === "string";
+
+const isContent = (line: string): boolean => /^\s*[^\s#]/u.test(line);
+
+// The lines of a map or a list that belong to the key at `parent`, as indexes.
+const childLines = (lines: string[], parent: number): number[] => {
+  const first = lines.findIndex(
+    (line, index) => index > parent && isContent(line)
+  );
+
+  if (parent === -1 || first === -1) {
+    return [];
+  }
+
+  const indent = indentOf(lines[first]);
+
+  const end = lines.findIndex(
+    (line, index) => index > first && isContent(line) && indentOf(line) < indent
+  );
+
+  return lines
+    .slice(0, end === -1 ? undefined : end)
+    .flatMap((line, index) =>
+      index >= first && isContent(line) && indentOf(line) === indent
+        ? [index]
+        : []
+    );
+};
+
+const keyLine = (lines: string[], parent: number, key: string): number =>
+  childLines(lines, parent).find((index) =>
+    lines[index].trim().replaceAll(/["']/gu, "").startsWith(`${key}:`)
+  ) ?? -1;
+
+interface Step {
+  /** The `env` of the workflow, the job and the step. */
+  env: Record<string, string>;
+  fields: YamlFields;
+  file: string;
+  job: string;
+  /** The first line of the step, or -1 when its YAML has another layout. */
+  line: number;
+  lines: string[];
+  name: string;
+}
+
+// A step with no name goes by its action.
+const stepName = ({ name, uses }: YamlFields): string => {
+  if (isString(name)) {
+    return name;
+  }
+
+  return isString(uses) ? uses.split("@")[0] : "run";
+};
+
+// The closest `env` wins, as in GitHub.
+const envOf = (...parents: unknown[]): Record<string, string> =>
+  Object.fromEntries(
+    parents
+      .flatMap((parent) =>
+        isFields(parent) && isFields(parent.env)
+          ? Object.entries<unknown>({ ...parent.env })
+          : []
+      )
+      .map(([name, value]) => [name, String(value)])
+  );
+
+const readSteps = (
+  file: string,
+  lines: string[],
+  workflow: YamlFields,
+  [job, parent, parentLine]: [job: string, parent: unknown, line: number]
+): Step[] => {
+  const steps = isFields(parent) ? parent.steps : [];
+
+  const items = childLines(lines, keyLine(lines, parentLine, "steps")).filter(
+    (index) => lines[index].trimStart().startsWith("-")
+  );
+
+  return Array.isArray(steps)
+    ? steps.filter(isFields).map((fields, index) => ({
+        env: envOf(workflow, parent, fields),
+        fields,
+        file,
+        job,
+        line: items[index] ?? -1,
+        lines,
+        name: stepName(fields),
+      }))
+    : [];
+};
+
+// The steps of an action are under `runs`, those of a workflow under each job.
+const stepsOf = (file: string, source: string): Step[] => {
+  const lines = source.split("\n");
+  const content = readYaml(source);
+
+  const topLine = (key: string): number =>
+    lines.findIndex((line) => line.startsWith(`${key}:`));
+
+  const jobFields = isFields(content.jobs)
+    ? Object.entries<unknown>({ ...content.jobs })
+    : [];
+
+  return [
+    ...readSteps(file, lines, content, ["", content.runs, topLine("runs")]),
+    ...jobFields.flatMap(([job, fields]) =>
+      readSteps(file, lines, content, [
+        job,
+        fields,
+        keyLine(lines, topLine("jobs"), job),
+      ])
+    ),
+  ];
+};
+
+// `a.yml:12, job "build", step "Checkout"`, at the first line of the step that
+// holds the text.
+const placeOf = (step: Step, text: string): string => {
+  const { file, job, line, lines, name } = step;
+
+  const found = lines.findIndex(
+    (content, index) =>
+      index >= line && isContent(content) && content.includes(text)
+  );
+
+  const at = line === -1 ? "" : `:${Math.max(found, line) + 1}`;
+
+  const inJob = job === "" ? "" : `job "${job}", `;
+
+  return `${file}${at}, ${inJob}step "${name}"`;
+};
+
+// GitHub takes one event, a list of events, or a map from events to filters.
+const triggersOf = (source: string): string[] => {
+  const workflow = readYaml(source);
+
+  if (Array.isArray(workflow.on)) {
+    return workflow.on.map(String);
+  }
+
+  return isFields(workflow.on)
+    ? Object.keys(workflow.on)
+    : [String(workflow.on)];
+};
+
+// These run with our secrets on an event that a fork can cause.
+const FORK_TRIGGERS = ["pull_request_target", "workflow_run"];
+
+const forkTriggerProblems = (file: string, source: string): string[] => {
+  const triggers = triggersOf(source);
+  const lines = source.split("\n");
+
+  return FORK_TRIGGERS.flatMap((trigger) => {
+    const line = lines.findIndex(
+      (text) => isContent(text) && text.includes(trigger)
+    );
+
+    return triggers.includes(trigger)
+      ? [
+          `${file}:${line + 1} runs on ${trigger}, which gives our secrets to an event that a fork can cause. Use pull_request.`,
+        ]
+      : [];
+  });
+};
+
+// The checkouts that leave the job token in the git config, one entry for each.
+const TOKEN_CHECKOUTS = [
+  // It pushes the release tags.
+  { file: "action-tag.yml", job: "tag", step: "actions/checkout" },
+];
+
+const keepsToken = ({ fields: { uses, with: inputs } }: Step): boolean =>
+  /^actions\/checkout@/iu.test(String(uses)) &&
+  !(isFields(inputs) && String(inputs["persist-credentials"]) === "false");
+
+const tokenProblems = (
+  file: string,
+  source: string,
+  listed = TOKEN_CHECKOUTS
+): string[] => {
+  const kept = stepsOf(file, source).filter(keepsToken);
+  const unused = listed.filter((entry) => entry.file === file);
+
+  const problems = kept.flatMap((step) => {
+    const entry = unused.findIndex(
+      (listing) => listing.job === step.job && listing.step === step.name
+    );
+
+    if (entry !== -1) {
+      unused.splice(entry, 1);
+
+      return [];
+    }
+
+    return [
+      `${placeOf(step, "uses:")} keeps the job token in the git config, where each later step can read it. Set persist-credentials: false. If the job pushes, add the checkout to TOKEN_CHECKOUTS in scripts/workflow-steps.test.ts.`,
+    ];
+  });
+
+  return [
+    ...problems,
+    ...unused.map(
+      ({ job, step }) =>
+        `${file}, job "${job}", step "${step}" is in TOKEN_CHECKOUTS, but no such checkout keeps the token. Take persist-credentials: false off it if the job pushes, or take it off the list.`
+    ),
+  ];
+};
+
+const readManifest = (folder: string): YamlFields => {
+  const file = path.join(ROOT, folder, "package.json");
+
+  return fs.existsSync(file) ? readYaml(fs.readFileSync(file, "utf-8")) : {};
+};
+
+// The packages whose version bun.lock fixes.
+const LOCKED = new Set(
+  [
+    ".",
+    ...["apps", "kits", "packages"].flatMap((parent) =>
+      fs
+        .readdirSync(path.join(ROOT, parent))
+        .map((folder) => path.join(parent, folder))
+    ),
+  ]
+    .map(readManifest)
+    .flatMap(({ dependencies, devDependencies }) =>
+      [dependencies, devDependencies].filter(isFields).flatMap(Object.keys)
+    )
+);
+
+// The packages whose version is not in the workflow, one entry for each step.
+const CHOSEN_VERSIONS = [
+  // The workflow that uses the action picks the version.
+  {
+    file: "action.yml",
+    spec: `@docker-doctor/cli@\${INPUT_VERSION}`,
+    step: "Scan with Docker Doctor",
+  },
+];
+
+// `$RUNNER_TEMP/foo`, but not `$SCOPE/foo@latest`.
+const isInVariableFolder = (spec: string): boolean =>
+  /^\$(?:\w+|\{\w+\})\//u.test(spec) &&
+  !spec.slice(spec.lastIndexOf("/")).includes("@");
+
+// What is wrong with each package that the command takes from npm, with the
+// spec as it is written.
+const looseSpecs = ({
+  variables,
+  words,
+}: ScriptCommand): [spec: string, problem: string][] => {
+  // `npm install foo` and `pnpm dlx foo` do not read our lockfile. `npx foo`
+  // runs the installed one.
+  const readsLockfile = managerWords(words)[1] !== "dlx";
+
+  const started = neverFetches(words) ? [] : packagesRunBy(words);
+
+  const taken = [
+    ...started.map((spec) => ({ isLockable: readsLockfile, spec })),
+    ...packagesInstalledBy(words).map((spec) => ({ isLockable: false, spec })),
+  ];
+
+  return taken.flatMap(({ isLockable, spec }): [string, string][] => {
+    const { texts, unknown } = expand(spec, variables);
+
+    const loose = texts.find(
+      (text) =>
+        !(
+          isExact(text) ||
+          isPath(text) ||
+          (isLockable && LOCKED.has(packageOf(text)))
+        )
+    );
+
+    if (loose !== undefined) {
+      const value = loose === spec ? "" : `, which can be ${loose},`;
+
+      return [
+        [
+          spec,
+          `takes ${spec}${value} from npm, which can be another version on each run. Write an exact version, as in name@1.2.3.`,
+        ],
+      ];
+    }
+
+    if (unknown.length === 0 || isInVariableFolder(spec)) {
+      return [];
+    }
+
+    const [name] = unknown;
+
+    return [
+      [
+        spec,
+        name === ""
+          ? `takes ${spec} from npm, which can be another version on each run. Write an exact version, as in name@1.2.3.`
+          : `takes ${spec} from npm, and this test cannot tell what ${name} holds. Set ${name} to an exact version in the workflow, or add the step to CHOSEN_VERSIONS in scripts/workflow-steps.test.ts.`,
+      ],
+    ];
+  });
+};
+
+const versionProblems = (
+  file: string,
+  source: string,
+  listed = CHOSEN_VERSIONS
+): string[] =>
+  stepsOf(file, source).flatMap((step) =>
+    readCommands(isString(step.fields.run) ? step.fields.run : "", step.env)
+      .flatMap(looseSpecs)
+      .filter(
+        ([spec]) =>
+          !listed.some(
+            (entry) =>
+              entry.file === file &&
+              entry.step === step.name &&
+              entry.spec === spec
+          )
+      )
+      .map(([spec, problem]) => `${placeOf(step, spec)} ${problem}`)
+  );
+
+// A workflow with one job of these lines, as a pull request could add it.
+const jobWith = (...steps: string[]): string =>
+  [
+    "on: pull_request",
+    "jobs:",
+    "  build:",
+    "    runs-on: ubuntu-latest",
+    "    steps:",
+    ...steps.map((line) => `      ${line}`),
+  ].join("\n");
+
+const runs = (command: string): string =>
+  jobWith(
+    "- name: Tool",
+    "  run: |",
+    ...command.split("\n").map((line) => `    ${line}`)
+  );
+
+const indented = (text: string, by: number): string =>
+  text.replaceAll(/^(?=.)/gmu, " ".repeat(by));
+
 describe("every workflow and the action", () => {
   const files = [
     path.join(ROOT, "action.yml"),
@@ -331,10 +717,243 @@ describe("every workflow and the action", () => {
     expect(pasted).toEqual([]);
   });
 
-  test.each(files)("%s never gives a fork our token", (_, lines) => {
-    const keys = new Set(lines.map((line) => line.trim()));
-
-    expect(keys).not.toContain("pull_request_target:");
-    expect(keys).not.toContain("workflow_run:");
+  test.each(files)("%s never gives a fork our token", (file, lines) => {
+    expect(forkTriggerProblems(file, lines.join("\n"))).toEqual([]);
   });
+
+  test.each([
+    ["on: pull_request_target", 1],
+    ["on: [push, pull_request_target]", 1],
+    ["on:\n  - push\n  - workflow_run", 3],
+    ["on:\n  pull_request_target:\n    branches: [main]", 2],
+    ['on: { "workflow_run": { workflows: [CI] } }', 1],
+  ])("a fork trigger is found in %j", (source, line) => {
+    const problems = forkTriggerProblems("a.yml", source);
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toStartWith(`a.yml:${line} runs on `);
+  });
+
+  test.each(files)("%s checks out without keeping the token", (file, lines) => {
+    expect(tokenProblems(file, lines.join("\n"))).toEqual([]);
+  });
+
+  test("a checkout that keeps the token is reported with its place", () => {
+    const source = jobWith(
+      "- run: echo a",
+      "- name: Get the code",
+      "  uses: actions/checkout@v7",
+      "  with:",
+      "    persist-credentials: true"
+    );
+
+    const problems = tokenProblems("a.yml", source);
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toStartWith(
+      'a.yml:8, job "build", step "Get the code" keeps the job token'
+    );
+    expect(problems[0]).toContain("TOKEN_CHECKOUTS");
+  });
+
+  test("a listed checkout stands for one step of one job", () => {
+    const checkout = "- uses: actions/checkout@v7";
+    const safe = [checkout, "  with:", "    persist-credentials: false"];
+
+    const listed = [{ file: "a.yml", job: "build", step: "actions/checkout" }];
+
+    const problems = (...steps: string[]): string[] =>
+      tokenProblems("a.yml", jobWith(...steps), listed);
+
+    expect(problems(checkout)).toEqual([]);
+    expect(problems(checkout, checkout)).toHaveLength(1);
+    expect(problems(...safe)).toHaveLength(1);
+    expect(tokenProblems("b.yml", jobWith(checkout), listed)).toHaveLength(1);
+  });
+
+  test.each(files)(
+    "%s takes npm packages at an exact version",
+    (file, lines) => {
+      expect(versionProblems(file, lines.join("\n"))).toEqual([]);
+    }
+  );
+
+  test.each([
+    "npx foo@1.2.3",
+    "bunx @a/b@1.2.3 run",
+    "bun x foo@1.2.3-beta.1",
+    "npx foo@1.2.3+build.5",
+    'npx "foo@1.2.3"',
+    'v="$(npx foo@1.2.3)"',
+    "npx foo@1.2.3|cat",
+    "npx foo@1.2.3&&true",
+    "npx foo@1.2.3 \\\n  --latest",
+    "npx --yes --registry https://registry.npmjs.org/ foo@1.2.3",
+    "npx --package foo@1.2.3 foo",
+    "npm exec --package=foo@1.2.3 -- foo --all",
+    "# npx foo@latest was here before\nnpx foo@1.2.3",
+    "npx foo@1.2.3 # was: npx foo@latest",
+    "bunx oxlint",
+    "bun x tsc --noEmit",
+    'echo "Run npx foo to fix it"',
+    "echo Run \\`bunx foo\\`",
+    "cat <<'EOF'\nnpx foo\nEOF",
+    "npm ci",
+    "npm install ./foo.tgz",
+    "npm install -g foo@1.2.3",
+    "npm view foo version",
+    "bun install --frozen-lockfile --filter @a/b",
+    "npx --no-install foo",
+    "npx --no foo",
+    "npx foo@v1.2.3",
+    "npx foo@=1.2.3",
+    "timeout -k 5 60 npx foo@1.2.3",
+    "corepack pnpm dlx foo@1.2.3",
+    "corepack enable",
+    "npm create foo@1.2.3 -- --template bar",
+    "VERSION=1.2.3\nnpx foo@$VERSION",
+    `export VERSION="1.2.3"\nnpx "foo@\${VERSION}"`,
+    'tool=foo@1.2.3\nnpx "$tool"',
+    'VERSION=1.2.3\ntool="foo@$VERSION"\nnpx "$tool"',
+    "for v in 1.2.3 2.0.0; do npx foo@$v; done",
+    'tarball="$(npm pack | tail -n1)"\nnpm install -g "$tarball"',
+    'tarball="$(npm pack)"\nnpm install -g "./$tarball"',
+    'npm install -g "$(npm pack)"',
+    "file=$(npm pack --pack-destination dist)\nnpm install $file",
+    'npm install -g "$GITHUB_WORKSPACE/pkg"',
+  ])("%j is an exact version", (command) => {
+    expect(versionProblems("a.yml", runs(command))).toEqual([]);
+  });
+
+  test.each([
+    ["npx foo", "foo"],
+    ["npx foo@latest", "foo@latest"],
+    ["bunx foo@^1.2.3", "foo@^1.2.3"],
+    ["bun x @a/b@1.2", "@a/b@1.2"],
+    ["npx github:a/b", "github:a/b"],
+    ["bunx oxlint@latest", "oxlint@latest"],
+    ["npm exec foo@latest", "foo@latest"],
+    ["npm install -g foo", "foo"],
+    ["npm i foo@latest && npx foo@1.0.0", "foo@latest"],
+    ["pnpm dlx foo", "foo"],
+    ["pnpm dlx oxlint", "oxlint"],
+    ["bun add -g foo", "foo"],
+    ["yarn global add foo", "foo"],
+    ["npx --package=foo@latest foo@1.0.0", "foo@latest"],
+    ["npx -p foo@1.0.0 -p bar foo", "bar"],
+    ["sudo CI=1 npx foo", "foo"],
+    ["timeout 60 npx foo", "foo"],
+    ["bash -c 'npx foo'", "foo"],
+    ['echo "$(npx foo)"', "foo"],
+    ["true; npx foo", "foo"],
+    ["if true; then npx foo; fi", "foo"],
+    ["timeout -k 5 60 npx foo", "foo"],
+    ["nohup npx foo", "foo"],
+    ["timeout 60 nohup npx foo", "foo"],
+    ["timeout 60 env A=1 npx foo", "foo"],
+    ["env A=1 npx foo", "foo"],
+    ["/usr/bin/npx foo", "foo"],
+    ["corepack pnpm dlx foo", "foo"],
+    ["corepack pnpm dlx oxlint", "oxlint"],
+    ["npm create foo", "foo"],
+    ["npm create oxlint", "oxlint"],
+    ["npx foo --no-install", "foo"],
+    ["npm install $(npm pack foo@latest)", "foo@latest"],
+  ])("%j is no exact version", (command, spec) => {
+    const [problem, ...others] = versionProblems(
+      "a.yml",
+      runs(`# ${spec}\n${command}`)
+    );
+
+    expect(problem).toStartWith(
+      `a.yml:9, job "build", step "Tool" takes ${spec} from npm`
+    );
+    expect(others).toEqual([]);
+  });
+
+  test.each([
+    ["env:\n  VERSION: 1.2.3", "", ""],
+    ["", "env:\n  VERSION: 1.2.3", ""],
+    ["", "", "env:\n  VERSION: 1.2.3"],
+    ["env:\n  VERSION: latest", "", "env:\n  VERSION: 1.2.3"],
+  ])("a version from env %j %j %j is exact", (workflow, job, step) => {
+    const source = [
+      "on: push",
+      workflow,
+      "jobs:",
+      "  build:",
+      indented(job, 4),
+      "    steps:",
+      "      - name: Tool",
+      indented(step, 8),
+      '        run: npx foo@"$VERSION"',
+    ].join("\n");
+
+    expect(versionProblems("a.yml", source)).toEqual([]);
+  });
+
+  test.each([
+    ["npx foo@$VERSION", "foo@$VERSION"],
+    ["npx foo@$VERSION\nVERSION=1.2.3", "foo@$VERSION"],
+    ["VERSION=1.2.3 npx foo@$VERSION", "foo@$VERSION"],
+    ["(VERSION=1.2.3)\nnpx foo@$VERSION", "foo@$VERSION"],
+    ["VERSION=$(cat v)\nnpx foo@$VERSION", "foo@$VERSION"],
+    ["(npm pack; VERSION=$(cat v); npx foo@$VERSION)", "foo@$VERSION"],
+    ["VERSION=1.2.3\nread VERSION\nnpx foo@$VERSION", "foo@$VERSION"],
+    ["VERSION=$VERSION\nnpx foo@$VERSION", "foo@$VERSION"],
+    [`npx foo@\${VERSION:-latest}`, `foo@\${VERSION:-latest}`],
+    ["tool=foo@$VERSION\nnpx $tool", "$tool"],
+    ["npx $VERSION/foo@latest", "$VERSION/foo@latest"],
+  ])("%j says how to fix the variable", (command, spec) => {
+    const [problem, ...others] = versionProblems("a.yml", runs(command));
+
+    expect(problem).toStartWith("a.yml:");
+    expect(problem).toContain(`takes ${spec} from npm`);
+    expect(problem).toEndWith(
+      "cannot tell what VERSION holds. Set VERSION to an exact version in the workflow, or add the step to CHOSEN_VERSIONS in scripts/workflow-steps.test.ts."
+    );
+    expect(others).toEqual([]);
+
+    const listed = [{ file: "a.yml", spec, step: "Tool" }];
+
+    expect(versionProblems("a.yml", runs(command), listed)).toEqual([]);
+    expect(versionProblems("b.yml", runs(command), listed)).toHaveLength(1);
+  });
+
+  test.each([
+    ["VERSION=latest\nnpx foo@$VERSION", "foo@latest"],
+    [
+      "if a; then VERSION=latest; else VERSION=1.2.3; fi\nnpx foo@$VERSION",
+      "foo@latest",
+    ],
+    ["VERSION=foo\nnpx $VERSION", "foo"],
+    ["VERSION=@a\nnpx $VERSION/foo", "@a/foo"],
+    ['VERSION="$(npm pack foo@latest)"\nnpm i $VERSION', "foo@latest"],
+  ])("%j says what the variable can hold", (command, value) => {
+    const [problem, ...others] = versionProblems("a.yml", runs(command));
+
+    expect(problem).toContain(`, which can be ${value}, from npm`);
+    expect(others).toEqual([]);
+  });
+
+  // With a reader that finds no commands, every workflow would pass.
+  test("the commands of a long script are read", () => {
+    const file = "preview-release.yml";
+    const source = fs.readFileSync(path.join(WORKFLOWS, file), "utf-8");
+
+    const packages = stepsOf(file, source).flatMap(({ fields }) =>
+      commandsOf(isString(fields.run) ? fields.run : "").flatMap(packagesRunBy)
+    );
+
+    expect(packages).toEqual(["pkg-pr-new@0.0.96"]);
+  });
+
+  test.each(["for name in a b", "until false"])(
+    "the command inside `%s` is read",
+    (loop) => {
+      const script = `set -e\n${loop}; do\n  npx foo\ndone\necho done`;
+
+      expect(commandsOf(script)).toContainEqual(["npx", "foo"]);
+    }
+  );
 });
