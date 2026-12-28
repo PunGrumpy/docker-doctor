@@ -75,7 +75,8 @@ export interface TerminalIO {
 export type KeyResult = "changed" | "ignored" | "refused";
 
 export interface OpenQuestion {
-  readonly draw: (notice: string | null) => void;
+  // Gives the text that puts the question on screen.
+  readonly draw: (notice: string | null) => string;
   // Says which keys answer.
   readonly hint: string;
   // Enter would now set nothing off.
@@ -83,7 +84,8 @@ export interface OpenQuestion {
   readonly onKey: (key: string) => KeyResult;
   // Goes to the choice that sets nothing off.
   readonly playSafe: () => void;
-  readonly redraw: (notice: string | null) => void;
+  // Gives the text that draws over what `draw` put there.
+  readonly redraw: (notice: string | null) => string;
   // Every key has to wait until the terminal has shown what the one before it
   // did, not only Enter.
   readonly takesTurns: boolean;
@@ -101,7 +103,9 @@ interface CurrentQuestion {
   readonly question: OpenQuestion;
 }
 
-const TOO_EARLY = "Keys that came too early were dropped. Press them again.";
+const TOO_EARLY =
+  "Keys that came too early were dropped. Press Enter once your choice is marked.";
+
 const PASTED = "Pasted text was dropped. Press one key at a time.";
 
 const SEVERAL =
@@ -284,8 +288,7 @@ export class QuestionTerminal {
       question,
     };
 
-    question.draw(notice);
-    this.#ask();
+    this.#ask(question.draw(notice));
     await promise;
   }
 
@@ -331,8 +334,10 @@ export class QuestionTerminal {
   }
 
   // One place out of a few thousand is easy to hit by chance, so it asks more
-  // than once. Restoring the cursor leaves the screen as it was.
-  #ask(): void {
+  // than once. Restoring the cursor leaves the screen as it was. `drawn` goes
+  // out in the same write, so nobody can answer what they see before the
+  // terminal has the query.
+  #ask(drawn = ""): void {
     const columns = columnsOf(this.#io.output);
 
     const places =
@@ -341,6 +346,8 @@ export class QuestionTerminal {
     this.#lastAsked += 1;
 
     if (places < 2) {
+      this.#io.output.write(drawn);
+
       return;
     }
 
@@ -366,7 +373,7 @@ export class QuestionTerminal {
       .join("");
 
     this.#io.output.write(
-      `${MARK_PASTES}${SAVE_CURSOR}${text}${RESTORE_CURSOR}`
+      `${drawn}${MARK_PASTES}${SAVE_CURSOR}${text}${RESTORE_CURSOR}`
     );
   }
 
@@ -436,7 +443,7 @@ export class QuestionTerminal {
 
     if (current !== null) {
       current.question.playSafe();
-      current.question.redraw(null);
+      this.#io.output.write(current.question.redraw(null));
     }
 
     this.#end(new PromptClosedError(WRONG_REPLY));
@@ -590,8 +597,7 @@ export class QuestionTerminal {
       this.#refuse(current, SEVERAL);
     } else if (current.question.takesTurns && !current.question.isSafe()) {
       current.question.playSafe();
-      current.question.redraw(null);
-      this.#ask();
+      this.#ask(current.question.redraw(null));
     }
   }
 
@@ -606,10 +612,12 @@ export class QuestionTerminal {
 
     current.confirmAfter = null;
     current.notice = notice;
-    current.question.redraw(notice);
+    const drawn = current.question.redraw(notice);
 
-    if (!this.#reads.isPasting()) {
-      this.#ask();
+    if (this.#reads.isPasting()) {
+      this.#io.output.write(drawn);
+    } else {
+      this.#ask(drawn);
     }
   }
 
@@ -664,8 +672,7 @@ export class QuestionTerminal {
       this.#refuse(current, this.#lineOpen ? LINE_OPEN : current.question.hint);
     } else if (result === "changed" || wasOpen) {
       current.notice = null;
-      current.question.redraw(null);
-      this.#ask();
+      this.#ask(current.question.redraw(null));
     }
   }
 
@@ -715,15 +722,17 @@ export class QuestionTerminal {
     this.#holdsEscape = false;
     const current = this.#current;
 
-    if (current !== null) {
-      current.confirmAfter = null;
-      current.notice = null;
-      current.openAfter = this.#lastAsked + 1;
-      current.question.playSafe();
-      current.question[how](null);
+    if (current === null) {
+      this.#ask();
+
+      return;
     }
 
-    this.#ask();
+    current.confirmAfter = null;
+    current.notice = null;
+    current.openAfter = this.#lastAsked + 1;
+    current.question.playSafe();
+    this.#ask(current.question[how](null));
   }
 
   // It was sent to the background, where the terminal is no longer its own.

@@ -71,7 +71,7 @@ const runPrompt = async (
   let firstColumns = columnsOf(output);
   let bodyHeight = 0;
 
-  const drawBody = (notice: string | null): void => {
+  const bodyText = (notice: string | null): string => {
     const columns = columnsOf(output);
 
     const lines = [
@@ -86,7 +86,8 @@ const runPrompt = async (
       .join("");
 
     bodyHeight = lines.length;
-    output.write(`${text}${CLEAR_TO_SCREEN_END}`);
+
+    return `${text}${CLEAR_TO_SCREEN_END}`;
   };
 
   await terminal.open({
@@ -94,17 +95,14 @@ const runPrompt = async (
     // and how many rows it then takes is not known here.
     draw: (notice) => {
       firstColumns = columnsOf(output);
-      output.write(`${HIDE_CURSOR}\r${CLEAR_TO_LINE_END}${questionLine}\n`);
-      drawBody(notice);
+
+      return `${HIDE_CURSOR}\r${CLEAR_TO_LINE_END}${questionLine}\n${bodyText(notice)}`;
     },
     hint: spec.hint,
     isSafe: spec.isSafe,
     onKey: spec.onKey,
     playSafe: spec.playSafe,
-    redraw: (notice) => {
-      output.write(`${cursorUp(bodyHeight)}\r`);
-      drawBody(notice);
-    },
+    redraw: (notice) => `${cursorUp(bodyHeight)}\r${bodyText(notice)}`,
     takesTurns: spec.takesTurns,
   });
 
@@ -123,6 +121,11 @@ const runPrompt = async (
   }
 };
 
+// Enter counts once Yes is on screen. Over a slow line that takes a moment, and
+// only the screen can tell when.
+const HOW_TO_SAY_YES = "To say yes, press y, then Enter after Yes is marked.";
+const YES_IS_MARKED = "Yes is marked. Press Enter to confirm it.";
+
 const YES_KEYS = new Set(["y", "Y"]);
 const NO_KEYS = new Set(["n", "N", "backspace"]);
 
@@ -137,9 +140,10 @@ export const askConfirm = async (
   let value = false;
 
   await runPrompt(terminal, {
-    body: () => [
+    body: (columns) => [
       `${value ? chalk.cyan("❯ ") : "  "}${value ? chalk.cyan.bold("Yes") : chalk.dim("Yes")}`,
       `${value ? "  " : chalk.cyan("❯ ")}${value ? chalk.dim("No") : chalk.cyan.bold("No")}`,
+      `  ${chalk.dim(clip(value ? YES_IS_MARKED : HOW_TO_SAY_YES, columns - 2))}`,
     ],
     hint: "Press y or n, then Enter.",
     isSafe: () => !value,

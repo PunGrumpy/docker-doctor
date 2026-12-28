@@ -17,6 +17,8 @@ const PASTE_END = `${ESCAPE}[201~`;
 const SEVERAL_NOTICE = "Several keys came at once and were dropped.";
 const EARLY_NOTICE = "Keys that came too early were dropped.";
 
+const HOW_TO_SAY_YES = "  To say yes, press y, then Enter after Yes is marked.";
+
 const UNTOUCHED = {
   cursorShown: true,
   marksPastes: false,
@@ -148,7 +150,9 @@ describe("answering a question", () => {
 
     await fake.hit("y");
 
-    expect(fake.screen()).toBe("  ✔ Launch?\n❯ Yes\n  No");
+    expect(fake.screen()).toBe(
+      "  ✔ Launch?\n❯ Yes\n  No\n  Yes is marked. Press Enter to confirm it."
+    );
 
     await fake.hit(ENTER);
 
@@ -539,12 +543,14 @@ describe("6. a terminal that is not in the state it was put in", () => {
     await fake.readAll();
 
     expect(fake.screen()).toBe(
-      "  ✔ Launch?\n  Pasted text was dropped. Press one key at a time.\n  Yes\n❯ No"
+      `  ✔ Launch?\n  Pasted text was dropped. Press one key at a time.\n  Yes\n❯ No\n${HOW_TO_SAY_YES}`
     );
 
     await fake.hit("y");
 
-    expect(fake.screen()).toBe("  ✔ Launch?\n❯ Yes\n  No");
+    expect(fake.screen()).toBe(
+      "  ✔ Launch?\n❯ Yes\n  No\n  Yes is marked. Press Enter to confirm it."
+    );
 
     await fake.hit(ENTER);
 
@@ -1001,6 +1007,45 @@ describe("no answer", () => {
     expect(end.value).toBeUndefined();
     expect(fake.state).toMatchObject(UNTOUCHED);
   });
+});
+
+test("the mark and the way to confirm it reach the screen with the query", async () => {
+  const { fake } = await openConfirm();
+  const writes: string[] = [];
+  const { write } = fake.io.output;
+
+  fake.io.output.write = (chunk) => {
+    writes.push(chunk);
+    write(chunk);
+  };
+
+  await fake.hit("y");
+
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toContain("Yes is marked. Press Enter to confirm it.");
+  expect(writes[0]).toContain(`${ESCAPE}[6n`);
+});
+
+test("Enter before Yes is marked says when to press it", async () => {
+  const { answer, fake } = await openConfirm();
+
+  expect(fake.screen()).toEndWith(HOW_TO_SAY_YES);
+
+  fake.press("y");
+  fake.press(ENTER);
+  await fake.readAll(1);
+
+  expect(fake.screen()).toContain(
+    "Keys that came too early were dropped. Press Enter once your choice is marked."
+  );
+
+  await fake.hit("y");
+
+  expect(fake.screen()).toEndWith("Yes is marked. Press Enter to confirm it.");
+
+  await fake.hit(ENTER);
+
+  expect(answer.value).toBe(true);
 });
 
 const LONG_QUESTION =
