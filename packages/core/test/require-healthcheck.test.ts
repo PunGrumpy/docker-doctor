@@ -44,6 +44,41 @@ describe("a HEALTHCHECK in a stage the final image does not build on", () => {
   });
 
   test.each([
+    ["--from=checks"],
+    ['--from="checks"'],
+    ["--chown=1:1 --from='Checks'"],
+    ["--from=0"],
+  ])("is reported behind COPY %s", (flags) => {
+    expect(
+      messages(
+        "FROM --platform=$BUILDPLATFORM alpine:3.20 AS checks",
+        PROBE,
+        "FROM alpine:3.20",
+        `COPY ${flags} /x /x`,
+        'CMD ["sleep", "infinity"]'
+      )
+    ).toHaveLength(1);
+  });
+
+  test.each([
+    "RUN echo from=checks",
+    "RUN echo --mount=type=bind,from=checks",
+    "ENV A=from=checks",
+    'COPY --from="" /x /x',
+    "COPY from=checks /x",
+  ])("is left alone behind %s, which uses no stage", (line) => {
+    expect(
+      messages(
+        "FROM alpine:3.20 AS checks",
+        PROBE,
+        "FROM alpine:3.20",
+        line,
+        'CMD ["sleep", "infinity"]'
+      )
+    ).toEqual([]);
+  });
+
+  test.each([
     [
       "the final image builds on the stage",
       ["FROM a AS base", PROBE, "FROM base", 'CMD ["a"]'],

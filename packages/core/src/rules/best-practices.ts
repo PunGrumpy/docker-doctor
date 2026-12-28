@@ -1,7 +1,9 @@
 import { parseCopyArgs } from "../parsers/add-args";
 import { collectStages, shippedStages } from "../parsers/build-stages";
 import type { BuildStage } from "../parsers/build-stages";
+import { splitBuilderFlags } from "../parsers/builder-flags";
 import { splitBuildKitWords } from "../parsers/buildkit-words";
+import { DEFAULT_ESCAPE } from "../parsers/dockerfile-directives";
 import { parseExecForm } from "../parsers/exec-form";
 import {
   collectGlobalArgDefaults,
@@ -9,6 +11,7 @@ import {
   parseFromArgs,
   resolveFromVariables,
 } from "../parsers/image-ref";
+import { toTriggerInstruction } from "../parsers/onbuild-trigger";
 import { stringCommands } from "../parsers/printed-commands";
 import {
   baseName,
@@ -34,10 +37,25 @@ import {
   readPackageCommands,
 } from "./package-managers";
 import type { PackageCommand } from "./package-managers";
+import { readCopySource, readMountSource } from "./security";
 
 const BEST_PRACTICES = "Best Practices" satisfies RuleCategory;
 
-const FROM_SOURCE_RE = /\bfrom=(?<source>[^\s,]+)/giu;
+// What the COPY or the RUN takes files from.
+const fileSources = (inst: DockerfileInstruction): (string | undefined)[] => {
+  const { args, heredocHeader, instruction } =
+    toTriggerInstruction(inst) ?? inst;
+
+  const header = heredocHeader ?? args;
+
+  if (instruction === "COPY") {
+    return [readCopySource(header)];
+  }
+
+  return instruction === "RUN"
+    ? splitBuilderFlags(header, DEFAULT_ESCAPE).flags.map(readMountSource)
+    : [];
+};
 
 // Whether the last stage takes in every other one, through a FROM or a `from=`.
 // Any stage that it leaves alone is there for a build with a `--target`.
@@ -48,15 +66,13 @@ const usesEveryStage = (stages: BuildStage[]): boolean => {
   for (const index of used) {
     const { instructions, parent } = stages[index];
 
-    const sources = instructions.flatMap(({ args }) =>
-      [...args.matchAll(FROM_SOURCE_RE)].map(
-        ({ groups }) => groups?.source ?? ""
-      )
-    );
+    const sources = instructions.flatMap(fileSources);
 
     for (const next of [
       parent,
-      ...sources.map((name) => byName.get(name.toLowerCase()) ?? Number(name)),
+      ...sources.map((name) =>
+        hasText(name) ? (byName.get(name.toLowerCase()) ?? Number(name)) : -1
+      ),
     ]) {
       if (stages[next] !== undefined) {
         used.add(next);
@@ -75,9 +91,11 @@ const hasRepeatedName = (stages: BuildStage[]): boolean => {
 
 const SERVICE_KEYWORDS = new Set(["CMD", "ENTRYPOINT", "EXPOSE"]);
 
-// A build argument can name a stage of the file.
-const VARIABLE_BASE_RE = /^(?:--\S+\s+)*[^\s$]*\$/u;
 const HEALTHCHECK_TRIGGER_RE = /^healthcheck\b/iu;
+
+// A build argument can name a stage of the file.
+const hasVariableBase = ({ from }: BuildStage): boolean =>
+  parseFromArgs(from.args).base?.includes("$") === true;
 
 // Whether the image of the only build of the file starts a service, and each
 // HEALTHCHECK stands in a stage that this image does not build on.
@@ -88,7 +106,7 @@ const leavesOutHealthcheck = (
 
   if (
     stages.length === 0 ||
-    stages.some(({ from }) => VARIABLE_BASE_RE.test(from.args)) ||
+    stages.some(hasVariableBase) ||
     hasRepeatedName(stages) ||
     !usesEveryStage(stages)
   ) {
