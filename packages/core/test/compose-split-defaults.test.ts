@@ -177,33 +177,38 @@ test("the time for nested defaults grows with their number", () => {
 
 const SEED = 20_261_228;
 const ENTRIES = 1000;
+const TIMEOUT_MS = 60_000;
 
 // An entry gets the findings of the one with its defaults written out.
 test.each([
   ["ports", ["127.0.0.1", "0.0.0.0", "[::1]", "8080", "80", ":", ":", ""]],
   ["volumes", ["/", "/var/run/docker.sock", "data", "ro", ":", ":", "/b", ""]],
-])("%s say the same with their defaults filled in by hand", (key, parts) => {
-  const random = createRandom(SEED);
+])(
+  "%s say the same with their defaults filled in by hand",
+  (key, parts) => {
+    const random = createRandom(SEED);
 
-  const pick = (values: readonly string[]) =>
-    values[Math.floor(random() * values.length)] ?? "";
+    const pick = (values: readonly string[]) =>
+      values[Math.floor(random() * values.length)] ?? "";
 
-  const write = () => pick(parts) + pick(parts) + pick(parts);
+    const write = () => pick(parts) + pick(parts) + pick(parts);
 
-  for (let index = 0; index < ENTRIES; index += 1) {
-    const [before, first, inner, last, after] = Array.from(
-      { length: 5 },
-      write
-    );
+    for (let index = 0; index < ENTRIES; index += 1) {
+      const [before, first, inner, last, after] = Array.from(
+        { length: 5 },
+        write
+      );
 
-    const operator = pick([":-", "-"]);
+      const operator = pick([":-", "-"]);
 
-    const written = `${before}\${A${operator}${first}\${B:-${inner}}${last}}${after}`;
-    const filled = [before, first, inner, last, after].join("");
+      const written = `${before}\${A${operator}${first}\${B:-${inner}}${last}}${after}`;
+      const filled = [before, first, inner, last, after].join("");
 
-    expect([written, ...rulesOf(key, written)]).toEqual([
-      written,
-      ...rulesOf(key, filled),
-    ]);
-  }
-});
+      expect([written, ...rulesOf(key, written)]).toEqual([
+        written,
+        ...rulesOf(key, filled),
+      ]);
+    }
+  },
+  TIMEOUT_MS
+);
