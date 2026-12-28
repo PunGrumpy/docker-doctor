@@ -14,7 +14,40 @@ const SECRET_NAMES = [
 ];
 
 // The scanner calls only some of these a secret. Each `·` is where the value goes.
-const VALUES = ["·", "·", "·7", "$·", "https://h.test/·", "/·/a", "·.txt"];
+const VALUES = [
+  "·",
+  "·",
+  "·7",
+  "$·",
+  "https://h.test/·",
+  "/·/a",
+  "·.txt",
+  "acme/·",
+  "acme/·:latest",
+];
+
+// `${SMTP_PASS-·}` shows the value: it reads as one word, which does not end in `PASS`.
+const LINE_NAMES = SECRET_NAMES.filter((name) => name !== "SMTP_PASS");
+
+// Each `~` is where the name goes, in a line that a message can quote as it stands.
+const LINES: readonly (readonly [FuzzInput["kind"], string])[] = [
+  ["dockerfile", `FROM \${~-·} AS app\nUSER 1`],
+  ["dockerfile", `FROM \${~:-·}/auth:latest\nUSER 1`],
+  ["dockerfile", "FROM acme/~:· AS app\nUSER 1"],
+  ["dockerfile", "FROM --platform=~ ·:latest AS app\nUSER 1"],
+  ["dockerfile", "ARG X=·\nFROM acme/~/$X\nUSER 1"],
+  ["dockerfile", `FROM a:1\nCOPY . .\nRUN npm install \${~-·:latest}\nUSER 1`],
+  [
+    "dockerfile",
+    "FROM a:1\nCOPY . .\nRUN --mount=type=secret,id=~,src=· npm install\nUSER 1",
+  ],
+  ["dockerfile", "FROM a:1\nADD ~ /·\nUSER 1"],
+  ["compose", `services: {web: {image: "\${~:-acme/·:latest}"}}`],
+  ["compose", `services: {web: {image: "acme/web:\${~:-·}"}}`],
+  ["compose", `services: {web: {image: "acme/~:·:latest"}}`],
+  ["compose", `services: {web: {image: "a:1", user: "0:\${~:-·}"}}`],
+  ["compose", `services: {web: {image: "a:1", volumes: ["/srv/~/·:/x"]}}`],
+];
 
 const DECLARATIONS: readonly ((name: string, value: string) => string)[] = [
   (name, value) => `ARG ${name}=${value}`,
@@ -76,10 +109,17 @@ const STAGES: readonly ((before: string, after: string) => string)[] = [
 
 const LETTERS = "bcdfghjkmnpqrstvwxz";
 
-const createWord = (random: Random): string =>
-  Array.from({ length: 9 }, () =>
-    LETTERS.charAt(random.below(LETTERS.length))
+const HEX = "0123456789abcdef";
+
+const createText = (random: Random, letters: string, length: number): string =>
+  Array.from({ length }, () =>
+    letters.charAt(random.below(letters.length))
   ).join("");
+
+const createWord = (random: Random): string =>
+  random.chance(0.3)
+    ? createText(random, HEX, random.pick([32, 40, 64]))
+    : createText(random, LETTERS, 9);
 
 const DECLARES_RE = /^(?:ARG|ENV) /gmu;
 const ENV_RE = /^ENV /gmu;
@@ -147,12 +187,25 @@ const throughStages = (random: Random, value: string): string => {
 };
 
 /**
- * A file where a value under the name of a secret reaches a USER, an ADD or a FROM
- * through variables, stages, triggers or the arguments of a build.
+ * A file with a value under the name of a secret. It stands in a line that a message can
+ * quote, or it reaches a USER, an ADD or a FROM through variables, stages, triggers or the
+ * arguments of a build.
  */
 export const secretChainAt = (seed: number, index: number): FuzzInput => {
   const random = createRandom(seed, index);
   const word = createWord(random);
+
+  if (random.chance(0.25)) {
+    const [kind, line] = random.pick(LINES);
+    const name = random.pick(LINE_NAMES);
+
+    return {
+      canaries: [word],
+      content: `${line.replace("~", () => name).replace("·", () => word)}\n`,
+      kind,
+    };
+  }
+
   const value = random.pick(VALUES).replace("·", () => word);
   const isBuild = random.chance(0.3);
 
