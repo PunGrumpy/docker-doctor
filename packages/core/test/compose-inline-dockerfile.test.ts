@@ -221,6 +221,7 @@ describe("the healthcheck of a service that builds inline text", () => {
 
   test.each([
     `    healthcheck: { test: ["CMD", "a"] }\n`,
+    `    healthcheck: { test: ["CMD", "a", ""] }\n`,
     "    healthcheck:\n      test: curl -f http://localhost\n",
   ])("stands in for one in the text: %p", (settings) => {
     expect(found(settings)).toEqual([]);
