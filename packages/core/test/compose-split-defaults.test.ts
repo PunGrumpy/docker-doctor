@@ -3,8 +3,11 @@ import { describe, expect, test } from "bun:test";
 import {
   createComposeLocator,
   readComposeFile,
+  parseDotEnv,
   runComposeFiles,
 } from "../src/index";
+import { fillSplitDefaults } from "../src/parsers/compose-host-variables";
+import { leastCpuMilliseconds } from "./cpu-time";
 import { createRandom } from "./random";
 
 const FILE = "compose.yaml";
@@ -92,17 +95,100 @@ describe("a default that holds more than one part of an entry", () => {
   });
 });
 
-const PARTS = ["127.0.0.1", "0.0.0.0", "[::1]", "8080", "80", ":", ":", ""];
+const SOCKET = "no-docker-socket-mount";
+
+const service = (volume: string): string => `services:
+  app:
+    image: acme/app:1.4.2
+    volumes: [${JSON.stringify(volume)}]
+`;
+
+const rulesOfProject = (files: Record<string, string>, env = ""): string[] => {
+  const dotenv = parseDotEnv(env);
+
+  const reports = runComposeFiles(
+    Object.entries(files).map(([file, content]) => ({
+      compose: readComposeFile(content, file),
+      dotenv,
+      file,
+      locate: createComposeLocator(content),
+    }))
+  );
+
+  return [...reports.values()]
+    .flat()
+    .map(({ rule }) => rule.replace("docker-doctor/", ""));
+};
+
+const WINDOWS_PATH = String.raw`C:\x`;
+const WINDOWS_TARGET = `\${T:-${WINDOWS_PATH}}`;
+
+describe("entries of one service that merge", () => {
+  // The documents merge before the .env file is read, so the two defaults say
+  // nothing about the paths.
+  test("two documents keep a socket that the .env file sets", () => {
+    const first = service(`\${A:-/tmp:/same}`);
+    const second = service(`\${B:-/tmp:/same}`);
+
+    expect(
+      rulesOfProject(
+        { [FILE]: `${first}---\n${second}` },
+        "A=/var/run/docker.sock:/one\nB=/tmp:/two\n"
+      )
+    ).toContain(SOCKET);
+  });
+
+  test("an override with a Windows path keeps the socket of the base", () => {
+    expect(
+      rulesOfProject({
+        "compose.override.yaml": service(String.raw`/proc:C:\app`),
+        "compose.yaml": service(`/var/run/docker.sock:${WINDOWS_TARGET}`),
+      })
+    ).toContain(SOCKET);
+  });
+});
+
+test("the colon of a Windows drive in a default splits no volume", () => {
+  expect(rulesOf("volumes", `/data:${WINDOWS_TARGET}:ro`)).not.toContain(
+    "prefer-read-only-bind-mount"
+  );
+  expect(rulesOf("volumes", `/data:${WINDOWS_TARGET}`)).toContain(
+    "prefer-read-only-bind-mount"
+  );
+});
+
+const DEPTHS = [8000, 64_000];
+const MOST_TIMES_THE_SIZE = 4;
+
+test("the time for nested defaults grows with their number", () => {
+  const [short = 0, long = 0] = DEPTHS.map((depth) => {
+    const nested = `\${A:-a`.repeat(depth) + "}".repeat(depth);
+    const entry = `${nested}:/b`;
+
+    return (
+      leastCpuMilliseconds(() => {
+        expect(fillSplitDefaults(entry)).toBe(entry);
+      }) / depth
+    );
+  });
+
+  expect(long).toBeLessThan(short * MOST_TIMES_THE_SIZE);
+});
+
 const SEED = 20_261_228;
 const ENTRIES = 1000;
 
-test("a port says the same with its defaults filled in by hand", () => {
+// An entry gets the findings of the one with its defaults written out.
+test.each([
+  ["ports", ["127.0.0.1", "0.0.0.0", "[::1]", "8080", "80", ":", ":", ""]],
+  ["volumes", ["/", "/var/run/docker.sock", "data", "ro", ":", ":", "/b", ""]],
+])("%s say the same with their defaults filled in by hand", (key, parts) => {
   const random = createRandom(SEED);
 
   const pick = (values: readonly string[]) =>
     values[Math.floor(random() * values.length)] ?? "";
 
-  const write = () => pick(PARTS) + pick(PARTS) + pick(PARTS);
+  const write = () => pick(parts) + pick(parts) + pick(parts);
 
   for (let index = 0; index < ENTRIES; index += 1) {
     const [before, first, inner, last, after] = Array.from(
@@ -115,9 +201,9 @@ test("a port says the same with its defaults filled in by hand", () => {
     const written = `${before}\${A${operator}${first}\${B:-${inner}}${last}}${after}`;
     const filled = [before, first, inner, last, after].join("");
 
-    expect([written, ...rulesOf("ports", written)]).toEqual([
+    expect([written, ...rulesOf(key, written)]).toEqual([
       written,
-      ...rulesOf("ports", filled),
+      ...rulesOf(key, filled),
     ]);
   }
 });

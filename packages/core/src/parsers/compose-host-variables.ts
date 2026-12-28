@@ -152,6 +152,12 @@ const ESCAPED_DOLLAR = "$$";
 export const resolveHostVariables = (text: string): string =>
   fillVariables(text, substitute, ESCAPED_DOLLAR);
 
+const PLAIN_COLON_RE = /(?<!(?:^|:)[A-Za-z](?=:[\\/])):/gu;
+
+// The colons that split an entry. The one of a Windows drive does not.
+const countColons = (entry: string): number =>
+  entry.match(PLAIN_COLON_RE)?.length ?? 0;
+
 /**
  * An entry such as `HOST:CONTAINER` with its defaults in place, when one of them
  * holds a colon. Compose fills in the variables before it splits an entry, so in
@@ -164,21 +170,11 @@ export const fillSplitDefaults = (entry: string): string => {
     return entry;
   }
 
-  let holdsColon = false;
-
-  const filled = fillVariables(
-    entry,
-    (name, operator, word, written) => {
-      const value = substitute(name, operator, word, written);
-
-      holdsColon ||= value === word && word.includes(":");
-
-      return value;
-    },
-    ESCAPED_DOLLAR
-  );
-
+  const filled = resolveHostVariables(entry);
   const isSettled = !/[${]/u.test(filled.replaceAll(ESCAPED_DOLLAR, ""));
+  const outside = fillVariables(entry, () => "", ESCAPED_DOLLAR);
 
-  return holdsColon && isSettled ? filled : entry;
+  return isSettled && countColons(filled) > countColons(outside)
+    ? filled
+    : entry;
 };
