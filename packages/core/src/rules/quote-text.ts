@@ -224,11 +224,18 @@ const findSecrets: FindSecrets = (text) => [
   ...findSplitSecrets(text),
 ];
 
-const NAME_IN_FRONT_RE = /^[^\s=]+=/u;
+const NAME_END_RE = /[\s=]/u;
+
+// How far the name in front of a text goes, with its `=`.
+const lengthOfName = (text: string): number => {
+  const end = text.search(NAME_END_RE);
+
+  return end > 0 && text[end] === "=" ? end + 1 : 0;
+};
 
 // A list entry cut at a colon is a key to YAML: `API_TOKEN=two words`.
 const findEntrySecrets: FindSecrets = (text) => {
-  const from = NAME_IN_FRONT_RE.exec(text)?.[0].length ?? 0;
+  const from = lengthOfName(text);
 
   return [
     ...findSecrets(text),
@@ -238,7 +245,11 @@ const findEntrySecrets: FindSecrets = (text) => {
 };
 
 // One short word with no sign in it.
-const PLAIN_WORD_RE = /^(?!.*[A-Za-z\d]{16})[\w./-]+$/u;
+const WHOLE_WORD_RE = /^[\w./-]+$/u;
+const LONG_RUN_RE = /[A-Za-z\d]{16}/u;
+
+const isPlainWord = (text: string): boolean =>
+  WHOLE_WORD_RE.test(text) && !LONG_RUN_RE.test(text);
 
 /**
  * A text of the scanned file as a message or a hint may show it. These leave the
@@ -246,7 +257,7 @@ const PLAIN_WORD_RE = /^(?!.*[A-Za-z\d]{16})[\w./-]+$/u;
  * through here, or through one of the functions below.
  */
 export const showText = (text: string): string =>
-  PLAIN_WORD_RE.test(text) ? text : show(text, findEntrySecrets);
+  isPlainWord(text) ? text : show(text, findEntrySecrets);
 
 /** The same in quotes. */
 export const quoteText = (text: string): string => `'${showText(text)}'`;
