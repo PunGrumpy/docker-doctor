@@ -27,7 +27,7 @@ export default defineConfig({
     entry: LIBRARY,
     generator: "oxc",
   },
-  entry: [LIBRARY, "src/cli.ts"],
+  entry: [LIBRARY, "src/cli.ts", "src/scan-worker.ts"],
   // Only the library is ever loaded with require. The bin is dist/cli.mjs.
   format: { cjs: { entry: { index: LIBRARY } }, esm: {} },
   minify: false,

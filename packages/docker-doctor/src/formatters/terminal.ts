@@ -1,4 +1,4 @@
-import { setTimeout } from "node:timers/promises";
+import { setImmediate as nextTurn, setTimeout } from "node:timers/promises";
 
 import type {
   BaselineCounts,
@@ -7,18 +7,13 @@ import type {
   RuleCategory,
   SuppressedDiagnostic,
 } from "@docker-doctor/core";
-import {
-  findRule,
-  redactComposeLines,
-  redactSecretLines,
-} from "@docker-doctor/core";
+import { findRule } from "@docker-doctor/core";
 import chalk from "chalk";
 
 import { sanitizeMessage, sanitizeTerminalLine } from "../agents/sanitize";
 import { cursorUp, HIDE_CURSOR, SHOW_CURSOR } from "../terminal-control";
 import { hasText } from "../text";
-
-const NEWLINE = /\r?\n/u;
+import type { MaskedFiles } from "./mask-files";
 
 // A scan run with --baseline: how it compares with the saved report, and
 // which of its findings the report does not have.
@@ -188,31 +183,62 @@ const printCategorySummary = (
   printMigrationWarning(diagnostics);
 };
 
-// The frame quotes the file itself, so a secret the rules flagged would
-// print there as written. The whole file is masked because a value can sit
-// on a line below its key, outside the frame's view of it.
-const maskedLines = (
-  content: string | undefined,
-  isCompose: boolean
-): string[] | undefined => {
-  if (!hasText(content)) {
-    return undefined;
+// Node handles a signal only between two turns, and a slow terminal can take
+// seconds for the findings of a large project.
+const PRINTS_PER_TURN = 50;
+
+const printInTurns = async (
+  prints: readonly (() => void)[],
+  start = 0
+): Promise<void> => {
+  const end = start + PRINTS_PER_TURN;
+
+  for (const print of prints.slice(start, end)) {
+    print();
   }
 
-  const lines = content.split(NEWLINE);
-
-  return isCompose ? redactComposeLines(lines) : redactSecretLines(lines);
+  if (end < prints.length) {
+    await nextTurn();
+    await printInTurns(prints, end);
+  }
 };
 
-const printDiagnosticsByFile = (
-  diagnostics: Diagnostic[],
-  project: ProjectInfo,
-  fileContents: Record<string, string>,
-  fresh: ReadonlySet<Diagnostic>
+const printFinding = (
+  d: Diagnostic,
+  lines: string[] | undefined,
+  isNew: boolean
 ): void => {
+  let sevColor = chalk.cyan;
+  let prefix = "ℹ INFO";
+
+  if (d.severity === "error") {
+    sevColor = chalk.red.bold;
+    prefix = "✖ ERROR";
+  } else if (d.severity === "warning") {
+    sevColor = chalk.yellow;
+    prefix = "⚠ WARN";
+  }
+
+  const lineInfo = isLineNumber(d.line) ? `:${d.line}` : "";
+  const newMark = isNew ? ` ${chalk.bold("new")}` : "";
+  console.log(
+    `  ${sevColor(prefix)} [${chalk.dim(d.rule)}]${lineInfo}${newMark}`
+  );
+
+  printCodeFrame(lines, d.line, sevColor);
+
+  console.log(`    ${chalk.white(sanitizeTerminalLine(d.message))}`);
+  console.log(`    ${chalk.dim("Help:")} ${d.help}`);
+  console.log();
+};
+
+const printDiagnosticsByFile = async (
+  diagnostics: Diagnostic[],
+  maskedFiles: MaskedFiles,
+  fresh: ReadonlySet<Diagnostic>
+): Promise<void> => {
   console.log(`\nFound ${chalk.bold(diagnostics.length)} issue(s):`);
 
-  const composeFiles = new Set(project.composeFiles);
   const filesGrouped = new Map<string, Diagnostic[]>();
 
   for (const d of diagnostics) {
@@ -225,48 +251,32 @@ const printDiagnosticsByFile = (
     }
   }
 
-  for (const [file, fileDiags] of filesGrouped) {
-    console.log(`\n${chalk.underline.bold(sanitizeTerminalLine(file))}`);
+  await printInTurns(
+    [...filesGrouped].flatMap(([file, fileDiags]) => {
+      let lines: string[] | undefined;
 
-    const lines = maskedLines(fileContents[file], composeFiles.has(file));
-
-    for (const d of fileDiags) {
-      let sevColor = chalk.cyan;
-      let prefix = "ℹ INFO";
-
-      if (d.severity === "error") {
-        sevColor = chalk.red.bold;
-        prefix = "✖ ERROR";
-      } else if (d.severity === "warning") {
-        sevColor = chalk.yellow;
-        prefix = "⚠ WARN";
-      }
-
-      const lineInfo = isLineNumber(d.line) ? `:${d.line}` : "";
-      const newMark = fresh.has(d) ? ` ${chalk.bold("new")}` : "";
-      console.log(
-        `  ${sevColor(prefix)} [${chalk.dim(d.rule)}]${lineInfo}${newMark}`
-      );
-
-      printCodeFrame(lines, d.line, sevColor);
-
-      console.log(`    ${chalk.white(sanitizeTerminalLine(d.message))}`);
-      console.log(`    ${chalk.dim("Help:")} ${d.help}`);
-      console.log();
-    }
-  }
+      return [
+        () => {
+          console.log(`\n${chalk.underline.bold(sanitizeTerminalLine(file))}`);
+          lines = maskedFiles.get(file)?.split("\n");
+        },
+        ...fileDiags.map((d) => () => {
+          printFinding(d, lines, fresh.has(d));
+        }),
+      ];
+    })
+  );
 };
 
-const printDiagnostics = (
+const printDiagnostics = async (
   diagnostics: Diagnostic[],
   verbose: boolean,
-  project: ProjectInfo,
-  fileContents: Record<string, string>,
+  maskedFiles: MaskedFiles,
   categoryIssueCounts: Record<string, number>,
   failedFileCount: number,
   failing: readonly Diagnostic[],
   fresh: ReadonlySet<Diagnostic>
-): void => {
+): Promise<void> => {
   if (diagnostics.length === 0) {
     // "Healthy" is a claim about every discovered file, so an incomplete
     // scan does not make it.
@@ -285,7 +295,7 @@ const printDiagnostics = (
     return;
   }
 
-  printDiagnosticsByFile(diagnostics, project, fileContents, fresh);
+  await printDiagnosticsByFile(diagnostics, maskedFiles, fresh);
 };
 
 const printSuppressed = (
@@ -495,7 +505,7 @@ export const formatTerminal = async (
   label: string,
   project: ProjectInfo,
   verbose = false,
-  fileContents: Record<string, string> = {},
+  maskedFiles: MaskedFiles = new Map(),
   failedFileCount = 0,
   suppressed: SuppressedDiagnostic[] = [],
   baseline: TerminalBaseline | null = null,
@@ -531,11 +541,10 @@ export const formatTerminal = async (
     }
   }
 
-  printDiagnostics(
+  await printDiagnostics(
     diagnostics,
     verbose,
-    project,
-    fileContents,
+    maskedFiles,
     categoryIssueCounts,
     failedFileCount,
     failing,
