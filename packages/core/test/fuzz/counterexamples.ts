@@ -193,4 +193,12 @@ export const COUNTEREXAMPLES: [fault: string, input: FuzzInput][] = [
       "FROM a"
     ),
   ],
+  [
+    "the message printed a value that looks like the scheme of a URL",
+    dockerfile("FROM a", `ADD DB_PASSWORD=${SECRET}:// /b`),
+  ],
+  [
+    "the message printed a setting that is the name of a service",
+    compose("services:", " ? >", `  {API_TOKEN: ${SECRET}`, " : image: a"),
+  ],
 ];

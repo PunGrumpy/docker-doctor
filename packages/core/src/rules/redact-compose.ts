@@ -13,6 +13,7 @@ import {
   findCommentSecrets,
   findDockerfileSecrets,
   findFileSecrets,
+  findNamedValues,
   findOpenKeySecrets,
   findRepeatedSecrets,
   findSpacedSecrets,
@@ -521,12 +522,15 @@ const findSplitEntries = (
   text: string,
   nodes: readonly (Node | Pair)[]
 ): FoundSecrets[] =>
-  nodes.flatMap((node) => {
-    if (
-      !(isPair(node) && isScalar(node.key)) ||
-      node.key.source?.includes("=") !== true
-    ) {
+  nodes.flatMap((node): FoundSecrets[] => {
+    if (!(isPair(node) && isScalar(node.key))) {
       return [];
+    }
+
+    const { source = "" } = node.key;
+
+    if (!source.includes("=")) {
+      return [{ scalar: node.key, spans: findNamedValues(source) }];
     }
 
     const { key, value } = node;

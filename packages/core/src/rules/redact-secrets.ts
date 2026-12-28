@@ -2320,17 +2320,27 @@ export const redactSecrets = (text: string): string =>
 
 // A message quotes a key as it stands in the file, and a list entry cut at a colon is a
 // key to YAML: `'API_TOKEN=two words'`.
-const QUOTED_ENTRY_RE = /'(?<key>[^\s'=]+)=(?<value>[^']*)'/gu;
+const QUOTED_TEXT_RE = /'(?<text>[^']*)'/gu;
+const NAME_IN_FRONT_RE = /^[^\s'=]+=/u;
 
-const findQuotedEntries = (text: string): Span[] =>
-  findMatches(text, QUOTED_ENTRY_RE).flatMap(({ 0: entry, groups, index }) => {
-    const { key = "", value = "" } = groups ?? {};
-    const end = index + entry.length - 1;
-    const start = end - value.length;
+/** The values of settings in a text that is a name to its reader. */
+export const findNamedValues = (text: string): Span[] =>
+  findSettingValues(text).filter(({ end, start }) =>
+    isMaskedSecretValue(text.slice(start, end).trim())
+  );
 
-    return looksSecret(key) && isMaskedSecretValue(value)
-      ? [{ end, start }]
-      : moveSpans(findSpacedSecrets(value), start);
+const findQuotedEntries = (message: string): Span[] =>
+  findMatches(message, QUOTED_TEXT_RE).flatMap(({ groups, index }) => {
+    const { text = "" } = groups ?? {};
+    const from = NAME_IN_FRONT_RE.exec(text)?.[0].length ?? 0;
+
+    return moveSpans(
+      [
+        ...findNamedValues(text),
+        ...moveSpans(findSpacedSecrets(text.slice(from)), from),
+      ],
+      index + "'".length
+    );
   });
 
 /** The same for the message of a finding. */

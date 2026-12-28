@@ -328,14 +328,20 @@ const ESCAPED_DOLLARS_RE = /^(?:\$\$)+/u;
 const withoutEscapedDollars = (text: string): string =>
   text.slice(ESCAPED_DOLLARS_RE.exec(text)?.[0].length ?? 0);
 
+// No scheme of a URL has a word this long, so the word is a value.
+const LONG_SCHEME_RE = /^[a-z\d]{12,}:\/\//iu;
+
 /**
  * Whether a value under a secret key must not be printed. An absolute path
  * counts, because a base64 key can start with `/` and look like one. A
  * literal behind Compose's `$$` counts in every kind of file, since masking
  * more than a rule flags is harmless.
  */
-export const isMaskedSecretValue = (value: string): boolean =>
-  isLiteralText(withoutEscapedDollars(withoutQuotesAndDefault(value)));
+export const isMaskedSecretValue = (value: string): boolean => {
+  const text = withoutEscapedDollars(withoutQuotesAndDefault(value));
+
+  return LONG_SCHEME_RE.test(text) || isLiteralText(text);
+};
 
 // `<password>`, `{{password}}`, `{password}` and `{0}` are slots for a value.
 const SLOT_RE = /^(?:<[^<>]*>|\{\{.*\}\}|\{%.*%\}|\{\s*(?:\w+\s*)?\})$/su;
