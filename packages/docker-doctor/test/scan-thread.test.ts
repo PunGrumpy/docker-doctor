@@ -136,6 +136,33 @@ describe.each(RUNTIMES)(
       },
       TEST_TIMEOUT_MS
     );
+
+    test(
+      "sets no limit on a scan that has started",
+      async () => {
+        const hurry = path.join(temp, "hurry.cjs");
+        fs.writeFileSync(hurry, HURRY);
+
+        // The limit is over after 300 ms here, and the thread goes on for 1 s.
+        const ended = await scanWithThread(
+          exe,
+          `import { parentPort } from "node:worker_threads";
+parentPort.postMessage({ kind: "started" });
+Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+throw new Error("the scan ran on");`,
+          ["--json"],
+          [preload, hurry]
+        );
+
+        expect(ended).toEqual({
+          code: 1,
+          signal: null,
+          stderr: "Error: the scan ran on\n",
+          stdout: "",
+        });
+      },
+      TEST_TIMEOUT_MS
+    );
   }
 );
 
