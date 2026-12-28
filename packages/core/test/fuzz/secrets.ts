@@ -73,6 +73,11 @@ export const keepExposedCanaries = (input: FuzzInput): FuzzInput => {
     : { content, kind };
 };
 
+export const createCanary = (random: Random): string =>
+  Array.from({ length: VALUE_LENGTH }, () =>
+    LETTERS.charAt(random.below(LETTERS.length))
+  ).join("");
+
 export const plantCanaries = (
   { content, kind }: FuzzInput,
   random: Random
@@ -80,9 +85,7 @@ export const plantCanaries = (
   const canaries: string[] = [];
 
   const planted = content.replaceAll(MARKER, () => {
-    const canary = Array.from({ length: VALUE_LENGTH }, () =>
-      LETTERS.charAt(random.below(LETTERS.length))
-    ).join("");
+    const canary = createCanary(random);
 
     canaries.push(canary);
 

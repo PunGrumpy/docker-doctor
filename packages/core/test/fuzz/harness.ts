@@ -2,10 +2,11 @@ import { SEEDS } from "./corpus";
 import type { Mutant } from "./mutate";
 import { mutantAt } from "./mutate";
 import type { Violation } from "./oracle";
-import { checkInput } from "./oracle";
+import { checkInput, checkLeaks } from "./oracle";
 import { createRandom } from "./random";
 import type { FuzzInput } from "./scan";
 import { scan } from "./scan";
+import { secretFileAt } from "./secret-lines";
 import { shrink } from "./shrink";
 import { stretch } from "./stretch";
 
@@ -28,6 +29,8 @@ export interface HarnessOptions {
   maxInputs?: number;
   /** Names what is wrong with an input. */
   inspect?: (input: FuzzInput) => Violation[];
+  /** Names what is wrong with a file that holds a secret in an odd line. */
+  inspectSecret?: (input: FuzzInput, spelling: string) => Violation[];
   /** Sees each input before its scan, which may never end. */
   onInput?: (input: FuzzInput) => void;
 }
@@ -91,6 +94,7 @@ export const runHarness = ({
   budgetMs,
   maxInputs = Number.POSITIVE_INFINITY,
   inspect = checkInput,
+  inspectSecret = checkLeaks,
   onInput,
 }: HarnessOptions): RunReport => {
   const start = performance.now();
@@ -102,10 +106,13 @@ export const runHarness = ({
 
   // Shrink steps come here too. A small file may show a fault that a larger
   // one hid, or a smaller case of a fault found before.
-  const check = (input: FuzzInput): Set<string> => {
+  const check = (
+    input: FuzzInput,
+    look: (input: FuzzInput) => Violation[] = inspect
+  ): Set<string> => {
     onInput?.(input);
 
-    const violations = inspect(input);
+    const violations = look(input);
 
     for (const violation of violations) {
       const known = found.get(violation.signature);
@@ -141,6 +148,11 @@ export const runHarness = ({
 
   while (inputs < maxInputs && elapsed() < budgetMs * SEARCH_SHARE) {
     const mutant = mutantAt(seed, inputs, corpus);
+    const secret = secretFileAt(seed, inputs);
+
+    // These files are small as they are, and a smaller one may hold no secret.
+    check(secret.input, (input) => inspectSecret(input, secret.spelling));
+
     const known = new Set(found.keys());
 
     inputs += 1;

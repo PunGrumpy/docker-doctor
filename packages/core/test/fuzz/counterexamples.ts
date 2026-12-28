@@ -13,6 +13,9 @@ const compose = (...lines: string[]): FuzzInput => ({
   kind: "compose",
 });
 
+const environment = (...lines: string[]): FuzzInput =>
+  compose("services:", " a:", "  environment:", ...lines);
+
 /**
  * Each input broke an invariant of the scan once, shrunk to the least that
  * showed it.
@@ -106,5 +109,61 @@ export const COUNTEREXAMPLES: [fault: string, input: FuzzInput][] = [
   [
     "the code frame printed a secret of the service __proto__",
     compose("services:", " __proto__:", `  environment: {A_TOKEN: ${SECRET}}`),
+  ],
+  [
+    "the code frame printed a list entry that ends in a colon",
+    environment(`   - DSN=Pwd=${SECRET};:`),
+  ],
+  [
+    "the code frame printed what stands behind a colon in a list entry",
+    environment(`   - API_TOKEN=two: ${SECRET}`),
+  ],
+  [
+    "the code frame printed an entry written as a key without a value",
+    environment(`   DSN=Pwd=${SECRET};`),
+  ],
+  [
+    "the code frame printed the items below a secret key",
+    environment("   A_TOKEN:", `    - ${SECRET}`),
+  ],
+  [
+    "the code frame printed a password that ends in a colon in a command",
+    compose(
+      "services:",
+      " a:",
+      "  command:",
+      "   - --password",
+      `   - ${SECRET}:`
+    ),
+  ],
+  [
+    "the code frame printed the second word of a password",
+    environment(`   - DSN=Pwd=two ${SECRET};Server=db`),
+  ],
+  [
+    "the code frame printed a value again in a comment",
+    environment(`   - A_TOKEN=${SECRET} # not ${SECRET}`),
+  ],
+  [
+    "the message printed a password in a key",
+    environment(
+      `   U=postgres://app:two ${SECRET}@db/a: postgres://a:${SECRET}@db/a`
+    ),
+  ],
+  [
+    "the code frame printed a word that Docker refuses behind a secret",
+    dockerfile("FROM a", `ENV A_TOKEN=two ${SECRET}`),
+  ],
+  [
+    "the code frame printed a connection string in a RUN",
+    dockerfile("FROM a", `RUN DSN='Server=db;Pwd=two ${SECRET};' make`),
+  ],
+  [
+    "the code frame printed the lines below a secret key in a heredoc",
+    dockerfile("COPY <<EOF /a", "password:", `  - ${SECRET}`, "EOF"),
+  ],
+  [
+    "the code frame printed an ENV without an equals sign in a comment",
+    dockerfile("FROM a", `# ENV A_TOKEN ${SECRET}`),
   ],
 ];

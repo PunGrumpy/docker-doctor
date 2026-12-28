@@ -2,15 +2,17 @@ import { describe, expect, test } from "bun:test";
 
 import { COUNTEREXAMPLES } from "./counterexamples";
 import { runHarness } from "./harness";
-import { checkInput } from "./oracle";
+import { checkInput, checkLeaks } from "./oracle";
+import { secretFileAt } from "./secret-lines";
 
 const SEED = 20_261_225;
 const INPUTS = 400;
+const SECRET_FILES = 1500;
 const TIMEOUT_MS = 120_000;
 
 describe("every file keeps the invariants of a scan", () => {
   test.each(COUNTEREXAMPLES)("once %s", (_fault, input) => {
-    expect(checkInput(input)).toEqual([]);
+    expect([...checkInput(input), ...checkLeaks(input, "saved")]).toEqual([]);
   });
 
   test(
@@ -24,6 +26,20 @@ describe("every file keeps the invariants of a scan", () => {
 
       expect(found).toEqual([]);
       expect(inputs).toBe(INPUTS);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "no output prints a secret, however its line is written",
+    () => {
+      const leaks = Array.from({ length: SECRET_FILES }, (_, index) => {
+        const { input, spelling } = secretFileAt(SEED, index);
+
+        return checkLeaks(input, spelling);
+      }).flat();
+
+      expect(leaks).toEqual([]);
     },
     TIMEOUT_MS
   );

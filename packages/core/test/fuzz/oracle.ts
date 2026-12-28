@@ -340,6 +340,30 @@ const checkSecrets = (input: FuzzInput, outcome: Outcome): Violation[] =>
       }))
   );
 
+/**
+ * The outputs that print a planted secret. A finding can stand anywhere, so every
+ * line of the file counts as one of a code frame.
+ */
+export const checkLeaks = (input: FuzzInput, spelling: string): Violation[] => {
+  const { canaries = [], content, kind } = input;
+  const redact = kind === "compose" ? redactComposeLines : redactSecretLines;
+  const lines = redact(content.split(LINE_BREAK)).join("\n");
+  const outcome = scan(input);
+
+  // A file that the parser refuses has no finding, so it has no code frame.
+  const inFile =
+    outcome.kind === "scan" && canaries.some((canary) => lines.includes(canary))
+      ? [{ detail: lines, signature: `secret|${kind}|file` }]
+      : [];
+
+  return [...checkSecrets(input, outcome), ...inFile].map(
+    ({ detail, signature }) => ({
+      detail,
+      signature: `${signature}|${spelling}`,
+    })
+  );
+};
+
 const checkDeterminism = (input: FuzzInput, { json }: Scan): Violation[] => {
   const again = scan(input);
 
