@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test";
 
-import { createIgnoreMatcher } from "../src/project-info/ignore";
+import {
+  createIgnoreMatcher,
+  expandIgnorePattern,
+} from "../src/project-info/ignore";
 import { leastCpuMilliseconds } from "./cpu-time";
+import { createRandom } from "./random";
 
 // Recorded from the matcher before adjacent `**/` segments were collapsed,
 // then extended with the paths under a directory that a pattern's last
@@ -371,6 +375,106 @@ describe("createIgnoreMatcher", () => {
     }, 50);
 
     expect(elapsed).toBeLessThan(50);
+  });
+
+  // A RegExp took 10 seconds for the first of these on one name.
+  test.each(["*a*a*a*a*b", "**a**a**a**a**b", "*?*?*?*?*b"])(
+    "%s matches a long name without stalling",
+    (pattern) => {
+      const isIgnored = createIgnoreMatcher([pattern]);
+      const name = "a".repeat(200);
+
+      const elapsed = leastCpuMilliseconds(() => {
+        expect(isIgnored(name)).toBe(false);
+      }, 50);
+
+      expect(elapsed).toBeLessThan(50);
+      expect(isIgnored(`${name}b`)).toBe(true);
+    }
+  );
+
+  test("a ? matches a character of two code units", () => {
+    expect(createIgnoreMatcher(["?.yaml"])("\u{1F433}.yaml")).toBe(true);
+    expect(createIgnoreMatcher(["??.yaml"])("\u{1F433}.yaml")).toBe(false);
+  });
+
+  // Half of the whale is no character of the path. A pattern with three `*` in
+  // one segment is matched in another way than the others.
+  test.each([
+    ["\uD83D*/**", "\u{1F433}/Dockerfile"],
+    ["*\uDC33", "\u{1F433}"],
+    ["**a**\uD83D**", "a\u{1F433}"],
+    ["*?*?*\uDC33", "ab\u{1F433}"],
+  ])("%j does not match %j", (pattern, path) => {
+    expect(createIgnoreMatcher([pattern])(path)).toBe(false);
+  });
+
+  test.each([
+    ["\u{1F433}*/**", "\u{1F433}/Dockerfile"],
+    ["*?*?*\u{1F433}", "ab\u{1F433}"],
+    ["**a**\uD83D**", "a\uD83D"],
+    ["***é", "\u{1F433}é"],
+  ])("%j matches %j", (pattern, path) => {
+    expect(createIgnoreMatcher([pattern])(path)).toBe(true);
+  });
+
+  test.each([
+    ["a*a", "a"],
+    ["ab**bc", "abc"],
+    ["a/**/b", "a/xb"],
+    ["*b*", "ab/c"],
+    ["**/a*", "a/b"],
+    ["a*/b", "a/c/b"],
+    ["a?", "a/"],
+  ])("%s does not match %s", (pattern, path) => {
+    expect(createIgnoreMatcher([pattern])(path)).toBe(false);
+  });
+
+  const ANSWERS = 4000;
+
+  test("a pattern matches what its RegExp would, however many wildcards", () => {
+    const random = createRandom(20_261_229);
+
+    const write = (parts: readonly string[], most: number) =>
+      Array.from(
+        { length: 1 + Math.floor(random() * most) },
+        () => parts[Math.floor(random() * parts.length)]
+      ).join("");
+
+    for (let index = 0; index < ANSWERS; index += 1) {
+      const pattern = write(
+        ["*", "**", "**/", "/", "a", "b", "?", "\u{1F433}", "\uD83D"],
+        9
+      );
+
+      const path = write(
+        ["/", "a", "b", "ab", "\u{1F433}", "\uD83D", "\uDC33", "\n"],
+        8
+      );
+
+      const answers = expandIgnorePattern(pattern).some((glob) => {
+        const source = glob.replaceAll(/(?:\*\*\/)+|\*\*|[*?]/gu, (part) => {
+          if (part.endsWith("/")) {
+            return "(?:[^/]*/)*";
+          }
+
+          return (
+            new Map([
+              ["**", ".*"],
+              ["*", "[^/]*"],
+            ]).get(part) ?? "[^/]"
+          );
+        });
+
+        return new RegExp(`^${source}$`, "u").test(path);
+      });
+
+      expect([pattern, path, createIgnoreMatcher([pattern])(path)]).toEqual([
+        pattern,
+        path,
+        answers,
+      ]);
+    }
   });
 
   test("repeated **/ segments still match a long path they cover", () => {

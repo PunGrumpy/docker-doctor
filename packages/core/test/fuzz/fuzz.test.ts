@@ -4,6 +4,7 @@ import { COUNTEREXAMPLES } from "./counterexamples";
 import { runHarness } from "./harness";
 import { checkInput, checkLeaks } from "./oracle";
 import { secretFileAt } from "./secret-lines";
+import { keepExposedCanaries } from "./secrets";
 
 const SEED = 20_261_225;
 const INPUTS = 400;
@@ -42,6 +43,70 @@ describe("every file keeps the invariants of a scan", () => {
       expect(leaks).toEqual([]);
     },
     TIMEOUT_MS
+  );
+
+  // `chpasswdd` is no program that takes a password, so the scan may print what
+  // it reads.
+  test.each([
+    ["chpasswd", true],
+    ["chpasswdd", false],
+  ])("a value piped to %s is a secret: %p", (program, isSecret) => {
+    const { canaries } = keepExposedCanaries({
+      canaries: ["fakevalue1"],
+      content: `FROM a\nRUN echo "root:fakevalue1" | ${program}\n`,
+      kind: "dockerfile",
+    });
+
+    expect(canaries !== undefined).toBe(isSecret);
+  });
+
+  // The scan drops a comment line behind a continuation, and may quote it. A
+  // Dockerfile has no spelling of YAML.
+  test.each([
+    ["ENV API_TOKEN=fakevalue1", true],
+    ["ENV API_TOKEN \\\n# note\n\u2028\nfakevalue1", true],
+    ["\\\n#fakevalue1\nRUN", false],
+    ["\\\n#docker-doctor-ignore-file fakevalue1\n", false],
+    ["ADD .\\\n\u2028\nENV API_TOKEN fakevalue1", false],
+    ["ENV {API_TOKEN: fakevalue1", false],
+  ])("the search knows whether %j holds a secret", (content, isSecret) => {
+    const { canaries } = keepExposedCanaries({
+      canaries: ["fakevalue1"],
+      content,
+      kind: "dockerfile",
+    });
+
+    expect(canaries !== undefined).toBe(isSecret);
+  });
+
+  test.each([
+    ["services: {a: {environment: {API_TOKEN: fakevalue1}}}", true],
+    [
+      'services: {"a": {labels: {}, "environment": {A: 1, API_TOKEN: fakevalue1}}}',
+      true,
+    ],
+    ['services: {a: {"{API_TOKEN: fakevalue1"}}', false],
+    ['services: {a: {" {API_TOKEN: fakevalue1"}}', false],
+    ["services: {a: {'b, API_TOKEN: fakevalue1'}}", false],
+    ["services: {a: {NOTE: pr'od, API_TOKEN: fakevalue1}}", true],
+    ["services: {a: {NOTE: pr''od, API_TOKEN: fakevalue1}}", true],
+    ['services: {a: {NOTE: 5" x, API_TOKEN: fakevalue1}}', true],
+    ["services: {a: {NOTE: pr'od, B: 'c, API_TOKEN: fakevalue1'}}", false],
+    ["services: {a: ['it''s, API_TOKEN: fakevalue1']}", false],
+    ['services: {"a":"b, API_TOKEN: fakevalue1"}', false],
+    ['services: {a: !!str "b, API_TOKEN: fakevalue1"}', false],
+    ['- "b, API_TOKEN: fakevalue1"', false],
+  ])(
+    "the search knows whether the Compose file %j holds a secret",
+    (content, isSecret) => {
+      const { canaries } = keepExposedCanaries({
+        canaries: ["fakevalue1"],
+        content,
+        kind: "compose",
+      });
+
+      expect(canaries !== undefined).toBe(isSecret);
+    }
   );
 
   test("the search finds a fault and shrinks its input", () => {

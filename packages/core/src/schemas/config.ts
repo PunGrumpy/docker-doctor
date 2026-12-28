@@ -64,6 +64,12 @@ interface IgnoreSection {
 export const isPlainObject = (value: unknown): value is object =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
+// Nothing reads the entries of a Map, or what a promise nobody awaited holds, so
+// as a section it would turn each of its settings off without a word. One with a
+// property of its own, or of its own class, may hold settings.
+const COLLECTIONS: readonly unknown[] = [Map, Set];
+const NO_SECTIONS: readonly unknown[] = [...COLLECTIONS, Promise];
+
 const isString = (value: unknown): value is string => typeof value === "string";
 
 const CLASS_TAG_PREFIX_LENGTH = "[object ".length;
@@ -111,9 +117,16 @@ const isRuleCategory = (key: string): key is RuleCategory =>
 // code that names a bad value's type in the message stays inside it.
 const isSectionObject = (
   value: unknown,
-  subject: string
+  subject: string,
+  refused: readonly unknown[] = NO_SECTIONS
 ): value is CategorySection & IgnoreSection => {
-  if (isPlainObject(value)) {
+  if (
+    isPlainObject(value) &&
+    !(
+      refused.includes(value.constructor) &&
+      Object.getOwnPropertyNames(value).length === 0
+    )
+  ) {
     return true;
   }
 
@@ -173,9 +186,10 @@ const validateIgnore = (
   return { files: ignore.files };
 };
 
-// Returns true or throws, like the section checks.
+// Returns true or throws, like the section checks. A config file can export a
+// promise, which the loader waits for.
 export const isConfigObject = (input: unknown): input is ConfigInput =>
-  isSectionObject(input, "The config");
+  isSectionObject(input, "The config", COLLECTIONS);
 
 export const validateConfig = (input: ConfigInput): DockerDoctorConfig => {
   const result: DockerDoctorConfig = {};
