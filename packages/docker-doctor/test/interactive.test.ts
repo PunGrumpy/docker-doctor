@@ -1389,7 +1389,7 @@ describe("Ctrl-Z at a question", () => {
         { program: ["bash", "-c"] }
       );
 
-      expect(output).toContain("stopped 148");
+      expect(output).toContain(`stopped ${128 + os.constants.signals.SIGTSTP}`);
       expect(output).toContain("ended 130");
     },
     TEST_TIMEOUT_MS
