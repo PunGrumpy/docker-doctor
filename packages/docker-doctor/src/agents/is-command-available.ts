@@ -13,8 +13,7 @@ const isExecutableFile = (filePath: string): boolean => {
   }
 };
 
-/** Where PATH has the command, or null. */
-export const findCommand = (command: string): string | null => {
+export const isCommandAvailable = (command: string): boolean => {
   const pathValue = process.env.PATH ?? "";
   const extensions = process.platform === "win32" ? WINDOWS_EXTENSIONS : [""];
 
@@ -24,16 +23,11 @@ export const findCommand = (command: string): string | null => {
     }
 
     for (const extension of extensions) {
-      const file = path.join(dir, command + extension);
-
-      if (isExecutableFile(file)) {
-        return file;
+      if (isExecutableFile(path.join(dir, command + extension))) {
+        return true;
       }
     }
   }
 
-  return null;
+  return false;
 };
-
-export const isCommandAvailable = (command: string): boolean =>
-  findCommand(command) !== null;

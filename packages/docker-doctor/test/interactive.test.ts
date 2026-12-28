@@ -594,6 +594,21 @@ const CURSOR_STATE = new RegExp(`${ESCAPE}\\[\\?25(?<state>[hl])`, "gu");
 const INSTALL_QUESTION = /enter to confirm/u;
 const PASTED_YES = `${ESCAPE}[200~${"y\rlorem ipsum\r".repeat(700)}${ESCAPE}[201~`;
 
+// The CLI takes `stty` from fixed folders, so no PATH can replace it. This
+// puts the file beside it in its place, whether that is there or not.
+const REPLACE_STTY = `
+  const childProcess = require("node:child_process");
+  const fs = require("node:fs");
+  const { existsSync } = fs;
+  const { spawnSync } = childProcess;
+  const stty = require("node:path").join(__dirname, "stty");
+  const pick = (file) => (/^[/].*[/]stty$/.test(file) ? stty : file);
+
+  fs.existsSync = (file) => existsSync(pick(file));
+  childProcess.spawnSync = (file, ...rest) => spawnSync(pick(file), ...rest);
+  require("node:module").syncBuiltinESMExports();
+`;
+
 // Runs the CLI in a temporary home and project, with every agent it could
 // launch replaced by a fake one, and takes each step once its text shows.
 const runInTempProject = async (
@@ -607,7 +622,7 @@ const runInTempProject = async (
   }: {
     readonly columns?: number;
     readonly program?: readonly string[];
-    // A script in place of the real one, or null for none at all.
+    // A script that the CLI runs in place of the real one, or null for none.
     readonly stty?: string | null;
   } = {}
 ) => {
@@ -628,12 +643,11 @@ const runInTempProject = async (
       fs.writeFileSync(path.join(bin, command), FAKE_AGENT, { mode: 0o755 });
     }
 
-    if (stty === null) {
-      for (const command of ["node", "sh"]) {
-        fs.symlinkSync(Bun.which(command) ?? command, path.join(bin, command));
-      }
-    } else if (stty !== undefined) {
-      fs.writeFileSync(path.join(bin, "stty"), `#!/bin/sh\n${stty}\n`, {
+    const replacement = path.join(temp, "stty.cjs");
+    fs.writeFileSync(replacement, stty === undefined ? "" : REPLACE_STTY);
+
+    if (stty !== undefined && stty !== null) {
+      fs.writeFileSync(path.join(temp, "stty"), `#!/bin/sh\n${stty}\n`, {
         mode: 0o755,
       });
     }
@@ -652,10 +666,8 @@ const runInTempProject = async (
         CLAUDE_CONFIG_DIR: "",
         CODEX_HOME: "",
         HOME: home,
-        PATH:
-          stty === null
-            ? bin
-            : `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+        NODE_OPTIONS: `--require ${replacement}`,
+        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
         TERM: "xterm-256color",
         XDG_CONFIG_HOME: path.join(home, ".config"),
         ...env,
@@ -1177,21 +1189,71 @@ describe("Ctrl-C while the CLI holds the terminal", () => {
   );
 });
 
-const REAL_STTY = Bun.which("stty") ?? "stty";
-
 // Says whether the script goes on, which it does not after a signal.
 const SCRIPT = [
   "sh",
   "-c",
-  `before=$("$REAL_STTY" -g); node "$CLI" "$@"; echo "next after $?"; [ "$before" = "$("$REAL_STTY" -g)" ] && echo "same mode"`,
+  `before=$(stty -g); node "$CLI" "$@"; echo "next after $?"; [ "$before" = "$(stty -g)" ] && echo "same mode"`,
   "sh",
 ];
+
+const END_INPUT = { keys: ["\u0004"] };
+
+// Both could be run by their name alone.
+const PLANT = `
+  for name in ps stty; do
+    mkdir -p "$BIN"
+    printf '#!/bin/sh\\ntouch "$0.ran"\\nexec /bin/%s "$@"\\n' "$name" > "$BIN/$name"
+    chmod +x "$BIN/$name"
+  done
+
+  export PATH="$PWD/$BIN:$PATH"
+`;
+
+describe("a program that the project or PATH puts in place of stty", () => {
+  const RUNS = [
+    [
+      ".",
+      [
+        PASS_THE_WORKFLOW,
+        PICK_THE_AGENT,
+        { ...END_INPUT, when: LAUNCH_PROMPT },
+      ],
+    ],
+    [
+      ". --no-config",
+      [PASS_THE_WORKFLOW, { ...END_INPUT, when: /do next\?/u }],
+    ],
+    ["install", [{ ...END_INPUT, when: INSTALL_QUESTION }]],
+  ] as const;
+
+  // `npm run` puts the first of them in front.
+  test.each(
+    ["node_modules/.bin", "../tools"].flatMap((bin) =>
+      RUNS.map(([args, steps]) => [bin, args, steps] as const)
+    )
+  )(
+    "does not run from %s with %s",
+    async (bin, args, steps) => {
+      const { output } = await runInTempProject(
+        [`${PLANT} node "$CLI" ${args}; echo "planted:" $(ls "$BIN") "."`],
+        steps,
+        { BIN: bin, CLI },
+        { program: ["sh", "-c"] }
+      );
+
+      expect(output).toContain(FIRST_QUERY);
+      expect(output).toContain("planted: ps stty .");
+    },
+    TEST_TIMEOUT_MS
+  );
+});
 
 describe("stty", () => {
   test.each([
     ["is not there", null],
     ["fails", "exit 1"],
-    ["fails to set the mode", `[ $# -gt 1 ] && exit 1; exec "$REAL_STTY" "$@"`],
+    ["fails to set the mode", `[ $# -gt 1 ] && exit 1; exec stty "$@"`],
     ["hangs", "exec sleep 60"],
   ])(
     "that %s leaves Ctrl-C to the CLI, which ends alone",
@@ -1199,7 +1261,7 @@ describe("stty", () => {
       const { output } = await runInTempProject(
         ["."],
         [{ ...CTRL_C, when: WORKFLOW_PROMPT }],
-        { CLI, REAL_STTY },
+        { CLI },
         { program: SCRIPT, stty }
       );
 

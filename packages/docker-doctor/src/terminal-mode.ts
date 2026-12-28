@@ -3,9 +3,7 @@ import type {
   SpawnOptions,
   SpawnSyncOptionsWithStringEncoding,
 } from "node:child_process";
-import path from "node:path";
-
-import { findCommand } from "./agents/is-command-available";
+import fs from "node:fs";
 
 /** Runs `stty` on the terminal. Gives what it prints, or null if it fails. */
 export type RunStty = (
@@ -28,13 +26,15 @@ const KEYS_ONE_BY_ONE = [
   "0",
 ];
 
+// Never from PATH, where `npm run` puts the programs of the scanned project.
+const STTY_FILES = ["/usr/bin/stty", "/bin/stty"];
+
 const STTY_MS = 500;
 
 export const runStty: RunStty = (args, mayBeStopped) => {
-  const stty = findCommand("stty");
+  const stty = STTY_FILES.find((file) => fs.existsSync(file));
 
-  // A relative folder in PATH can lie in the project that is scanned.
-  if (stty === null || !path.isAbsolute(stty)) {
+  if (stty === undefined) {
     return null;
   }
 
