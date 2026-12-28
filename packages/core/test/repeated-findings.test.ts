@@ -167,11 +167,10 @@ test("the findings of a service are the same when its name is hidden", () => {
       )
     );
 
-  const name = ["Fk3v4", "lu3Zq9", "Ab12Cd"].join("");
-  const hidden = findingsOf(name);
+  const hidden = findingsOf("KubernetesOperator2Worker");
   const shown = findingsOf("worker");
 
-  expect(JSON.stringify(hidden)).not.toContain(name);
+  expect(JSON.stringify(hidden)).not.toContain("KubernetesOperator2Worker");
   expect(hidden.map(({ rule }) => rule)).toEqual(shown.map(({ rule }) => rule));
   expect(calculateScore(hidden, 1)).toEqual(calculateScore(shown, 1));
 });

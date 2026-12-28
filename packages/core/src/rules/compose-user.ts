@@ -4,7 +4,7 @@ import type { ComposeMapping, ComposeRule } from "../types/index";
 import { oneShotTest } from "./compose";
 import { startedContainers } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
-import { quoteDefault, showText } from "./quote-text";
+import { quoteResolved, showText } from "./quote-text";
 import { isRootUserName, noRootUser } from "./security";
 
 // No user name holds this character.
@@ -75,7 +75,7 @@ export const noRootServiceUser: ComposeRule = {
         const reason =
           byDefault === undefined
             ? `with 'user: ${showText(written)}'`
-            : `since 'user: ${showText(written)}' resolves to ${quoteDefault(written, byDefault)} by default`;
+            : `since 'user: ${showText(written)}' resolves to ${quoteResolved(written, byDefault)} by default`;
 
         return [
           createDiagnostic(

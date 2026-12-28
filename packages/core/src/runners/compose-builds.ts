@@ -32,7 +32,6 @@ import {
   withoutMarks,
 } from "../rules/finding-identity";
 import { allDockerfileRules, findRule } from "../rules/index";
-import { isPlainValue } from "../rules/plain-names";
 import { quoteText } from "../rules/quote-text";
 import { looksSecret, REDACTED } from "../rules/redact-secrets";
 import { isCredential } from "../rules/secret-keywords";
@@ -93,9 +92,7 @@ const readArgument = (
 };
 
 const maskDefault = (name: string, word: string): string =>
-  word === "" || !looksSecret(name) || isPlainValue(name, word)
-    ? word
-    : REDACTED;
+  word !== "" && looksSecret(name) ? REDACTED : word;
 
 const DECLARED_NAME_RE = /[^\s=]+/gu;
 

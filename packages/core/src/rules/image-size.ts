@@ -9,7 +9,6 @@ import {
   parseFromArgs,
   parseImageRef,
   resolveFromVariables,
-  withoutStageName,
   resolvesToNoReference,
 } from "../parsers/image-ref";
 import { hasText } from "../text";
@@ -33,9 +32,8 @@ import type { PackageCommand } from "./package-managers";
 import { pipCacheRuns } from "./pip-cache";
 import {
   quoteCommand,
-  isBaseImage,
-  quotePart,
-  quoteResolved,
+  quoteImage,
+  quoteResolvedImage,
   quoteText,
 } from "./quote-text";
 
@@ -119,14 +117,14 @@ const fullOsBase = (
 
 export const preferSlimBase: DockerfileRule = {
   category: IMAGE_SIZE,
-  check(instructions, file) {
+  check(instructions, file, context) {
     const diagnostics: Diagnostic[] = [];
     const argDefaults = collectGlobalArgDefaults(instructions);
 
-    const maskedScope = resolveMasked(
-      { instructions, options: {} },
+    const maskedDefaults = resolveMasked(
+      { context, instructions, options: {} },
       argDefaults,
-      collectGlobalArgDefaults
+      (masked) => collectGlobalArgDefaults(masked)
     );
 
     for (const stage of shippedStages(collectStages(instructions))) {
@@ -134,17 +132,14 @@ export const preferSlimBase: DockerfileRule = {
       const base = fullOsBase(stage, argDefaults);
 
       if (base !== null) {
-        const { resolved, written } = base;
-        const whole = withoutStageName(base.args);
-        const quoted = `Base image ${quotePart(written, whole)}`;
+        const { args: whole, resolved, written } = base;
+        const image = `Base image ${quoteImage(written, { whole })}`;
 
         const subject =
           resolved === written
-            ? quoted
-            : `${quoted} resolves to ${quoteResolved(written, {
-                masked: () => resolveFromVariables(written, maskedScope()),
-                readsAsName: isBaseImage,
-                text: resolved,
+            ? image
+            : `${image} resolves to ${quoteResolvedImage(written, resolved, {
+                masked: () => resolveFromVariables(written, maskedDefaults()),
                 whole,
               })} by default, which`;
 

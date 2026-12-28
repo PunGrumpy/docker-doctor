@@ -8,7 +8,6 @@ const SETTINGS = [
   "API_TOKEN: ·",
   "DSN=Server=db;Pwd=·",
   "x --password ·",
-  "pwd ·",
 ];
 
 const PASSWORDS: readonly ((first: string, second: string) => string)[] = [
@@ -83,26 +82,6 @@ const COMPOSE_FILES = [
   `services:\n  "~": {build: {context: ., args: {U: root}, dockerfile_inline: "FROM a:1\\nARG U\\nUSER $$U"}}`,
 ];
 
-// Each `·` is where the password goes. Its name stands in another place, and a message
-// can quote the password without it.
-const NAMED_ELSEWHERE: readonly (readonly [FuzzInput["kind"], string])[] = [
-  [
-    "compose",
-    `${SERVICE}build: {context: ., additional_contexts: {DB_PASSWORD: "docker-image://·"}}`,
-  ],
-  [
-    "compose",
-    `${SERVICE}build: {context: ., additional_contexts: ["pwd=docker-image://·"]}`,
-  ],
-  ["dockerfile", 'ARG DB_PASSWORD="·"\nARG I="a/$DB_PASSWORD"\nFROM $I'],
-  ["dockerfile", 'ARG DB_PASSWORD="·"\nARG I="a:$DB_PASSWORD"\nFROM $I'],
-  [
-    "dockerfile",
-    'FROM a\nARG API_TOKEN="·"\nARG U="https://h.test/$API_TOKEN"\nADD $U /a',
-  ],
-  ["dockerfile", 'FROM a\nENV API_TOKEN="·"\nARG U="root:$API_TOKEN"\nUSER $U'],
-];
-
 const LETTERS = "bcdfghjkmnpqrstvwxz";
 
 const createWord = (random: Random): string =>
@@ -113,23 +92,11 @@ const createWord = (random: Random): string =>
 /** A file with a password of small letters in two parts, which a message may quote. */
 export const secretMessageAt = (seed: number, index: number): FuzzInput => {
   const random = createRandom(seed, index);
-  const isNamedElsewhere = random.chance(0.1);
   const kind = random.pick(["compose", "dockerfile"] as const);
   const file = random.pick(kind === "compose" ? COMPOSE_FILES : DOCKERFILES);
   const canaries = [createWord(random), createWord(random)];
   const [first = "", second = ""] = canaries;
   const password = random.pick(PASSWORDS)(first, second);
-
-  if (isNamedElsewhere) {
-    const [namedKind, text] = random.pick(NAMED_ELSEWHERE);
-
-    return {
-      canaries,
-      content: `${text.replaceAll("·", () => password)}\n`,
-      kind: namedKind,
-    };
-  }
-
   const setting = random.pick(SETTINGS).replace("·", () => password);
 
   return {

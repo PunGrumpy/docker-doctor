@@ -2,15 +2,13 @@ import type { BuildOptions } from "../parsers/build-scope";
 import { DEFAULT_ESCAPE } from "../parsers/dockerfile-directives";
 import { readOnbuildTrigger } from "../parsers/onbuild-trigger";
 import { findMatches } from "../text";
-import type { DockerfileBuild, DockerfileInstruction } from "../types/index";
+import type { DockerfileInstruction } from "../types/index";
+import type { ScanContext } from "./env-scopes";
 import { readEnvFacts } from "./env-scopes";
-import { isPlainValue, REFERENCE_RE } from "./plain-names";
 import type { Span } from "./redact-secrets";
 import { findVariables, looksSecret, maskSpans } from "./redact-secrets";
 
 const SETS_VARIABLES: ReadonlySet<string> = new Set(["ARG", "ENV"]);
-
-const QUOTES_RE = /["']/gu;
 
 // `${DB_PASSWORD:-<value>}`, under any name.
 const FILLED_NAME_RE = /\$\{(?<name>\w+)[^\w}]/gu;
@@ -21,22 +19,8 @@ const fillsSecret = (value: string): boolean =>
   );
 
 // A key with a variable in it can be any name.
-const mayHoldSecret = (key: string, value: string): boolean => {
-  if (key.includes("$") || fillsSecret(value)) {
-    return true;
-  }
-
-  if (!looksSecret(key)) {
-    return false;
-  }
-
-  const text = value.replaceAll(QUOTES_RE, "");
-
-  // `AUTH_IMAGE=$BASE` says nothing about what it holds.
-  const isVariable = text.replaceAll(REFERENCE_RE, "") === "";
-
-  return isVariable || !isPlainValue(key, text.replaceAll(REFERENCE_RE, "1"));
-};
+const mayHoldSecret = (key: string, value: string): boolean =>
+  key.includes("$") || looksSecret(key) || fillsSecret(value);
 
 /**
  * What stands under the name of a secret, whether or not it reads as one. The rule for
@@ -81,21 +65,36 @@ const maskInstruction = (
     : { ...inst, args: maskSpans(inst.args, places) };
 };
 
+// The rules of one scan share the facts, so they share the file that is masked with them.
+const maskedFiles = new WeakMap<Facts, readonly DockerfileInstruction[]>();
+
 // The same instructions when they hold no secret.
 const maskInstructions = (
-  instructions: readonly DockerfileInstruction[]
+  instructions: readonly DockerfileInstruction[],
+  context: ScanContext
 ): readonly DockerfileInstruction[] => {
-  const facts = readEnvFacts(instructions);
+  const facts = readEnvFacts(instructions, context);
+  const known = maskedFiles.get(facts);
+
+  if (known !== undefined) {
+    return known;
+  }
+
   const masked = instructions.map((inst) => maskInstruction(inst, facts));
 
-  return masked.every((inst, index) => inst === instructions[index])
+  const result = masked.every((inst, index) => inst === instructions[index])
     ? instructions
     : masked;
+
+  maskedFiles.set(facts, result);
+
+  return result;
 };
 
 /** A file and what its build passes to it. */
 interface BuildText {
-  build?: DockerfileBuild;
+  /** What the rule gets, with the build in it. */
+  context?: ScanContext;
   instructions: readonly DockerfileInstruction[];
   options: BuildOptions;
 }
@@ -113,14 +112,15 @@ type Resolve<T> = (
  * something asks for it.
  */
 export const resolveMasked = <T>(
-  { build, instructions, options }: BuildText,
+  { context = {}, instructions, options }: BuildText,
   plain: T,
   resolve: Resolve<T>
 ): (() => T) => {
+  const { build } = context;
   const made: T[] = [];
 
   const make = (): T => {
-    const masked = maskInstructions(instructions);
+    const masked = maskInstructions(instructions, context);
 
     const isSame =
       masked === instructions &&

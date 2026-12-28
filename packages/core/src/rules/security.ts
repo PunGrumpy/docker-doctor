@@ -27,7 +27,6 @@ import {
   parseImageRef,
   resolveFromVariables,
   resolvesToNoReference,
-  withoutStageName,
 } from "../parsers/image-ref";
 import type { Stage, StageWord } from "../parsers/stage-words";
 import { resolveStages } from "../parsers/stage-words";
@@ -41,9 +40,10 @@ import { createDiagnostic } from "./create-diagnostic";
 import { readEnvFacts } from "./env-scopes";
 import { resolveMasked } from "./masked-variables";
 import {
-  isBaseImage,
+  quoteImage,
   quotePart,
   quoteResolved,
+  quoteResolvedImage,
   quoteText,
   showText,
 } from "./quote-text";
@@ -146,9 +146,6 @@ const describeBuild = (context: RuleContext): string =>
     ? "by default"
     : `in the build of ${context.build.service}`;
 
-const isRootAccount = (user: string): boolean =>
-  user.split(":").every((part) => ROOT_USER_RE.test(part));
-
 // Why a USER that does not say root is root.
 const describeUser = (
   stage: Stage,
@@ -161,25 +158,19 @@ const describeUser = (
     return "";
   }
 
-  const build = describeBuild(context);
-
   const masked = resolveMasked<Stage | undefined>(
-    { build: context?.build, instructions, options: buildOptions(context) },
+    { context, instructions, options: buildOptions(context) },
     stage,
-    (maskedInstructions, options) =>
-      resolveStages(maskedInstructions, options).at(-1)
+    (...build) => resolveStages(...build).at(-1)
   );
 
   const resolved = hasText(user.word?.text)
-    ? quoteResolved(user.written, {
+    ? quoteResolved(user.written, user.word.text, {
         masked: () => masked()?.user?.word?.text,
-        readsAsName: (_written, account) => isRootAccount(account),
-        text: user.word.text,
-        whole: user.written,
       })
     : "no user, which is root,";
 
-  return `, since 'USER ${showText(user.written)}' resolves to ${resolved} ${build}`;
+  return `, since 'USER ${showText(user.written)}' resolves to ${resolved} ${describeBuild(context)}`;
 };
 
 export const noRootUser: DockerfileRule = {
@@ -211,9 +202,9 @@ export const noRootUser: DockerfileRule = {
 
 export const noSecretsInEnv: DockerfileRule = {
   category: "Security",
-  check(instructions, file) {
+  check(instructions, file, context) {
     const diagnostics: Diagnostic[] = [];
-    const facts = readEnvFacts(instructions);
+    const facts = readEnvFacts(instructions, context);
 
     for (const inst of instructions) {
       if (inst.instruction === "ENV" || inst.instruction === "ARG") {
@@ -265,22 +256,19 @@ const describeBasePinIssue = (
   resolved: string,
   issue: NonNullable<ReturnType<typeof mutableRefIssue>>,
   {
-    args,
     build,
-    masked,
-  }: { args: string; build: string; masked: () => string | undefined }
+    ...place
+  }: { build: string; masked: () => string | undefined; whole: string }
 ): string => {
   const problem =
     issue === "untagged"
       ? "does not specify a tag"
       : "uses the mutable 'latest' tag";
 
-  const whole = withoutStageName(args);
-
   // Without a variable there are only quotes and escapes to drop.
   return resolved === imagePart || !imagePart.includes("$")
-    ? `Base image ${quotePart(imagePart, whole, resolved)} ${problem}.`
-    : `Base image ${quotePart(imagePart, whole)} resolves to ${quoteResolved(imagePart, { masked, readsAsName: isBaseImage, text: resolved, whole })} ${build}, which ${problem}.`;
+    ? `Base image ${quoteImage(imagePart, place, resolved)} ${problem}.`
+    : `Base image ${quoteImage(imagePart, place)} resolves to ${quoteResolvedImage(imagePart, resolved, place)} ${build}, which ${problem}.`;
 };
 
 const COPY_FROM_FLAG = "--from=";
@@ -321,7 +309,7 @@ const describeImageSources = (
       mutableRefIssue(parseImageRef(source)) === "latest"
     ) {
       problems.push(
-        `${action} files from image ${quoteText(source)}, which uses the mutable 'latest' tag.`
+        `${action} files from image ${quoteImage(source)}, which uses the mutable 'latest' tag.`
       );
     }
   };
@@ -350,7 +338,7 @@ export const pinImageVersion: DockerfileRule = {
     const globalScope = readGlobalScope(instructions, options);
 
     const maskedScope = resolveMasked(
-      { build: context?.build, instructions, options },
+      { context, instructions, options },
       globalScope,
       readGlobalScope
     );
@@ -399,10 +387,10 @@ export const pinImageVersion: DockerfileRule = {
           report(
             inst.line,
             describeBasePinIssue(imagePart, resolved, issue, {
-              args: inst.args,
               build: describeBuild(context),
               masked: () =>
                 resolveFromVariables(imagePart, maskedScope(), escapeCharacter),
+              whole: inst.args,
             })
           );
         }
@@ -439,7 +427,7 @@ const describeUnverifiedSource = (
 
   return resolved === written
     ? quotePart(written, words)
-    : `${quotePart(written, words)}, which resolves to ${quoteResolved(written, { masked, text: resolved, whole: words })} ${build},`;
+    : `${quotePart(written, words)}, which resolves to ${quoteResolved(written, resolved, { masked, whole: words })} ${build},`;
 };
 
 export const noAddRemote: DockerfileRule = {
@@ -452,7 +440,7 @@ export const noAddRemote: DockerfileRule = {
     );
 
     const maskedAdds = resolveMasked(
-      { build: context?.build, instructions, options },
+      { context, instructions, options },
       adds,
       (...masked) => resolveStages(...masked).flatMap((stage) => stage.adds)
     );

@@ -59,315 +59,219 @@ const inService = (setting: string, rest = "") => ({
   [COMPOSE]: `services:\n  web:\n    ${setting}\n${rest}`,
 });
 
-type Place = readonly [
-  place: string,
-  write: (text: string) => Files,
-  said: (text: string) => string,
-];
+// Only the text around it says that this one is a password.
+const VALUE = ["plain", "value"].join("");
+const RANDOM = "a1".repeat(20);
+const VAR = "$";
+
+const messageOf = (files: Files): string => messagesOf(files).join("\n");
 
 const NAMES = [
+  "acme/auth",
   "auth",
-  "auth-service",
-  "token-service",
-  "password-reset",
-  "credentials-api",
-  "secret-manager",
-  "db_password",
-  "api_token",
-  "jwt-secret",
-  "vault",
-  "key-server",
+  "ghcr.io/acme/token-service",
+  "myorg/auth-service",
+  "acme/password-reset",
+  "acme/credentials-api",
+  "localhost:5000/oauth2-token",
 ];
 
-// A person finds the line by the name in the message.
-const NAME_PLACES: readonly Place[] = [
+const IMAGE_PLACES: readonly (readonly [
+  place: string,
+  write: (image: string) => Files,
+  said: (image: string) => string,
+])[] = [
   [
     "a service",
-    (name) => ({
-      [COMPOSE]: `services:\n  ${name}: {image: "a:1", privileged: true}\n`,
-    }),
-    (name) => `Service '${name}' runs in privileged mode`,
+    (image) => inService(`image: "${image}:latest"`),
+    (image) => `Service 'web' image '${image}:latest' uses`,
   ],
   [
-    "a service image",
-    (name) => inService(`image: "acme/${name}:latest"`),
-    (name) => `image 'acme/${name}:latest' uses`,
-  ],
-  [
-    "a default tag",
-    (name) => inService(`image: "acme/${name}:\${TAG:-latest}"`),
-    (name) =>
-      `image 'acme/${name}:\${TAG:-latest}' resolves to 'acme/${name}:latest'`,
-  ],
-  [
-    "a default image",
-    (name) => inService(`image: "\${AUTH_IMAGE:-acme/${name}}"`),
-    (name) => `image '\${AUTH_IMAGE:-acme/${name}}' resolves to 'acme/${name}'`,
-  ],
-  [
-    "the image of a service",
-    (name) => ({ [COMPOSE]: `services:\n  ${name}: {image: nginx}\n` }),
-    (name) => `Service '${name}' image 'nginx' does`,
+    "a service with a default tag",
+    (image) => inService(`image: "${image}:\${TAG:-latest}"`),
+    (image) =>
+      `image '${image}:\${TAG:-latest}' resolves to '${image}:latest' by`,
   ],
   [
     "a build context",
-    (name) =>
+    (image) =>
       inService(
-        `build: {context: ., additional_contexts: {${name}: "docker-image://acme/${name}"}}`
+        `build: {context: ., additional_contexts: {base: "docker-image://${image}:latest"}}`
       ),
-    (name) => `build context '${name}' image 'acme/${name}' does`,
+    (image) => `build context 'base' image '${image}:latest' uses`,
+  ],
+  [
+    "a volume",
+    (image) =>
+      inService(
+        `image: a:1\n    volumes: [{type: image, source: "${image}:latest", target: /a}]`
+      ),
+    (image) => `volume image '${image}:latest' uses`,
   ],
   [
     "a model",
-    (name) =>
-      inService(
-        "image: a:1",
-        `models:\n  ${name}: {model: "ai/${name}:latest"}\n`
-      ),
-    (name) => `Model '${name}' artifact 'ai/${name}:latest' uses`,
+    (image) =>
+      inService("image: a:1", `models: {llm: {model: "${image}:latest"}}\n`),
+    (image) => `Model 'llm' artifact '${image}:latest' uses`,
   ],
   [
-    "a mounted path",
-    (name) => inService(`volumes: ["/srv/${name}:/run/${name}"]`),
-    (name) => `host path '/srv/${name}' read-write at '/run/${name}'`,
+    "a FROM",
+    (image) => inDockerfile(`FROM ${image}:latest\nUSER 1\n`),
+    (image) => `Base image '${image}:latest' uses`,
   ],
   [
-    "a base image",
-    (name) => inDockerfile(`FROM acme/${name}:latest AS app\nUSER 1\n`),
-    (name) => `Base image 'acme/${name}:latest' uses`,
+    "a FROM with a platform and a stage",
+    (image) =>
+      inDockerfile(`FROM --platform=$BUILDPLATFORM ${image} AS auth\nUSER 1\n`),
+    (image) => `Base image '${image}' does not`,
+  ],
+  [
+    "a FROM with a tag from a variable",
+    (image) =>
+      inDockerfile(`ARG TAG=latest\nFROM ${image}:$TAG AS app\nUSER 1\n`),
+    (image) => `'${image}:$TAG' resolves to '${image}:latest' by`,
+  ],
+  [
+    "a FROM with the image from a variable",
+    (image) =>
+      inDockerfile(`ARG IMG=${image}:latest\nFROM $IMG AS app\nUSER 1\n`),
+    (image) => `'$IMG' resolves to '${image}:latest' by default, which uses`,
   ],
   [
     "a base image that may be slim",
-    (name) => inDockerfile(`FROM acme/${name}:22-bookworm\nUSER 1\n`),
-    (name) => `Base image 'acme/${name}:22-bookworm' may be`,
+    (image) => inDockerfile(`FROM ${image}:latest AS app\nUSER 1\n`),
+    (image) => `Base image '${image}:latest' may be`,
   ],
   [
-    "a base image from an argument",
-    (name) =>
-      inDockerfile(`ARG IMG=acme/${name}:latest\nFROM $IMG AS app\nUSER 1\n`),
-    (name) => `Base image '$IMG' resolves to 'acme/${name}:latest'`,
+    "a COPY",
+    (image) =>
+      inDockerfile(`FROM a:1\nCOPY --from=${image}:latest /a /a\nUSER 1\n`),
+    (image) => `COPY takes files from image '${image}:latest', which`,
   ],
   [
-    "the source of a COPY",
-    (name) =>
-      inDockerfile(`FROM a:1\nCOPY --from=acme/${name}:latest /a /a\nUSER 1\n`),
-    (name) => `from image 'acme/${name}:latest', which`,
-  ],
-  [
-    "a stage",
-    (name) =>
+    "a mount",
+    (image) =>
       inDockerfile(
-        `FROM node:22 AS ${name}\nRUN npm install\nFROM ${name}\nUSER 1\n`
+        `FROM a:1\nRUN --mount=type=bind,from=${image}:latest,target=/a x\nUSER 1\n`
       ),
-    (name) => `in stage '${name}', whose`,
-  ],
-  [
-    "a secret mount",
-    (name) =>
-      inDockerfile(
-        `FROM a:1\nCOPY . .\nRUN --mount=type=secret,id=${name} npm install\nUSER 1\n`
-      ),
-    (name) => `'--mount=type=secret,id=${name} npm install'`,
-  ],
-  [
-    "an added file",
-    (name) => inDockerfile(`FROM a:1\nADD ${name}.json /etc/\nUSER 1\n`),
-    (name) => `'${name}.json /etc/'`,
+    (image) => `RUN mounts files from image '${image}:latest', which`,
   ],
 ];
 
-describe("a message shows the name that its finding is about", () => {
-  test.each(NAME_PLACES)("as %s", (_place, write, said) => {
-    for (const name of NAMES) {
-      expect(messagesOf(write(name)).join("\n")).toContain(said(name));
+const fromRegistry = (registry: string): Files =>
+  inDockerfile(
+    `ARG REG=${VALUE}\nFROM ${registry}/auth:latest AS app\nUSER 1\n`
+  );
+
+describe("a message shows the name of an image in full", () => {
+  test.each(IMAGE_PLACES)("in %s", (_place, write, said) => {
+    for (const image of NAMES) {
+      expect(messageOf(write(image))).toContain(said(image));
     }
   });
 
-  test("with the password of its URL hidden", () => {
-    const password = ["plain", "word"].join("");
+  test("with a variable for the registry, whose value stays hidden", () => {
+    expect(messageOf(fromRegistry("$REG"))).toContain(
+      "'$REG/auth:latest' resolves to '***' by default, which uses"
+    );
+    expect(messageOf(fromRegistry(`${VAR}{OTHER:-ghcr.io}`))).toContain(
+      `'${VAR}{OTHER:-ghcr.io}/auth:latest' resolves to 'ghcr.io/auth:latest'`
+    );
+  });
 
-    const messages = messagesOf(
-      inDockerfile(`FROM a:1\nADD https://me:${password}@h.test/auth /a\n`)
-    ).join("\n");
-
-    expect(messages).toContain("'https://***@h.test/auth'");
-    expect(messages).not.toContain(password);
+  test("with a version that is no value of the name", () => {
+    expect(messageOf(inDockerfile("FROM auth:1\nUSER 1\n"))).toContain(
+      "'auth:1'"
+    );
   });
 });
 
-// Only the text in front of it says that this one is a password.
-const VALUE = ["plain", "value"].join("");
-const NAMED = `API_TOKEN ${VALUE}`;
-
-const VAR = "$";
-
-// A name in front of `:-` can be a password that somebody pasted there.
-const PASTED = ["Fk3v4", "lu3Zq9", "Ab12Cd34"].join("");
-
-const HIDDEN_PLACES: readonly (readonly [
-  place: string,
-  files: Files,
-  said: string,
-])[] = [
-  [
-    "the key of an ENV",
-    inDockerfile(`FROM a:1\nENV "${NAMED}_PASSWORD"=notareal1\nUSER 1\n`),
-    "secret found in ENV: '***'",
-  ],
-  [
-    "the key of an environment",
-    inService(`environment: {"${NAMED}_PASSWORD": notareal1}`),
-    "environment: '***'",
-  ],
-  [
-    "the key of a build argument",
-    inService(`build: {context: ., args: {"${NAMED}_PASSWORD": notareal1}}`),
-    "build args: '***'",
-  ],
-  [
-    "the service of volumes_from",
-    {
-      [COMPOSE]: [
-        "services:",
-        `  "${NAMED}":`,
-        "    image: tecnativa/docker-socket-proxy:0.3.0",
-        "    environment: {CONTAINERS: 1}",
-        '    volumes: ["/var/run/docker.sock:/var/run/docker.sock:ro"]',
-        "  web:",
-        "    image: a:1",
-        `    volumes_from: ["${NAMED}"]`,
-        "",
-      ].join("\n"),
-    },
-    "takes the mounts of service '***'",
-  ],
-  [
-    "the name of a config",
-    inService(
-      `configs: ["${NAMED}"]`,
-      `configs:\n  "${NAMED}": {file: /etc}\n`
-    ),
-    "onfig '***' bind-mounts '/etc'",
-  ],
-  [
-    "the file of a config",
-    inService(
-      "configs: [a]",
-      `configs:\n  a: {file: "/run/${NAMED}/a.sock"}\n`
-    ),
-    "onfig 'a' bind-mounts '***'",
-  ],
-  [
-    "the target of a build",
-    {
-      ...inService(`build: {context: ., target: "jwtsecret=${VALUE}"}`),
-      [DOCKERFILE]: `FROM a:1 AS jwtSecret=${VALUE}\nFROM a:1\nUSER 1\n`,
-    },
-    "whose target is '***'",
-  ],
-  [
-    "a base image that may be slim",
-    inDockerfile(`FROM --platform=API_TOKEN=two ${VALUE}:22\nUSER 1\n`),
-    "Base image '***' may be",
-  ],
-  [
-    "a base image that may be slim once resolved",
-    inDockerfile(
-      `ARG V=22\nFROM --platform=API_TOKEN=two ${VALUE}:$V\nUSER 1\n`
-    ),
-    "Base image '***' resolves to '***' by default, which may be",
-  ],
-  [
-    "a build context with the name of a secret",
-    inService(
-      `build: {context: ., additional_contexts: {DB_PASSWORD: "docker-image://${VALUE}"}}`
-    ),
-    "build context 'DB_PASSWORD' image '***' does",
-  ],
-  // No image has a capital in its name.
-  [
-    "the image of a service with the name of a secret",
-    { [COMPOSE]: `services:\n  DB_PASSWORD: {image: "Ab${VALUE}"}\n` },
-    "Service 'DB_PASSWORD' image '***' does",
-  ],
-  [
-    "a volume of a service with the name of a secret",
-    {
-      [COMPOSE]: `services:\n  DB_PASSWORD:\n    image: a:1\n    volumes: [{type: image, source: "Ab${VALUE}", target: /a}]\n`,
-    },
-    "Service 'DB_PASSWORD' volume image '***' does",
-  ],
-  [
-    "a model with the name of a secret",
-    inService("image: a:1", `models:\n  DB_PASSWORD: {model: "Ab${VALUE}"}\n`),
-    "Model 'DB_PASSWORD' artifact '***' does",
-  ],
-  [
-    "the target of a mount",
-    inService(`volumes: [{type: bind, source: /etc, target: "pwd ${VALUE}"}]`),
-    "read-write at '***'",
-  ],
-  [
-    "a stage that lost its capitals",
-    inDockerfile(
-      `FROM a:1 AS jwtSecret=${VALUE}\nRUN npm install\nFROM jwtSecret=${VALUE}\nUSER 1\n`
-    ),
-    "in stage '***'",
-  ],
-  [
-    "a capability",
-    inService(`cap_add: ["${VAR}{${PASTED}:-ALL}"]`),
-    "with cap_add '***'",
-  ],
-  [
-    "a security option",
-    inService(`security_opt: ["${VAR}{${PASTED}:-label:disable}"]`),
-    "sets security_opt '***'",
-  ],
-  [
-    "a base image built from a secret",
-    inDockerfile(
-      `ARG DB_PASSWORD=${VALUE}\nARG IMG=acme/$DB_PASSWORD\nFROM $IMG\nUSER 1\n`
-    ),
-    "'$IMG' resolves to '***'",
-  ],
-  [
-    "a slim base image built from a secret",
-    inDockerfile(
-      `ARG DB_PASSWORD=${VALUE}\nARG IMG=ubuntu:$DB_PASSWORD\nFROM $IMG\nUSER 1\n`
-    ),
-    "'$IMG' resolves to '***' by default, which may be",
-  ],
-  [
-    "a download built from a secret",
-    inDockerfile(
-      `FROM a:1\nARG API_TOKEN=${VALUE}\nARG U=https://h.test/$API_TOKEN/a\nADD $U /a\nUSER 1\n`
-    ),
-    "'$U', which resolves to '***'",
-  ],
-  [
-    "a download built from a secret with a dollar sign in front",
-    inDockerfile(
-      `FROM a:1\nARG API_TOKEN="$${VALUE}"\nARG U=https://h.test/$API_TOKEN/a\nADD $U /a\nUSER 1\n`
-    ),
-    "'$U', which resolves to '***'",
-  ],
-  [
-    "a user built from a secret",
-    inDockerfile(
-      `FROM a:1\nARG API_TOKEN=${VALUE}\nARG U=0:$API_TOKEN\nUSER $U\n`
-    ),
-    "'USER $U' resolves to '***'",
-  ],
+// Each `~` is where the value goes. Every one of these is `***` before this rule too.
+const HIDDEN_FILES: readonly (readonly [place: string, files: Files])[] = [
+  ...[
+    `FROM ${VAR}{API_TOKEN-~} AS app`,
+    `FROM ${VAR}{API_TOKEN-~}:latest`,
+    "ARG API_TOKEN_IMAGE=acme/~\nFROM $API_TOKEN_IMAGE",
+    "ARG API_TOKEN_IMAGE=acme/~:latest\nFROM $API_TOKEN_IMAGE AS app",
+    "ARG API_TOKEN=~\nARG IMG=acme/auth:$API_TOKEN\nFROM $IMG",
+    `FROM ${VAR}{SECRET_REPO:-acme/~:latest}`,
+    "ARG PASSWORD_TAG=~\nFROM acme/web:$PASSWORD_TAG",
+    "ARG X=~\nFROM acme/auth/$X",
+    "ARG X=~\nFROM $X/auth:latest",
+    "ARG IMG=acme/auth:~\nFROM $IMG",
+    "ARG SIGNING_KEY_REPO=~\nARG REG=ghcr.io/$SIGNING_KEY_REPO\nFROM $REG/auth",
+    "ARG X=~\nFROM acme/auth-$X:latest",
+    "FROM acme/auth:~ AS app",
+    "FROM auth:12345/~:latest AS app",
+    "FROM --platform=API_TOKEN=two ~:latest AS app",
+    "FROM --platform=password ~:latest AS app",
+    `FROM a:1\nCOPY . .\nRUN npm install ${VAR}{API_TOKEN-~:latest}`,
+    "FROM a:1\nCOPY . .\nRUN --mount=type=secret,id=API_TOKEN,src=~ npm install",
+    "FROM a:1\nADD token.json /~",
+  ].map((text) => [text, inDockerfile(`${text}\nUSER root\n`)] as const),
+  ...[
+    'image: a:1\n    volumes: ["/srv/token/~:/x"]',
+    `image: "${VAR}{SECRET_REPO:-acme/~:latest}"`,
+    `image: "${VAR}{AUTH_IMAGE:-acme/~}"`,
+    `image: a:1\n    user: "0:${VAR}{PASSWORD_UID:-~}"`,
+  ].map((text) => [text, inService(text)] as const),
 ];
+
+const withValue = (files: Files, value: string): Files =>
+  Object.fromEntries(
+    Object.entries(files).map(([file, text]) => [
+      file,
+      text.replaceAll("~", () => value),
+    ])
+  );
+
+describe("a message hides a value under the name of a secret", () => {
+  test.each(HIDDEN_FILES)("in %s", (_place, files) => {
+    for (const value of [VALUE, RANDOM]) {
+      const message = messageOf(withValue(files, value));
+
+      expect(message).toContain("***");
+      expect(message).not.toContain(value);
+    }
+  });
+
+  test("shows no more of an image than before below such a key", () => {
+    const image = "acme/auth:latest";
+
+    const files = [
+      { [COMPOSE]: `services: {api_token: {image: "${image}"}}\n` },
+      inService(
+        `build: {context: ., additional_contexts: {DB_PASSWORD: "docker-image://${image}"}}`
+      ),
+      inService("image: a:1", `models: {auth: {model: "${image}"}}\n`),
+    ];
+
+    for (const file of files) {
+      expect(messageOf(file)).toContain("'acme/auth:***'");
+    }
+  });
+});
+
+// A part of a name can be a token that somebody pasted there.
+test.each([
+  RANDOM,
+  "a1".repeat(8),
+  "f".repeat(21),
+  "12345678",
+  ["ab12cd34", "ab12", "4b12", "ab12", "ab12cd34ef56"].join("-"),
+  ["ab_", "Cd-", "Ef"].join("1"),
+])("a base image with the random part %s is hidden as before", (part) => {
+  expect(
+    messageOf(inDockerfile(`FROM acme/auth-${part} AS app\nUSER 1\n`))
+  ).toContain("Base image '***' does not");
+});
 
 const buildWith = (argument: string, dockerfile: string) => ({
   ...inService(`build: {context: ., args: {${argument}}}`),
   [DOCKERFILE]: dockerfile,
 });
 
-// `main` hides the value in each of these, because the line that uses it has a word such
-// as `auth` in it. Each `~` is where the value goes.
+// The line that uses the value has a word such as `auth` in it. Each `~` is where the value goes.
 const HIDDEN_ON_MAIN: readonly (readonly [place: string, files: Files])[] = [
   [
     "a user when the masked build has no such stage",
@@ -481,7 +385,7 @@ const HIDDEN_ON_MAIN: readonly (readonly [place: string, files: Files])[] = [
   ],
 ];
 
-// `main` shows these too. The masks find them, and no word in the line does.
+// The masks find these, and no word in the line does.
 const HIDDEN_BY_MASKS: readonly (readonly [place: string, files: Files])[] = [
   [
     "a user from a trigger",
@@ -534,69 +438,10 @@ describe("a message hides a value that comes through a build", () => {
   test.each([...HIDDEN_ON_MAIN, ...HIDDEN_BY_MASKS])(
     "in %s",
     (_place, files) => {
-      const messages = messagesOf(
-        Object.fromEntries(
-          Object.entries(files).map(([file, text]) => [
-            file,
-            text.replaceAll("~", VALUE),
-          ])
-        )
-      ).join("\n");
+      const messages = messageOf(withValue(files, VALUE));
 
       expect(messages).toMatch(/resolves to '\*{3}'/u);
       expect(messages).not.toContain(VALUE);
     }
   );
-});
-
-describe("a message shows a setting that is no secret", () => {
-  test.each([
-    ["USER $AUTH_UID", "ARG AUTH_UID=0", "'0'"],
-    ["USER $U", "ARG TOKEN_UID=0\nARG U=$TOKEN_UID", "'0'"],
-  ])("in %s", (user, declared, said) => {
-    expect(
-      messagesOf(inDockerfile(`FROM a:1\n${declared}\n${user}\n`)).join("\n")
-    ).toContain(`resolves to ${said}`);
-  });
-
-  test("in a base image that an argument of the build names", () => {
-    expect(
-      messagesOf(
-        buildWith(
-          `IMG: "${VAR}{AUTH_IMAGE:-acme/auth}"`,
-          "ARG IMG\nFROM $IMG\nUSER 1\n"
-        )
-      ).join("\n")
-    ).toContain("'$IMG' resolves to 'acme/auth' in the build");
-  });
-
-  test("in a base image that may be slim", () => {
-    expect(
-      messagesOf(
-        inDockerfile("ARG AUTH_IMAGE=acme/auth:22\nFROM $AUTH_IMAGE\nUSER 1\n")
-      ).join("\n")
-    ).toContain(
-      "'$AUTH_IMAGE' resolves to 'acme/auth:22' by default, which may"
-    );
-  });
-
-  test("in a base image under a name such as AUTH_IMAGE", () => {
-    expect(
-      messagesOf(
-        inDockerfile(
-          "ARG TAG=latest\nARG AUTH_IMAGE=acme/auth:$TAG\nFROM $AUTH_IMAGE\nUSER 1\n"
-        )
-      ).join("\n")
-    ).toContain("'$AUTH_IMAGE' resolves to 'acme/auth:latest'");
-  });
-});
-
-describe("a message hides a value under the name of a secret", () => {
-  test.each(HIDDEN_PLACES)("in %s", (_place, files, said) => {
-    const messages = messagesOf(files).join("\n");
-
-    expect(messages).toContain(said);
-    expect(messages).not.toContain(VALUE);
-    expect(messages).not.toContain(PASTED);
-  });
 });

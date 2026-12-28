@@ -201,16 +201,11 @@ export const resolveFromVariables = (
   escapeCharacter?: string
 ): string => expandIn(base, scope, { escapeCharacter })?.text ?? base;
 
-const STAGE_NAME_RE = /\sas\s+\S+$/iu;
-
-/** The arguments of a FROM up to its `AS`. */
-export const withoutStageName = (args: string): string =>
-  args.trimEnd().replace(STAGE_NAME_RE, "");
-
 /** What a FROM can use: the ARGs above the first one. */
 export const collectGlobalArgDefaults = (
-  instructions: readonly DockerfileInstruction[]
-): Scope => readGlobalScope(instructions);
+  instructions: readonly DockerfileInstruction[],
+  escapeCharacter?: string
+): Scope => readGlobalScope(instructions, { escapeCharacter });
 
 /**
  * True when applying defaults left nothing to judge: no text at all, or an

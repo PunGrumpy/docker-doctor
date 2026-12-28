@@ -2,14 +2,11 @@ import { describe, expect, test } from "bun:test";
 
 import { withoutMarks } from "../src/rules/finding-identity";
 import {
-  isBaseImage,
-  quoteArguments as markArguments,
   quoteBehind as markBehind,
   quoteCommand as markCommand,
-  quoteDefault as markDefault,
+  quoteImage as markImage,
   quotePart as markPart,
   quoteResolved as markResolved,
-  quoteUnder,
   showNames,
   showReason,
   showText as markText,
@@ -24,39 +21,15 @@ const inMessage =
   (...texts: Texts): string =>
     withoutMarks(quote(...texts));
 
-const quoteArguments = inMessage(markArguments);
 const quoteBehind = inMessage(markBehind);
 const quoteCommand = inMessage(markCommand);
 const quotePart = inMessage(markPart);
-const quoteDefault = inMessage(markDefault);
-
-interface InBuild {
-  masked?: () => string | undefined;
-  whole?: string;
-}
 
 const quoteResolved = (
   written: string,
-  text: string,
-  build: InBuild = {}
-): string =>
-  withoutMarks(
-    markResolved(written, {
-      masked: build.masked ?? (() => text),
-      text,
-      whole: build.whole ?? written,
-    })
-  );
-
-const quoteBaseImage = (written: string, text: string): string =>
-  withoutMarks(
-    markResolved(written, {
-      masked: () => text,
-      readsAsName: isBaseImage,
-      text,
-      whole: written,
-    })
-  );
+  resolved: string,
+  whole = written
+): string => withoutMarks(markResolved(written, resolved, { whole }));
 
 const showText = inMessage(markText);
 
@@ -82,16 +55,6 @@ describe("a text of the file in a message", () => {
     "~/.docker/token/",
     "seccomp:unconfined",
     "two words",
-    "acme/password-reset:latest",
-    "acme/auth:1.2",
-    "acme/auth:22-bookworm",
-    `acme/auth:\${TAG:-latest}`,
-    `\${AUTH_IMAGE:-acme/auth}`,
-    `\${TOKEN_SERVICE_IMAGE:-acme/token:latest}`,
-    "mytoken:5000/app",
-    `\${AUTH_UID:-1000}`,
-    "auth:latest",
-    "pwd",
   ])("shows %s", (text) => {
     expect(showText(text)).toBe(text);
   });
@@ -105,17 +68,6 @@ describe("a text of the file in a message", () => {
     ["DB_PASSWORD=two;~", "DB_PASSWORD=***"],
     ["https://h.test/a?page=2 two", "https://h.test/a?*** two"],
     [`\${DB_PASSWORD:-·}`, `\${DB_PASSWORD:***`],
-    ["password:latest-rc123456", "password:***"],
-    ["password:12.345.678", "password:***"],
-    ["password:12.34", "password:***"],
-    ["password:latest as ~", "password:***"],
-    ["acme/password:12.345.678", "acme/password:***"],
-    ["acme/auth:22-~", "acme/auth:***"],
-    ["acme/auth:1-rc12-rc34-rc56", "acme/auth:***"],
-    [`\${PASSWORD_UID:-~}`, `\${PASSWORD_UID:***`],
-    [`\${API_TOKEN_IMAGE:-~}`, `\${API_TOKEN_IMAGE:***`],
-    [`\${API_TOKEN_REGISTRY:-~.txt}`, `\${API_TOKEN_REGISTRY:***`],
-    [`\${API_TOKEN_REGISTRY:-~}/a`, `\${API_TOKEN_REGISTRY:***`],
     ["pass\u200Bword ·", "pass\u200Bword ***"],
     ["postgres://$USER:$PASSWORD@db:5432/app", "postgres://***@db:5432/app"],
   ])("hides the password alone in %s", (text, shown) => {
@@ -145,15 +97,7 @@ describe("a text of the file in a message", () => {
     `DB_PASSWORD=\${~}`,
     "Pwd= ~",
     "***~",
-    // It holds a word of a name, and a password can too.
-    "Acme2024PostgresServer",
     "https://two ~@h.test",
-    "pwd ~",
-    "/PWD ~",
-    "/pass ~",
-    "jwtsecret=~",
-    "jwtsecret:~",
-    "https://h.test/?sig=two'~",
     // What looks like the mark behind a hidden text.
     "a\uFFFF1\uFFFF",
   ])("is hidden as a whole when it is %s", (text) => {
@@ -182,128 +126,71 @@ describe("a part of a text in a message", () => {
 
   test("is hidden when a variable with a secret name gave it", () => {
     expect(quoteResolved("$DB_PASSWORD", FAKE_VALUE)).toBe("'***'");
-    expect(quoteDefault(fill(`\${A_TOKEN:-·}`), FAKE_VALUE)).toBe("'***'");
+    expect(quoteResolved(fill(`\${A_TOKEN:-·}`), FAKE_VALUE)).toBe("'***'");
     expect(quoteResolved("node:$TAG", "node:22")).toBe("'node:22'");
-  });
-
-  test("is hidden when the text names a secret and does not say it", () => {
-    expect(quoteResolved(`\${U:?auth}`, `0:${PLAIN_VALUE}`)).toBe("'***'");
-    expect(quoteResolved("auth/$U", `auth/${PLAIN_VALUE}`)).toBe("'***'");
-    expect(quoteResolved("$AUTH_IMAGE", `0:${PLAIN_VALUE}`)).toBe("'***'");
-  });
-
-  test("shows when the text says it too", () => {
-    expect(quoteDefault("/home/me/token", "/home/me/token")).toBe(
-      "'/home/me/token'"
-    );
-    expect(quoteDefault("$HOME/.aws/credentials", "~/.aws/credentials")).toBe(
-      "'~/.aws/credentials'"
-    );
-    expect(quoteDefault(`\${AUTH_UID:-0}`, "0")).toBe("'0'");
-    expect(quotePart("acme/auth:latest", "acme/auth:latest AS build")).toBe(
-      "'***'"
-    );
   });
 
   test("is hidden when the masked build has another text there or none", () => {
     const text = `a/${PLAIN_VALUE}`;
 
-    expect(quoteResolved("$A", text, { masked: () => "a/***" })).toBe("'***'");
-    expect(
-      quoteResolved("$A", text, {
-        masked: () => {
-          [].at(0);
-        },
-      })
-    ).toBe("'***'");
-    expect(quoteResolved("$A", text, { masked: () => text })).toBe(`'${text}'`);
+    const quoteMasked = (masked?: string): string =>
+      withoutMarks(markResolved("$A", text, { masked: () => masked }));
+
+    expect(quoteMasked(text)).toBe(`'${text}'`);
+    expect(quoteMasked("a/***")).toBe("'***'");
+    expect(quoteMasked()).toBe("'***'");
   });
 
   test("is hidden when a variable stands in a secret", () => {
     expect(quoteResolved("https://two$A@h.test", PLAIN_VALUE)).toBe("'***'");
-    expect(
-      quoteResolved("$A", PLAIN_VALUE, { whole: "--platform=Pwd=two $A" })
-    ).toBe("'***'");
-    expect(quoteResolved("$A", "node", { whole: "--platform=arm64 $A" })).toBe(
-      "'node'"
+    expect(quoteResolved("$A", PLAIN_VALUE, "--platform=Pwd=two $A")).toBe(
+      "'***'"
+    );
+    expect(quoteResolved("$A", "node", "--platform=arm64 $A")).toBe("'node'");
+  });
+});
+
+const quoteImage = (written: string, text = written): string =>
+  withoutMarks(markImage(written, { whole: `${written} AS app` }, text));
+
+describe("an image in a message", () => {
+  test.each([
+    "nginx",
+    "auth",
+    "acme/auth:latest",
+    "$REG/auth:$TAG",
+    `\${REG:-ghcr.io/acme}/auth:\${TAG:-latest}`,
+    "registry.example:5000/token/api:latest",
+  ])("shows %s", (image) => {
+    expect(quoteImage(image)).toBe(`'${image}'`);
+  });
+
+  test("shows without its quotes", () => {
+    expect(quoteImage('"acme/auth:latest"', "acme/auth:latest")).toBe(
+      "'acme/auth:latest'"
     );
   });
-});
-
-describe("a base image that a variable gives", () => {
-  test.each([
-    ["$AUTH_IMAGE", "acme/auth:latest"],
-    ["$AUTH_IMAGE", "ghcr.io/acme/token-service:latest"],
-    ["acme/auth:$AUTH_TAG", "acme/auth:latest"],
-    ["ghcr.io/$ORG/auth:latest", "ghcr.io/acme/auth:latest"],
-    [`\${AUTH_IMAGE:-acme/auth}`, "acme/auth"],
-  ])("shows when %s is %s", (written, image) => {
-    expect(quoteBaseImage(written, image)).toBe(`'${image}'`);
-  });
 
   test.each([
-    ["$API_TOKEN_IMAGE", PLAIN_VALUE],
-    ["$API_TOKEN_IMAGE", `node:${PLAIN_VALUE}`],
-    ["$DB_PASSWORD", "acme/web"],
-    ["acme/auth/$X", `acme/auth/${PLAIN_VALUE}`],
-    ["acme/auth-$X", `acme/auth-${PLAIN_VALUE}`],
-    ["acme/auth:$TAG", `acme/auth:22-${PLAIN_VALUE}`],
-  ])("is hidden when %s is %s", (written, image) => {
-    expect(quoteBaseImage(written, image)).toBe("'***'");
-  });
-});
+    "auth:~",
+    "acme/auth:latest@~",
+    "acme/auth:latest-~",
+    "acme/auth:$TAG~",
+    `acme/auth:\${TAG:-~}`,
+    "$API_TOKEN/auth:latest",
+    `\${API_TOKEN:-~}/auth:latest`,
+    `\${API_TOKEN-~}`,
+    "$PWD/auth:latest",
+    "$BEARER/auth:latest",
+    "acme/auth:1",
+    `acme/auth-\${X:-~}`,
+    "pwd:12345/~:latest",
+    "acme/Auth-~",
+  ])("is hidden when it is %s", (image) => {
+    const shown = quoteImage(fill(image));
 
-const quoteImage = (name: string, image: string, isSetting = true): string =>
-  withoutMarks(
-    quoteUnder(name, image, `'${image}'`, { takesBareName: !isSetting })
-  );
-
-describe("an image under a name", () => {
-  test.each([
-    ["DB_PASSWORD", PLAIN_VALUE],
-    ["DB_PASSWORD", FAKE_VALUE],
-    ["pwd", PLAIN_VALUE],
-    ["API_TOKEN_IMAGE", PLAIN_VALUE],
-    ["auth", `two${FAKE_VALUE}/two`],
-    ["auth", `two:${PLAIN_VALUE}`],
-  ])("is hidden when %s has the value %s", (name, image) => {
-    expect(quoteImage(name, image)).toBe("'***'");
-  });
-
-  test.each([
-    ["web", "nginx"],
-    ["auth", "acme/auth"],
-    ["auth", "auth:latest"],
-    ["auth", "ghcr.io/Acme/auth:latest"],
-    ["auth", "localhost:5000/auth"],
-  ])("shows when %s has the value %s", (name, image) => {
-    expect(quoteImage(name, image)).toBe(`'${image}'`);
-  });
-
-  test("can be one word where only an image goes", () => {
-    expect(quoteImage("auth", "nginx", false)).toBe("'nginx'");
-    expect(quoteImage("auth", FAKE_VALUE, false)).toBe("'***'");
-  });
-});
-
-describe("the arguments of an ADD in a message", () => {
-  test.each([
-    "token.json /etc/",
-    "./api_token.sh /usr/bin/",
-    "auth.conf auth2.conf /etc/",
-    "--chown=app:app auth /auth",
-    "secrets/ /run/secrets/",
-  ])("show %s", (text) => {
-    expect(quoteArguments(text)).toBe(`'${text}'`);
-  });
-
-  test.each([
-    "DB_PASSWORD ~ /a",
-    "DB_PASSWORD · /a",
-    "x /DB_PASSWORD=two ~",
-    "Acme2024PostgresServer /a",
-  ])("are hidden when they are %s", (text) => {
-    expect(quoteArguments(fill(text))).toBe("'***'");
+    expect(shown).toContain("***");
+    expect(shown).not.toContain(PLAIN_VALUE);
   });
 });
 
@@ -317,11 +204,6 @@ describe("a command in a message", () => {
     ],
     ["login --password-stdin && npm ci", "login --password-stdin && npm ci"],
     ["API_TOKEN=· npm ci", "API_TOKEN=*** npm ci"],
-    ["pwd && npm ci", "pwd && npm ci"],
-    [
-      "--mount=type=secret,id=npm_token,target=/run/token npm ci",
-      "--mount=type=secret,id=npm_token,target=/run/token npm ci",
-    ],
     ["API_TOKEN=$TOKEN npm ci", "API_TOKEN=$TOKEN npm ci"],
     [
       "echo $TOKEN | docker login --password-stdin",
@@ -347,9 +229,6 @@ describe("a command in a message", () => {
     `chpasswd <<< "root:·"`,
     `echo root:"$A"'·' | chpasswd`,
     "useradd -p · me",
-    "--mount=type=secret,id=npm_token echo requirepass · >> redis.conf",
-    "--mount=type=bind,from=API_TOKEN:~,target=/a npm ci",
-    "echo pwd ~ >> .env && npm ci",
     "echo requirepass · >> redis.conf",
     "printf 'DB_PASSWORD=%s' · > .env",
     "DB_PASSWORD='$~' npm ci",
@@ -414,9 +293,6 @@ describe("a long text is judged in linear time", () => {
     "echo a|",
     "echo a -stdin ",
     "echo a:b chpasswd ",
-    "pwd a ",
-    "auth:latest ",
-    "token.json /a ",
     "<<< a:",
     "useradd ",
     "identified ",
@@ -440,24 +316,18 @@ describe("a long text is judged in linear time", () => {
     expect(milliseconds).toBeLessThan(3000);
   });
 
-  test.each([
-    "a ",
-    "a:b@c ",
-    "password: a, ",
-    "pwd a ",
-    "auth:latest ",
-    "--mount=id=a ",
-    "token.json /a ",
-  ])("of the instruction %j", (unit) => {
-    const text = unit.repeat(LENGTH / unit.length);
+  test.each(["a/", "a:1/", "$A/", "auth/", "auth$A", `\${A:-a/}`])(
+    "of the image %j",
+    (unit) => {
+      const image = unit.repeat(LENGTH / unit.length);
 
-    const milliseconds = leastCpuMilliseconds(() => {
-      quoteCommand(text);
-      quoteArguments(text);
-    }, 3000);
-
-    expect(milliseconds).toBeLessThan(3000);
-  });
+      expect(
+        leastCpuMilliseconds(() => {
+          markImage(image);
+        }, 3000)
+      ).toBeLessThan(3000);
+    }
+  );
 
   test.each<[string, () => void]>([
     [

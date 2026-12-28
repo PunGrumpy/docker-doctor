@@ -45,7 +45,7 @@ import {
 } from "./compose-services";
 import { socketProxyRisk } from "./compose-socket-proxy";
 import { createDiagnostic } from "./create-diagnostic";
-import { quoteBehind, quoteDefault, quoteText } from "./quote-text";
+import { quoteBehind, quoteResolved, quoteText } from "./quote-text";
 import { findSecretsInValue } from "./variable-secrets";
 
 export const noPrivilegedService: ComposeRule = {
@@ -717,7 +717,7 @@ export const preferReadOnlyBindMount: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `${subject} bind-mounts host path ${quoteDefault(mount.source ?? "", source)} read-write${mountPlace(mount)}. A writable host mount lets the container change files outside the project, and is the foothold for VM-escape bugs.`,
+              `${subject} bind-mounts host path ${quoteResolved(mount.source ?? "", source)} read-write${mountPlace(mount)}. A writable host mount lets the container change files outside the project, and is the foothold for VM-escape bugs.`,
               this.help,
               context?.locate?.([...path, "volumes", index])
             )

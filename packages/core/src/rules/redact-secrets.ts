@@ -2188,19 +2188,14 @@ const NAME_END_RE = /,\s|$/gu;
  * The secrets among the names of an ignore, where `{API_TOKEN: <value>` is a setting
  * and no rule. The value can hold blanks, and a comma without a blank behind it.
  */
-export const findSettingValues = (
-  namesText: string,
-  isNamed: (name: string, end: number) => boolean = looksSecret
-): Span[] => {
+export const findSettingValues = (namesText: string): Span[] => {
   const spans: Span[] = [];
   let readTo = 0;
 
   for (const { 0: lead, groups, index } of namesText.matchAll(
     SETTING_NAME_RE
   )) {
-    const { name = "" } = groups ?? {};
-
-    if (index >= readTo && isNamed(name, index + name.length)) {
+    if (index >= readTo && looksSecret(groups?.name ?? "")) {
       const start = index + lead.length;
 
       NAME_END_RE.lastIndex = start;
@@ -2348,11 +2343,8 @@ export const redactSecrets = (text: string): string =>
   maskSpans(text, findTextSecrets(text));
 
 /** The values of settings in a text that is a name to its reader. */
-export const findNamedValues = (
-  text: string,
-  isNamed: (name: string, end: number) => boolean = looksSecret
-): Span[] =>
-  findSettingValues(text, isNamed).filter(({ end, start }) =>
+export const findNamedValues = (text: string): Span[] =>
+  findSettingValues(text).filter(({ end, start }) =>
     isMaskedSecretValue(text.slice(start, end).trim())
   );
 
