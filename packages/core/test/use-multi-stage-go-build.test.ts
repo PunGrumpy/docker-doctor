@@ -23,8 +23,12 @@ describe("use-multi-stage: go build", () => {
     "env CGO_ENABLED=0 go build .",
     "for cmd in api worker; do go build ./cmd/$cmd; done",
     '["go", "build", "-o", "/app", "."]',
-    "/usr/local/go/bin/go build .",
     "/usr/bin/make install",
+    "/bin/make install",
+    "/sbin/make install",
+    "/usr/sbin/make install",
+    "/usr/local/bin/go build .",
+    "/usr/local/sbin/cmake .",
   ])("one stage with RUN %s is reported", (run) => {
     expect(check(`RUN ${run}`)).toHaveLength(1);
   });
@@ -38,6 +42,9 @@ describe("use-multi-stage: go build", () => {
     "apk add go build-base",
     "./go build",
     "./make",
+    "/app/make build",
+    "/usr/bin/tools/make build",
+    "/opt/bin/make build",
     "./scripts/make build",
     "../bin/cmake .",
   ])("one stage with RUN %s is not reported", (run) => {

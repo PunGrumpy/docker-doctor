@@ -8,11 +8,7 @@ import {
   runText,
   splitAtSeparators,
 } from "../parsers/printed-commands";
-import {
-  baseName,
-  runCommandWords,
-  runExecForm,
-} from "../parsers/run-commands";
+import { runCommandWords, runExecForm } from "../parsers/run-commands";
 import { maskQuotedText } from "../parsers/shell-quotes";
 import { splitShellWords } from "../parsers/shell-words";
 import { visitWithVariables } from "../parsers/stage-variables";
@@ -210,11 +206,13 @@ const installsOnlyPipTooling = (words: string[] | undefined): boolean => {
   );
 };
 
-// The words of each command, with `make` for `/usr/bin/make`. A relative path
-// such as `./make` is a script of the project, whatever its name.
+const SYSTEM_PROGRAM_RE = /^\/(?:usr\/(?:local\/)?)?s?bin\/(?<name>[^/]+)$/u;
+
+// The words of each command, with `make` for `/usr/bin/make`. A program in any
+// other folder is one of the project, whatever its name.
 const commandWords = (inst: DockerfileInstruction): string[][] =>
   runCommandWords(inst).map(([program = "", ...words]) => [
-    program.startsWith("/") ? baseName(program) : program,
+    SYSTEM_PROGRAM_RE.exec(program)?.groups?.name ?? program,
     ...words,
   ]);
 
