@@ -233,8 +233,111 @@ describe("the healthcheck of a service that builds inline text", () => {
     "    healthcheck: { interval: 5s }\n",
     `    healthcheck: { test: ["NONE"] }\n`,
     `    healthcheck: { disable: true, test: ["CMD", "a"] }\n`,
+    "    healthcheck: { test: [] }\n",
+    `    healthcheck: { test: "" }\n`,
+    `    healthcheck: { test: ["CMD-SHELL", " "] }\n`,
+    `    healthcheck: { test: ["\${X:-NONE}"] }\n`,
+    `    healthcheck: { test: ["\${X:-\${Y:-NONE}}", "a"] }\n`,
+    `    healthcheck: { disable: "\${X:-true}", test: ["CMD", "a"] }\n`,
   ])("does not with %p", (settings) => {
     expect(found(settings)).toEqual(FOUND);
+  });
+
+  test.each([
+    `    healthcheck: { test: ["\${X:-CMD}", "a"] }\n`,
+    `    healthcheck: { test: "\${CHECK}" }\n`,
+    // Compose runs this one as a shell command of that name.
+    "    healthcheck: { test: NONE }\n",
+    `    healthcheck: { disable: false, test: ["CMD", "a"] }\n`,
+  ])("does with %p", (settings) => {
+    expect(found(settings)).toEqual([]);
+  });
+
+  test("follows the .env file", () => {
+    const written = service(
+      text,
+      `    healthcheck: { test: ["\${X:-CMD}", "a"] }\n`
+    );
+
+    expect(
+      scan(written, { env: "X=NONE" }).filter((entry) =>
+        entry.startsWith("require-healthcheck")
+      )
+    ).toEqual(FOUND);
+  });
+
+  // The file with the other service is not read, but what a service sets itself
+  // replaces what it inherits.
+  test.each([
+    ["", FOUND],
+    ["    healthcheck: { interval: 5s }\n", FOUND],
+    ["    healthcheck: { disable: true }\n", FOUND],
+    [`    healthcheck: { disable: true, test: ["CMD", "a"] }\n`, FOUND],
+    [`    healthcheck: { test: ["NONE"] }\n`, FOUND],
+    ["    healthcheck: { test: [] }\n", FOUND],
+    [`    healthcheck: { test: ["CMD", "a"] }\n`, []],
+  ])("with a parent in another file and %p", (settings, expected) => {
+    expect(
+      found(`    extends: { file: common.yaml, service: base }\n${settings}`)
+    ).toEqual(expected);
+  });
+
+  test.each([
+    [`{ test: ["CMD", "a"] }`, "{ interval: 5s }", []],
+    [`{ test: ["CMD", "a"] }`, "{ disable: true }", FOUND],
+    [`{ test: ["CMD", "a"] }`, `{ test: ["NONE"] }`, FOUND],
+    [`{ test: ["CMD", "a"] }`, "{ test: [] }", FOUND],
+    ["{ disable: true }", `{ test: ["CMD", "a"] }`, FOUND],
+    [`{ test: ["NONE"] }`, `{ test: ["CMD", "a"] }`, []],
+  ])(
+    "with %p in what it extends or overrides and %p",
+    (first, last, expected) => {
+      const child = service(
+        text,
+        `    extends: base\n    healthcheck: ${last}\n`
+      );
+
+      const extending = `${child}  base:
+    image: a:1
+    healthcheck: ${first}
+`;
+
+      expect(
+        scan(extending).filter((entry) =>
+          entry.startsWith("require-healthcheck")
+        )
+      ).toEqual(expected);
+
+      expect(
+        findings({
+          "compose.override.yaml": `services:
+  web:
+    healthcheck: ${last}
+`,
+          [FILE]: service(text, `    healthcheck: ${first}\n`),
+        })
+          .map(short)
+          .filter((entry) => entry.startsWith("require-healthcheck"))
+      ).toEqual(expected);
+    }
+  );
+
+  // One text that two services share stands on one line, so it is judged there
+  // once for each build that differs.
+  test("counts for its own service when two share the text", () => {
+    const shared = `services:
+  web:
+    build: &build
+      dockerfile_inline: |
+${indent(text, 8)}
+    healthcheck: { test: ["CMD", "a"] }
+  worker:
+    build: *build
+`;
+
+    expect(
+      scan(shared).filter((entry) => entry.startsWith("require-healthcheck"))
+    ).toEqual(FOUND);
   });
 
   test("counts for its own service alone", () => {

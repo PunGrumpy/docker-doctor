@@ -22,11 +22,7 @@ import {
 } from "../parsers/inline-dockerfile";
 import { joinPaths } from "../parsers/posix-path";
 import { requireHealthcheck } from "../rules/best-practices";
-import {
-  builtImageTest,
-  definesNoHealthcheck,
-  oneShotTest,
-} from "../rules/compose";
+import { builtImageTest, oneShotTest, readHealthcheck } from "../rules/compose";
 import type { ComposeUnit } from "../rules/compose-services";
 import { startedContainers } from "../rules/compose-services";
 import { readServiceUser } from "../rules/compose-user";
@@ -186,18 +182,12 @@ const readBuild = (
 const setsOtherUser = ({ config }: ComposeUnit): boolean =>
   readServiceUser(config)?.isRoot === false;
 
-// The `healthcheck` of the service takes the place of the one in its image. Without
-// a `test` it only times the one in the image.
-const setsHealthcheck = ({ config }: ComposeUnit): boolean =>
-  (composeField(composeField(config, "healthcheck"), "test") ?? null) !==
-    null && !definesNoHealthcheck(config);
-
 // The rules that the service leaves to the text it builds. No other service can
 // build that text, as one can a file of the scan.
 const inlineRules = (unit: ComposeUnit): readonly DockerfileRule[] => {
   const answered = new Set<DockerfileRule>([
     ...(setsOtherUser(unit) ? [noRootUser] : []),
-    ...(setsHealthcheck(unit) ? [requireHealthcheck] : []),
+    ...(readHealthcheck(unit.config) === "runs" ? [requireHealthcheck] : []),
   ]);
 
   return allDockerfileRules.filter((rule) => !answered.has(rule));
