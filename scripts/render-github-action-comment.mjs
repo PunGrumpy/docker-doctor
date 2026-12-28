@@ -54,8 +54,13 @@ const SCAN_INCOMPLETE_EXIT_STATUS = "2";
 const MAX_COMMENT_LENGTH = 60_000;
 
 // How many rows the collapsed "more files" table may hold, tried in order
-// until the comment fits. The job summary always gets the full table.
+// until the comment fits.
 const OVERFLOW_ROW_STEPS = [Number.POSITIVE_INFINITY, 100, 40, 0];
+
+// The runner uploads nothing of a step summary over 1,048,576 bytes and
+// prints an error in its place. The margin covers the lines around the
+// collapsed table.
+const MAX_SUMMARY_BYTES = 1_000_000;
 
 const BLOCKING_LEVELS = new Set(["none", "warning", "error"]);
 
@@ -639,8 +644,10 @@ const TABLE_HEADER = [
   "| :--- | :----- | :----- | :------ |",
 ];
 
-/** @type {(ctx: ActionContext, report: Report, maxOverflowRows: number) => string[]} */
-const buildTable = (ctx, report, maxOverflowRows) => {
+// Rows are sorted worst first, so the ones a cap leaves out are the files
+// with the least to report.
+/** @type {(ctx: ActionContext, report: Report) => string[]} */
+const buildRows = (ctx, report) => {
   const failureMessages = new Map(
     report.failures.map(({ file, message }) => [file, message])
   );
@@ -653,7 +660,7 @@ const buildTable = (ctx, report, maxOverflowRows) => {
 
   const updated = formatTimestamp(report.timestamp);
 
-  const rows = [...byFile.entries()]
+  return [...byFile.entries()]
     .map(([file, diagnostics]) =>
       fileRow(ctx, {
         diagnostics,
@@ -662,15 +669,13 @@ const buildTable = (ctx, report, maxOverflowRows) => {
         updated,
       })
     )
-    .toSorted((a, b) => b.worst - a.worst);
+    .toSorted((a, b) => b.worst - a.worst)
+    .map((row) => row.markdown);
+};
 
-  const lines = [
-    ...TABLE_HEADER,
-    ...rows.slice(0, MAX_TABLE_ROWS).map((row) => row.markdown),
-  ];
-
-  // Rows are sorted worst first, so the ones a cap leaves out are the files
-  // with the least to report.
+/** @type {(rows: string[], maxOverflowRows: number, unlistedNote: string) => string[]} */
+const buildTable = (rows, maxOverflowRows, unlistedNote) => {
+  const lines = [...TABLE_HEADER, ...rows.slice(0, MAX_TABLE_ROWS)];
   const overflow = rows.slice(MAX_TABLE_ROWS);
   const listed = overflow.slice(0, maxOverflowRows);
 
@@ -681,7 +686,7 @@ const buildTable = (ctx, report, maxOverflowRows) => {
       `<summary>${plural(listed.length, "more file")}</summary>`,
       "",
       ...TABLE_HEADER,
-      ...listed.map((row) => row.markdown),
+      ...listed,
       "",
       "</details>"
     );
@@ -692,7 +697,7 @@ const buildTable = (ctx, report, maxOverflowRows) => {
   if (unlisted > 0) {
     lines.push(
       "",
-      `…and ${plural(unlisted, "more file")} not listed here. The job summary of this workflow run has the full table.`
+      `…and ${plural(unlisted, "more file")} not listed here. ${unlistedNote}`
     );
   }
 
@@ -911,15 +916,117 @@ const statusHeadline = ({ errors, scannedFiles, score, warnings }) => {
 };
 
 /**
+ * The report in parts, so the comment and the job summary can each hold as
+ * many table rows as fit without rendering a row twice.
+ *
+ * @typedef {{
+ *   footer: string[];
+ *   header: string[];
+ *   results: string[];
+ *   rows: string[];
+ *   totals: string;
+ * }} ReportParts
+ */
+
+/** @type {(parts: ReportParts, maxOverflowRows: number, unlistedNote: string) => string} */
+const renderFull = (parts, maxOverflowRows, unlistedNote) =>
+  [
+    ...parts.header,
+    ...(parts.rows.length > 0
+      ? [...buildTable(parts.rows, maxOverflowRows, unlistedNote), ""]
+      : []),
+    ...parts.results,
+    ...parts.footer,
+  ].join("\n");
+
+// For a report that is too long even without the collapsed table, which
+// takes enormous file paths.
+/** @type {(parts: ReportParts, note: string) => string} */
+const renderTotals = (parts, note) =>
+  [...parts.header, parts.totals, "", note, ...parts.footer].join("\n");
+
+const SUMMARY_NOTE = "GitHub limits the size of a job summary.";
+
+/** @type {(rows: string[], room: number) => number} */
+const countRowsThatFit = (rows, room) => {
+  let used = 0;
+
+  const firstOver = rows.findIndex((row) => {
+    used += Buffer.byteLength(row) + 1;
+
+    return used > room;
+  });
+
+  return firstOver === -1 ? rows.length : firstOver;
+};
+
+/** @type {(parts: ReportParts) => { body: string; listedFiles: number }} */
+const renderSummary = (parts) => {
+  const { rows } = parts;
+  const full = renderFull(parts, rows.length, SUMMARY_NOTE);
+
+  if (Buffer.byteLength(full) <= MAX_SUMMARY_BYTES) {
+    return { body: full, listedFiles: rows.length };
+  }
+
+  const room =
+    MAX_SUMMARY_BYTES - Buffer.byteLength(renderFull(parts, 0, SUMMARY_NOTE));
+
+  if (room < 0) {
+    return {
+      body: renderTotals(
+        parts,
+        `The full report is too long for a job summary. Files not listed here: ${rows.length}.`
+      ),
+      listedFiles: 0,
+    };
+  }
+
+  const overflowRows = countRowsThatFit(rows.slice(MAX_TABLE_ROWS), room);
+
+  return {
+    body: renderFull(parts, overflowRows, SUMMARY_NOTE),
+    listedFiles: Math.min(rows.length, MAX_TABLE_ROWS + overflowRows),
+  };
+};
+
+/** @type {(parts: ReportParts, listedFiles: number) => string} */
+const renderComment = (parts, listedFiles) => {
+  const fileCount = parts.rows.length;
+  const isWhole = listedFiles === fileCount;
+  const partialNote = `The job summary of this workflow run lists ${listedFiles} of the ${fileCount} files.`;
+
+  const unlistedNote = isWhole
+    ? "The job summary of this workflow run has the full table."
+    : partialNote;
+
+  for (const maxOverflowRows of OVERFLOW_ROW_STEPS) {
+    const body = renderFull(parts, maxOverflowRows, unlistedNote);
+
+    if (body.length <= MAX_COMMENT_LENGTH) {
+      return body;
+    }
+  }
+
+  if (listedFiles === 0) {
+    return renderTotals(
+      parts,
+      "The full report is too long for a comment and for the job summary."
+    );
+  }
+
+  return renderTotals(
+    parts,
+    `The full report is too long for a comment. ${isWhole ? "The job summary of this workflow run has it." : partialNote}`
+  );
+};
+
+/**
  * @param {ActionContext} ctx The run's context.
  * @param {Report} report The validated report.
- * @param {{ maxOverflowRows?: number }} [options] How many rows the collapsed table may hold.
+ * @returns {{ body: string; comment: string; outputs: StepOutputs }} The job summary, the comment and the step outputs.
  */
-export const renderReport = (
-  ctx,
-  report,
-  { maxOverflowRows = Number.POSITIVE_INFINITY } = {}
-) => {
+export const renderReport = (ctx, report) => {
   /** @type {(severity: string) => number} */
   const count = (severity) =>
     report.diagnostics.filter((d) => d.severity === severity).length;
@@ -936,16 +1043,15 @@ export const renderReport = (
   const scannedFiles =
     report.project.dockerfiles.length + report.project.composeFiles.length;
 
-  const lines = [summaryMarker(ctx), ...blockingNotice(ctx), INTRO, ""];
+  /** @type {string[]} */
+  const results = [];
 
   if (scannedFiles === 0) {
-    lines.push(
+    results.push(
       `**Docker Doctor** found no Dockerfiles or Compose files in ${codeSpan(ctx.scanDirectory)}.`
     );
   } else {
-    lines.push(
-      ...buildTable(ctx, report, maxOverflowRows),
-      "",
+    results.push(
       ...scoreSection({
         errors,
         failureCount,
@@ -957,11 +1063,21 @@ export const renderReport = (
     );
 
     if (total > 0) {
-      lines.push("", ...findingsSection(ctx, report, errors > 0));
+      results.push("", ...findingsSection(ctx, report, errors > 0));
     }
   }
 
-  lines.push("", footer(ctx));
+  const scoreText =
+    score === null ? "**No score**" : `**Score:** ${score} / ${MAX_SCORE}`;
+
+  /** @type {ReportParts} */
+  const parts = {
+    footer: ["", footer(ctx)],
+    header: [summaryMarker(ctx), ...blockingNotice(ctx), INTRO, ""],
+    results,
+    rows: scannedFiles === 0 ? [] : buildRows(ctx, report),
+    totals: `${scoreText} · ${plural(errors, "error")} · ${plural(warnings, "warning")}`,
+  };
 
   let description = statusHeadline({ errors, scannedFiles, score, warnings });
 
@@ -971,8 +1087,11 @@ export const renderReport = (
     description += " · scan incomplete";
   }
 
+  const { body, listedFiles } = renderSummary(parts);
+
   return {
-    body: lines.join("\n"),
+    body,
+    comment: renderComment(parts, listedFiles),
     outputs: stepOutputs(ctx, {
       description,
       errors,
@@ -986,52 +1105,20 @@ export const renderReport = (
   };
 };
 
-// The PR comment has a hard size limit and the job summary does not, so the
-// comment drops rows from the collapsed table until it fits. Past the last
-// step (enormous file paths) it falls back to the score line alone.
-/** @type {(ctx: ActionContext, report: Report) => { body: string; outputs: StepOutputs }} */
-export const renderComment = (ctx, report) => {
-  for (const maxOverflowRows of OVERFLOW_ROW_STEPS) {
-    const rendered = renderReport(ctx, report, { maxOverflowRows });
-
-    if (rendered.body.length <= MAX_COMMENT_LENGTH) {
-      return rendered;
-    }
-  }
-
-  const { outputs } = renderReport(ctx, report);
-
-  const scoreText =
-    outputs.score === "" ? "**No score**" : `**Score:** ${outputs.score} / 100`;
-
-  return {
-    body: [
-      summaryMarker(ctx),
-      ...blockingNotice(ctx),
-      INTRO,
-      "",
-      `${scoreText} · ${plural(Number(outputs["error-count"]), "error")} · ${plural(Number(outputs["warning-count"]), "warning")}`,
-      "",
-      "The full report is too long for a comment. The job summary of this workflow run has it.",
-      "",
-      footer(ctx),
-    ].join("\n"),
-    outputs,
-  };
-};
-
 export const main = (ctx = readContext()) => {
   const report =
     ctx.reportFile && existsSync(ctx.reportFile)
       ? readReportText(readFileSync(ctx.reportFile, "utf-8"))
       : null;
 
-  const { body, outputs } = report
+  const failure = renderFailure(ctx);
+
+  const { body, comment, outputs } = report
     ? renderReport(ctx, report)
-    : renderFailure(ctx);
+    : { ...failure, comment: failure.body };
 
   const commentFile = path.join(ctx.runnerTemp, "docker-doctor-comment.md");
-  writeFileSync(commentFile, report ? renderComment(ctx, report).body : body);
+  writeFileSync(commentFile, comment);
 
   if (ctx.githubOutput) {
     // Belt-and-suspenders on top of the allowlisting in stepOutputs: strip

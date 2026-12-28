@@ -10,7 +10,6 @@ import {
   main,
   readContext,
   readReportText,
-  renderComment,
   renderFailure,
   renderReport,
   safeLabel,
@@ -115,6 +114,8 @@ const manyFiles = (count: number, directory: string): TestReport => {
     score: 0,
   });
 };
+
+const fileRows = (body: string): string[] => body.match(/^\| \[/gmu) ?? [];
 
 const dockerfileRow = (body: string): string | undefined =>
   body.split("\n").find((line) => line.startsWith("| [`Dockerfile`]"));
@@ -1358,32 +1359,36 @@ describe("comment size", () => {
       makeReport({ diagnostics: [diagnostic("warning")] })
     );
 
-    expect(renderComment(context, report).body).toBe(
-      renderReport(context, report).body
-    );
+    const { body, comment } = renderReport(context, report);
+
+    expect(comment).toBe(body);
   });
 
   test("a table that is folded but whole says nothing of files left out", () => {
-    const { body } = renderComment(context, parseReport(manyFiles(21, "svc")));
+    const { comment } = renderReport(
+      context,
+      parseReport(manyFiles(21, "svc"))
+    );
 
-    expect(body).toContain("<summary>1 more file</summary>");
-    expect(body).not.toContain("not listed here");
+    expect(comment).toContain("<summary>1 more file</summary>");
+    expect(comment).not.toContain("not listed here");
     // The files past 20 and the findings are folded, and each fold ends.
-    expect(body.match(/^<details/gmu)).toHaveLength(2);
-    expect(body.match(/^<\/details>$/gmu)).toHaveLength(2);
+    expect(comment.match(/^<details/gmu)).toHaveLength(2);
+    expect(comment.match(/^<\/details>$/gmu)).toHaveLength(2);
   });
 
   test("a 300-file report drops table rows until the comment fits", () => {
     const report = parseReport(manyFiles(300, "services/svc"));
-    const full = renderReport(context, report);
-    const comment = renderComment(context, report);
+    const { body, comment, outputs } = renderReport(context, report);
 
-    expect(full.body.length).toBeGreaterThan(GITHUB_COMMENT_LIMIT);
-    expect(comment.body.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
-    expect(comment.body).toContain("more files not listed here");
-    expect(comment.body).toContain("**Score:**");
+    expect(body.length).toBeGreaterThan(GITHUB_COMMENT_LIMIT);
+    expect(fileRows(body)).toHaveLength(300);
+    expect(comment.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
+    expect(comment).toContain("more files not listed here");
+    expect(comment).toContain("workflow run has the full table.");
+    expect(comment).toContain("**Score:**");
     // The gate and the counts never depend on how much was rendered.
-    expect(comment.outputs).toEqual(full.outputs);
+    expect(outputs["warning-count"]).toBe("300");
   });
 
   // The first 20 files stand in the table that is always open.
@@ -1393,11 +1398,12 @@ describe("comment size", () => {
     [160, 0],
   ])("paths of %i more letters leave %i folded rows", (letters, folded) => {
     const report = parseReport(manyFiles(300, `${"d".repeat(letters)}/svc`));
-    const { body } = renderComment(context, report);
-    const rows = body.match(/^\| \[/gmu) ?? [];
+    const { comment } = renderReport(context, report);
 
-    expect(rows).toHaveLength(20 + folded);
-    expect(body).toContain(`…and ${280 - folded} more files not listed here.`);
+    expect(fileRows(comment)).toHaveLength(20 + folded);
+    expect(comment).toContain(
+      `…and ${280 - folded} more files not listed here.`
+    );
   });
 
   test("very long paths fall back to the score line", () => {
@@ -1405,12 +1411,77 @@ describe("comment size", () => {
       manyFiles(300, "long-directory-name-".repeat(15))
     );
 
-    const comment = renderComment(context, report);
+    const { comment, outputs } = renderReport(context, report);
 
-    expect(comment.body.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
-    expect(comment.body).toContain("too long for a comment");
-    expect(comment.body).toContain("0 errors · 300 warnings");
-    expect(comment.outputs["warning-count"]).toBe("300");
+    expect(comment.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
+    expect(comment).toContain("too long for a comment");
+    expect(comment).toContain("The job summary of this workflow run has it.");
+    expect(comment).toContain("0 errors · 300 warnings");
+    expect(outputs["warning-count"]).toBe("300");
+  });
+
+  // The runner drops a step summary of more bytes than this
+  // (AttachmentSizeLimit in actions/runner, FileCommandManager.cs).
+  const GITHUB_SUMMARY_LIMIT = 1_048_576;
+
+  // A Thai letter is one UTF-16 unit and three bytes, and nine in a link.
+  test.each([
+    ["short paths", 5000, "services/svc"],
+    ["paths in Thai", 2000, `${"\u0E01".repeat(60)}/svc`],
+    ["long paths", 1000, `${"d".repeat(900)}/svc`],
+  ])(
+    "a job summary of too many files with %s stays under the limit",
+    (_, count, directory) => {
+      const { body, comment } = renderReport(
+        context,
+        parseReport(manyFiles(count, directory))
+      );
+
+      const listed = fileRows(body).length;
+      const bytes = Buffer.byteLength(`${body}\n`);
+
+      expect(bytes).toBeLessThanOrEqual(GITHUB_SUMMARY_LIMIT);
+      expect(bytes).toBeGreaterThan(GITHUB_SUMMARY_LIMIT * 0.9);
+      expect(body).toContain(
+        `…and ${count - listed} more files not listed here. GitHub limits the size of a job summary.`
+      );
+      expect(body).toContain("**Score:**");
+      expect(comment.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
+      expect(comment).toContain(
+        `The job summary of this workflow run lists ${listed} of the ${count} files.`
+      );
+      expect(comment).not.toContain("full table");
+      expect(comment).not.toContain("run has it");
+    }
+  );
+
+  test("a job summary with no room for a table says so, and the comment does not point to it", () => {
+    const { body, comment } = renderReport(
+      context,
+      parseReport(manyFiles(30, `${"d".repeat(20_000)}/svc`))
+    );
+
+    expect(Buffer.byteLength(body)).toBeLessThan(GITHUB_SUMMARY_LIMIT);
+    expect(body).toContain("Files not listed here: 30.");
+    expect(body).toContain("0 errors · 30 warnings");
+    expect(comment).toContain(
+      "too long for a comment and for the job summary."
+    );
+    expect(comment).not.toContain("workflow run");
+  });
+
+  test("the step writes the shortened summary under Node", () => {
+    const { comment, summary } = runInNode(
+      JSON.stringify(manyFiles(5000, "services/svc"))
+    );
+
+    const listed = fileRows(summary).length;
+
+    expect(Buffer.byteLength(summary)).toBeLessThanOrEqual(
+      GITHUB_SUMMARY_LIMIT
+    );
+    expect(summary).toContain(`…and ${5000 - listed} more files not listed`);
+    expect(comment).toContain(`lists ${listed} of the 5000 files.`);
   });
 });
 
