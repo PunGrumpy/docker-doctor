@@ -163,6 +163,8 @@ export interface DockerfileBuild {
    * value that only the environment knows.
    */
   contexts: ReadonlyMap<string, string | null>;
+  /** The same arguments with a mask for each default of a variable that names a secret. */
+  maskedArgs: ReadonlyMap<string, string | null>;
   service: string;
   target?: string;
 }
