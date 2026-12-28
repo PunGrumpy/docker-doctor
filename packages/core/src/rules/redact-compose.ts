@@ -211,24 +211,35 @@ const wholeValue = (scalar: Scalar): FoundSecrets => ({
 const isSecretText = (text: string): boolean =>
   isMaskedSecretValue(text) || hasLiteralText(readComposeText(text).text);
 
-// The values under a secret key. Each name and each value is judged once, so
-// a long one with many aliases is not read again for each.
+type JudgeName = (name: string) => boolean;
+
+// Judges each name once, so a long one with many aliases is not read again for each.
+const createNameJudge = (): JudgeName => {
+  const judged = new Map<string, boolean>();
+
+  return (name) => {
+    const isSecret = judged.get(name) ?? looksSecret(name);
+
+    judged.set(name, isSecret);
+
+    return isSecret;
+  };
+};
+
+// The values under a secret key, each of them once.
 const findSecretValues = (
   nodes: readonly (Node | Pair)[],
-  targets: AliasTargets
+  targets: AliasTargets,
+  isSecretName: JudgeName
 ): FoundSecrets[] => {
-  const judged = new Map<string, boolean>();
   const values = new Set<Scalar>();
 
   for (const node of nodes) {
     if (isPair(node)) {
       const name = scalarAt(node.key, targets)?.source ?? "";
-      const isSecret = judged.get(name) ?? looksSecret(name);
       const value = scalarAt(node.value, targets);
 
-      judged.set(name, isSecret);
-
-      if (isSecret && value !== undefined) {
+      if (isSecretName(name) && value !== undefined) {
         values.add(value);
       }
     }
@@ -352,13 +363,8 @@ const findEntrySecrets = (entry: string): Span[] => {
       }));
 };
 
-// The blocks whose items are settings, in small letters.
-const SETTING_BLOCKS: ReadonlySet<string> = new Set([
-  "annotations",
-  "args",
-  "environment",
-  "labels",
-]);
+// The blocks whose items are settings.
+const SETTING_BLOCK_RE = /^(?:annotations|args|environment|labels)$/iu;
 
 interface SettingNode {
   // Whether it stands below a secret key.
@@ -369,7 +375,8 @@ interface SettingNode {
 // What stands in a list or a mapping of settings.
 const settingsIn = (
   { isSecret, node }: SettingNode,
-  targets: AliasTargets
+  targets: AliasTargets,
+  isSecretName: JudgeName
 ): SettingNode[] => {
   if (isSeq(node)) {
     return node.items.map((item) => ({ isSecret, node: item }));
@@ -378,7 +385,7 @@ const settingsIn = (
   return isMap(node)
     ? node.items.flatMap(({ key, value }) => {
         const [name] = (scalarAt(key, targets)?.source ?? "").split("=", 1);
-        const isBelow = isSecret || looksSecret(name);
+        const isBelow = isSecret || isSecretName(name);
 
         return [
           { isSecret, node: key },
@@ -407,7 +414,8 @@ const readSetting = (scalar: Scalar, isSecret: boolean): FoundSecrets => {
 // that secret.
 const findSettingSecrets = (
   nodes: readonly (Node | Pair)[],
-  targets: AliasTargets
+  targets: AliasTargets,
+  isSecretName: JudgeName
 ): FoundSecrets[] => {
   const found: FoundSecrets[] = [];
   const read = { plain: new Set<Node>(), secret: new Set<Node>() };
@@ -415,7 +423,7 @@ const findSettingSecrets = (
   const pending = nodes.flatMap((node): SettingNode[] => {
     const name = isPair(node) ? scalarAt(node.key, targets)?.source : "";
 
-    return isPair(node) && SETTING_BLOCKS.has(name?.toLowerCase() ?? "")
+    return isPair(node) && SETTING_BLOCK_RE.test(name ?? "")
       ? [{ isSecret: false, node: node.value }]
       : [];
   });
@@ -432,7 +440,11 @@ const findSettingSecrets = (
         found.push(readSetting(node, isSecret));
       }
 
-      for (const setting of settingsIn({ isSecret, node }, targets)) {
+      for (const setting of settingsIn(
+        { isSecret, node },
+        targets,
+        isSecretName
+      )) {
         pending.push(setting);
       }
     }
@@ -461,7 +473,8 @@ const isPrintedValue = (key: string, value: string): boolean =>
 // `secrets:` gives as `content`.
 const findNestedValues = (
   nodes: readonly (Node | Pair)[],
-  targets: AliasTargets
+  targets: AliasTargets,
+  isSecretName: JudgeName
 ): FoundSecrets[] => {
   const found: FoundSecrets[] = [];
   const read = new Set<Node>();
@@ -507,7 +520,7 @@ const findNestedValues = (
       ? (scalarAt(node.key, targets)?.source ?? "")
       : "";
 
-    if (isPair(node) && looksSecret(name)) {
+    if (isPair(node) && isSecretName(name)) {
       readValues(resolveNode(node.value, targets), CONTENT_KEYS);
     }
   }
@@ -621,13 +634,14 @@ const findYamlSecrets = (content: string): Span[] => {
     documents.flatMap((doc) => [...findAliasTargets(doc)])
   );
 
+  const isSecretName = createNameJudge();
   const secrets = new Map<Scalar | Span, Span[]>();
 
   for (const { scalar, spans } of [
-    ...findSecretValues(nodes, targets),
+    ...findSecretValues(nodes, targets, isSecretName),
     ...findSecretArguments(text, nodes, targets),
-    ...findSettingSecrets(nodes, targets),
-    ...findNestedValues(nodes, targets),
+    ...findSettingSecrets(nodes, targets, isSecretName),
+    ...findNestedValues(nodes, targets, isSecretName),
     ...findSplitEntries(text, nodes),
     ...findSecretTexts(nodes),
     ...findInlineDockerfileSecrets(nodes, targets),
@@ -674,13 +688,32 @@ const findValuesBeside = (text: string, { end, start }: Span): Span[] => {
 const COMMENT_START_RE = /^#+/u;
 const COMMENT_BLOCK = "environment:\n  ";
 
-// A setting that is commented out, read as if it stood in an `environment`.
-const findCommentedSettings = (comment: string): Span[] => {
+// A part of each name that counts as one of a secret, a sign of a URL, a flag, an escape
+// that can hide them, and a long word. A file can have thousands of comments, and to read
+// one as YAML takes far longer than to look for these.
+const SECRET_HINT_RE =
+  /auth|cookie|cred|key|pass|pat|psw|pw|secret|token|[?@\\]|-[pu]|[a-z\d]{16}/iu;
+
+const SETTING_SIGN_RE = /[=:]\s*/u;
+
+// A setting that is commented out, read as if it stood in an `environment`. The value is
+// hidden already in most of those with a secret.
+const findCommentedSettings = (
+  comment: string,
+  secrets: readonly Span[]
+): Span[] => {
   const from = COMMENT_START_RE.exec(comment)?.[0].length ?? 0;
   const setting = comment.slice(from).trimStart();
   const start = comment.length - setting.length;
+  const sign = SETTING_SIGN_RE.exec(setting);
+  const value = start + (sign?.index ?? 0) + (sign?.[0].length ?? 0);
+  const last = comment.trimEnd().length;
 
-  return setting.includes("=") || setting.includes(":")
+  const isHidden = secrets.some(
+    (secret) => secret.start <= value && secret.end >= last
+  );
+
+  return sign !== null && !isHidden && SECRET_HINT_RE.test(setting)
     ? findYamlSecrets(COMMENT_BLOCK + setting).map((place) => ({
         end: start + place.end - COMMENT_BLOCK.length,
         start: start + place.start - COMMENT_BLOCK.length,
@@ -703,14 +736,14 @@ const findSecretsInComments = (
   return [
     ...comments.flatMap(({ end, start }) => {
       const comment = text.slice(start, end);
+      const found = findCommentSecrets(comment, { isYaml: true });
 
-      return [
-        ...findCommentSecrets(comment, { isYaml: true }),
-        ...findCommentedSettings(comment),
-      ].map((place) => ({
-        end: start + place.end,
-        start: start + place.start,
-      }));
+      return [...found, ...findCommentedSettings(comment, found)].map(
+        (place) => ({
+          end: start + place.end,
+          start: start + place.start,
+        })
+      );
     }),
     ...comments.flatMap((comment) => findValuesBeside(text, comment)),
     ...findRepeatedSecrets(text, comments, secrets),
