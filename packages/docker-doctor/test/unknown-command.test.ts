@@ -18,6 +18,7 @@ describe("describeUnknownCommand", () => {
     ["help", "docker-doctor --help"],
     ["list", "docker-doctor rules list"],
     ["explain", "docker-doctor rules explain"],
+    ["version", "docker-doctor --version"],
   ])("points %s at %s", (word, suggestion) => {
     expect(describeUnknownCommand(word, COMMANDS)).toContain(
       `Did you mean "${suggestion}"?`
@@ -30,13 +31,14 @@ describe("describeUnknownCommand", () => {
     );
   });
 
-  test("reports a common non-command that has no replacement", () => {
-    const message = describeUnknownCommand("init", COMMANDS);
-
-    expect(message).toContain('Unknown command "init"');
-    expect(message).not.toContain("Did you mean");
-    expect(message).toContain("--help");
-  });
+  test.each(["check", "config", "fix", "init", "lint", "run", "scan", "setup"])(
+    "reports %s, which has no replacement",
+    (word) => {
+      expect(describeUnknownCommand(word, COMMANDS)).toBe(
+        `Unknown command "${word}", and no directory has that name. Run docker-doctor --help to see the commands.`
+      );
+    }
+  );
 
   test("leaves an ordinary directory name alone", () => {
     expect(describeUnknownCommand("services", COMMANDS)).toBeNull();
