@@ -30,10 +30,12 @@ const SECRET_SPELLINGS = [
   ` mysql -u root -p${MARKER} `,
 ].map((source) => new RegExp(source, "gu"));
 
+// Whether what stands before is no part of a string that a quote of the line opens.
+const UNQUOTED = String.raw`(?<=(?<![^\n])(?:[^"'\n]|"[^"\n]*"|'[^'\n]*')*)`;
+
 // The spellings of YAML. In a Dockerfile, `ENV {API_KEY: x` sets `{API_KEY:`.
-// A quote before the brace makes one string of it.
 const COMPOSE_SPELLINGS = [
-  String.raw`(?:(?<![^\n])[ \t]*(?:- )?|(?:(?<!["'])\{|,)[ \t]*)${KEY}:[ \t]+["']?(?:\$\{${KEY}:?-${MARKER}\}|(?:\$\$)?${MARKER})`,
+  String.raw`(?:(?<![^\n])[ \t]*(?:- )?|[{,](?=[ \t]*${KEY}:)${UNQUOTED}[ \t]*)${KEY}:[ \t]+["']?(?:\$\{${KEY}:?-${MARKER}\}|(?:\$\$)?${MARKER})`,
   String.raw`(?<![^\n])[ \t]*${KEY}:[ \t]+[|>][-+2]*\n[ \t]+${MARKER}`,
   String.raw`(?<![^\n])[ \t]*- DSN=Pwd=${MARKER};`,
 ].map((source) => new RegExp(source, "gu"));

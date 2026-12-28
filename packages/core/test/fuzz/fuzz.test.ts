@@ -65,7 +65,13 @@ describe("every file keeps the invariants of a scan", () => {
 
   test.each([
     ["services: {a: {environment: {API_TOKEN: fakevalue1}}}", true],
+    [
+      'services: {"a": {labels: {}, "environment": {A: 1, API_TOKEN: fakevalue1}}}',
+      true,
+    ],
     ['services: {a: {"{API_TOKEN: fakevalue1"}}', false],
+    ['services: {a: {" {API_TOKEN: fakevalue1"}}', false],
+    ["services: {a: {'b, API_TOKEN: fakevalue1'}}", false],
   ])(
     "the search knows whether the Compose file %j holds a secret",
     (content, isSecret) => {
