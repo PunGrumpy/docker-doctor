@@ -61,9 +61,9 @@ interface InstallOptions {
 interface SkillInstallResult {
   failed: { agent: SkillAgentType; error: string }[];
   installed: { agent: SkillAgentType; path: string }[];
-  // The agents that `signal` cut off, in turn. `isBegun` is set for the one
-  // whose skill was being written.
-  stopped: { agent: SkillAgentType; isBegun: boolean }[];
+  // The agents that `signal` cut off, in turn. `isPartial` is set for one whose
+  // folder can hold a part of the new skill.
+  stopped: { agent: SkillAgentType; isPartial: boolean }[];
 }
 
 interface InstallRequest extends InstallOptions {
@@ -75,13 +75,12 @@ interface InstallRequest extends InstallOptions {
 // that does not answer must not keep a person from leaving.
 const LAST_INSTALL_MS = 1000;
 
-const untilTimeUp = async (signal: AbortSignal): Promise<null> => {
-  if (!signal.aborted) {
-    await once(signal, "abort");
-  }
-
-  return await sleep(LAST_INSTALL_MS, null);
-};
+interface Progress {
+  // Set some time after a stop. No copy begins then.
+  isTimeUp: boolean;
+  // A swap writes everything at once, so only a copy can be cut in its middle.
+  step: "check" | "copy" | "swap";
+}
 
 const skillDirectory = (
   agent: SkillAgentType,
@@ -181,11 +180,13 @@ const copySkill = async (
   }
 };
 
+// Returns false when the time was up before anything was written.
 const installSkill = async (
   agent: SkillAgentType,
   source: string,
-  options: InstallOptions
-): Promise<void> => {
+  options: InstallOptions,
+  progress: Progress
+): Promise<boolean> => {
   const target = skillDirectory(agent, options);
   await refuseLinksOut([path.dirname(target)], options);
 
@@ -196,14 +197,61 @@ const installSkill = async (
 
   // Somebody linked the skill to the one in this package, so it is up to date.
   if (installed.existing === target && installed.real === bundled.real) {
-    return;
+    return true;
   }
 
   const files = readFiles(source);
+  progress.step = "swap";
 
-  if (!(await swapDirectory(target, files))) {
-    await copySkill(agent, source, [...files.keys()], options);
+  if (await swapDirectory(target, files)) {
+    return true;
   }
+
+  // The swap changed nothing, and it took a few turns to say so.
+  if (progress.isTimeUp) {
+    return false;
+  }
+
+  progress.step = "copy";
+  await copySkill(agent, source, [...files.keys()], options);
+
+  return true;
+};
+
+interface Install {
+  // Whether the skill is there, once the install or its time is over.
+  end: Promise<boolean>;
+  progress: Progress;
+}
+
+const startInstall = (
+  agent: SkillAgentType,
+  source: string,
+  options: InstallOptions,
+  signal: AbortSignal | undefined
+): Install => {
+  const progress: Progress = { isTimeUp: false, step: "check" };
+  const install = installSkill(agent, source, options, progress);
+
+  const untilTimeUp = async (stop: AbortSignal): Promise<boolean> => {
+    if (!stop.aborted) {
+      await once(stop, "abort");
+    }
+
+    await sleep(LAST_INSTALL_MS);
+    progress.isTimeUp = true;
+
+    return progress.step === "swap" ? await install : false;
+  };
+
+  // The race goes to the first of two that are over, so a skill that is there
+  // counts however long ago the time was up.
+  const end =
+    signal === undefined
+      ? install
+      : Promise.race([install, untilTimeUp(signal)]);
+
+  return { end, progress };
 };
 
 // Copies the bundled docker-doctor skill into each agent's skills dir so the
@@ -223,31 +271,33 @@ export const installSkillForAgents = async (
   }
 
   // Several agents share one directory, which is written once.
-  const installs = new Map<string, Promise<void>>();
-
-  const begun = new Set<SkillAgentType>();
-  const timeUp = signal === undefined ? null : untilTimeUp(signal);
+  const installs = new Map<string, Install>();
 
   const installFor = async (
     agent: SkillAgentType
-  ): Promise<SkillInstallResult | null> => {
+  ): Promise<SkillInstallResult> => {
+    const stopped = (isPartial: boolean): SkillInstallResult => ({
+      failed: [],
+      installed: [],
+      stopped: [{ agent, isPartial }],
+    });
+
     try {
       const target = skillDirectory(agent, options);
       let install = installs.get(target);
 
       if (install === undefined) {
         if (signal?.aborted === true) {
-          return null;
+          return stopped(false);
         }
 
-        install = installSkill(agent, source, options);
+        install = startInstall(agent, source, options, signal);
         installs.set(target, install);
       }
 
-      begun.add(agent);
-      await install;
-
-      return { failed: [], installed: [{ agent, path: target }], stopped: [] };
+      return (await install.end)
+        ? { failed: [], installed: [{ agent, path: target }], stopped: [] }
+        : stopped(install.progress.step === "copy");
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
 
@@ -257,24 +307,6 @@ export const installSkillForAgents = async (
         stopped: [],
       };
     }
-  };
-
-  const installOrStop = async (
-    agent: SkillAgentType
-  ): Promise<SkillInstallResult> => {
-    const install = installFor(agent);
-
-    const result = await (timeUp === null
-      ? install
-      : Promise.race([install, timeUp]));
-
-    return (
-      result ?? {
-        failed: [],
-        installed: [],
-        stopped: [{ agent, isBegun: begun.has(agent) }],
-      }
-    );
   };
 
   // One at a time, because a link can lead two agents to one directory.
@@ -287,7 +319,7 @@ export const installSkillForAgents = async (
       return [];
     }
 
-    return [await installOrStop(agent), ...(await installInTurn(later))];
+    return [await installFor(agent), ...(await installInTurn(later))];
   };
 
   const attempts = await installInTurn([...new Set(agents)]);

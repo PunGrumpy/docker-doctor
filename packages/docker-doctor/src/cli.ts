@@ -1304,7 +1304,6 @@ program
     if (!result) {
       console.error("Failed to install the skill.");
       process.exitCode = 1;
-      running.end?.();
 
       return;
     }
@@ -1321,9 +1320,9 @@ program
       );
     }
 
-    for (const { agent, isBegun } of result.stopped) {
-      const state = isBegun
-        ? "stopped while its skill was being written. Run the install again"
+    for (const { agent, isPartial } of result.stopped) {
+      const state = isPartial
+        ? "stopped while its skill was being written, so it can be incomplete. Run the install again"
         : "not installed, because the command was stopped first";
 
       console.error(

@@ -7,6 +7,7 @@ import path from "node:path";
 // raises a signal at a known moment.
 
 const CLI = path.join(import.meta.dir, "..", "dist", "cli.mjs");
+const RUN_TIMEOUT_MS = 20_000;
 const TIMEOUT_MS = 30_000;
 
 const OLD = "the old skill";
@@ -79,6 +80,7 @@ const install = async (before: string, agents: readonly Agent[] = AGENTS) => {
       env: { HOME: home, NO_COLOR: "1", PATH: temp, TMPDIR: temp },
       stderr: "pipe",
       stdout: "pipe",
+      timeout: RUN_TIMEOUT_MS,
     }
   );
 
@@ -91,7 +93,7 @@ const install = async (before: string, agents: readonly Agent[] = AGENTS) => {
   return { code: proc.exitCode, signal: proc.signalCode, stderr, stdout };
 };
 
-const signalWhileWriting = (agent: Agent, signal: string): string => `
+const signalWhileWriting = (agent: Agent, ...signals: string[]): string => `
   import fs from "node:fs";
   const { renameSync } = fs;
 
@@ -99,10 +101,56 @@ const signalWhileWriting = (agent: Agent, signal: string): string => `
     renameSync(from, to);
 
     if (from === ${JSON.stringify(skillFolder(agent))}) {
-      process.kill(process.pid, ${JSON.stringify(signal)});
+      for (const signal of ${JSON.stringify(signals)}) {
+        process.kill(process.pid, signal);
+      }
     }
   };
 `;
+
+// Raises a signal when the install first looks at the folder of an agent, and
+// answers after `milliseconds`, or never.
+const signalAndWait = (agent: Agent, milliseconds: number | null): string => `
+  import fsPromises from "node:fs/promises";
+  import { setTimeout as sleep } from "node:timers/promises";
+  const { lstat } = fsPromises;
+  const folder = ${JSON.stringify(path.join(home, FOLDERS[agent]))};
+  const milliseconds = ${milliseconds};
+  let isFirst = true;
+
+  fsPromises.lstat = async (file) => {
+    if (isFirst && file.startsWith(folder)) {
+      isFirst = false;
+      setInterval(() => {}, 1000);
+      process.kill(process.pid, "SIGINT");
+
+      await (milliseconds === null
+        ? new Promise(() => {})
+        : sleep(milliseconds));
+    }
+
+    return await lstat(file);
+  };
+`;
+
+// A folder that cannot be swapped gets its files one by one.
+const refuseSwap = (then: string): string => `
+  import fs from "node:fs";
+  const { renameSync } = fs;
+
+  fs.renameSync = (from, to) => {
+    if (from === ${JSON.stringify(skillFolder("continue"))}) {
+      ${then}
+      throw Object.assign(new Error("no swap"), { code: "EXDEV" });
+    }
+
+    renameSync(from, to);
+  };
+`;
+
+// Longer than a stopped command waits for the install that runs.
+const WAIT_UNTIL_TIME_IS_UP =
+  "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);";
 
 const NOT_INSTALLED = "not installed, because the command was stopped first";
 
@@ -162,31 +210,166 @@ describe.skipIf(process.platform === "win32")("an install that is cut", () => {
   test(
     "does not wait for a folder that does not answer",
     async () => {
-      const { code, stderr, stdout } = await install(`
-        import fsPromises from "node:fs/promises";
-        const { lstat } = fsPromises;
-
-        fsPromises.lstat = (file) => {
-          if (!file.startsWith(${JSON.stringify(path.join(home, ".continue"))})) {
-            return lstat(file);
-          }
-
-          process.kill(process.pid, "SIGINT");
-          setInterval(() => {}, 1000);
-
-          return new Promise(() => {});
-        };
-      `);
+      const { code, stderr, stdout } = await install(
+        signalAndWait("continue", null)
+      );
 
       expect(AGENTS.map(skillOf)).toEqual(["new", "old", "old"]);
       expect(stdout).toContain("Claude Code →");
       expect(stderr).toBe(
+        `  ⚠ Continue: ${NOT_INSTALLED}\n  ⚠ Junie: ${NOT_INSTALLED}\n`
+      );
+      expect(code).toBe(130);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "an agent has the skill of a shared folder also when the time is up",
+    async () => {
+      const { stderr, stdout } = await install(signalAndWait("junie", null), [
+        "codex",
+        "junie",
+        "cursor",
+      ]);
+
+      expect(skillOf("cursor")).toBe("new");
+      expect(stdout).toContain("Codex →");
+      expect(stdout).toContain("Cursor →");
+      expect(stderr).toBe(`  ⚠ Junie: ${NOT_INSTALLED}\n`);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "a skill that is there when the time is up counts as installed",
+    async () => {
+      const { stderr, stdout } = await install(`
+        ${signalAndWait("continue", 100)}
+        import fs from "node:fs";
+        const { renameSync } = fs;
+
+        fs.renameSync = (from, to) => {
+          renameSync(from, to);
+
+          if (to === ${JSON.stringify(skillFolder("continue"))}) {
+            ${WAIT_UNTIL_TIME_IS_UP}
+          }
+        };
+      `);
+
+      expect(AGENTS.map(skillOf)).toEqual(["new", "new", "old"]);
+      expect(stdout).toContain("Continue →");
+      expect(stderr).toBe(`  ⚠ Junie: ${NOT_INSTALLED}\n`);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "starts no copy when the time is up",
+    async () => {
+      const { stderr } = await install(
+        signalAndWait("continue", 100) + refuseSwap(WAIT_UNTIL_TIME_IS_UP)
+      );
+
+      expect(AGENTS.map(skillOf)).toEqual(["new", "old", "old"]);
+      expect(stderr).toBe(
+        `  ⚠ Continue: ${NOT_INSTALLED}\n  ⚠ Junie: ${NOT_INSTALLED}\n`
+      );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "says that a copy which is cut can be incomplete",
+    async () => {
+      const { stderr } = await install(`
+        ${refuseSwap("")}
+        import fsPromises from "node:fs/promises";
+        const { rm } = fsPromises;
+
+        fsPromises.rm = async (target, options) => {
+          await rm(target, options);
+          setInterval(() => {}, 1000);
+          process.kill(process.pid, "SIGINT");
+          await new Promise(() => {});
+        };
+      `);
+
+      expect(fs.existsSync(skillFolder("continue"))).toBe(false);
+      expect(stderr).toBe(
         [
-          "  ⚠ Continue: stopped while its skill was being written. Run the install again",
+          "  ⚠ Continue: stopped while its skill was being written, so it can be incomplete. Run the install again",
           `  ⚠ Junie: ${NOT_INSTALLED}`,
           "",
         ].join("\n")
       );
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "the first of two signals gives the exit code",
+    async () => {
+      const { code } = await install(
+        signalWhileWriting("continue", "SIGTERM", "SIGINT")
+      );
+
+      expect(code).toBe(143);
+    },
+    TIMEOUT_MS
+  );
+
+  test.each([
+    [
+      "is done",
+      `
+        const { write } = process.stdout;
+
+        process.stdout.write = function (text, ...rest) {
+          if (text.includes("can now run")) {
+            process.kill(process.pid, "SIGINT");
+          }
+
+          return write.call(this, text, ...rest);
+        };
+      `,
+      "",
+    ],
+    [
+      "has no skill to install",
+      `
+        import fs from "node:fs";
+        const { existsSync } = fs;
+        let isFound = false;
+
+        fs.existsSync = (file) => {
+          if (!String(file).endsWith("SKILL.md")) {
+            return existsSync(file);
+          }
+
+          if (isFound) {
+            process.kill(process.pid, "SIGINT");
+
+            return false;
+          }
+
+          isFound = existsSync(file);
+
+          return isFound;
+        };
+      `,
+      "Failed to install the skill.\n",
+    ],
+  ])(
+    "a signal ends a command that %s",
+    async (_case, before, message) => {
+      // The interval keeps the process, so only the signal ends it.
+      const { code, stderr } = await install(
+        `${before}\nsetInterval(() => {}, 1000);`
+      );
+
+      expect(stderr).toBe(message);
       expect(code).toBe(130);
     },
     TIMEOUT_MS
