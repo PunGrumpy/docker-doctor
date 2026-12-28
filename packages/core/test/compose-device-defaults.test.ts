@@ -32,11 +32,20 @@ const reported = (base: string, override: string): number =>
     .flat()
     .filter(({ rule }) => rule === RULE).length;
 
-test("devices with a default merge by their path in the container", () => {
-  const disk = `\${DISK:-/dev/sda}:/dev/one`;
+const DISK = `\${DISK:-/dev/sda}:/dev/one`;
 
-  expect(reported(disk, `\${DISK:-/dev/sda}:/dev/two`)).toBe(2);
-  expect(reported(disk, "/dev/null:/dev/one")).toBe(
-    reported("/dev/sda:/dev/one", "/dev/null:/dev/one")
-  );
+test("two devices with one default and two paths are both reported", () => {
+  expect(reported(DISK, `\${DISK:-/dev/sda}:/dev/two`)).toBe(2);
+  expect(reported(DISK, DISK)).toBe(1);
+  expect(
+    reported(
+      `\${A:-\${B:-/dev/sda:/dev/one}}`,
+      `\${A:-\${B:-/dev/sda:/dev/two}}`
+    )
+  ).toBe(2);
+});
+
+// The colon in the default can move the path, so the base one stays.
+test("a device with a default is not replaced by one without", () => {
+  expect(reported(DISK, "/dev/null:/dev/one")).toBe(1);
 });

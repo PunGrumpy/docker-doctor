@@ -1,5 +1,3 @@
-import { fillSplitDefaults } from "./compose-host-variables";
-
 // `[SOURCE:]TARGET[:MODE]`, where a `${VAR:-default}` source has its own colon.
 const splitShortSyntax = (spec: string): string[] => {
   if (!spec.includes("{")) {
@@ -52,4 +50,4 @@ const joinDriveLetter = (parts: string[]): string[] => {
 
 /** The parts of a short-syntax volume, `[SOURCE:]TARGET[:MODE]`. */
 export const splitVolumeSpec = (spec: string): string[] =>
-  joinDriveLetter(splitShortSyntax(fillSplitDefaults(spec)));
+  joinDriveLetter(splitShortSyntax(spec));

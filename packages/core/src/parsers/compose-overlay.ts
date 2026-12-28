@@ -199,9 +199,13 @@ const deviceKey: EntryKey = (entry) => {
     return stringField(entry, "target") ?? textOf(entry);
   }
 
-  const [host, container] = splitVolumeSpec(entry);
+  const [host, container] = entry.split(":");
+  const written = container ?? host ?? entry;
+  const [source, target = source] = splitVolumeSpec(entry);
 
-  return container ?? host ?? entry;
+  // The first colon can stand in a default. Two such entries are one only when
+  // both ways to read them agree, so no device goes missing.
+  return target === written ? written : textOf([written, target ?? entry]);
 };
 
 const pathKey: EntryKey = (entry) =>
