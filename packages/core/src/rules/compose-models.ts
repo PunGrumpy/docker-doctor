@@ -19,7 +19,7 @@ import { applyFoldsAndDefaults } from "./compose-mounts";
 import { composeContainers, composeServices } from "./compose-services";
 import type { ComposeUnit } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
-import { quoteResolved, quoteText, quoteUnder } from "./quote-text";
+import { quoteDefault, quoteText, quoteUnder } from "./quote-text";
 
 const MODEL_VARIABLE = /\$\{?[A-Za-z_]/u;
 
@@ -201,7 +201,7 @@ export const pinModelVersion: ComposeRule = {
       const detail =
         resolved === model
           ? `${subject} ${quote(quoteText(model))} ${problem}.`
-          : `${subject} ${quote(quoteText(model))} resolves to ${quote(quoteResolved(model, resolved))} by default, which ${problem}.`;
+          : `${subject} ${quote(quoteText(model))} resolves to ${quote(quoteDefault(model, resolved))} by default, which ${problem}.`;
 
       diagnostics.push(
         createDiagnostic(

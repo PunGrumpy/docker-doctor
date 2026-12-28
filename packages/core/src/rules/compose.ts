@@ -31,7 +31,7 @@ import {
   startedContainers,
 } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
-import { quoteResolved, quoteText, quoteUnder, showText } from "./quote-text";
+import { quoteDefault, quoteText, quoteUnder, showText } from "./quote-text";
 
 export const noVersionKey: ComposeRule = {
   category: "Compose",
@@ -483,7 +483,7 @@ const describePinIssue = (
   const detail =
     resolved === written
       ? `${subject} image ${quote(quoteText(written))} ${problem}.`
-      : `${subject} image ${quote(quoteText(written))} resolves to ${quote(quoteResolved(written, resolved))} by default, which ${problem}.`;
+      : `${subject} image ${quote(quoteText(written))} resolves to ${quote(quoteDefault(written, resolved))} by default, which ${problem}.`;
 
   return `${detail} Every pull may fetch a different image.`;
 };

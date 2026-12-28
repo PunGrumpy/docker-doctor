@@ -45,7 +45,7 @@ import {
 } from "./compose-services";
 import { socketProxyRisk } from "./compose-socket-proxy";
 import { createDiagnostic } from "./create-diagnostic";
-import { quoteBehind, quoteResolved, quoteText } from "./quote-text";
+import { quoteBehind, quoteDefault, quoteText } from "./quote-text";
 import { findSecretsInValue } from "./variable-secrets";
 
 export const noPrivilegedService: ComposeRule = {
@@ -80,7 +80,7 @@ export const noPrivilegedService: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `${subject} adds every Linux capability with cap_add '${entry.trim()}'. That grants the kernel powers of privileged mode, so compromising this service compromises the host.`,
+              `${subject} adds every Linux capability with cap_add ${quoteText(entry.trim())}. That grants the kernel powers of privileged mode, so compromising this service compromises the host.`,
               this.help,
               context?.locate?.([...path, "cap_add", index])
             )
@@ -218,7 +218,6 @@ export const noWeakenedConfinement: ComposeRule = {
             continue;
           }
 
-          // An entry with a risk is one of a few settings, so it holds no secret.
           const risk = risks.get(normalize(entry));
 
           if (risk !== undefined) {
@@ -227,7 +226,7 @@ export const noWeakenedConfinement: ComposeRule = {
                 file,
                 this.key,
                 this.defaultSeverity,
-                `${subject} sets ${field} '${entry.trim()}', which ${risk}.`,
+                `${subject} sets ${field} ${quoteText(entry.trim())}, which ${risk}.`,
                 this.help,
                 context?.locate?.([...path, field, index])
               )
@@ -718,7 +717,7 @@ export const preferReadOnlyBindMount: ComposeRule = {
               file,
               this.key,
               this.defaultSeverity,
-              `${subject} bind-mounts host path ${quoteResolved(mount.source ?? "", source)} read-write${mountPlace(mount)}. A writable host mount lets the container change files outside the project, and is the foothold for VM-escape bugs.`,
+              `${subject} bind-mounts host path ${quoteDefault(mount.source ?? "", source)} read-write${mountPlace(mount)}. A writable host mount lets the container change files outside the project, and is the foothold for VM-escape bugs.`,
               this.help,
               context?.locate?.([...path, "volumes", index])
             )

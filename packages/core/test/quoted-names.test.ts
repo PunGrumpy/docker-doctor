@@ -199,6 +199,11 @@ describe("a message shows the name that its finding is about", () => {
 const VALUE = ["plain", "value"].join("");
 const NAMED = `API_TOKEN ${VALUE}`;
 
+const VAR = "$";
+
+// A name in front of `:-` can be a password that somebody pasted there.
+const PASTED = ["Fk3v4", "lu3Zq9", "Ab12Cd34"].join("");
+
 const HIDDEN_PLACES: readonly (readonly [
   place: string,
   files: Files,
@@ -310,6 +315,16 @@ const HIDDEN_PLACES: readonly (readonly [
     "in stage '***'",
   ],
   [
+    "a capability",
+    inService(`cap_add: ["${VAR}{${PASTED}:-ALL}"]`),
+    "with cap_add '***'",
+  ],
+  [
+    "a security option",
+    inService(`security_opt: ["${VAR}{${PASTED}:-label:disable}"]`),
+    "sets security_opt '***'",
+  ],
+  [
     "a base image built from a secret",
     inDockerfile(
       `ARG DB_PASSWORD=${VALUE}\nARG IMG=acme/$DB_PASSWORD\nFROM $IMG\nUSER 1\n`
@@ -346,11 +361,242 @@ const HIDDEN_PLACES: readonly (readonly [
   ],
 ];
 
+const buildWith = (argument: string, dockerfile: string) => ({
+  ...inService(`build: {context: ., args: {${argument}}}`),
+  [DOCKERFILE]: dockerfile,
+});
+
+// `main` hides the value in each of these, because the line that uses it has a word such
+// as `auth` in it. Each `~` is where the value goes.
+const HIDDEN_ON_MAIN: readonly (readonly [place: string, files: Files])[] = [
+  [
+    "a user when the masked build has no such stage",
+    inDockerfile(
+      `ARG DB_PASSWORD=b\nARG IMG=$DB_PASSWORD\nFROM a AS b\nENV API_TOKEN=~\nENV U=root:$API_TOKEN\nFROM $IMG\nUSER ${VAR}{U:?auth}\n`
+    ),
+  ],
+  [
+    "a download when the masked build has no such stage",
+    inDockerfile(
+      `ARG DB_PASSWORD=b\nARG IMG=$DB_PASSWORD\nFROM a AS b\nENV API_TOKEN=~\nENV U=https://h.test/$API_TOKEN\nFROM $IMG\nADD ${VAR}{U:?auth} /a\nUSER 1\n`
+    ),
+  ],
+  [
+    "a user of a stage two below when the masked build has no such stage",
+    inDockerfile(
+      `ARG DB_PASSWORD=b\nFROM a AS b\nENV API_TOKEN=~\nENV U=root:$API_TOKEN\nFROM $DB_PASSWORD AS c\nRUN x\nFROM c\nUSER ${VAR}{U:?auth}\n`
+    ),
+  ],
+  [
+    "a user from an image name when the masked build has no such stage",
+    inDockerfile(
+      `ARG DB_PASSWORD=b\nFROM a AS b\nENV API_TOKEN=~\nENV AUTH_IMAGE=root:$API_TOKEN\nFROM $DB_PASSWORD\nUSER ${VAR}{AUTH_IMAGE:?no}\n`
+    ),
+  ],
+  [
+    "a user from an ENV that a trigger sets",
+    inDockerfile(
+      "FROM a AS b\nONBUILD ENV API_TOKEN=~\nFROM b\nARG AUTH_IMAGE=root:$API_TOKEN\nUSER $AUTH_IMAGE\n"
+    ),
+  ],
+  [
+    "a user from an ARG that a trigger sets",
+    inDockerfile(
+      `FROM a AS b\nONBUILD ARG API_TOKEN=~\nFROM b\nARG U=root:$API_TOKEN\nUSER ${VAR}{U:?auth}\n`
+    ),
+  ],
+  [
+    "a user from a trigger of a stage two above",
+    inDockerfile(
+      `FROM a AS b\nONBUILD ENV API_TOKEN=~\nFROM b AS c\nFROM c\nENV U=0:$API_TOKEN\nUSER ${VAR}{U:?auth}\n`
+    ),
+  ],
+  [
+    "a user from a trigger of a stage with a number",
+    inDockerfile(
+      `FROM a AS 0\nONBUILD ENV API_TOKEN=~\nFROM 0\nENV U=0:$API_TOKEN\nUSER ${VAR}{U:?auth}\n`
+    ),
+  ],
+  [
+    "a download from triggers",
+    inDockerfile(
+      "FROM a AS b\nONBUILD ARG API_TOKEN=~\nONBUILD ARG U=$API_TOKEN\nFROM b\nADD https://h.test/auth/$U /a\nUSER 1\n"
+    ),
+  ],
+  [
+    "a user from an argument of the build",
+    buildWith(
+      `U: "0:${VAR}{DB_PASSWORD:-~}"`,
+      `FROM a:1\nARG U\nUSER ${VAR}{U:?auth}\n`
+    ),
+  ],
+  [
+    "a download from an argument of the build",
+    buildWith(
+      `U: "https://h.test/${VAR}{DB_PASSWORD:-~}"`,
+      `FROM a:1\nARG U\nADD ${VAR}{U:?auth} /a\nUSER 1\n`
+    ),
+  ],
+  [
+    "a download from a URL that no rule takes for a secret",
+    inDockerfile(
+      `FROM a:1\nENV API_TOKEN=https://h.test/~\nARG U=$API_TOKEN\nADD ${VAR}{U:?auth} /a\nUSER 1\n`
+    ),
+  ],
+  [
+    "a download from a path that no rule takes for a secret",
+    inDockerfile(
+      `FROM a:1\nENV API_TOKEN=/~/a\nARG U=https://h.test$API_TOKEN\nADD ${VAR}{U:?auth} /a\nUSER 1\n`
+    ),
+  ],
+  [
+    "a download from a file that no rule takes for a secret",
+    inDockerfile(
+      `FROM a:1\nENV API_TOKEN=~.txt\nARG U=https://h.test/$API_TOKEN\nADD ${VAR}{U:?auth} /a\nUSER 1\n`
+    ),
+  ],
+  [
+    "a user from a name that a variable gives",
+    inDockerfile(
+      `FROM a:1\nARG KN=API_TOKEN\nENV $KN=${VAR}~\nARG U=0:$API_TOKEN\nUSER ${VAR}{U:?auth}\n`
+    ),
+  ],
+  [
+    "a base image that is no image",
+    inDockerfile("ARG API_TOKEN_IMAGE=~\nFROM $API_TOKEN_IMAGE\nUSER 1\n"),
+  ],
+  [
+    "a base image behind the name of a secret",
+    inDockerfile("ARG X=~\nFROM acme/auth/$X\nUSER 1\n"),
+  ],
+  [
+    "a base image from the default of a secret",
+    inDockerfile(
+      `ARG AUTH_IMAGE=acme/${VAR}{DB_PASSWORD:-~}\nFROM $AUTH_IMAGE\nUSER 1\n`
+    ),
+  ],
+  [
+    "the user of a service that is no user",
+    inService(`user: "0:${VAR}{PASSWORD_UID:-~}"`),
+  ],
+];
+
+// `main` shows these too. The masks find them, and no word in the line does.
+const HIDDEN_BY_MASKS: readonly (readonly [place: string, files: Files])[] = [
+  [
+    "a user from a trigger",
+    inDockerfile(
+      "FROM a AS b\nONBUILD ENV A=b API_TOKEN=~\nFROM b\nENV U=0:$API_TOKEN\nUSER $U\n"
+    ),
+  ],
+  [
+    "a user from an argument of the build",
+    buildWith(`U: "0:${VAR}{DB_PASSWORD:-~}"`, "FROM a:1\nARG U\nUSER $U\n"),
+  ],
+  [
+    "a base image from an argument of the build",
+    buildWith(
+      `IMG: "acme/${VAR}{DB_PASSWORD:-~}"`,
+      "ARG IMG\nFROM $IMG\nUSER 1\n"
+    ),
+  ],
+  [
+    "a user from a name that a variable gives",
+    inDockerfile(
+      `FROM a:1\nARG KN=API_TOKEN\nENV $KN=${VAR}~\nARG U=0:$API_TOKEN\nUSER $U\n`
+    ),
+  ],
+  [
+    "a user from a connection string that lost its names",
+    inDockerfile(
+      `FROM a:1\nENV DSN="host=db password=~"\nUSER 0:${VAR}{DSN#*d=}\n`
+    ),
+  ],
+  [
+    "a base image from the default of a secret",
+    inDockerfile(`ARG IMG=acme/${VAR}{DB_PASSWORD:-~}\nFROM $IMG\nUSER 1\n`),
+  ],
+  [
+    "a base image from a name that holds another variable",
+    inDockerfile(
+      "ARG P=~\nARG AUTH_VERSION=$P\nARG U=acme/$AUTH_VERSION\nFROM $U\nUSER 1\n"
+    ),
+  ],
+  [
+    "a base image from a part that is no tag",
+    inDockerfile(
+      "ARG TOKEN_TAG=~\nARG IMG=acme/web-$TOKEN_TAG\nFROM $IMG\nUSER 1\n"
+    ),
+  ],
+];
+
+describe("a message hides a value that comes through a build", () => {
+  test.each([...HIDDEN_ON_MAIN, ...HIDDEN_BY_MASKS])(
+    "in %s",
+    (_place, files) => {
+      const messages = messagesOf(
+        Object.fromEntries(
+          Object.entries(files).map(([file, text]) => [
+            file,
+            text.replaceAll("~", VALUE),
+          ])
+        )
+      ).join("\n");
+
+      expect(messages).toMatch(/resolves to '\*{3}'/u);
+      expect(messages).not.toContain(VALUE);
+    }
+  );
+});
+
+describe("a message shows a setting that is no secret", () => {
+  test.each([
+    ["USER $AUTH_UID", "ARG AUTH_UID=0", "'0'"],
+    ["USER $U", "ARG TOKEN_UID=0\nARG U=$TOKEN_UID", "'0'"],
+  ])("in %s", (user, declared, said) => {
+    expect(
+      messagesOf(inDockerfile(`FROM a:1\n${declared}\n${user}\n`)).join("\n")
+    ).toContain(`resolves to ${said}`);
+  });
+
+  test("in a base image that an argument of the build names", () => {
+    expect(
+      messagesOf(
+        buildWith(
+          `IMG: "${VAR}{AUTH_IMAGE:-acme/auth}"`,
+          "ARG IMG\nFROM $IMG\nUSER 1\n"
+        )
+      ).join("\n")
+    ).toContain("'$IMG' resolves to 'acme/auth' in the build");
+  });
+
+  test("in a base image that may be slim", () => {
+    expect(
+      messagesOf(
+        inDockerfile("ARG AUTH_IMAGE=acme/auth:22\nFROM $AUTH_IMAGE\nUSER 1\n")
+      ).join("\n")
+    ).toContain(
+      "'$AUTH_IMAGE' resolves to 'acme/auth:22' by default, which may"
+    );
+  });
+
+  test("in a base image under a name such as AUTH_IMAGE", () => {
+    expect(
+      messagesOf(
+        inDockerfile(
+          "ARG TAG=latest\nARG AUTH_IMAGE=acme/auth:$TAG\nFROM $AUTH_IMAGE\nUSER 1\n"
+        )
+      ).join("\n")
+    ).toContain("'$AUTH_IMAGE' resolves to 'acme/auth:latest'");
+  });
+});
+
 describe("a message hides a value under the name of a secret", () => {
   test.each(HIDDEN_PLACES)("in %s", (_place, files, said) => {
     const messages = messagesOf(files).join("\n");
 
     expect(messages).toContain(said);
     expect(messages).not.toContain(VALUE);
+    expect(messages).not.toContain(PASTED);
   });
 });

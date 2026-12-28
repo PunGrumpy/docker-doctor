@@ -27,6 +27,7 @@ import {
   parseImageRef,
   resolveFromVariables,
   resolvesToNoReference,
+  withoutStageName,
 } from "../parsers/image-ref";
 import type { Stage, StageWord } from "../parsers/stage-words";
 import { resolveStages } from "../parsers/stage-words";
@@ -38,8 +39,14 @@ import type {
 } from "../types/index";
 import { createDiagnostic } from "./create-diagnostic";
 import { readEnvFacts } from "./env-scopes";
-import { lazily, maskVariables } from "./masked-variables";
-import { quotePart, quoteResolved, quoteText, showText } from "./quote-text";
+import { resolveMasked } from "./masked-variables";
+import {
+  isBaseImage,
+  quotePart,
+  quoteResolved,
+  quoteText,
+  showText,
+} from "./quote-text";
 
 const ROOT_USER_RE = /^(?:root|[+-]?0+)$/iu;
 
@@ -139,30 +146,37 @@ const describeBuild = (context: RuleContext): string =>
     ? "by default"
     : `in the build of ${context.build.service}`;
 
+const isRootAccount = (user: string): boolean =>
+  user.split(":").every((part) => ROOT_USER_RE.test(part));
+
 // Why a USER that does not say root is root.
 const describeUser = (
-  { user }: Stage,
+  stage: Stage,
   instructions: DockerfileInstruction[],
   context: RuleContext
 ): string => {
+  const { user } = stage;
+
   if (user === undefined || user.word?.text === user.written) {
     return "";
   }
 
   const build = describeBuild(context);
 
-  const masked = resolveStages(
-    maskVariables(instructions),
-    buildOptions(context)
-  ).at(-1);
+  const masked = resolveMasked<Stage | undefined>(
+    { build: context?.build, instructions, options: buildOptions(context) },
+    stage,
+    (maskedInstructions, options) =>
+      resolveStages(maskedInstructions, options).at(-1)
+  );
 
   const resolved = hasText(user.word?.text)
-    ? quoteResolved(
-        user.written,
-        user.word.text,
-        user.written,
-        masked?.user?.word?.text
-      )
+    ? quoteResolved(user.written, {
+        masked: () => masked()?.user?.word?.text,
+        readsAsName: (_written, account) => isRootAccount(account),
+        text: user.word.text,
+        whole: user.written,
+      })
     : "no user, which is root,";
 
   return `, since 'USER ${showText(user.written)}' resolves to ${resolved} ${build}`;
@@ -250,17 +264,23 @@ const describeBasePinIssue = (
   imagePart: string,
   resolved: string,
   issue: NonNullable<ReturnType<typeof mutableRefIssue>>,
-  { args, build, masked }: { args: string; build: string; masked: () => string }
+  {
+    args,
+    build,
+    masked,
+  }: { args: string; build: string; masked: () => string | undefined }
 ): string => {
   const problem =
     issue === "untagged"
       ? "does not specify a tag"
       : "uses the mutable 'latest' tag";
 
+  const whole = withoutStageName(args);
+
   // Without a variable there are only quotes and escapes to drop.
   return resolved === imagePart || !imagePart.includes("$")
-    ? `Base image ${quotePart(imagePart, args, resolved)} ${problem}.`
-    : `Base image ${quotePart(imagePart, args)} resolves to ${quoteResolved(imagePart, resolved, args, masked())} ${build}, which ${problem}.`;
+    ? `Base image ${quotePart(imagePart, whole, resolved)} ${problem}.`
+    : `Base image ${quotePart(imagePart, whole)} resolves to ${quoteResolved(imagePart, { masked, readsAsName: isBaseImage, text: resolved, whole })} ${build}, which ${problem}.`;
 };
 
 const COPY_FROM_FLAG = "--from=";
@@ -326,10 +346,13 @@ export const pinImageVersion: DockerfileRule = {
     const diagnostics: Diagnostic[] = [];
     const isEarlierStage = createStageLookup(instructions);
     const escapeCharacter = context?.directives?.escape;
-    const globalScope = readGlobalScope(instructions, buildOptions(context));
+    const options = buildOptions(context);
+    const globalScope = readGlobalScope(instructions, options);
 
-    const maskedScope = lazily(() =>
-      readGlobalScope(maskVariables(instructions), buildOptions(context))
+    const maskedScope = resolveMasked(
+      { build: context?.build, instructions, options },
+      globalScope,
+      readGlobalScope
     );
 
     const report = (line: number, problem: string): void => {
@@ -416,7 +439,7 @@ const describeUnverifiedSource = (
 
   return resolved === written
     ? quotePart(written, words)
-    : `${quotePart(written, words)}, which resolves to ${quoteResolved(written, resolved, words, masked())} ${build},`;
+    : `${quotePart(written, words)}, which resolves to ${quoteResolved(written, { masked, text: resolved, whole: words })} ${build},`;
 };
 
 export const noAddRemote: DockerfileRule = {
@@ -428,10 +451,10 @@ export const noAddRemote: DockerfileRule = {
       (stage) => stage.adds
     );
 
-    const maskedAdds = lazily(() =>
-      resolveStages(maskVariables(instructions), options).flatMap(
-        (stage) => stage.adds
-      )
+    const maskedAdds = resolveMasked(
+      { build: context?.build, instructions, options },
+      adds,
+      (...masked) => resolveStages(...masked).flatMap((stage) => stage.adds)
     );
 
     const build = describeBuild(context);

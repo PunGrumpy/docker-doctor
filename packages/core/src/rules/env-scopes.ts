@@ -28,6 +28,9 @@ export interface EnvFacts {
 
 type FactsByLine = Map<number, EnvFacts>;
 
+// More than one rule reads the facts of a file.
+const knownFacts = new WeakMap<readonly DockerfileInstruction[], FactsByLine>();
+
 // A longer value counts as unknown, so a chain such as `B=$A$A` above `C=$B$B` does not
 // double without end. The second limit keeps a chain of stages linear.
 const MAX_VALUE_LENGTH = 256;
@@ -121,12 +124,7 @@ const readSetting = ({
   return SETS_VARIABLES.has(setting?.instruction ?? "") ? setting : null;
 };
 
-/**
- * What each ENV and ARG holds, by its line, with each variable at the value that the
- * file gives it. A variable whose own line has a secret counts as unknown below it, so
- * one secret has one finding.
- */
-export const readEnvFacts = (
+const createEnvFacts = (
   instructions: readonly DockerfileInstruction[]
 ): FactsByLine => {
   const facts: FactsByLine = new Map();
@@ -200,6 +198,21 @@ export const readEnvFacts = (
       }
     }
   }
+
+  return facts;
+};
+
+/**
+ * What each ENV and ARG holds, by its line, with each variable at the value that the
+ * file gives it. A variable whose own line has a secret counts as unknown below it, so
+ * one secret has one finding.
+ */
+export const readEnvFacts = (
+  instructions: readonly DockerfileInstruction[]
+): FactsByLine => {
+  const facts = knownFacts.get(instructions) ?? createEnvFacts(instructions);
+
+  knownFacts.set(instructions, facts);
 
   return facts;
 };

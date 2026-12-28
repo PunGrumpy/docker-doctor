@@ -2190,7 +2190,7 @@ const NAME_END_RE = /,\s|$/gu;
  */
 export const findSettingValues = (
   namesText: string,
-  isNamed: (name: string) => boolean = looksSecret
+  isNamed: (name: string, end: number) => boolean = looksSecret
 ): Span[] => {
   const spans: Span[] = [];
   let readTo = 0;
@@ -2198,7 +2198,9 @@ export const findSettingValues = (
   for (const { 0: lead, groups, index } of namesText.matchAll(
     SETTING_NAME_RE
   )) {
-    if (index >= readTo && isNamed(groups?.name ?? "")) {
+    const { name = "" } = groups ?? {};
+
+    if (index >= readTo && isNamed(name, index + name.length)) {
       const start = index + lead.length;
 
       NAME_END_RE.lastIndex = start;
@@ -2348,7 +2350,7 @@ export const redactSecrets = (text: string): string =>
 /** The values of settings in a text that is a name to its reader. */
 export const findNamedValues = (
   text: string,
-  isNamed: (name: string) => boolean = looksSecret
+  isNamed: (name: string, end: number) => boolean = looksSecret
 ): Span[] =>
   findSettingValues(text, isNamed).filter(({ end, start }) =>
     isMaskedSecretValue(text.slice(start, end).trim())

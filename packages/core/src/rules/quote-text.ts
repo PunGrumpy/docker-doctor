@@ -9,9 +9,11 @@ import { MARK_SIGN, markHidden, MEMO_LIMIT } from "./finding-identity";
 import {
   findRandomWords,
   isImageUnder,
+  isPlainValueAt,
   isSecretName,
   isTagAt,
-  isWordyName,
+  readsAsImage,
+  REFERENCE_RE,
 } from "./plain-names";
 import {
   findInstructionSecrets,
@@ -42,9 +44,6 @@ const MASK = "\uE000";
 const VARIABLE = "\uE001";
 const GAP = "\uE002";
 const LOWER_VARIABLE = "\uE003";
-
-// `$NPM_TOKEN` names a secret that is not in the file. `$kR4t9` can be one that is.
-const REFERENCE_RE = /\$(?:[A-Z_][A-Z\d_]*(?!\w)|\{[A-Z_][A-Z\d_]*\})/gu;
 
 // Behind the name of a secret, `$qwerty` can be one too.
 const LOWER_REFERENCE_RE = /\$(?:[a-z_]+(?!\w)|\{[a-z_]+\})/gu;
@@ -108,7 +107,7 @@ const isPairAt = (text: string, name: string, end: number): boolean =>
   (!PLAIN_WORD_RE.test(name) && matchesAt(PAIR_BLANK_RE, text, end));
 
 const isNameAt = (text: string, name: string, end: number): boolean => {
-  if (isSecretName(name) || OTHER_NAME_RE.test(name)) {
+  if (looksSecret(name) || OTHER_NAME_RE.test(name)) {
     return true;
   }
 
@@ -117,13 +116,16 @@ const isNameAt = (text: string, name: string, end: number): boolean => {
     : JOINED_NAME_RE.test(name) && matchesAt(PAIR_OR_PORT_RE, text, end);
 };
 
+const isPlainAt = (text: string, name: string, end: number): boolean =>
+  isTagAt(text, end) || isPlainValueAt(text, name, end);
+
 const holdsNamedText = (text: string, harmless: readonly RegExp[]): boolean => {
   for (const { 0: name, index } of text.matchAll(WORD_RE)) {
     const end = index + name.length;
 
     if (
       isNameAt(text, name, end) &&
-      !isTagAt(text, end) &&
+      !isPlainAt(text, name, end) &&
       !harmless.some((regex) => matchesAt(regex, text, end))
     ) {
       return true;
@@ -150,9 +152,6 @@ const holdsShortRest = (text: string): boolean => {
 
 const holdsRandomWord = (text: string): boolean =>
   findRandomWords(text).length > 0;
-
-const holdsRandomName = (text: string): boolean =>
-  !findRandomWords(text).every(isWordyName);
 
 const WORD_BREAK_RE = /[\s"'`]+/u;
 const DIGEST_RE = /@sha256:[\da-f]{64}$/u;
@@ -221,6 +220,7 @@ const holdsAccount = (text: string): boolean =>
 type Judge = (text: string) => boolean;
 
 const SIGNS: readonly Judge[] = [
+  holdsRandomWord,
   holdsShortRest,
   holdsAddress,
   holdsAccount,
@@ -237,19 +237,12 @@ const withSigns = (text: string): string =>
     .replaceAll(REFERENCE_RE, VARIABLE)
     .replaceAll(LOWER_REFERENCE_RE, LOWER_VARIABLE);
 
-/** What tells that a text may hold a secret that no finder found. */
-interface Judges {
-  isNamed: Judge;
-  isRandom: Judge;
-}
-
-const isUnsure = (text: string, { isNamed, isRandom }: Judges): boolean => {
+// Whether a text may hold a secret that no finder found.
+const isUnsure = (text: string, isNamed: Judge): boolean => {
   const bare = withSigns(text);
   const plain = bare.replaceAll(LOWER_VARIABLE, VARIABLE);
 
-  return (
-    isNamed(bare) || isRandom(plain) || SIGNS.some((hasSign) => hasSign(plain))
-  );
+  return isNamed(bare) || SIGNS.some((hasSign) => hasSign(plain));
 };
 
 const URL_START_RE = /:\/\/[^/?#\s@]*[?#]/gu;
@@ -287,7 +280,7 @@ type FindSecrets = (text: string) => Span[];
 const show = (
   text: string,
   find: FindSecrets,
-  { isNamed = holdsOpenName, isRandom = holdsRandomWord }: Partial<Judges> = {}
+  isNamed: Judge = holdsOpenName
 ): string => {
   const masked = maskSpans(text, find(text));
 
@@ -295,7 +288,7 @@ const show = (
 
   return text.includes(MARK_SIGN) ||
     holdsCutUser(text) ||
-    readings.some((reading) => isUnsure(reading, { isNamed, isRandom }))
+    readings.some((reading) => isUnsure(reading, isNamed))
     ? REDACTED
     : masked;
 };
@@ -314,18 +307,17 @@ const findSecrets: FindSecrets = (text) => [
 // A list entry cut at a colon is a key to YAML: `API_TOKEN=two words`.
 const findEntrySecrets: FindSecrets = (text) => [
   ...findSecrets(text),
-  ...findNamedValues(text, isSecretName).filter(
-    ({ start }) => !isTagAt(text, start - 1)
+  ...findNamedValues(
+    text,
+    (name, end) => looksSecret(name) && !isPlainAt(text, name, end)
   ),
 ];
 
 // No name of a service or an image holds `pass <value>`.
 const PASS_RE = /(?:^|[/"'])pass\s+[^\s-]/iu;
 
-const ENTRY_JUDGES: Judges = {
-  isNamed: (text) => holdsOpenName(text) || PASS_RE.test(text),
-  isRandom: holdsRandomName,
-};
+const holdsOpenEntry: Judge = (text) =>
+  holdsOpenName(text) || PASS_RE.test(text);
 
 // One short word with no sign in it.
 const WHOLE_WORD_RE = /^[\w./-]+$/u;
@@ -335,7 +327,7 @@ const isPlainWord = (text: string): boolean =>
   WHOLE_WORD_RE.test(text) && !LONG_RUN_RE.test(text);
 
 const showEntry = (text: string): string =>
-  show(text, findEntrySecrets, ENTRY_JUDGES);
+  show(text, findEntrySecrets, holdsOpenEntry);
 
 // Many rules quote the same name.
 const masks = new TextMemo<string>(MEMO_LIMIT);
@@ -391,24 +383,82 @@ const namesSecretVariable = (written: string): boolean =>
     isSecretName(groups?.name ?? "")
   );
 
-/**
- * The same for what a text with variables stands for. The value of a variable has lost
- * the name in front of it, so the text as it is written decides too. `masked` is what it
- * stands for once the secrets that the file gives its variables are masked.
- */
-export const quoteResolved = (
+const PLAIN_WORD_RES = /[A-Za-z\d]+/gu;
+
+// Whether a text says nothing that the other one does not say.
+const isSaidIn = (written: string, resolved: string): boolean => {
+  const said = new Set(written.match(PLAIN_WORD_RES));
+
+  return (resolved.match(PLAIN_WORD_RES) ?? []).every((word) => said.has(word));
+};
+
+type ReadsAsName = (written: string, resolved: string) => boolean;
+
+// The value of a variable has lost the name in front of it, so the text as it is
+// written decides too. A name can stand in it as text, as in `${U:?auth}`.
+const mayBeNamed = (
   written: string,
   resolved: string,
-  whole = written,
-  masked = resolved
-): string =>
+  readsAsName: ReadsAsName
+): boolean =>
+  namesSecretVariable(written) ||
+  ((written.match(WORD_RE) ?? []).some(looksSecret) &&
+    !isSaidIn(written, resolved) &&
+    !readsAsName(written, resolved));
+
+/** The same for what a text of a Compose file stands for, with each default in place. */
+export const quoteDefault = (written: string, resolved: string): string =>
   quoteIf(
-    masked === resolved &&
-      isShownIn(whole, written) &&
-      isPlain(written) &&
-      !namesSecretVariable(written),
+    isPlain(written) && !mayBeNamed(written, resolved, () => false),
     resolved
   );
+
+interface Resolved {
+  /**
+   * What `text` is once the secrets of the build are masked, or undefined when the
+   * masked build has no such text.
+   */
+  masked: () => string | undefined;
+  /** Tells a name that shows although the text as written names a secret. */
+  readsAsName?: ReadsAsName;
+  text: string;
+  /** What `written` is a part of. */
+  whole: string;
+}
+
+/** The same for what a text of a Dockerfile stands for in a build. */
+export const quoteResolved = (
+  written: string,
+  { masked, readsAsName = () => false, text, whole }: Resolved
+): string =>
+  quoteIf(
+    isShownIn(whole, written) &&
+      isPlain(written) &&
+      !mayBeNamed(written, text, readsAsName) &&
+      masked() === text,
+    text
+  );
+
+// `auth:$TAG`, where the variable can give nothing but the tag.
+const TAG_VARIABLE_RE = /^[^$/:]*:[^/]*$/u;
+
+// The words of a text that are no names of a variable.
+const TEXT_WORD_RE = /(?<![\w$.-]|\$\{)[\w.-]+/gu;
+
+/** Whether what a base image resolves to is an image, and no value of a name in it. */
+export const isBaseImage: ReadsAsName = (written, resolved) => {
+  const named = findMatches(written, TEXT_WORD_RE).find(({ 0: word }) =>
+    looksSecret(word)
+  );
+
+  const behind =
+    named === undefined ? "" : written.slice(named.index + named[0].length);
+
+  return (
+    readsAsImage(resolved) &&
+    (!behind.includes("$") || TAG_VARIABLE_RE.test(behind))
+  );
+};
 
 /**
  * How a message quotes an image that stands under a name of the file. `quoted` is the
@@ -497,8 +547,10 @@ export const quoteCommand = (command: string): string => {
   const secrets = findCommandSecrets(command);
 
   // Few commands name a secret, so most have no argument to look at.
-  const shown = show(command, () => secrets, {
-    isNamed: (text) => {
+  const shown = show(
+    command,
+    () => secrets,
+    (text) => {
       const judged = withoutMountNames(text);
 
       return (
@@ -506,8 +558,8 @@ export const quoteCommand = (command: string): string => {
         (holdsNamedText(judged, HARMLESS_IN_COMMAND_RES) ||
           holdsOpenArgument(command, hideSpans(command, secrets)))
       );
-    },
-  });
+    }
+  );
 
   return `'${markHidden(shown, command)}'`;
 };
@@ -519,14 +571,12 @@ const HARMLESS_IN_ARGUMENTS_RES: readonly RegExp[] = [
   /\s{1,9}[a-z\d._-]{1,64}\.(?:conf|ini|json|md|sh|toml|txt|ya?ml)(?=\s)/uy,
 ];
 
-const ARGUMENT_JUDGES: Judges = {
-  isNamed: (text) => holdsNamedText(text, HARMLESS_IN_ARGUMENTS_RES),
-  isRandom: holdsRandomName,
-};
+const holdsOpenWord: Judge = (text) =>
+  holdsNamedText(text, HARMLESS_IN_ARGUMENTS_RES);
 
 /** The same for the arguments of an instruction that no shell reads, such as `ADD`. */
 export const quoteArguments = (text: string): string =>
-  `'${markHidden(show(text, findCommandSecrets, ARGUMENT_JUDGES), text)}'`;
+  `'${markHidden(show(text, findCommandSecrets, holdsOpenWord), text)}'`;
 
 /** The same for the reason of an ignore comment. */
 export const showReason = (reason: string): string => show(reason, findSecrets);

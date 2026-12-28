@@ -3,7 +3,9 @@ import { describe, expect, test } from "bun:test";
 import { COUNTEREXAMPLES, MESSAGE_COUNTEREXAMPLES } from "./counterexamples";
 import { runHarness } from "./harness";
 import { checkInput, checkLeaks, checkMessages } from "./oracle";
+import { scan } from "./scan";
 import type { Outcome } from "./scan";
+import { secretChainAt } from "./secret-chains";
 import { secretFileAt } from "./secret-lines";
 import { secretMessageAt } from "./secret-messages";
 import { keepExposedCanaries } from "./secrets";
@@ -12,6 +14,7 @@ const SEED = 20_261_225;
 const INPUTS = 400;
 const SECRET_FILES = 1500;
 const SECRET_MESSAGES = 3000;
+const SECRET_CHAINS = 2500;
 const TIMEOUT_MS = 120_000;
 
 const crash = (): Outcome => ({
@@ -82,6 +85,28 @@ describe("every file keeps the invariants of a scan", () => {
       ).flat();
 
       expect(faults).toEqual([]);
+    },
+    TIMEOUT_MS
+  );
+
+  // No message may show one, whatever the words around the variable say.
+  test(
+    "no message prints a value that came from the name of a secret",
+    () => {
+      const inputs = Array.from({ length: SECRET_CHAINS }, (_, index) =>
+        secretChainAt(SEED, index)
+      );
+
+      const resolved = inputs.slice(0, 400).filter((input) => {
+        const outcome = scan(input);
+
+        return (
+          outcome.kind === "scan" && outcome.scan.json.includes("resolves to '")
+        );
+      });
+
+      expect(inputs.flatMap((input) => checkMessages(input))).toEqual([]);
+      expect(resolved.length).toBeGreaterThan(200);
     },
     TIMEOUT_MS
   );

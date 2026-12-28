@@ -16,11 +16,14 @@ import { resolveSeverity } from "./resolve-severity";
 const withOnbuildTriggers = (
   instructions: DockerfileInstruction[]
 ): DockerfileInstruction[] =>
-  instructions.flatMap((inst) => {
-    const trigger = toTriggerInstruction(inst);
+  // Without one it is the same list, so what a rule learned of it counts for all.
+  instructions.some(({ instruction }) => instruction === "ONBUILD")
+    ? instructions.flatMap((inst) => {
+        const trigger = toTriggerInstruction(inst);
 
-    return trigger === null ? [inst] : [inst, trigger];
-  });
+        return trigger === null ? [inst] : [inst, trigger];
+      })
+    : instructions;
 
 export interface RuleSettings {
   categoriesConfig?: Record<string, RuleSeverity>;

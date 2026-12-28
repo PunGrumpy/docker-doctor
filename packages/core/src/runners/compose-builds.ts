@@ -32,8 +32,9 @@ import {
   withoutMarks,
 } from "../rules/finding-identity";
 import { allDockerfileRules, findRule } from "../rules/index";
+import { isPlainValue } from "../rules/plain-names";
 import { quoteText } from "../rules/quote-text";
-import { looksSecret } from "../rules/redact-secrets";
+import { looksSecret, REDACTED } from "../rules/redact-secrets";
 import { isCredential } from "../rules/secret-keywords";
 import { noAddRemote, noRootUser, pinImageVersion } from "../rules/security";
 import type {
@@ -90,6 +91,11 @@ const readArgument = (
 
   return text === null || looksSecret(name) || isCredential(text) ? null : text;
 };
+
+const maskDefault = (name: string, word: string): string =>
+  word === "" || !looksSecret(name) || isPlainValue(name, word)
+    ? word
+    : REDACTED;
 
 const DECLARED_NAME_RE = /[^\s=]+/gu;
 
@@ -156,19 +162,31 @@ const readBuild = (
   isBuiltImage: (image: string) => boolean
 ): DockerfileBuild => {
   const { build } = unit.config;
+  const passed = buildArguments(build);
+
+  const args = new Map(
+    [...passed].flatMap(([name, value]) => {
+      const text = readArgument(name, value);
+      const known = text !== null && isBuiltImage(text) ? null : text;
+
+      return declared.has(name) ? [[name, known] as const] : [];
+    })
+  );
 
   return {
-    args: new Map(
-      [...buildArguments(build)].flatMap(([name, value]) => {
-        const text = readArgument(name, value);
-        const known = text !== null && isBuiltImage(text) ? null : text;
-
-        return declared.has(name) ? [[name, known] as const] : [];
-      })
-    ),
+    args,
     contexts: new Map(
       [...additionalContexts(build)].map(
         ([name, value]) => [name, readContext(value, isBuiltImage)] as const
+      )
+    ),
+    maskedArgs: new Map(
+      [...args].map(
+        ([name, value]) =>
+          [
+            name,
+            value === null ? null : settledText(passed.get(name), maskDefault),
+          ] as const
       )
     ),
     service: describeContainer(unit),

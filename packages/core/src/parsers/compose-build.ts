@@ -13,13 +13,14 @@ import {
  */
 export const fillDefaults = (
   text: string,
-  unknown: (name: string) => string
+  unknown: (name: string) => string,
+  readDefault: (name: string, word: string) => string = (_name, word) => word
 ): string =>
   fillVariables(
     text,
     (name, operator, word) => {
       if (operator.endsWith("-")) {
-        return word;
+        return readDefault(name, word);
       }
 
       return operator.endsWith("+") ? "" : unknown(name);
@@ -27,8 +28,14 @@ export const fillDefaults = (
     "$"
   );
 
-/** The value of a setting, or null when only the environment knows it. */
-export const settledText = (value: ComposeValue | undefined): string | null => {
+/**
+ * The value of a setting, or null when only the environment knows it. `readDefault`
+ * says what the default of a variable counts as.
+ */
+export const settledText = (
+  value: ComposeValue | undefined,
+  readDefault?: (name: string, word: string) => string
+): string | null => {
   if (
     value === undefined ||
     value === null ||
@@ -40,11 +47,15 @@ export const settledText = (value: ComposeValue | undefined): string | null => {
 
   let isSettled = true;
 
-  const text = fillDefaults(String(value), () => {
-    isSettled = false;
+  const text = fillDefaults(
+    String(value),
+    () => {
+      isSettled = false;
 
-    return "";
-  });
+      return "";
+    },
+    readDefault
+  );
 
   return isSettled ? text : null;
 };
