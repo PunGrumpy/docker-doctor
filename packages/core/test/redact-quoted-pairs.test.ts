@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 
 import {
-  redactCommand,
+  findInstructionSecrets,
+  maskSpans,
   redactSecretLines,
   redactSecrets,
 } from "../src/rules/redact-secrets";
@@ -123,7 +124,9 @@ test(
 
     expect(lines.flatMap((line) => redactSecretLines([line]))).toEqual(
       lines.map((line) =>
-        line.startsWith("RUN ") ? redactCommand(line) : redactSecrets(line)
+        line.startsWith("RUN ")
+          ? maskSpans(line, findInstructionSecrets(line, "\\"))
+          : redactSecrets(line)
       )
     );
   },

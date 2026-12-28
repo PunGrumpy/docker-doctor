@@ -412,6 +412,12 @@ describe("the masking of a long Compose file", () => {
     ["a key of many values", `${LONG_ALIASED}c:\n${repeat("- *a : b\n")}`],
     ["a value with many blanks", `a: "b${repeat(" ")}\n${repeat(" ")}c"`],
     ["a list nested in lists", NESTED],
+    ["many comments", repeat("# TOKEN: b1\n")],
+    ["one long comment", `# ${repeat("TOKEN=b1: ")}`],
+    ["a comment behind many secrets", repeat("- TOKEN=b1 # b1b1\n")],
+    ["many entries cut at a colon", `a:\n${repeat("  - DSN=Pwd=b1b1;:\n")}`],
+    ["many lines below secret keys", `a: |\n${repeat("  token:\n  - b1\n")}`],
+    ["a list of settings that nest", `environment: ${NESTED.slice(3)}`],
   ])("reads %s in linear time", (_name, text) => {
     const milliseconds = cpuMilliseconds(() => {
       redact(text);

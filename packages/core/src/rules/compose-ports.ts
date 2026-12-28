@@ -32,6 +32,7 @@ import {
   servicesByContainerName,
 } from "./compose-services";
 import { createDiagnostic } from "./create-diagnostic";
+import { quoteText } from "./quote-text";
 
 // Every spelling of the unspecified address: nothing, `0.0.0.0`, `::`, `::0`
 // and the IPv4-mapped `::ffff:0.0.0.0`.
@@ -571,7 +572,7 @@ const exposure = (
 
   if (path !== undefined) {
     return {
-      message: `Service '${name}' publishes ${product} on all interfaces, and ${noAuth}`,
+      message: `Service ${quoteText(name)} publishes ${product} on all interfaces, and ${noAuth}`,
       path,
     };
   }
@@ -581,7 +582,7 @@ const exposure = (
   return publisher === undefined
     ? undefined
     : {
-        message: `Service '${name}' shares the network of service '${publisher}', which publishes ${product} on all interfaces, and ${noAuth}`,
+        message: `Service ${quoteText(name)} shares the network of service ${quoteText(publisher)}, which publishes ${product} on all interfaces, and ${noAuth}`,
         path: ["network_mode"],
       };
 };

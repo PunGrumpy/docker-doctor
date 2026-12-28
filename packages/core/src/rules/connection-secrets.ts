@@ -17,7 +17,8 @@ const PAIR_NAME_RES: readonly RegExp[] = [
   /(?:account|api|sharedaccess|secret)[_-]?key$/iu,
 ];
 
-const isPairName = (name: string): boolean =>
+/** Whether a name in a connection string stands for a secret. */
+export const isPairName = (name: string): boolean =>
   PAIR_NAME_RES.some((regex) => regex.test(name));
 
 const PAIR_RE = /(?<before>^|[\s;&?,"'])(?<name>[\w.-]{1,64})=/gu;
@@ -130,7 +131,8 @@ const readValue = (text: string, from: number, ends: RegExp): PairValue => {
   };
 };
 
-const findPairs = (text: string): SecretPlace[] => {
+/** The secrets of a text that stand behind a name, as in `Server=db;Password=...`. */
+export const findPairs = (text: string): SecretPlace[] => {
   const places: SecretPlace[] = [];
   let readTo = 0;
 
@@ -273,12 +275,13 @@ interface GoPassword extends SecretPlace {
 // Behind an empty password or a usual network, a comma starts the next string instead:
 // `root:@tcp(a)/app,ro@tcp(b)/app`.
 const findGoPasswords = (text: string): GoPassword[] => {
-  const users = findMatches(text, USER_RE);
+  const addresses = findGoAddresses(text);
+  const users = addresses.length === 0 ? [] : findMatches(text, USER_RE);
   const passwords: GoPassword[] = [];
   let next = 0;
   let readTo = 0;
 
-  for (const address of findGoAddresses(text)) {
+  for (const address of addresses) {
     while (next < users.length && users[next].index < readTo) {
       next += 1;
     }

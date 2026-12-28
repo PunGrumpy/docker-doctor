@@ -7,6 +7,7 @@ import {
 } from "../parsers/compose-value";
 import type { ComposeMapping, ComposeValue } from "../types/index";
 import { resolvedComposeString } from "./compose-mounts";
+import { quoteText } from "./quote-text";
 
 // A service with a `provider` mapping is run by a Compose plugin or a
 // platform, not as a container, so container settings mean nothing on it.
@@ -241,12 +242,11 @@ const listedUnits = (
     ? entries.flatMap((entry, index) =>
         isComposeMapping(entry)
           ? [
-              serviceUnit(entry, `'${name}' ${key} ${noun} ${index + 1}`, [
-                "services",
-                name,
-                key,
-                index,
-              ]),
+              serviceUnit(
+                entry,
+                `${quoteText(name)} ${key} ${noun} ${index + 1}`,
+                ["services", name, key, index]
+              ),
             ]
           : []
       )
@@ -262,14 +262,14 @@ export const composeContainers = (
   composeContent: ComposeValue
 ): ComposeUnit[] => [
   ...composeServices(composeContent).flatMap(([name, config]) => [
-    serviceUnit(config, `'${name}'`, ["services", name]),
+    serviceUnit(config, quoteText(name), ["services", name]),
     ...listedUnits(name, config, "pre_start", "step"),
   ]),
   ...composeServices(composeContent, "jobs").map(([name, config]) => ({
     config,
-    label: `'${name}'`,
+    label: quoteText(name),
     path: ["jobs", name],
-    subject: `Job '${name}'`,
+    subject: `Job ${quoteText(name)}`,
   })),
 ];
 
@@ -285,7 +285,7 @@ const watchHooks = (name: string, config: ComposeMapping): ComposeUnit[] => {
         return composeField(trigger, "action") === "sync+exec" &&
           isComposeMapping(exec)
           ? [
-              serviceUnit(exec, `'${name}' watch exec ${index + 1}`, [
+              serviceUnit(exec, `${quoteText(name)} watch exec ${index + 1}`, [
                 "services",
                 name,
                 "develop",

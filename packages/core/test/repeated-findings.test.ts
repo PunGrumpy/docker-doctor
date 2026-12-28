@@ -5,10 +5,12 @@ import {
   parseCompose,
 } from "../src/parsers/compose-parser";
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
+import { MARK_SIGN } from "../src/rules/finding-identity";
 import { runComposeRules } from "../src/runners/compose-runner";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import { dropRepeats } from "../src/runners/drop-repeats";
 import { fingerprintDiagnostics } from "../src/runners/fingerprint";
+import { calculateScore } from "../src/scoring";
 import type { FingerprintedDiagnostic } from "../src/types/index";
 
 const findInDockerfile = (instruction: string): FingerprintedDiagnostic[] => {
@@ -123,6 +125,54 @@ describe("one host path mounted at two places in the container", () => {
       true,
     ]);
   });
+});
+
+const pairOf = (number: number): string =>
+  ["Pwd", `fakevalue${number}`].join("=");
+
+test("two values that the message hides are two findings", () => {
+  expect(
+    linesOf(
+      findInService(`models: ["${pairOf(1)}", "${pairOf(2)}"]`),
+      "undefined-model-reference"
+    )
+  ).toEqual([4, 4]);
+});
+
+describe("a value written twice that the message hides", () => {
+  const SETTINGS = [
+    ["undefined-model-reference", `models: ["${pairOf(1)}", "${pairOf(1)}"]`],
+    ["no-broad-bind-mount", `volumes: ["/etc:/Pwd=a b", "/etc:/Pwd=a b"]`],
+  ];
+
+  test.each(SETTINGS)("gives one %s finding for %s", (rule, setting) => {
+    expect(linesOf(findInService(setting), rule)).toEqual([4]);
+  });
+
+  test("leaves nothing of it in the finding", () => {
+    const found = SETTINGS.flatMap(([, setting]) => findInService(setting));
+
+    expect(found.length).toBeGreaterThan(0);
+    expect(JSON.stringify(found)).not.toContain(MARK_SIGN);
+  });
+});
+
+test("the findings of a service are the same when its name is hidden", () => {
+  const added = Array.from({ length: 8 }, () => "ALL").join(", ");
+
+  const findingsOf = (name: string): FingerprintedDiagnostic[] =>
+    dropRepeats(
+      findInCompose(
+        `services:\n  ${name}: { image: "nginx:1.27", cap_add: [${added}] }\n`
+      )
+    );
+
+  const hidden = findingsOf("KubernetesOperator2Worker");
+  const shown = findingsOf("worker");
+
+  expect(JSON.stringify(hidden)).not.toContain("KubernetesOperator2Worker");
+  expect(hidden.map(({ rule }) => rule)).toEqual(shown.map(({ rule }) => rule));
+  expect(calculateScore(hidden, 1)).toEqual(calculateScore(shown, 1));
 });
 
 test("the same value on two lines is two findings", () => {

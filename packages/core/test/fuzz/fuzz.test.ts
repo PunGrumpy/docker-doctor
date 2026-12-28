@@ -1,17 +1,48 @@
 import { describe, expect, test } from "bun:test";
 
-import { COUNTEREXAMPLES } from "./counterexamples";
+import { COUNTEREXAMPLES, MESSAGE_COUNTEREXAMPLES } from "./counterexamples";
 import { runHarness } from "./harness";
-import { checkInput } from "./oracle";
+import { checkInput, checkLeaks, checkMessages } from "./oracle";
+import type { Outcome } from "./scan";
+import { secretFileAt } from "./secret-lines";
+import { secretMessageAt } from "./secret-messages";
 import { keepExposedCanaries } from "./secrets";
 
 const SEED = 20_261_225;
 const INPUTS = 400;
+const SECRET_FILES = 1500;
+const SECRET_MESSAGES = 3000;
 const TIMEOUT_MS = 120_000;
+
+const crash = (): Outcome => ({
+  kind: "crash",
+  message: "m",
+  name: "RangeError",
+  stage: "json",
+});
 
 describe("every file keeps the invariants of a scan", () => {
   test.each(COUNTEREXAMPLES)("once %s", (_fault, input) => {
-    expect(checkInput(input)).toEqual([]);
+    expect([...checkInput(input), ...checkLeaks(input, "saved")]).toEqual([]);
+  });
+
+  test.each(MESSAGE_COUNTEREXAMPLES)("no message prints %s", (_text, input) => {
+    expect(checkMessages(input)).toEqual([]);
+  });
+
+  test("a crash in the search for secrets is a fault", () => {
+    const input = {
+      canaries: ["fakevalue1"],
+      content: "FROM a",
+      kind: "dockerfile",
+    } as const;
+
+    expect(checkLeaks(input, "saved", crash)).toEqual([
+      {
+        detail: "json threw RangeError: m",
+        signature: "crash|dockerfile|json|RangeError",
+      },
+    ]);
   });
 
   test(
@@ -25,6 +56,32 @@ describe("every file keeps the invariants of a scan", () => {
 
       expect(found).toEqual([]);
       expect(inputs).toBe(INPUTS);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "no output prints a secret, however its line is written",
+    () => {
+      const leaks = Array.from({ length: SECRET_FILES }, (_, index) => {
+        const { input, spelling } = secretFileAt(SEED, index);
+
+        return checkLeaks(input, spelling);
+      }).flat();
+
+      expect(leaks).toEqual([]);
+    },
+    TIMEOUT_MS
+  );
+
+  test(
+    "no message prints a password in two parts or repeats a hidden one",
+    () => {
+      const faults = Array.from({ length: SECRET_MESSAGES }, (_, index) =>
+        checkMessages(secretMessageAt(SEED, index))
+      ).flat();
+
+      expect(faults).toEqual([]);
     },
     TIMEOUT_MS
   );

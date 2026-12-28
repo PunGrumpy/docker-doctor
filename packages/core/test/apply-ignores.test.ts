@@ -184,7 +184,7 @@ describe("Dockerfile ignores", () => {
     const long = "n".repeat(UNKNOWN_NAME_TAIL);
 
     const { diagnostics, ignores } = scanDockerfile(
-      `# docker-doctor-ignore GITHUB_TOKEN=${token}, \u001B[31mred\u200B, ${long}\n${dockerfile}`
+      `# docker-doctor-ignore \u001B[31mred\u200B, ${long}, GITHUB_TOKEN=${token}\n${dockerfile}`
     );
 
     const [warning] = applyIgnores(diagnostics, ignores).warnings;

@@ -16,6 +16,7 @@ import {
 import { extensionOf, hasDockerfilePrefix } from "../parsers/dockerfile-start";
 import { parseComposeYaml } from "../parsers/go-yaml";
 import { readInlineOrNull } from "../parsers/inline-dockerfile";
+import { copyFinding } from "../rules/finding-identity";
 import { allComposeRules, findRule } from "../rules/index";
 import type {
   Diagnostic,
@@ -356,8 +357,7 @@ export const fingerprintDiagnostics = (
     entry.fingerprint = nextFingerprint(groupOf(entry.diagnostic));
   }
 
-  return entries.map(({ diagnostic, fingerprint }) => ({
-    ...diagnostic,
-    fingerprint,
-  }));
+  return entries.map(({ diagnostic, fingerprint }) =>
+    copyFinding(diagnostic, { fingerprint })
+  );
 };

@@ -7,6 +7,7 @@ import {
   redactSecretLines,
 } from "../../src/index";
 import type { FingerprintedDiagnostic } from "../../src/index";
+import { identityOf } from "../../src/rules/finding-identity";
 import { respellings } from "./respell";
 import type { FuzzInput, InputKind, Outcome, Scan } from "./scan";
 import { scan } from "./scan";
@@ -129,9 +130,10 @@ const checkFindings = (
   for (const finding of findings) {
     const { line, message, rule } = finding;
 
+    // Two texts that are hidden read the same, and they can be two findings.
     const key = isAboutFile(kind, rule)
       ? rule
-      : JSON.stringify([rule, line, message]);
+      : JSON.stringify([rule, line, identityOf(finding)]);
 
     const wrongLine = checkLine(finding, lines);
 
@@ -340,6 +342,71 @@ const checkSecrets = (input: FuzzInput, outcome: Outcome): Violation[] =>
       }))
   );
 
+type Crash = Extract<Outcome, { kind: "crash" }>;
+
+const describeCrash = (
+  { kind }: FuzzInput,
+  { message, name, stage }: Crash
+): Violation => ({
+  detail: `${stage} threw ${name}: ${message}`,
+  signature: `crash|${kind}|${stage}|${name}`,
+});
+
+/**
+ * The outputs that print a planted secret. A finding can stand anywhere, so every
+ * line of the file counts as one of a code frame.
+ */
+export const checkLeaks = (
+  input: FuzzInput,
+  spelling: string,
+  read: typeof scan = scan
+): Violation[] => {
+  const { canaries = [], content, kind } = input;
+  const outcome = read(input);
+
+  // Nothing is printed then, which is no proof that nothing leaks.
+  if (outcome.kind === "crash") {
+    return [describeCrash(input, outcome)];
+  }
+
+  const redact = kind === "compose" ? redactComposeLines : redactSecretLines;
+  const lines = redact(content.split(LINE_BREAK)).join("\n");
+
+  // A file that the parser refuses has no finding, so it has no code frame.
+  const inFile =
+    outcome.kind === "scan" && canaries.some((canary) => lines.includes(canary))
+      ? [{ detail: lines, signature: `secret|${kind}|file` }]
+      : [];
+
+  return [...checkSecrets(input, outcome), ...inFile].map(
+    ({ detail, signature }) => ({
+      detail,
+      signature: `${signature}|${spelling}`,
+    })
+  );
+};
+
+/**
+ * The outputs that leave the machine or that a program reads, and that print a planted
+ * secret, and the findings that the report lists twice. The code frame is for the
+ * person who has the file.
+ */
+export const checkMessages = (input: FuzzInput): Violation[] => {
+  const outcome = scan(input);
+
+  if (outcome.kind === "crash") {
+    return [describeCrash(input, outcome)];
+  }
+
+  const shown = checkSecrets(input, outcome).filter(
+    ({ signature }) => !signature.endsWith("|frame")
+  );
+
+  return outcome.kind === "scan"
+    ? [...checkFindings(input, outcome.scan), ...shown]
+    : shown;
+};
+
 const checkDeterminism = (input: FuzzInput, { json }: Scan): Violation[] => {
   const again = scan(input);
 
@@ -378,14 +445,7 @@ export const checkInput = (input: FuzzInput): Violation[] => {
   }
 
   if (outcome.kind === "crash") {
-    const { message, name, stage } = outcome;
-
-    return [
-      {
-        detail: `${stage} threw ${name}: ${message}`,
-        signature: `crash|${input.kind}|${stage}|${name}`,
-      },
-    ];
+    return [describeCrash(input, outcome)];
   }
 
   const violations = [

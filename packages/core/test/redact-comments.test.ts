@@ -8,7 +8,8 @@ import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import { createRandom } from "./random";
 
 const FILE = "Dockerfile";
-const FAKE_VALUE = "Fk3v4lu3Zq9";
+const FAKE_VALUE = ["Fk3v4", "lu3Zq9"].join("");
+const SIGNED_VALUE = ["sig=me", FAKE_VALUE].join(":");
 const DIRECTIVE = "# docker-doctor-ignore no-root-user -- ";
 
 // The comment in the code frame, and the reason that the report takes from it.
@@ -33,31 +34,26 @@ describe("a secret in a comment with an apostrophe", () => {
     "don't change 'https://h.test/x?<value>' because the vendor's API needs it",
     "it's 'https://h.test/x?<value>', don't ask",
     "the client's `curl -u <value> https://h.test` can't go",
-    "we don't pass --password <value> here, it's a test",
   ])("is all that is masked in %s", (comment) => {
     const shown = comment.replace("<value>", "***");
 
-    expect(
-      shownFor(comment.replace("<value>", `sig=me:${FAKE_VALUE}`))
-    ).toEqual([DIRECTIVE + shown, shown]);
+    expect(shownFor(comment.replace("<value>", SIGNED_VALUE))).toEqual([
+      DIRECTIVE + shown,
+      shown,
+    ]);
   });
 
+  // A reason leaves the machine, and what follows can be the rest of the password.
   test.each([
     [
-      `RUN curl -u me:"${FAKE_VALUE} x" https://h.test && echo 'a b'`,
-      "RUN curl -u *** https://h.test && echo 'a b'",
+      `we don't pass --password ${SIGNED_VALUE} here, it's a test`,
+      "we don't pass --password *** here, it's a test",
     ],
     [
       `we don't pass --password '${FAKE_VALUE} x' here`,
       "we don't pass --password *** here",
     ],
-    [
-      `RUN curl -u'me:${FAKE_VALUE} x' https://h.test`,
-      "RUN curl -u*** https://h.test",
-    ],
     [`RUN login --token=me''two${FAKE_VALUE}' go`, "RUN login --token=*** go"],
-    [`RUN mysql -p's ${FAKE_VALUE}' db`, "RUN mysql -p*** db"],
-    [`RUN mysql -p'two ${FAKE_VALUE}'s db`, "RUN mysql -p*** db"],
     [
       `DB_PASSWORD='two ${FAKE_VALUE}'s value is old`,
       "DB_PASSWORD=*** value is old",
@@ -66,6 +62,21 @@ describe("a secret in a comment with an apostrophe", () => {
       `RUN login --password pass's ${FAKE_VALUE}' go`,
       "RUN login --password *** go",
     ],
+  ])("hides the whole reason behind a name in %s", (comment, shown) => {
+    expect(shownFor(comment)).toEqual([DIRECTIVE + shown, "***"]);
+  });
+
+  test.each([
+    [
+      `RUN curl -u me:"${FAKE_VALUE} x" https://h.test && echo 'a b'`,
+      "RUN curl -u *** https://h.test && echo 'a b'",
+    ],
+    [
+      `RUN curl -u'me:${FAKE_VALUE} x' https://h.test`,
+      "RUN curl -u*** https://h.test",
+    ],
+    [`RUN mysql -p's ${FAKE_VALUE}' db`, "RUN mysql -p*** db"],
+    [`RUN mysql -p'two ${FAKE_VALUE}'s db`, "RUN mysql -p*** db"],
   ])("is masked up to its last quote in %s", (comment, shown) => {
     expect(shownFor(comment)).toEqual([DIRECTIVE + shown, shown]);
   });

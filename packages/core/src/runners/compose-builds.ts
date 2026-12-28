@@ -25,8 +25,16 @@ import { builtImageTest, oneShotTest } from "../rules/compose";
 import type { ComposeUnit } from "../rules/compose-services";
 import { startedContainers } from "../rules/compose-services";
 import { readServiceUser } from "../rules/compose-user";
+import {
+  copyFinding,
+  identityOf,
+  withIdentity,
+  withoutMarks,
+} from "../rules/finding-identity";
 import { allDockerfileRules, findRule } from "../rules/index";
-import { looksSecret, redactSecrets } from "../rules/redact-secrets";
+import { quoteText } from "../rules/quote-text";
+import { looksSecret } from "../rules/redact-secrets";
+import { isCredential } from "../rules/secret-keywords";
 import { noAddRemote, noRootUser, pinImageVersion } from "../rules/security";
 import type {
   ComposeLocator,
@@ -80,9 +88,7 @@ const readArgument = (
 ): string | null => {
   const text = settledText(value);
 
-  return text === null || looksSecret(name) || redactSecrets(text) !== text
-    ? null
-    : text;
+  return text === null || looksSecret(name) || isCredential(text) ? null : text;
 };
 
 const DECLARED_NAME_RE = /[^\s=]+/gu;
@@ -139,7 +145,7 @@ const readContext = (
 };
 
 const describeContainer = ({ path }: ComposeUnit): string =>
-  `${path[0] === "jobs" ? "job" : "service"} '${path[1]}'`;
+  `${path[0] === "jobs" ? "job" : "service"} ${quoteText(String(path[1]))}`;
 
 // An argument that the Dockerfile does not declare changes nothing. One that
 // names an image of the same project counts as unknown, because that image has
@@ -302,12 +308,13 @@ const placeDiagnostic = (
   file: string,
   place: ComposeText | undefined,
   shift: number | undefined
-): Diagnostic => ({
-  ...diag,
-  file,
-  // A rule about the whole file can point at line 1.
-  line: shift === undefined ? place?.line : Math.max(diag.line ?? 0, shift + 1),
-});
+): Diagnostic =>
+  copyFinding(diag, {
+    file,
+    // A rule about the whole file can point at line 1.
+    line:
+      shift === undefined ? place?.line : Math.max(diag.line ?? 0, shift + 1),
+  });
 
 /**
  * Judges each `dockerfile_inline` of a project with every Dockerfile rule, as
@@ -436,14 +443,20 @@ const nameBuild = (
   { service, target }: DockerfileBuild
 ): Diagnostic => {
   const targetNote =
-    target === undefined ? "" : `, whose target is '${target}'`;
+    target === undefined ? "" : `, whose target is ${quoteText(target)}`;
 
-  return diag.message.includes(service)
-    ? diag
-    : {
-        ...diag,
-        message: `${diag.message} This is the build of ${service}${targetNote}.`,
-      };
+  const said = identityOf(diag);
+
+  if (said.includes(service)) {
+    return diag;
+  }
+
+  const note = ` This is the build of ${service}${targetNote}.`;
+
+  return withIdentity(
+    { ...diag, message: diag.message + withoutMarks(note) },
+    said + note
+  );
 };
 
 const lengthOf = (instructions: readonly DockerfileInstruction[]): number =>
