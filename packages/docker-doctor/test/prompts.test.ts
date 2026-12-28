@@ -697,6 +697,25 @@ describe("6. a terminal that is not in the state it was put in", () => {
   });
 });
 
+test("Enter from before the question is back after fg does not answer it", async () => {
+  const { answer, fake } = await openConfirm();
+  fake.shellTakesOver();
+  fake.state.holdsOutput = true;
+  fake.signal("SIGCONT");
+  await fake.hit(ENTER);
+
+  expect(answer.value).toBe(NOT_YET);
+
+  fake.showHeld();
+  await fake.readAll();
+
+  expect(fake.screen()).toContain(EARLY_NOTICE);
+
+  await fake.hit("y", ENTER);
+
+  expect(answer.value).toBe(true);
+});
+
 describe("7. keys that only move", () => {
   test.each([UP, DOWN, `${ESCAPE}[C`, `${ESCAPE}[D`, "h", "j", "k", "l"])(
     "%j never leads to Yes",
@@ -848,6 +867,34 @@ describe("a reply that the terminal did not send", () => {
       expect(answer.value).toBeInstanceOf(PromptClosedError);
     }
   );
+
+  test("the first of the two that confirm a yes is not enough", async () => {
+    const replies = await repliesToRun(1);
+    const { fake, terminal } = await start({ columns: 100, rows: 40 });
+    fake.state.holdsOutput = true;
+    const answer = follow(askConfirm("Launch?", terminal));
+    await settle();
+    const [open1, open2, yes1, yes2, enter1, enter2] = replies;
+    await fake.hit(`${open1}${open2}`, "y", `${yes1}${yes2}`, ENTER, enter1);
+
+    expect(answer.value).toBe(NOT_YET);
+
+    await fake.hit(enter2);
+
+    expect(answer.value).toBe(true);
+  });
+
+  test("it takes back a Yes that was marked", async () => {
+    const { answer, fake } = await openConfirm();
+    await fake.hit("y");
+
+    expect(fake.screen()).toContain("❯ Yes");
+
+    await fake.hit(replyFrom({ column: 30, row: 5 }));
+
+    expect(answer.value).toMatchObject({ notice: WRONG_REPLY_NOTICE });
+    expect(fake.screen()).toContain("❯ No");
+  });
 
   test("nothing after it in the run can be answered", async () => {
     const { answer, fake, terminal } = await openConfirm();

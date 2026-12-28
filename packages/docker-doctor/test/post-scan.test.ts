@@ -24,7 +24,11 @@ const pressAll = (fake: FakeTerminal, keys: readonly string[]): void => {
 };
 
 // Every action only writes its name down.
-const start = async (rootDir = "/home/someone/shop", answersQueries = true) => {
+const start = async (
+  rootDir = "/home/someone/shop",
+  answersQueries = true,
+  skillError: string | null = null
+) => {
   const fake = createFakeTerminal({ answersQueries, columns: 200 });
   const done: string[] = [];
   // What the agent finds when it starts.
@@ -50,7 +54,16 @@ const start = async (rootDir = "/home/someone/shop", answersQueries = true) => {
     loadSkillInstall: async () =>
       await Promise.resolve({
         agentDisplayName: () => "Claude Code",
-        installSkillForAgents: async () => await note("skill", null),
+        installSkillForAgents: async () =>
+          await note(
+            "skill",
+            skillError === null
+              ? null
+              : {
+                  failed: [{ agent: "claude-code", error: skillError }],
+                  installed: [],
+                }
+          ),
       }),
     scaffoldActionWorkflow: async ({ confirmOverwrite }) => {
       await note("workflow", null);
@@ -86,10 +99,14 @@ const start = async (rootDir = "/home/someone/shop", answersQueries = true) => {
 };
 
 const printed: string[] = [];
+const printedErrors: string[] = [];
 
 beforeAll(() => {
   spyOn(console, "log").mockImplementation((line: string) => {
     printed.push(line);
+  });
+  spyOn(console, "error").mockImplementation((line: string) => {
+    printedErrors.push(line);
   });
 });
 
@@ -143,6 +160,23 @@ test("a folder name cannot redraw the launch question", async () => {
   expect(fake.state.lastQuestion).toContain(
     "in /home/someone/shop [2J and more?"
   );
+});
+
+test("a skill that cannot be installed cannot redraw the screen", async () => {
+  const { ask, done, fake } = await start(
+    undefined,
+    undefined,
+    "no access to /a\u001B[2J\n::error::forged"
+  );
+
+  printedErrors.length = 0;
+  ask();
+  await fake.readAll();
+  await fake.hit(...STEPS.flatMap((step) => step.keys));
+
+  expect(done).toContain("launch");
+  expect(printedErrors).toHaveLength(1);
+  expect(printedErrors[0]).toEndWith("no access to /a [2J ::error::forged");
 });
 
 test("the agent gets the terminal as it was before the command", async () => {
