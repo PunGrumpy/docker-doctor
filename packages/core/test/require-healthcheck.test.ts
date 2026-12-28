@@ -91,6 +91,18 @@ describe("a HEALTHCHECK in a stage the final image does not build on", () => {
         'CMD ["c"]',
       ],
     ],
+    // Compose can name the first one as a target, which has the check.
+    [
+      "a stage builds on one of its own name",
+      [
+        "FROM a AS base",
+        PROBE,
+        "FROM base AS base",
+        "FROM c",
+        "COPY --from=base /a /a",
+        'CMD ["c"]',
+      ],
+    ],
     [
       "the final image hands one on",
       [

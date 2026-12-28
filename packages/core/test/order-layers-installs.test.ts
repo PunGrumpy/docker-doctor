@@ -167,6 +167,16 @@ describe("order-layers: install commands after COPY . .", () => {
     expect(afterCopy("<<EOF\n# deps\nnpm ci\nEOF")).toHaveLength(1);
   });
 
+  // `args` holds a heredoc on one line, and an exec form can start any program, so
+  // a cut at the `#` would take the install with it.
+  test.each([
+    "<<EOF\n# deps\npip install -r requirements.txt\nEOF",
+    '["cmd", "/C", "echo #1 && pip install -r requirements.txt"]',
+    '["pwsh", "-Command", "<# deps #> pip install -r requirements.txt"]',
+  ])("the # in it hides no install: %j", (run) => {
+    expect(afterCopy(run)).toHaveLength(1);
+  });
+
   // A shell splits words at a space, a tab and a line break only.
   test.each(["\u00A0", "\r", "\v", "\f", "\u2003", "\uFEFF"])(
     "a # behind %j is a part of the word",
