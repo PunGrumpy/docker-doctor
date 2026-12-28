@@ -19,3 +19,23 @@ updates:
     commit-message:
       prefix: chore
       include: scope
+
+  # The packages of every workspace, through the one bun.lock at the root.
+  # Dependabot opens no security updates for Bun, so this weekly run is the
+  # only way a fixed version arrives.
+  - package-ecosystem: bun
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      # Minor and patch only, for the reason given above for the actions.
+      packages:
+        patterns:
+          - "*"
+        update-types:
+          - minor
+          - patch
+    commit-message:
+      prefix: chore
+      include: scope
