@@ -1,4 +1,4 @@
-import { parentPort } from "node:worker_threads";
+import { parentPort, workerData } from "node:worker_threads";
 
 import { scanProject } from "./scan-project";
 import type { ScanRequest } from "./scan-project";
@@ -8,13 +8,18 @@ const post = (message: ScanMessage): void => {
   parentPort?.postMessage(message, []);
 };
 
-const asked = Promise.withResolvers<ScanRequest>();
+const isScanRequest = (data: unknown): data is ScanRequest =>
+  typeof data === "object" && data !== null && "rootDir" in data;
 
-parentPort?.once("message", (request: ScanRequest) => {
-  asked.resolve(request);
-});
+const request: unknown = workerData;
 
-const result = await scanProject(await asked.promise, {
+if (!isScanRequest(request)) {
+  throw new Error("The scan got no request.");
+}
+
+post({ kind: "started" });
+
+const result = await scanProject(request, {
   onProject: (project) => {
     post({ kind: "project", project });
   },

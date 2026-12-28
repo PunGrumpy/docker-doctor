@@ -9,6 +9,7 @@ import type { ScanEvents, ScanRequest, ScanResult } from "./scan-project";
 export type ScanMessage =
   | { kind: "project"; project: ProjectInfo }
   | { kind: "result"; result: ScanResult }
+  | { kind: "started" }
   | { kind: "status"; text: string }
   | { kind: "warning"; text: string };
 
@@ -16,6 +17,10 @@ export type ScanMessage =
 const WORKER_URL = import.meta.filename.endsWith(".ts")
   ? new URL("scan-worker.ts", import.meta.url)
   : new URL("scan-worker.mjs", import.meta.url);
+
+// The thread loads the engine first, which takes a tenth of a second. Only that
+// has a limit, because the scan of a large project can take minutes.
+const START_LIMIT_MS = 30_000;
 
 // A config is code. Its rules can be a module, a proxy or an object of a class,
 // and a thread gets those without their settings or not at all.
@@ -52,7 +57,18 @@ export const scanInThread = async (
   leaveDeletedDirectory(request.rootDir);
 
   const scan = Promise.withResolvers<ScanResult>();
-  const worker = new Worker(WORKER_URL);
+
+  // The request goes with the thread and not in a message, because Bun 1.3
+  // delivers none while the thread waits for it at its top level.
+  const worker = new Worker(WORKER_URL, { workerData: toPlainData(request) });
+
+  const startLimit = setTimeout(() => {
+    scan.reject(
+      new Error(
+        `The scan did not start within ${START_LIMIT_MS / 1000} seconds. Run docker-doctor again.`
+      )
+    );
+  }, START_LIMIT_MS);
 
   worker.on("message", (message: ScanMessage) => {
     switch (message.kind) {
@@ -63,6 +79,11 @@ export const scanInThread = async (
 
       case "result": {
         scan.resolve(message.result);
+        break;
+      }
+
+      case "started": {
+        clearTimeout(startLimit);
         break;
       }
 
@@ -80,7 +101,9 @@ export const scanInThread = async (
     }
   });
 
-  let problem = new Error("The scan stopped before it was done.");
+  let problem = new Error(
+    "The scan stopped before it was done. Run docker-doctor again."
+  );
 
   worker.on("error", (error: Error) => {
     problem = error;
@@ -93,11 +116,10 @@ export const scanInThread = async (
   });
 
   try {
-    worker.postMessage(toPlainData(request), []);
-
     return await scan.promise;
   } finally {
-    // One that never got its request would wait for it.
-    void worker.terminate();
+    clearTimeout(startLimit);
+    // One that hangs must not keep the process. Bun 1.3 cannot terminate it.
+    worker.unref();
   }
 };
