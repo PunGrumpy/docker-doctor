@@ -354,6 +354,10 @@ const getWhaleMascot = (
   ];
 };
 
+// The widest line of the score box. The animation draws over the box, which
+// takes more rows than it counts on when a line wraps.
+const SCORE_BOX_COLUMNS = 62;
+
 const easeOutCubic = (x: number): number => 1 - (1 - x) ** 3;
 
 const printScoreBox = async (
@@ -363,13 +367,15 @@ const printScoreBox = async (
   errorsCount: number,
   failedFileCount: number
 ): Promise<void> => {
-  const { isTTY } = process.stdout;
+  const { columns, isTTY } = process.stdout;
 
   const animationTurnedOff =
     hasText(process.env.CI) || hasText(process.env.NO_ANIMATION);
 
   const canAnimate =
-    process.env.TERM !== "dumb" && process.env.NODE_ENV !== "test";
+    columns >= SCORE_BOX_COLUMNS &&
+    process.env.TERM !== "dumb" &&
+    process.env.NODE_ENV !== "test";
 
   const shouldAnimate = isTTY && !animationTurnedOff && canAnimate;
 

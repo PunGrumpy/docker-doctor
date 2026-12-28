@@ -12,7 +12,6 @@ import type {
   FileIgnores,
   FingerprintedDiagnostic,
   IgnoreFileWarning,
-  JsonReport,
   ProjectInfo,
   RuleSeverity,
   ScannedDockerfile,
@@ -49,15 +48,6 @@ import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
 
 import packageJson from "../package.json" with { type: "json" };
-import { copyToClipboard } from "./agents/clipboard";
-import { writeDiagnosticsDirectory } from "./agents/diagnostics-dir";
-import { buildHandoffPayload } from "./agents/handoff-payload";
-import { launchAgent } from "./agents/launch-agent";
-import {
-  AGENT_AUTO_FLAGS,
-  AGENT_BINARIES,
-  detectLaunchableAgents,
-} from "./agents/launchable-agents";
 import {
   sanitizePath,
   sanitizeTerminalLine,
@@ -65,8 +55,12 @@ import {
 } from "./agents/sanitize";
 import { readBaseline } from "./baseline";
 import type { SavedBaseline } from "./baseline";
+import { isInForeground } from "./foreground";
 import { formatTerminal } from "./formatters/terminal";
-import { askConfirm, askMultiSelect, askSelect } from "./prompts";
+import { runPostScanSteps } from "./post-scan";
+import { PromptClosedError } from "./prompt-closed-error";
+import { askMultiSelect } from "./prompts";
+import { QuestionTerminal } from "./question-terminal";
 import {
   CLEAR_TO_LINE_END,
   HIDE_CURSOR,
@@ -74,10 +68,6 @@ import {
 } from "./terminal-control";
 import { hasText } from "./text";
 import { describeScanCommand, describeUnknownCommand } from "./unknown-command";
-import {
-  scaffoldActionWorkflow,
-  WORKFLOW_RELATIVE_PATH,
-} from "./workflow-scaffold";
 
 // chalk reads FORCE_COLOR but not NO_COLOR. Per https://no-color.org any
 // non-empty NO_COLOR turns color off, and here it wins over FORCE_COLOR.
@@ -102,182 +92,9 @@ process.stdout.on("error", (error: NodeJS.ErrnoException) => {
   process.exit(SCAN_FAILURE_EXIT_CODE);
 });
 
-// The GitHub Action is versioned independently of the CLI: this floating
-// major tag moves whenever the action itself changes, so scaffolded
-// workflows keep picking up action fixes. Bump it here when the action
-// releases a breaking major.
-const ACTION_REF = "PunGrumpy/docker-doctor@v1";
-
-const printAgentPrompt = (payload: string): void => {
-  console.log(`\n${chalk.dim("──── Agent prompt ────")}`);
-  console.log(payload);
-  console.log(chalk.dim("──────────────────────"));
-};
-
-interface WizardContext {
-  diagnostics: Diagnostic[];
-  ignoredConfig: boolean;
-  report: JsonReport;
-  rootDir: string;
-}
-
 // agent-install is only needed by `install` and the handoff, so a scan loads
 // it on demand rather than at startup.
 const loadSkillInstall = async () => await import("./agents/skill-install");
-
-// Post-scan handoff: offer to send the findings to a coding agent detected on
-// this machine (launching it with the issues as its prompt), or copy the
-// prompt for any other agent. Only reached when the scan found something.
-const runAgentHandoff = async (context: WizardContext): Promise<void> => {
-  const { agentDisplayName, installSkillForAgents } = await loadSkillInstall();
-  const detected = detectLaunchableAgents();
-  // --no-config says the repository is not trusted, and a launched agent
-  // would follow its instruction files with approvals off.
-  const launchable = context.ignoredConfig ? [] : detected;
-
-  if (launchable.length < detected.length) {
-    console.log(
-      "\n  Agents are not offered after --no-config, because they would run in this repository without asking for approval."
-    );
-  }
-
-  const options = [
-    ...launchable.map((agentId) => agentDisplayName(agentId)),
-    "Copy prompt to clipboard",
-    "Skip",
-  ];
-
-  const skipIndex = options.length - 1;
-  const clipboardIndex = options.length - 2;
-
-  const choice = await askSelect("What would you like to do next?", options);
-
-  if (choice === skipIndex) {
-    return;
-  }
-
-  await writeDiagnosticsDirectory(
-    context.diagnostics,
-    context.report,
-    context.rootDir
-  );
-
-  const payload = buildHandoffPayload({
-    diagnostics: context.diagnostics,
-    ignoredConfig: context.ignoredConfig,
-    projectDir: context.rootDir,
-    projectName: path.basename(context.rootDir),
-  });
-
-  if (choice === clipboardIndex) {
-    const copied = await copyToClipboard(payload);
-
-    if (copied) {
-      console.log(
-        `\n  ${chalk.green("✔")} Prompt copied — paste it into any agent or chat.`
-      );
-    } else {
-      printAgentPrompt(payload);
-    }
-
-    return;
-  }
-
-  const agentId = launchable[choice];
-
-  const confirmedLaunch = await askConfirm(
-    `Launch ${AGENT_BINARIES[agentId]} with ${AGENT_AUTO_FLAGS[agentId].join(" ")} in ${context.rootDir}? It will edit files without asking for approval.`
-  );
-
-  if (!confirmedLaunch) {
-    printAgentPrompt(payload);
-
-    return;
-  }
-
-  const installResult = await installSkillForAgents([agentId], {
-    projectRoot: context.rootDir,
-  });
-
-  if (installResult && installResult.installed.length > 0) {
-    console.log(
-      `\n  ${chalk.green("✔")} Installed the docker-doctor skill for ${agentDisplayName(agentId)}`
-    );
-  }
-
-  for (const { error } of installResult?.failed ?? []) {
-    console.error(
-      `\n  ${chalk.yellow("⚠")} Could not install the docker-doctor skill for ${agentDisplayName(agentId)}: ${sanitizeTerminalLine(error)}`
-    );
-  }
-
-  console.log(`\n  Handing off to ${agentDisplayName(agentId)}...\n`);
-  const launched = await launchAgent(agentId, payload, context.rootDir);
-
-  if (!launched) {
-    console.log(
-      `  ${chalk.yellow("⚠")} Couldn't launch ${AGENT_BINARIES[agentId]}. Here's the prompt instead:`
-    );
-    printAgentPrompt(payload);
-  }
-};
-
-// Returns false when a post-scan step failed, so the caller can fold that into
-// the process exit code.
-const runInteractiveWizard = async (
-  context: WizardContext
-): Promise<boolean> => {
-  try {
-    const addGhActions = await askConfirm(
-      "Add Docker Doctor to GitHub Actions?"
-    );
-
-    if (addGhActions) {
-      const status = await scaffoldActionWorkflow({
-        actionRef: ACTION_REF,
-        confirmOverwrite: async () =>
-          await askConfirm(
-            `A ${WORKFLOW_RELATIVE_PATH} already exists. Overwrite it?`
-          ),
-        rootDir: context.rootDir,
-      });
-
-      if (status === "kept") {
-        console.log(
-          `\n  ${chalk.yellow("⚠")} Kept your existing ${chalk.cyan(WORKFLOW_RELATIVE_PATH)}.`
-        );
-      } else {
-        console.log(
-          `\n  ${chalk.green("✨")} ${status === "updated" ? "Updated" : "Created"} ${chalk.cyan(WORKFLOW_RELATIVE_PATH)}!`
-        );
-        console.log(
-          `    Every pull request gets a scan and a sticky summary comment — advisory by default.`
-        );
-        console.log(
-          `    Inputs and gating: ${chalk.cyan("https://docker-doctor.vercel.app/docs/guides/github-actions")}`
-        );
-      }
-    }
-
-    if (context.diagnostics.length === 0) {
-      return true;
-    }
-
-    await runAgentHandoff(context);
-
-    return true;
-  } catch (error: unknown) {
-    // The prompts never reject, so anything caught here is a failed write:
-    // the workflow scaffold or .docker-doctor/. Say so — a silent no-op after
-    // the user said "yes" is worse than the error.
-    const msg = error instanceof Error ? error.message : String(error);
-    console.error(
-      `\n  ${chalk.yellow("⚠")} Post-scan step failed: ${sanitizeTerminalLine(msg)}`
-    );
-
-    return false;
-  }
-};
 
 interface ScanFailure {
   file: string;
@@ -712,22 +529,31 @@ interface OutputOptions {
   failOn: FailOn;
   json?: boolean;
   score?: boolean;
+  // Null when there is nobody to ask.
+  terminal: QuestionTerminal | null;
   verbose?: boolean;
 }
 
 // CI=0 and CI=false are how a person turns the variable off.
 const CI_OFF_VALUES = new Set(["", "0", "false"]);
 
+// A dumb terminal cannot move the cursor, which the spinner and every question
+// do.
+const isDumbTerminal = (): boolean => process.env.TERM === "dumb";
+
 // A CI runner can allocate a terminal, but nobody is there to answer.
+const isCI = (): boolean => !CI_OFF_VALUES.has(process.env.CI ?? "");
+
+const isInteractive = (): boolean =>
+  process.stdout.isTTY && process.stdin.isTTY && !isDumbTerminal();
+
 const canAskQuestions = (): boolean =>
-  process.stdout.isTTY &&
-  process.stdin.isTTY &&
-  CI_OFF_VALUES.has(process.env.CI ?? "");
+  isInteractive() && !isCI() && isInForeground();
 
 const writeTerminalReport = async (
   scan: ScanOutcome,
   { label, score }: { label: string; score: number },
-  { baseline, verbose }: OutputOptions,
+  { baseline, terminal, verbose }: OutputOptions,
   exitCode: number,
   failing: readonly Diagnostic[]
 ): Promise<number> => {
@@ -762,22 +588,25 @@ const writeTerminalReport = async (
 
   let wizardOk = true;
 
-  if (canAskQuestions()) {
-    wizardOk = await runInteractiveWizard({
-      diagnostics,
-      ignoredConfig,
-      report: toJsonReport({
-        analyzedFiles: scan.analyzedFileCount,
-        baseline: baseline?.fingerprints ?? null,
+  if (terminal !== null) {
+    wizardOk = await runPostScanSteps(
+      {
         diagnostics,
-        failures,
-        label,
-        project,
-        score,
-        suppressed: scan.suppressed,
-      }),
-      rootDir,
-    });
+        ignoredConfig,
+        report: toJsonReport({
+          analyzedFiles: scan.analyzedFileCount,
+          baseline: baseline?.fingerprints ?? null,
+          diagnostics,
+          failures,
+          label,
+          project,
+          score,
+          suppressed: scan.suppressed,
+        }),
+        rootDir,
+      },
+      terminal
+    );
   }
 
   return wizardOk ? exitCode : Math.max(POST_SCAN_FAILURE_EXIT_CODE, exitCode);
@@ -983,6 +812,60 @@ const findScanTargetProblem = async (
   return null;
 };
 
+// Set once a run may ask something.
+let questionTerminal: QuestionTerminal | null = null;
+
+// A run that ends before it has something to ask never calls this, and leaves
+// what is typed to the next command.
+const takeTerminal = (hasQuestions: boolean): QuestionTerminal | null => {
+  questionTerminal =
+    hasQuestions && canAskQuestions() ? new QuestionTerminal() : null;
+
+  return questionTerminal;
+};
+
+const giveTerminalBack = async (): Promise<void> => {
+  await questionTerminal?.close();
+};
+
+const endWith = (end: () => void): void => {
+  if (questionTerminal === null) {
+    end();
+  } else {
+    void questionTerminal.leave(end);
+  }
+};
+
+// Nothing else handles SIGQUIT, so whoever waits for this run sees the signal.
+const endByQuit = (): void => {
+  if (process.stdout.isTTY && !isDumbTerminal()) {
+    process.stdout.write(SHOW_CURSOR);
+  }
+
+  process.removeAllListeners("SIGQUIT");
+  process.kill(process.pid, "SIGQUIT");
+  // The first process of a container is not ended by it.
+  process.exit(131);
+};
+
+// A signal that ends the process by itself runs no exit handler, and those
+// give the terminal its cursor back.
+const exitOnSignals = (): void => {
+  for (const [signal, exitCode] of [
+    ["SIGHUP", 129],
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ] as const) {
+    process.on(signal, () => {
+      endWith(() => process.exit(exitCode));
+    });
+  }
+
+  process.on("SIGQUIT", () => {
+    endWith(endByQuit);
+  });
+};
+
 const program = new Command();
 
 program
@@ -1055,9 +938,10 @@ program
   )
   .action(async (dir: string, options: ScanOptions) => {
     const isSilent = options.score || options.json;
+
     // The spinner and progress lines only make sense on an interactive
     // terminal in the default output mode.
-    const showProgress = process.stdout.isTTY && !isSilent;
+    const showProgress = process.stdout.isTTY && !isSilent && !isDumbTerminal();
 
     const restoreCursor = (): void => {
       if (showProgress) {
@@ -1066,14 +950,7 @@ program
     };
 
     process.on("exit", restoreCursor);
-    process.once("SIGINT", () => {
-      restoreCursor();
-      process.exit(130);
-    });
-    process.once("SIGTERM", () => {
-      restoreCursor();
-      process.exit(143);
-    });
+    exitOnSignals();
 
     const rootDir = resolveFromHere(dir);
 
@@ -1173,6 +1050,8 @@ program
         const scannedFileCount =
           project.dockerfiles.length + project.composeFiles.length;
 
+        const terminal = takeTerminal(!isSilent && scannedFileCount > 0);
+
         const engine = await runRulesEngine(
           rootDir,
           project,
@@ -1226,7 +1105,7 @@ program
             scannedFileCount,
             suppressed,
           },
-          { ...options, baseline }
+          { ...options, baseline, terminal }
         );
       } finally {
         if (spinnerInterval !== null) {
@@ -1258,6 +1137,8 @@ program
       // Set the code rather than exiting: a pending stdout write (a piped
       // --json report) must still be allowed to flush.
       process.exitCode = 1;
+    } finally {
+      await giveTerminalBack();
     }
   });
 
@@ -1304,7 +1185,9 @@ const resolveInstallAgents = async (
     return requested.filter((agent) => isSkillAgentType(agent));
   }
 
-  if (!canAskQuestions()) {
+  const terminal = takeTerminal(true);
+
+  if (terminal === null) {
     console.error(
       "Non-interactive run: pass --agent <id...> (e.g. --agent claude-code cursor)."
     );
@@ -1317,15 +1200,32 @@ const resolveInstallAgents = async (
   const choices = [...new Set([...detected, ...CURATED_INSTALL_AGENTS])];
   const detectedSet = new Set<SkillAgentType>(detected);
 
-  const picked = await askMultiSelect(
-    "Which coding agents should get the docker-doctor skill?",
-    choices.map((agent) => ({
-      label: agentDisplayName(agent),
-      selected: detectedSet.has(agent),
-    }))
-  );
+  try {
+    const picked = await askMultiSelect(
+      "Which coding agents should get the docker-doctor skill?",
+      choices.map((agent) => ({
+        label: agentDisplayName(agent),
+        selected: detectedSet.has(agent),
+      })),
+      terminal
+    );
 
-  return picked.map((i) => choices[i]);
+    return picked.map((i) => choices[i]);
+  } catch (error: unknown) {
+    if (error instanceof PromptClosedError) {
+      if (error.notice !== null) {
+        console.error(error.notice);
+      }
+
+      console.error(
+        "No answer, so nothing was installed. To install without a question, pass --agent <id...>."
+      );
+
+      return null;
+    }
+
+    throw error;
+  }
 };
 
 program
@@ -1344,6 +1244,8 @@ program
     "install into each agent's global skills directory (e.g. ~/.claude/skills) instead of the current project"
   )
   .action(async (options: { agent?: string[]; global?: boolean }) => {
+    exitOnSignals();
+
     const skills = await loadSkillInstall();
     const source = skills.getSkillSourceDirectory();
 
@@ -1357,6 +1259,7 @@ program
     }
 
     const agents = await resolveInstallAgents(options.agent);
+    await giveTerminalBack();
 
     if (agents === null) {
       process.exitCode = 1;
