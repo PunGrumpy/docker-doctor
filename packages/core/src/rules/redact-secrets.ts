@@ -307,8 +307,10 @@ const PASSWORD_COMMAND_RE =
 // one. `sshpass -p <value> ssh -p 2222 host` keeps its port.
 const PASSWORD_ARGUMENT_WORD_LIMIT = 12;
 
-// `echo 'root:<value>' | chpasswd`, also with `printf` and through `sudo`.
-const CHPASSWD_PIPE_RE = /\|[ \t]*(?:sudo[ \t]+)?chpasswd(?![\w-])/gu;
+// `echo 'root:<value>' | chpasswd`, also with `printf`, through `sudo`, and with the
+// path of the command. A slip such as `chpasswdd` shows the same password.
+const CHPASSWD_PIPE_RE =
+  /\|[ \t]*(?:sudo[ \t]+)?(?:[\w./-]{0,64}\/)?chpasswd/gu;
 
 // A value may hold a blank or a `;`, and a line break or `\n` parts one entry
 // from the next. A user name holds no colon, and no `/`, which a
@@ -854,7 +856,7 @@ const findPasswordArgument = (
   return [];
 };
 
-const moveSpans = (spans: readonly Span[], by: number): Span[] =>
+export const moveSpans = (spans: readonly Span[], by: number): Span[] =>
   spans.map(({ end, start }) => ({ end: by + end, start: by + start }));
 
 // What is left of a text without its gaps, and where each character was.
@@ -2144,9 +2146,10 @@ const findEnvInstructionSecrets = (
   return placeSpans(moveSpans(spans, joined.indexOf(written)), places);
 };
 
-// The marks in front of the text of a comment, and those of a YAML list in it.
+// The marks in front of the text of a comment, and those of a YAML list or mapping
+// in it.
 const COMMENT_MARKS_RE =
-  /^[\p{White_Space}\uFEFF]*#[#\s]*(?:[-?][ \t]+)*(?:[&!]\S*[ \t]+)?/u;
+  /^[\p{White_Space}\uFEFF]*#[#\s]*(?:[-?](?=[ \t])|[{[ \t])*(?:[&!]\S*[ \t]+)?/u;
 
 const COMMENTED_SETTING_RE =
   /^["']?(?<key>[\w.-]+)["']?[ \t]*(?<sign>=|:(?=[ \t]))[ \t]*(?<value>\S[^\n]*)$/u;
@@ -2160,11 +2163,57 @@ const isSettingSecret = (key: string, value: string): boolean => {
   return looksSecret(key) && isMaskedSecretValue(word);
 };
 
+const isMixed = (word: string): boolean =>
+  /\d/u.test(word) && /[a-z]/iu.test(word);
+
+/** The matches in the text that the caller takes for secrets. */
+export const findWords = (
+  text: string,
+  words: RegExp,
+  isFound: (word: string) => boolean
+): Span[] =>
+  findMatches(text, words).flatMap(({ 0: word, index }) =>
+    isFound(word) ? [{ end: index + word.length, start: index }] : []
+  );
+
+// A long word of letters and digits is a value, though nothing names it. The digest of
+// an image is public.
+const UNNAMED_VALUE_RE = /(?<![A-Za-z\d]|sha256:)[A-Za-z\d]{16,}/gu;
+
 interface CommentContext {
   escapeCharacter?: EscapeCharacter;
   /** In a YAML file, a quote or a sign of the shell is a part of a value. */
   isYaml?: boolean;
 }
+
+const SETTING_NAME_RE = /(?<name>[\w.-]{1,64})["']?[=:]\s*/gu;
+const NAME_END_RE = /,\s|$/gu;
+
+/**
+ * The secrets among the names of an ignore, where `{API_TOKEN: <value>` is a setting
+ * and no rule. The value can hold blanks, and a comma without a blank behind it.
+ */
+export const findSettingValues = (namesText: string): Span[] => {
+  const spans: Span[] = [];
+  let readTo = 0;
+
+  for (const { 0: lead, groups, index } of namesText.matchAll(
+    SETTING_NAME_RE
+  )) {
+    if (index >= readTo && looksSecret(groups?.name ?? "")) {
+      const start = index + lead.length;
+
+      NAME_END_RE.lastIndex = start;
+      readTo = NAME_END_RE.exec(namesText)?.index ?? namesText.length;
+      spans.push({ end: readTo, start });
+    }
+  }
+
+  return spans;
+};
+
+const IGNORE_RE = /^[\p{White_Space}\uFEFF]*#[#\s]*docker-doctor-ignore\S*/u;
+const REASON_START_RE = /\s--\s/u;
 
 /**
  * The secrets of an instruction or a setting that is commented out. The value of a
@@ -2174,6 +2223,22 @@ export const findCommentSecrets = (
   comment: string,
   { escapeCharacter = "\\", isYaml = false }: CommentContext = {}
 ): Span[] => {
+  const ignore = IGNORE_RE.exec(comment)?.[0];
+
+  if (ignore !== undefined) {
+    const names = comment.slice(ignore.length);
+    const end = REASON_START_RE.exec(names)?.index ?? names.length;
+    const reason = `#${names.slice(end + " --".length)}`;
+
+    return [
+      ...moveSpans(findSettingValues(names.slice(0, end)), ignore.length),
+      ...moveSpans(
+        findCommentSecrets(reason, { escapeCharacter, isYaml }),
+        comment.length - reason.length
+      ),
+    ];
+  }
+
   const marks = COMMENT_MARKS_RE.exec(comment)?.[0] ?? "";
   const text = comment.slice(marks.length).trimEnd();
 
@@ -2198,6 +2263,7 @@ export const findCommentSecrets = (
         escapeCharacter,
         isInstruction: false,
       }),
+      ...findWords(text, UNNAMED_VALUE_RE, isMixed),
     ],
     marks.length
   );
@@ -2205,18 +2271,6 @@ export const findCommentSecrets = (
 
 const PIECE_RE = /[^\s"'`,;()[\]{}<>=:]{4,}/gu;
 const SENTENCE_END_RE = /[.!?]$/u;
-
-const placePieces = (
-  text: string,
-  { end, start }: Span,
-  isFound: (piece: string) => boolean
-): Span[] =>
-  findMatches(text.slice(start, end), PIECE_RE).flatMap(
-    ({ 0: piece, index }) =>
-      isFound(piece)
-        ? [{ end: start + index + piece.length, start: start + index }]
-        : []
-  );
 
 /** The words of the comments that a secret outside of them holds too. */
 export const findRepeatedSecrets = (
@@ -2243,11 +2297,14 @@ export const findRepeatedSecrets = (
   }
 
   return comments.flatMap((comment) =>
-    placePieces(
-      text,
-      comment,
-      (piece) =>
-        pieces.has(piece) || pieces.has(piece.replace(SENTENCE_END_RE, ""))
+    moveSpans(
+      findWords(
+        text.slice(comment.start, comment.end),
+        PIECE_RE,
+        (piece) =>
+          pieces.has(piece) || pieces.has(piece.replace(SENTENCE_END_RE, ""))
+      ),
+      comment.start
     )
   );
 };
@@ -2400,8 +2457,8 @@ const findRunSecrets = (
 
 // The secrets of each such instruction that starts below the first of these lines. A
 // heredoc may write a Dockerfile, where such a line starts an instruction. In a
-// script, the shell joins it to the line above, so what the joined lines hide
-// stays hidden.
+// script or behind `RUN \`, the shell joins it to the line above, so what the joined
+// lines hide stays hidden.
 const findLowerEnvSecrets = (
   lines: readonly string[],
   escapeCharacter: EscapeCharacter
@@ -2528,12 +2585,10 @@ const findLineSecrets = (
           facts: facts.get(run[0] + 1),
           isInstruction,
         }),
+        ...findLowerEnvSecrets(runLines, escapeCharacter),
         ...(isInstruction
           ? []
-          : [
-              ...findLowerEnvSecrets(runLines, escapeCharacter),
-              ...findSettingLines(runLines.join("\n"), escapeCharacter),
-            ]),
+          : findSettingLines(runLines.join("\n"), escapeCharacter)),
       ],
       findRunParts(run, lines, lineStarts)
     );

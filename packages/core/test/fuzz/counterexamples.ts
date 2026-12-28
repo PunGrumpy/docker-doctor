@@ -166,4 +166,31 @@ export const COUNTEREXAMPLES: [fault: string, input: FuzzInput][] = [
     "the code frame printed an ENV without an equals sign in a comment",
     dockerfile("FROM a", `# ENV A_TOKEN ${SECRET}`),
   ],
+  [
+    "the code frame printed an ENV that a backslash joins to a RUN",
+    dockerfile("RUN \\", `ENV API_TOKEN \${A:-\${B:-${SECRET}}}b`),
+  ],
+  [
+    "the code frame printed a bare value in a comment",
+    dockerfile("ENV\\", `#${SECRET}${SECRET}`),
+  ],
+  [
+    "the code frame printed a password for a misspelled chpasswd",
+    dockerfile("FROM a", `RUN echo "root:${SECRET}" | chpasswdd`),
+  ],
+  [
+    "the code frame printed a password for the path of chpasswd",
+    dockerfile("FROM a", `RUN echo "root:${SECRET}" | /usr/sbin/chpasswd`),
+  ],
+  [
+    "a warning printed a setting in an ignore comment",
+    compose(`# docker-doctor-ignore-file {API_TOKEN: two ${SECRET}`),
+  ],
+  [
+    "the code frame printed a setting in the reason of an ignore",
+    dockerfile(
+      `# docker-doctor-ignore no-root-user -- API_TOKEN: two ${SECRET}`,
+      "FROM a"
+    ),
+  ],
 ];

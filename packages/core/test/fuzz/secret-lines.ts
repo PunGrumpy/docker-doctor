@@ -184,6 +184,8 @@ const DOCKERFILE_LINES: readonly Named<string>[] = [
   ["run-pair-bare", String.raw`RUN DSN=Pwd=·\;: make`],
   ["run-flag-colon", "RUN app --password: ·"],
   ["run-go-address", 'RUN DSN="app:·@tcp(db:3306)/app" make'],
+  ["run-joined-env", "RUN \\\nENV API_TOKEN two ·"],
+  ["run-joined-label", 'RUN a \\\nLABEL api.token="two ·"'],
   ["cmd-pair", 'CMD ["app", "--dsn=Server=db;Pwd=two ·;"]'],
   ["heredoc-pair", 'RUN <<EOF\nexport DSN="Server=db;Pwd=two ·;"\nEOF'],
   ["heredoc-list", "COPY <<EOF /a\npassword:\n  - ·\nEOF"],
@@ -197,6 +199,8 @@ const DOCKERFILE_LINES: readonly Named<string>[] = [
   ["comment-setting", "## API_TOKEN: two ·"],
   ["comment-item", "# - API_TOKEN=two ·"],
   ["comment-pair", "# DSN=Server=db;Pwd=two ·;"],
+  ["ignore-setting", "# docker-doctor-ignore {API_TOKEN: two ·, A: b}"],
+  ["ignore-reason", "# docker-doctor-ignore no-root-user -- API_TOKEN: two ·"],
   ["comment-repeats", "# not ·.\nENV API_TOKEN=·"],
 ];
 

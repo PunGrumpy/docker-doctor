@@ -7,7 +7,6 @@ import { readComposeText } from "../parsers/variable-value";
 import type { AliasTargets } from "../parsers/yaml-to-js";
 import { findAliasTargets, nodesOf, resolveNode } from "../parsers/yaml-to-js";
 import { isComment, readTokens } from "../parsers/yaml-tokens";
-import { findMatches } from "../text";
 import type { Span } from "./redact-secrets";
 import {
   findArgumentSecrets,
@@ -18,10 +17,12 @@ import {
   findRepeatedSecrets,
   findSpacedSecrets,
   findTextSecrets,
+  findWords,
   hideSpans,
   inOrder,
   looksSecret,
   maskLines,
+  moveSpans,
 } from "./redact-secrets";
 import { hasLiteralText, isMaskedSecretValue } from "./secret-keywords";
 import { findSecretsInValue } from "./variable-secrets";
@@ -659,11 +660,9 @@ const findValuesBeside = (text: string, { end, start }: Span): Span[] => {
   const line = text.slice(text.lastIndexOf("\n", start - 1) + 1, start);
 
   return line.split(WORD_BREAK_RE).some(looksSecret)
-    ? findMatches(text.slice(start, end), LONG_WORD_RE).flatMap(
-        ({ 0: word, index }) =>
-          looksRandom(word)
-            ? [{ end: start + index + word.length, start: start + index }]
-            : []
+    ? moveSpans(
+        findWords(text.slice(start, end), LONG_WORD_RE, looksRandom),
+        start
       )
     : [];
 };

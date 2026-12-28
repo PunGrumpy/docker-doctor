@@ -1,7 +1,9 @@
 import { splitNames } from "../parsers/ignore-comment";
 import { findRuleByName } from "../rules/index";
 import {
+  findCommentSecrets,
   findSecretsAcross,
+  findSettingValues,
   findTextSecrets,
   maskSpans,
 } from "../rules/redact-secrets";
@@ -44,6 +46,18 @@ const findSecrets = (text: string): Span[] => [
     : findSecretsAcross(text, HIDDEN_CHARS_RE)),
 ];
 
+const findReasonSecrets = (reason: string): Span[] => {
+  const start = "# ".length;
+
+  return [
+    ...findSecrets(reason),
+    ...findCommentSecrets(`# ${reason}`).map((secret) => ({
+      end: secret.end - start,
+      start: secret.start - start,
+    })),
+  ];
+};
+
 const capName = (name: string): string =>
   name.length > MAX_UNKNOWN_NAME_LENGTH
     ? `${name.slice(0, MAX_UNKNOWN_NAME_LENGTH)}…`
@@ -57,6 +71,7 @@ const describeUnknownNames = (namesText: string): string => {
 
   const secrets = [
     ...findSecrets(namesText),
+    ...findSettingValues(namesText),
     ...(spaced === namesText ? [] : findSecrets(spaced)),
   ];
 
@@ -216,7 +231,7 @@ export const applyIgnores = <T extends Diagnostic>(
         reason:
           match.reason === null
             ? null
-            : maskSpans(match.reason, findSecrets(match.reason)),
+            : maskSpans(match.reason, findReasonSecrets(match.reason)),
       });
     }
   }
