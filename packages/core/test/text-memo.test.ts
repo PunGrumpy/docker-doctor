@@ -40,6 +40,18 @@ describe("what was made for a text before", () => {
     expect(calls).toEqual(["abcdef", "ghijkl", "abcdef"]);
   });
 
+  test("is kept again after it was let go", () => {
+    const memo = new TextMemo<number>(10);
+    const { calls, make } = countCalls();
+
+    memo.get("abcdef", make);
+    memo.get("ghijkl", make);
+    memo.get("mn", make);
+    memo.get("ghijkl", make);
+
+    expect(calls).toEqual(["abcdef", "ghijkl", "mn"]);
+  });
+
   test("is kept up to the limit", () => {
     const memo = new TextMemo<number>(10);
     const { calls, make } = countCalls();
@@ -65,9 +77,15 @@ describe("the mark behind a hidden text", () => {
     expect(markHidden("***", "one text")).toContain(MARK_SIGN);
   });
 
-  test("differs for each text, also when more texts came than are kept", () => {
-    const marks = texts.map((text) => markHidden("***", text));
+  // Other tests have taken numbers before, so a count that starts over gives none
+  // twice here. It gives a smaller one.
+  test("counts on for each text, also when more texts came than are kept", () => {
+    const numbers = texts.map((text) =>
+      Number(markHidden("***", text).split(MARK_SIGN)[1])
+    );
 
-    expect(new Set(marks).size).toBe(texts.length);
+    const steps = numbers.slice(1).map((number, at) => number - numbers[at]);
+
+    expect(steps.every((step) => step > 0)).toBe(true);
   });
 });
