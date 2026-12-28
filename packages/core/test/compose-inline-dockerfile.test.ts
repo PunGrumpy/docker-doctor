@@ -10,7 +10,10 @@ import { parseDockerfileDirectives } from "../src/parsers/dockerfile-directives"
 import { parseDockerfile } from "../src/parsers/dockerfile-parser";
 import { allDockerfileRules } from "../src/rules/index";
 import { applyIgnores } from "../src/runners/apply-ignores";
-import { runComposeFiles } from "../src/runners/compose-runner";
+import {
+  runComposeFiles,
+  runComposeRules,
+} from "../src/runners/compose-runner";
 import { runDockerfileRules } from "../src/runners/dockerfile-runner";
 import { fingerprintDiagnostics } from "../src/runners/fingerprint";
 import type { Diagnostic, RuleSeverity } from "../src/types/index";
@@ -126,6 +129,20 @@ describe.each(DOCKERFILES)("dockerfile_inline with %s", (_, text) => {
 
 describe("the rules of dockerfile_inline", () => {
   const text = "FROM alpine:3.21\nUSER root";
+
+  test("run on a file that is judged alone", () => {
+    const yaml = service("FROM node:latest");
+
+    const inline = runComposeRules(
+      readComposeFile(yaml, FILE).document,
+      FILE,
+      undefined,
+      undefined,
+      createComposeLocator(yaml)
+    ).filter(({ rule }) => rule === "docker-doctor/pin-image-version");
+
+    expect(inline.map(({ line }) => line)).toEqual([5]);
+  });
 
   test("take their severity from the config", () => {
     const rule = "docker-doctor/no-root-user";
@@ -605,6 +622,19 @@ describe("ignore comments and dockerfile_inline", () => {
     expect(live(covered + other)).toMatchObject({
       live: ["no-root-user:12"],
       suppressed: ["no-root-user:7"],
+    });
+  });
+
+  test("a comment for the whole of a quoted text covers it", () => {
+    const quoted = `services:
+  web:
+    build:
+      dockerfile_inline: "# docker-doctor-ignore-file no-root-user\\nFROM a:1\\nUSER 0"
+`;
+
+    expect(live(quoted)).toMatchObject({
+      live: [],
+      suppressed: ["no-root-user:4"],
     });
   });
 

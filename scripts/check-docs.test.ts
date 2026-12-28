@@ -58,6 +58,77 @@ describe("an honest edit", () => {
   );
 });
 
+const ACTION_GUIDE = "apps/web/content/docs/guides/github-actions.mdx";
+
+test.each([
+  "",
+  "-",
+  "—",
+  "An empty string.",
+  "`empty`",
+  "n/a",
+  "no default",
+  "None",
+  "not set",
+  "null",
+  "`undefined`",
+  "unset",
+])("the Action guide may say %j for an input with no default", async (cell) => {
+  const inputWithDefault = (now: string): DocsEdit => ({
+    file: ACTION_GUIDE,
+    name: "defaults",
+    now,
+    was: "| `comment` | `true` |",
+  });
+
+  // `config` has no default and `comment` has one.
+  expect(
+    await problemsAfter({
+      file: ACTION_GUIDE,
+      name: "defaults",
+      now: `| \`config\` | ${cell} |`,
+      was: "| `config` | — |",
+    })
+  ).toEqual([]);
+
+  expect(
+    await problemsAfter(inputWithDefault(`| \`comment\` | ${cell} |`))
+  ).toHaveLength(1);
+});
+
+test("a link to the start of the docs is followed", async () => {
+  const problems = await problemsAfter({
+    file: "README.md",
+    name: "links",
+    now: "[Start](https://docker-doctor.vercel.app/docs) and [none](https://docker-doctor.vercel.app/docsify)",
+    others: [
+      {
+        file: "apps/web/content/docs/index.mdx",
+        isWholePage: true,
+        now: "# Docs",
+      },
+    ],
+  });
+
+  expect(problems).toEqual(["README.md:6: the site has no page /docsify"]);
+});
+
+test.each(["npx -p", "npx --package", "bunx --package"])(
+  "a command behind %s is checked",
+  async (runner) => {
+    const command = `${runner} typescript docker-doctor .`;
+
+    const problems = await problemsAfter({
+      file: "README.md",
+      name: "commands",
+      now: `\`\`\`bash\n${command}\n${command} --no-such-flag\n\`\`\``,
+    });
+
+    expect(problems).toHaveLength(1);
+    expect(problems[0]).toContain("--no-such-flag");
+  }
+);
+
 describe("a wrong fact", () => {
   test.each(WRONG_EDITS.map((edit) => [edit.name, edit] as const))(
     "turns red: %s",
@@ -112,6 +183,12 @@ describe("a wrong fact", () => {
       "6",
     ]);
   });
+});
+
+test("the exit code of each signal that ends a scan is known", () => {
+  expect([...new Set(SCAN_EXIT_CODES)].toSorted((a, b) => a - b)).toEqual([
+    0, 1, 2, 129, 130, 131, 143,
+  ]);
 });
 
 test("more than one scan gives the exit code of an incomplete one", () => {
@@ -178,6 +255,29 @@ test("the anchor of a heading is the one of the site", () => {
     "-closed-open",
     "less-than",
   ]);
+});
+
+const anchorsOf = (text: string): string[] => [
+  ...parseDoc({ file: "page.mdx", text }).anchors,
+];
+
+test("a line under a text makes it a heading, but not in front matter", () => {
+  const always = anchorsOf("");
+
+  expect(anchorsOf("Out of scope\n===")).toEqual([...always, "out-of-scope"]);
+  expect(anchorsOf("Out of scope\n---")).toEqual([...always, "out-of-scope"]);
+  expect(anchorsOf("---\ntitle: Start\n---\n\nText")).toEqual(always);
+});
+
+test("a config that cannot be read is reported at the line that breaks it", async () => {
+  const problems = await problemsAfter({
+    file: "README.md",
+    name: "configs",
+    now: "```yaml\n# yaml-language-server: $schema=https://docker-doctor.vercel.app/schema.json\nrules:\n  a: 1\n  b: }\n```",
+  });
+
+  expect(problems).toHaveLength(1);
+  expect(problems[0]).toStartWith("README.md:10: ");
 });
 
 test("a link reads neither a folder nor a file outside the repository", async () => {

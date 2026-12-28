@@ -61,6 +61,16 @@ describe("pin-image-version with a global build argument default", () => {
     expect(checkPin(`ARG TAG="latest"\nFROM node:\${TAG}\n`)).toHaveLength(1);
   });
 
+  test.each([
+    ["behind double quotes", `ARG NOTE="x' y" BASE=node`],
+    ["in front of a quoted text", `ARG BASE=node\nARG NOTE="x BASE=python"`],
+    ["in front of an escaped blank", `ARG BASE=node\nARG NOTE=x\\ BASE=python`],
+  ])("reads the default %s", (_name, declarations) => {
+    const [diagnostic] = checkPin(`${declarations}\nFROM $BASE\n`);
+
+    expect(diagnostic?.message).toContain("resolves to 'node' by default");
+  });
+
   test("accepts an earlier stage chosen through a default", () => {
     expect(
       checkPin(

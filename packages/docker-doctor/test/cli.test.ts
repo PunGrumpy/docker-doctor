@@ -444,6 +444,28 @@ describe("--baseline", () => {
     });
   });
 
+  test("does not warn when every saved finding of a Compose file was fixed", async () => {
+    await withBaselineProject(async ({ baseline, project }) => {
+      const composeFile = path.join(project, "compose.yaml");
+      fs.rmSync(path.join(project, "Dockerfile"));
+      fs.writeFileSync(composeFile, "services:\n  web:\n    image: nginx\n");
+
+      const saved = await runCli([project, "--json"]);
+      fs.writeFileSync(baseline, saved.stdout);
+      fs.writeFileSync(composeFile, "services: {}\n");
+
+      const { stderr, stdout } = await runCli([
+        project,
+        "--json",
+        "--baseline",
+        baseline,
+      ]);
+
+      expect(parseReport(stdout).baseline?.resolved).toBeGreaterThan(0);
+      expect(stderr).not.toContain("no finding matches");
+    });
+  });
+
   test("does not warn when the only saved finding was fixed and another appeared in the same file", async () => {
     await withBaselineProject(async ({ baseline, project, write }) => {
       write(BASELINE_DOCKERFILE.replace("COPY . .", "RUN cd /app && make"));
@@ -634,6 +656,36 @@ describe("--baseline", () => {
       expect(broken.stderr).toContain("is not a docker-doctor JSON report");
       expect(missing.exitCode).toBe(1);
       expect(missing.stderr).toContain("Cannot read the --baseline report");
+    });
+  });
+
+  test.each([
+    ["of an old schema whose findings have a fingerprint", 7, 0],
+    ["with one finding that lost its fingerprint", 8, 1],
+  ])("refuses a report %s", async (_name, schemaVersion, lost) => {
+    await withBaselineProject(async ({ baseline, project }) => {
+      const saved = parseReport(fs.readFileSync(baseline, "utf-8"));
+
+      const diagnostics = saved.diagnostics.map(
+        ({ fingerprint, ...finding }, index) =>
+          index < lost ? finding : { ...finding, fingerprint }
+      );
+
+      fs.writeFileSync(
+        baseline,
+        JSON.stringify({ ...saved, diagnostics, schemaVersion })
+      );
+
+      const { exitCode, stderr } = await runCli([
+        project,
+        "--json",
+        "--baseline",
+        baseline,
+      ]);
+
+      expect(diagnostics.length).toBeGreaterThan(1);
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain("have no fingerprints");
     });
   });
 });
@@ -2078,6 +2130,28 @@ describe("TypeScript config in a CommonJS package", () => {
     }
   );
 
+  test("names the new file when the package.json is in a folder above", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "dd-cjs-above-"));
+    const app = path.join(root, "services", "app");
+
+    try {
+      fs.mkdirSync(app, { recursive: true });
+      fs.writeFileSync(path.join(root, "package.json"), COMMONJS_PACKAGE);
+      fs.writeFileSync(path.join(app, "Dockerfile"), "FROM alpine:3.20\n");
+      fs.writeFileSync(
+        path.join(app, "docker-doctor.config.js"),
+        `export default ${RULES_OFF};`
+      );
+
+      const { exitCode, stderr } = await runCli([app, "--json"]);
+
+      expect(exitCode).toBe(1);
+      expect(stderr).toContain("Rename it to docker-doctor.config.mjs");
+    } finally {
+      fs.rmSync(root, { force: true, recursive: true });
+    }
+  });
+
   test("gives no CommonJS hint for a typo in an ES module config", async () => {
     const { exitCode, stderr } = await scanWithConfig(
       "dd-esm-typo-",
@@ -2610,6 +2684,7 @@ describe("install", () => {
 
       expect(exitCode).toBe(1);
       expect(stderr).toContain("Claude Code: ");
+      expect(stderr).toMatch(/\b(?:EEXIST|ENOTDIR)\b/u);
       expect(stdout).toBe("");
     } finally {
       cleanup();

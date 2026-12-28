@@ -869,6 +869,20 @@ describe("keys that answer nothing", () => {
     expect(fake.screen()).toBe(before);
   });
 
+  test.each(
+    [`${ESCAPE}[D`, `${ESCAPE}[C`, BACKSPACE].flatMap((key) =>
+      [openMenu, openAgents].map((open) => [key, open] as const)
+    )
+  )("%j has no meaning in the list of %p and no notice", async (key, open) => {
+    const { answer, fake } = await open();
+    const before = fake.screen();
+
+    await fake.hit(key, key);
+
+    expect(answer.value).toBe(NOT_YET);
+    expect(fake.screen()).toBe(before);
+  });
+
   test.each(KEYS)(
     "%j before a question is not a key too early",
     async (key) => {
@@ -1531,6 +1545,15 @@ describe("drawing", () => {
 
     expect(count(screen, "Launch claude")).toBe(1);
     expect(screen).toEndWith("› No");
+  });
+
+  test("a letter that takes two columns counts as two", async () => {
+    const { fake, terminal } = await start({ columns: 20 });
+    // The first letter that a terminal draws two columns wide.
+    follow(askSelect("Next?", ["\u1100".repeat(9), "Skip"], terminal));
+    await fake.readAll();
+
+    expect(fake.screen()).toBe(`  ✔ Next?\n❯ ${"\u1100".repeat(7)}…\n  Skip`);
   });
 
   test("options and notices wider than the terminal do not wrap", async () => {

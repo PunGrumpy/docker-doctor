@@ -280,7 +280,7 @@ const createReader = (
       }
 
       onWarning?.(
-        `Skipped a dockerfile_inline of ${file}, which cannot be read: ${error.message}`
+        `Skipped a dockerfile_inline of ${file}, which cannot be read, counting its lines from 1: ${error.message}`
       );
 
       return null;
@@ -370,7 +370,7 @@ export const checkInlineDockerfiles = (
     const shift = place && inlineLineShift(text, place);
 
     // The rules quote the lines of other instructions, so they read the lines
-    // of the Compose file.
+    // of the Compose file, or quote none when only the key has a known line.
     const placed = upToTarget(instructions, build.target).map((inst) => ({
       ...inst,
       line: inst.line + (shift ?? 0),
@@ -384,6 +384,7 @@ export const checkInlineDockerfiles = (
           syntax: syntax && { ...syntax, line: syntax.line + (shift ?? 0) },
         },
         file: dockerfilePath ?? file,
+        hidesLines: shift === undefined,
         instructions: placed,
         projectFiles:
           dockerfilePath === undefined ? undefined : settings.projectFiles,

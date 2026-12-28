@@ -41,6 +41,18 @@ const SCORE_BOX = /\/ 100/u;
 const ESCAPE = String.fromCodePoint(0x1b);
 const COLOR_SEQUENCE = new RegExp(`${ESCAPE}\\[[\\d;]*m`, "u");
 
+const SCORE_BOX_LINES = 4;
+
+// The lines of the last score box in the output.
+const scoreBoxOf = (output: string): string[] => {
+  const lines = output.split("\r\n");
+  const first = lines.findLastIndex((line) => SCORE_BOX.test(line));
+
+  return lines
+    .slice(first, first + SCORE_BOX_LINES)
+    .map((line) => line.slice(line.lastIndexOf("\r") + 1));
+};
+
 const decoder = new TextDecoder();
 
 // Each key is sent on its own, once its text shows and the terminal has
@@ -1596,6 +1608,27 @@ describe("a rough hand at the questions", () => {
         exitCode: code,
         newFiles: [],
       });
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  test(
+    "the score animation ends on the box that a still report shows",
+    async () => {
+      const steps = [{ keys: ["\u0004"], when: WORKFLOW_PROMPT }];
+      const still = await runInTempProject(["."], steps);
+
+      const moving = await runInTempProject(["."], steps, {
+        // `bun test` sets NODE_ENV, and "test" turns the animation off.
+        NODE_ENV: "",
+        NO_ANIMATION: "",
+      });
+
+      const box = scoreBoxOf(still.output);
+
+      expect(box).toHaveLength(SCORE_BOX_LINES);
+      expect(moving.output.split("/ 100").length).toBeGreaterThan(2);
+      expect(scoreBoxOf(moving.output)).toEqual(box);
     },
     TEST_TIMEOUT_MS
   );

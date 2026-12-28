@@ -28,6 +28,7 @@ describe("a word of an ENV or ARG", () => {
     [`ONBUILD ENV "DB_PASSWORD"=${SECRET}`, "DB_PASSWORD"],
     [`ENV JAVA_OPTS="-Ddb.password=${SECRET} -Xmx1g"`, "-Ddb.password"],
     [`ENV JAVA_OPTS=-Ddb.password=${SECRET}`, "-Ddb.password"],
+    [`ENV JAVA_OPTS="-Ddb.password=none;${SECRET}"`, "-Ddb.password"],
     [`ENV PGCONN="password=${SECRET} host=db"`, "password"],
     [`ENV REDIS_OPTS="--auth=${SECRET}"`, "--auth"],
     [`ENV PGCONN='password=${SECRET} host=db'`, "password"],
@@ -42,6 +43,13 @@ describe("a word of an ENV or ARG", () => {
     expect(messages[0]).toContain(`'${key}'`);
     expect(messages[0]).not.toContain(SECRET);
     expect(redactSecretLines([line])[0]).not.toContain(SECRET);
+  });
+
+  test("a secret that holds a pair of its own is one finding", () => {
+    const messages = messagesOf(`ENV DB_PASSWORD="host=db password=${SECRET}"`);
+
+    expect(messages).toHaveLength(1);
+    expect(messages[0]).toContain("'DB_PASSWORD'");
   });
 
   test.each([

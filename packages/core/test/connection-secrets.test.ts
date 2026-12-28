@@ -229,6 +229,15 @@ test.each(["hunter2", '"hunter2"'])(
   }
 );
 
+// `TOKEN` is the place of a token in a help text.
+test("a token in capitals is a secret", () => {
+  const token = "QWERTZUIOPAS";
+  const text = DOCKERFILE.write(`https://hooks.example.test/?token=${token}`);
+
+  expect(DOCKERFILE.report(text)).toHaveLength(1);
+  expect(DOCKERFILE.show(text)).not.toContain(token);
+});
+
 test("the name of a file that holds a connection string is no secret", () => {
   expect(
     COMPOSE.report(

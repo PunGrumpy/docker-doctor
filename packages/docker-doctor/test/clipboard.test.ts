@@ -64,6 +64,12 @@ describe.skipIf(process.platform !== "linux")("copyToClipboard", () => {
     expect(await copyToClipboard("fix it")).toBe(false);
   });
 
+  test("a tool that reads the text and then fails is a failed copy", async () => {
+    installTool("wl-copy", "/bin/cat > /dev/null; exit 1");
+
+    expect(await copyToClipboard("fix it")).toBe(false);
+  });
+
   const copyUnderNode = () => {
     const result = spawnSync(NODE, ["--input-type=module", "--eval", DRIVER], {
       encoding: "utf-8",
