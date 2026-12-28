@@ -225,9 +225,15 @@ const getHeaderTexts = (node: ReactNode): string[] => {
     return [];
   }
 
-  return node.type === TableHeaderCell
+  return node.type === TableHeaderCell || node.type === "th"
     ? [getNodeText(node.props.children).trim()].filter(hasText)
     : getHeaderTexts(node.props.children);
+};
+
+const getTableLabel = (children: ReactNode): string => {
+  const headers = getHeaderTexts(children);
+
+  return headers.length > 0 ? `Table: ${headers.join(", ")}` : "Table";
 };
 
 export const Table = ({
@@ -237,7 +243,7 @@ export const Table = ({
 }: ComponentProps<"table">) => (
   <ScrollBox
     className="bg-card shadow-custom my-5 rounded-xl"
-    label={`Table: ${getHeaderTexts(children).join(", ")}`}
+    label={getTableLabel(children)}
   >
     <table className={cn("w-full text-sm", className)} {...props}>
       {children}
