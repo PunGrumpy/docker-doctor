@@ -1,10 +1,11 @@
 import type { DockerfileInstruction } from "../types/index";
-import type { BuildOptions } from "./build-scope";
-import { readGlobalScope } from "./build-scope";
-import { parseFromArgs, resolveFromVariables } from "./image-ref";
+import {
+  collectGlobalArgDefaults,
+  parseFromArgs,
+  resolveFromVariables,
+} from "./image-ref";
 
 export interface BuildStage {
-  /** The base with the value of each variable that the file settles. */
   base: string;
   from: DockerfileInstruction;
   /** What stands between the FROM of the stage and the next one. */
@@ -16,33 +17,37 @@ export interface BuildStage {
 
 /** The stages of a Dockerfile. A fragment with no FROM has none. */
 export const collectStages = (
-  instructions: readonly DockerfileInstruction[],
-  options: BuildOptions = {}
+  instructions: DockerfileInstruction[]
 ): BuildStage[] => {
   const stages: BuildStage[] = [];
-  const globalScope = readGlobalScope(instructions, options);
-  // BuildKit takes the nearest stage above that has the name (`addState` in
-  // frontend/dockerfile/dockerfile2llb/convert.go).
-  const indexByName = new Map<string, number>();
+  const argDefaults = collectGlobalArgDefaults(instructions);
+  // Where each name was first declared. A later stage with the same name
+  // does not take it over.
+  const firstIndexByName = new Map<string, number>();
 
   for (const inst of instructions) {
     if (inst.instruction === "FROM") {
-      const { base: written, stage } = parseFromArgs(inst.args);
+      const { base, stage } = parseFromArgs(inst.args);
 
-      const base = resolveFromVariables(
-        written ?? "",
-        globalScope,
-        options.escapeCharacter
-      );
+      const baseKey = resolveFromVariables(
+        base ?? "",
+        argDefaults
+      ).toLowerCase();
 
       const name = stage?.toLowerCase() ?? null;
-      const parent = indexByName.get(base.toLowerCase()) ?? -1;
+      const parent = firstIndexByName.get(baseKey) ?? -1;
 
-      if (name !== null) {
-        indexByName.set(name, stages.length);
+      if (name !== null && !firstIndexByName.has(name)) {
+        firstIndexByName.set(name, stages.length);
       }
 
-      stages.push({ base, from: inst, instructions: [], name, parent });
+      stages.push({
+        base: baseKey,
+        from: inst,
+        instructions: [],
+        name,
+        parent,
+      });
     } else {
       stages.at(-1)?.instructions.push(inst);
     }

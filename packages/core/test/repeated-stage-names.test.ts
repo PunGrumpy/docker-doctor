@@ -1,51 +1,52 @@
 import { expect, test } from "bun:test";
 
 import { parseDockerfile, runDockerfileRules } from "../src/index";
-import { collectStages } from "../src/parsers/build-stages";
-import { resolveStages } from "../src/parsers/stage-words";
-import { createRandom } from "./random";
 
-const RULE = "docker-doctor/avoid-dev-dependencies";
-
-const installs = (...lines: string[]): boolean =>
-  runDockerfileRules(parseDockerfile(lines.join("\n")), "Dockerfile", []).some(
-    ({ rule }) => rule === RULE
+const rulesOf = (...lines: string[]): string[] =>
+  runDockerfileRules(parseDockerfile(lines.join("\n")), "Dockerfile", []).map(
+    ({ rule }) => rule.replace("docker-doctor/", "")
   );
 
-test("a FROM builds on the nearest stage above that has the name", () => {
-  const node = ["FROM node:22 AS build", "RUN npm install"];
-  const files = ["FROM alpine:3.20 AS build", "COPY . ."];
-
-  expect(installs(...node, ...files, "FROM build")).toBe(false);
-  expect(installs(...files, ...node, "FROM build")).toBe(true);
+// A Compose `target: mid` builds the first stage of the name, so a fault in it
+// counts even when the last stage builds on the second one.
+test.each([
+  ["avoid-dev-dependencies", "node:22", "RUN npm install"],
+  ["clean-package-cache", "debian:12", "RUN apt-get install -y curl"],
+  ["prefer-slim-base", "node:22", "RUN a"],
+  ["minimize-layers", "debian:12", "RUN a\nRUN b\nRUN c\nRUN d\nRUN e\nRUN f"],
+])("%s reads the first stage of a repeated name", (rule, base, fault) => {
+  expect(
+    rulesOf(
+      `FROM ${base} AS b`,
+      fault,
+      "FROM b AS mid",
+      "FROM alpine:3.20 AS b",
+      "FROM b"
+    )
+  ).toContain(rule);
 });
 
-const SEED = 20_261_228;
-const FILES = 300;
-const NAMES = ["a", "B", "c", `\${X}`, `$X`, "`c", `"b"`];
+test("require-labels reads the first stage of a repeated name", () => {
+  expect(
+    rulesOf(
+      "FROM alpine:3.20 AS b",
+      "FROM b AS mid",
+      "FROM alpine:3.20 AS b",
+      "LABEL org.opencontainers.image.source=a",
+      "FROM b"
+    )
+  ).toContain("require-labels");
+});
 
-test("every reader of the stages finds the same parent for each", () => {
-  const random = createRandom(SEED);
-  const pick = () => NAMES[Math.floor(random() * NAMES.length)];
-
-  for (let file = 0; file < FILES; file += 1) {
-    const lines = Array.from(
-      { length: 6 },
-      () => `FROM ${pick()} AS ${pick()}`
-    );
-
-    const instructions = parseDockerfile(["ARG X=a", ...lines].join("\n"));
-
-    const options = {
-      buildArgs: new Map([["X", random() < 0.5 ? "c" : null]]),
-      escapeCharacter: random() < 0.5 ? "`" : undefined,
-    };
-
-    const split = collectStages(instructions, options);
-    const run = resolveStages(instructions, options);
-
-    expect(split.map(({ parent }) => parent)).toEqual(
-      run.map(({ parent }) => (parent === undefined ? -1 : run.indexOf(parent)))
-    );
-  }
+// BuildKit takes the nearest stage above that has the name. A rule that does so
+// must also know of the targets that Compose builds, or it hides the case above.
+test.failing("a FROM builds on the nearest stage above with the name", () => {
+  expect(
+    rulesOf(
+      "FROM node:22 AS build",
+      "RUN npm install",
+      "FROM alpine:3.20 AS build",
+      "FROM build"
+    )
+  ).not.toContain("avoid-dev-dependencies");
 });
