@@ -1,22 +1,23 @@
+import { readWholeNumber } from "./arguments";
 import { createRandom } from "./random";
 import { SEARCHES } from "./searches";
 
 // Usage: bun test/fuzz/search.ts <name> [seed] [inputs]
 // Each kind of fault is printed once, with the index that gives it again.
-const [name = "", seed = "1", inputs = "10000"] = process.argv.slice(2);
+const [name = "", seedText = "1", inputsText = "10000"] = process.argv.slice(2);
 const search = new Map(Object.entries(SEARCHES)).get(name);
 
 if (search === undefined) {
   throw new Error(`Name one of ${Object.keys(SEARCHES).join(", ")}`);
 }
 
+const seed = readWholeNumber(seedText);
+const inputs = readWholeNumber(inputsText);
 const start = performance.now();
 const faults = new Map<string, number>();
 
-for (let index = 0; index < Number(inputs); index += 1) {
-  for (const { detail, signature } of search(
-    createRandom(Number(seed), index)
-  )) {
+for (let index = 0; index < inputs; index += 1) {
+  for (const { detail, signature } of search(createRandom(seed, index))) {
     if (!faults.has(signature)) {
       console.log(`${signature}, seed ${seed}, index ${index}\n${detail}`);
     }

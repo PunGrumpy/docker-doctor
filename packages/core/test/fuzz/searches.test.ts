@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import path from "node:path";
 
 import { createRandom } from "./random";
 import { checkRewrites } from "./relations";
@@ -41,6 +42,22 @@ describe("a file that says the same gives the same findings", () => {
     ).toEqual([]);
   });
 
+  // An alias that the search adds must not be a name the file uses already.
+  test("a stage builds on an image with the name of an added alias", () => {
+    expect(
+      checkRewrites({
+        content: [
+          "FROM base AS build",
+          "RUN apt-get update && apt-get install -y curl",
+          "FROM zz-build",
+          "COPY --from=zz-unused /a /a",
+          "RUN --mount=from=zz-0,target=/b npm install",
+        ].join("\n"),
+        kind: "dockerfile",
+      })
+    ).toEqual([]);
+  });
+
   // order-layers does not split a quoted script at its `||`, so it reads the
   // second command as packages of the first.
   test.failing("an install of the project with a fallback in sh -c", () => {
@@ -57,3 +74,21 @@ describe("a file that says the same gives the same findings", () => {
     ).toEqual([]);
   });
 });
+
+const SEARCH = path.join(import.meta.dirname, "search.ts");
+
+test.each([["10_000"], ["-5"], ["1.5"], ["ten"], [""]])(
+  "the search refuses %j as a number of inputs",
+  (inputs) => {
+    const { exitCode, stderr } = Bun.spawnSync([
+      process.execPath,
+      SEARCH,
+      "dockerfile-rewrites",
+      "1",
+      inputs,
+    ]);
+
+    expect(exitCode).not.toBe(0);
+    expect(stderr.toString()).toContain("is not a whole number");
+  }
+);

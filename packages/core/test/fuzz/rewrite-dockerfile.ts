@@ -358,9 +358,15 @@ const readStages = (source: Source): OpenStage[] | null => {
       });
 
       const last = stages.at(-1);
+      const name = from.stage?.toLowerCase();
 
-      if (from.stage !== undefined && last !== undefined) {
-        byName.set(from.stage.toLowerCase(), last);
+      // The rules do not agree on the stage that a repeated name stands for.
+      if (name !== undefined && byName.has(name)) {
+        return null;
+      }
+
+      if (name !== undefined && last !== undefined) {
+        byName.set(name, last);
       }
     } else if (stages.length > 0) {
       if (statement.inst.instruction === "ONBUILD" || usesVariable(statement)) {
@@ -461,13 +467,26 @@ const baseInArgument: Rewrite["write"] = (source) => {
 
 const FROM_VALUE = /(?<=(?:--|,)from=)[\w.-]+(?=[,\s]|$)/giu;
 
+// The start of a name that nothing in the file has.
+const unusedPrefix = ({ lines }: Source): string => {
+  const text = lines.join("\n").toLowerCase();
+  let prefix = "zz-";
+
+  while (text.includes(prefix)) {
+    prefix = `z${prefix}`;
+  }
+
+  return prefix;
+};
+
 // Every stage under a new name, where each reference to it is one that this
 // file can read.
 const renameStages: Rewrite["write"] = (source) => {
   const names = new Set(stageNames(source));
+  const prefix = unusedPrefix(source);
 
   const newName = (name: string): string =>
-    names.has(name.toLowerCase()) ? `zz-${name}` : name;
+    names.has(name.toLowerCase()) ? `${prefix}${name}` : name;
 
   const isReadable = source.statements.every(
     (statement) =>
@@ -484,7 +503,8 @@ const renameStages: Rewrite["write"] = (source) => {
             writeFrom({
               ...from,
               base: newName(from.base),
-              stage: from.stage === undefined ? undefined : `zz-${from.stage}`,
+              stage:
+                from.stage === undefined ? undefined : `${prefix}${from.stage}`,
             }),
           ];
         }
@@ -506,7 +526,7 @@ const addUnusedStage: Rewrite["write"] = (source) => {
     : source.lines.toSpliced(
         at - 1,
         0,
-        "FROM alpine:3.20 AS zz-unused",
+        `FROM alpine:3.20 AS ${unusedPrefix(source)}unused`,
         "USER root",
         "LABEL a=b",
         "HEALTHCHECK CMD true",
@@ -565,7 +585,6 @@ export const DOCKERFILE_REWRITES: readonly Rewrite[] = [
     name: "flatten",
     only: [
       "no-root-user",
-      "require-healthcheck",
       "require-labels",
       "prefer-slim-base",
       "clean-package-cache",
@@ -616,10 +635,15 @@ export const DOCKERFILE_REWRITES: readonly Rewrite[] = [
   { keeps: "rule", name: "split-pairs", write: respell(splitPairs) },
   { keeps: "rule", name: "env-pair", write: respell(envAsPair) },
   { keeps: "message", name: "platform", write: respell(withPlatform) },
-  { keeps: "rule", name: "base-argument", write: baseInArgument },
+  {
+    except: ["require-healthcheck"],
+    keeps: "rule",
+    name: "base-argument",
+    write: baseInArgument,
+  },
   { keeps: "rule", name: "stage-name", write: renameStages },
   {
-    except: ["use-multi-stage"],
+    except: ["require-healthcheck", "use-multi-stage"],
     keeps: "message",
     name: "unused-stage",
     write: addUnusedStage,
