@@ -177,16 +177,15 @@ const volumeKey: EntryKey = (entry) => {
 };
 
 // The same once each default is known to be the value. Compose fills in the
-// variables of a file before it merges it, and cleans the target of a string.
-const filledVolumeKey: EntryKey = (entry) => {
-  if (!isComposeString(entry)) {
-    return resolveHostVariables(volumeKey(entry));
-  }
-
-  const [source, target] = splitVolumeSpec(fillSplitDefaults(entry));
-
-  return joinPaths(resolveHostVariables(target ?? source ?? entry), ".");
-};
+// variables of a file before it merges it. It cleans the target of a string and
+// stops at a long form that only then names the same path, so both are cleaned.
+const filledVolumeKey: EntryKey = (entry) =>
+  joinPaths(
+    resolveHostVariables(
+      volumeKey(isComposeString(entry) ? fillSplitDefaults(entry) : entry)
+    ),
+    "."
+  );
 
 const portKey: EntryKey = (entry) => {
   if (!isComposeMapping(entry)) {
