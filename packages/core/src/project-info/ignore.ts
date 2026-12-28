@@ -1,168 +1,171 @@
-const GLOB_PART_RE = /(?:\*\*\/)+|\*\*|[*?]|[^*?]+/gu;
+const GLOB_SPECIALS_RE = /[.+^${}()|[\]\\]/gu;
 
-// Every place from `start` that a run of characters `isPart` accepts can end.
-const runEnds = (
-  path: string,
-  starts: readonly number[],
-  isPart: (character: string) => boolean
-): number[] => {
-  const ends: number[] = [];
-  let covered = -1;
+/**
+ * Compiles one glob pattern from `ignore.files` to a RegExp over
+ * POSIX-style relative paths. Supported syntax is the subset the docs
+ * promise: `**` crosses directory separators (`**` followed by `/` matches
+ * zero or more whole segments), `*` and `?` stay within one segment.
+ * Brace expansion and character classes are not supported.
+ */
+const globToRegExp = (pattern: string): RegExp => {
+  let source = "^";
+  let index = 0;
 
-  for (const start of starts) {
-    if (start <= covered) {
-      continue;
+  while (index < pattern.length) {
+    const char = pattern[index];
+
+    if (char === "*") {
+      if (pattern[index + 1] === "*") {
+        if (pattern[index + 2] === "/") {
+          source += "(?:[^/]*/)*";
+          index += 3;
+
+          // `**/**/` matches what `**/` does. Stacked repeats of the same
+          // group would backtrack in polynomial time of the path depth.
+          while (pattern.startsWith("**/", index)) {
+            index += 3;
+          }
+        } else {
+          source += ".*";
+          index += 2;
+        }
+      } else {
+        source += "[^/]*";
+        index += 1;
+      }
+    } else if (char === "?") {
+      source += "[^/]";
+      index += 1;
+    } else {
+      source += char.replace(GLOB_SPECIALS_RE, String.raw`\$&`);
+      index += 1;
     }
+  }
 
-    covered = start;
-    ends.push(start);
+  return new RegExp(`${source}$`, "u");
+};
 
-    while (covered < path.length && isPart(path[covered])) {
-      covered += 1;
-      ends.push(covered);
+const GLOB_TOKEN_RE = /(?:\*\*\/)+|\*\*|[*?]|[^*?]+/gu;
+const GLOB_WILDCARD_RE = /^[*?]/u;
+const LINE_BREAK_RE = /[\n\r\u2028\u2029]/u;
+
+// The code point behind the last one that takes one place in a string.
+const TWO_PLACES = 0x1_00_00;
+
+const isWide = (path: string, at: number): boolean =>
+  (path.codePointAt(at) ?? 0) >= TWO_PLACES;
+
+// Whether a place stands between the two halves of one character.
+const isInsideCharacter = (path: string, at: number): boolean =>
+  at > 0 && isWide(path, at - 1);
+
+// The place behind a `?` or a text at this one, or -1 without a match.
+const endOf = (token: string, path: string, at: number): number => {
+  if (token === "?") {
+    const width = isWide(path, at) ? 2 : 1;
+
+    return at === path.length || path[at] === "/" ? -1 : at + width;
+  }
+
+  const end = at + token.length;
+
+  return path.startsWith(token, at) && !isInsideCharacter(path, end) ? end : -1;
+};
+
+// What a wildcard can take in one more of.
+const takes = (token: string, character: string): boolean =>
+  token === "**" ? !LINE_BREAK_RE.test(character) : character !== "/";
+
+// The places in the path where a token can end, for those where it can start.
+// A place is marked with a 1.
+const advance = (
+  token: string,
+  path: string,
+  starts: Uint8Array
+): Uint8Array => {
+  const ends = new Uint8Array(starts.length);
+  const isDeep = token.startsWith("**/");
+  const isRun = token.startsWith("*");
+  let isOpen = false;
+
+  for (
+    let at = starts.indexOf(1);
+    at !== -1 && at < starts.length;
+    at = isRun ? at + 1 : starts.indexOf(1, at + 1)
+  ) {
+    if (!isRun) {
+      const end = endOf(token, path, at);
+
+      if (end !== -1) {
+        ends[end] = 1;
+      }
+    } else if (isDeep) {
+      ends[at] = path[at - 1] === "/" ? 1 : starts[at];
+    } else {
+      isOpen = starts[at] === 1 || (isOpen && takes(token, path[at - 1]));
+      ends[at] = isOpen && !isInsideCharacter(path, at) ? 1 : 0;
     }
   }
 
   return ends;
 };
 
-// A character above this one takes two places in a string.
-const LAST_SINGLE_UNIT = 0xff_ff;
-
-const isInSegment = (character: string): boolean => character !== "/";
-
-// The places in the path where a part of the glob can end, for the places it
-// can start at. Both lists are in order and hold a place once.
-const partEnds = (
-  part: string,
-  path: string,
-  starts: readonly number[]
-): number[] => {
-  if (part.startsWith("**/")) {
-    const ends: number[] = [];
-    let next = 0;
-
-    for (
-      let slash = path.indexOf("/", starts[0]);
-      slash !== -1;
-      slash = path.indexOf("/", slash + 1)
-    ) {
-      while (next < starts.length && starts[next] <= slash) {
-        ends.push(starts[next]);
-        next += 1;
-      }
-
-      if (starts[next] !== slash + 1) {
-        ends.push(slash + 1);
-      }
-    }
-
-    return [...ends, ...starts.slice(next)];
-  }
-
-  if (part === "**") {
-    return runEnds(path, starts, () => true);
-  }
-
-  if (part === "*") {
-    return runEnds(path, starts, isInSegment);
-  }
-
-  if (part === "?") {
-    return starts.flatMap((start) => {
-      const character = path.codePointAt(start);
-
-      return character === undefined || !isInSegment(path[start])
-        ? []
-        : [start + (character > LAST_SINGLE_UNIT ? 2 : 1)];
-    });
-  }
-
-  return starts.flatMap((start) =>
-    path.startsWith(part, start) ? [start + part.length] : []
-  );
-};
-
-// Whether the last part of the glob can reach the end of the path. When any
-// place can, the greatest one can.
-const reachesEnd = (
-  part: string | undefined,
-  path: string,
-  places: readonly number[]
-): boolean => {
-  const last = places.at(-1);
-
-  if (last === undefined) {
-    return false;
-  }
-
-  if (part === "**") {
-    return true;
-  }
-
-  if (part === "*") {
-    return last > path.lastIndexOf("/");
-  }
-
-  return part === undefined
-    ? last === path.length
-    : partEnds(part, path, places).at(-1) === path.length;
-};
-
-const WILDCARD_RE = /[*?]/u;
-
-const isLiteral = (part: string): boolean => !WILDCARD_RE.test(part);
-
-const literalOf = (part = ""): string => (isLiteral(part) ? part : "");
-
 /**
- * Compiles one glob pattern from `ignore.files` to a predicate over
- * POSIX-style relative paths. Supported syntax is the subset the docs
- * promise: `**` crosses directory separators (`**` followed by `/` matches
- * zero or more whole segments), `*` and `?` stay within one segment.
- * Brace expansion and character classes are not supported.
- *
- * It keeps every place the pattern can have reached. A RegExp tries them one
- * after the other, and `*a*a*a*a*b` took it seconds on one long name. Most
- * paths lack a text that the pattern names, so that is looked at first.
+ * The same match in time linear in the length of the path. It keeps each place
+ * that the pattern can have reached, where a RegExp tries them one after the
+ * other: `*a*a*a*a*b` took it seconds on one long name. Most paths lack a text
+ * of the pattern, so that is looked at first.
  */
-const compileGlob = (pattern: string): ((path: string) => boolean) => {
-  const parts: string[] = pattern.match(GLOB_PART_RE) ?? [];
-  const suffix = literalOf(parts.at(-1));
-
-  if (suffix !== "") {
-    parts.pop();
-  }
-
-  const lastPart = parts.pop();
-  const prefix = literalOf(parts[0]);
-  const texts = parts.slice(1).filter(isLiteral);
+const matchByPlaces = (pattern: string): ((path: string) => boolean) => {
+  const tokens: string[] = pattern.match(GLOB_TOKEN_RE) ?? [];
+  const texts = tokens.filter((token) => !GLOB_WILDCARD_RE.test(token));
 
   return (path) => {
-    if (
-      !path.endsWith(suffix) ||
-      !path.startsWith(prefix) ||
-      !texts.every((text) => path.includes(text))
-    ) {
+    if (!texts.every((text) => path.includes(text))) {
       return false;
     }
 
-    const rest = path.slice(0, path.length - suffix.length);
-    let places = [0];
+    let places: Uint8Array = new Uint8Array(path.length + 1);
+    places[0] = 1;
 
-    for (const part of parts) {
-      places = partEnds(part, rest, places);
-
-      if (places.length === 0) {
-        return false;
-      }
+    for (const token of tokens) {
+      places = advance(token, path, places);
     }
 
-    return reachesEnd(lastPart, rest, places);
+    return places[path.length] === 1;
   };
 };
 
+const TWO_STARS_RE = /^[^*]*\*[^*]+\*[^*]*$/u;
+
+// Whether a RegExp tries few enough places on any path. A `**` with more of the
+// pattern behind it can end at many of them, and so can the first `*` of two in
+// one segment.
+const isCheapAsRegExp = (pattern: string): boolean => {
+  const segments = pattern.split("/");
+  const deep = segments.slice(0, -1).filter((segment) => segment === "**");
+  const names = segments.filter((segment) => segment !== "**");
+  const starred = names.filter((name) => name.split("*").length > 2);
+
+  return (
+    starred.length <= 1 &&
+    starred.every((name) => TWO_STARS_RE.test(name)) &&
+    deep.length + starred.length <= 2
+  );
+};
+
+const compileGlob = (pattern: string): ((path: string) => boolean) => {
+  if (!isCheapAsRegExp(pattern)) {
+    return matchByPlaces(pattern);
+  }
+
+  const regexp = globToRegExp(pattern);
+
+  return (path) => regexp.test(path);
+};
+
 const LEADING_ROOT_RE = /^(?:\.?\/)+/u;
+const WILDCARD_RE = /[*?]/u;
 
 /**
  * Returns the globs one `ignore.files` entry stands for, accepting the
