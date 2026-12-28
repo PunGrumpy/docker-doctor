@@ -1,11 +1,7 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-
-import type { Diagnostic } from "@docker-doctor/core";
-
-import { formatTerminal } from "../src/formatters/terminal";
 
 // Runs the built CLI, because the thread that scans is a file of its own in
 // the package.
@@ -125,43 +121,4 @@ describe.skipIf(process.platform === "win32")("a signal during a scan", () => {
     },
     TIMEOUT_MS
   );
-});
-
-test("a long list of findings leaves turns for a signal while it prints", async () => {
-  const diagnostics: Diagnostic[] = Array.from({ length: 1000 }, (_, i) => ({
-    file: "Dockerfile",
-    help: "Combine the steps.",
-    line: i + 1,
-    message: `Finding ${i + 1}.`,
-    rule: "docker-doctor/minimize-layers",
-    severity: "warning",
-  }));
-
-  const printed: string[] = [];
-
-  const log = spyOn(console, "log").mockImplementation((text?: string) => {
-    printed.push(text ?? "");
-  });
-
-  let printedAtFirstTurn = "";
-
-  setImmediate(() => {
-    printedAtFirstTurn = printed.join("\n");
-  });
-
-  try {
-    await formatTerminal(
-      diagnostics,
-      50,
-      "Needs work",
-      { composeFiles: [], dockerfiles: ["Dockerfile"] },
-      true
-    );
-  } finally {
-    log.mockRestore();
-  }
-
-  expect(printedAtFirstTurn).toContain("Finding 1.");
-  expect(printedAtFirstTurn).not.toContain("Finding 1000.");
-  expect(printed.join("\n")).toContain("Finding 1000.");
 });

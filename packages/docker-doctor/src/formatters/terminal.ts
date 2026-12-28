@@ -183,23 +183,16 @@ const printCategorySummary = (
   printMigrationWarning(diagnostics);
 };
 
-// Node handles a signal only between two turns, and a slow terminal can take
-// seconds for the findings of a large project.
-const PRINTS_PER_TURN = 50;
-
+// Node handles a signal only between two turns. A stop then comes after one
+// finding, where a slow terminal can take seconds for all of them.
 const printInTurns = async (
   prints: readonly (() => void)[],
-  start = 0
+  next = 0
 ): Promise<void> => {
-  const end = start + PRINTS_PER_TURN;
-
-  for (const print of prints.slice(start, end)) {
-    print();
-  }
-
-  if (end < prints.length) {
+  if (next < prints.length) {
+    prints[next]();
     await nextTurn();
-    await printInTurns(prints, end);
+    await printInTurns(prints, next + 1);
   }
 };
 

@@ -310,7 +310,8 @@ const writeMachineReport = async (
   }
 
   // Each step takes a while for a large report, and Node handles a signal only
-  // between two turns.
+  // between two turns. The scan ends in the middle of one, so this goes on to
+  // the next.
   await nextTurn();
 
   const report = toJsonReport({
