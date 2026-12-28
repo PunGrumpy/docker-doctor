@@ -3,6 +3,7 @@ import { collectStages, shippedStages } from "../parsers/build-stages";
 import { parseExecForm } from "../parsers/exec-form";
 import { installsNodeProject, readNodeCommand } from "../parsers/node-packages";
 import { joinPaths } from "../parsers/posix-path";
+import { findPosixRuns } from "../parsers/posix-runs";
 import {
   onlyPrints,
   runText,
@@ -95,11 +96,15 @@ const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
 // The text of a RUN without its shell comments. Each line of a heredoc has one
 // of its own, and `args` no longer says where a line ends.
-const withoutComments = (inst: DockerfileInstruction): string => {
+const withoutComments = (
+  inst: DockerfileInstruction,
+  posixRuns: ReadonlySet<DockerfileInstruction>
+): string => {
   const text = runText(inst);
 
   if (
     !text.includes("#") ||
+    !posixRuns.has(inst) ||
     inst.heredocHeader !== undefined ||
     runExecForm(inst) !== null
   ) {
@@ -119,8 +124,11 @@ const withoutComments = (inst: DockerfileInstruction): string => {
 
 // The text commands of a RUN. A heredoc keeps all, because `args` joins its lines
 // and the next command may follow an `echo` there.
-const shellCommands = (inst: DockerfileInstruction): string[] =>
-  onlyPrints(inst) ? [] : splitAtSeparators(withoutComments(inst));
+const shellCommands = (
+  inst: DockerfileInstruction,
+  posixRuns: ReadonlySet<DockerfileInstruction>
+): string[] =>
+  onlyPrints(inst) ? [] : splitAtSeparators(withoutComments(inst, posixRuns));
 
 // An install from a local store, which `pnpm fetch` or `pip wheel` has filled in a
 // layer above the copy. A `$(…)` in it may run another command.
@@ -233,8 +241,11 @@ const ODD_HASH_RE = /[^\S \t\n]#/u;
 // of pip installs no dependency, and `npm ci` caches nothing for Python. A `pip3`
 // with its path counts as none, and neither does one behind an odd `#`: nobody
 // knows what it installed, and it would silence the install behind the copy.
-const installsPipDependencies = (inst: DockerfileInstruction): boolean =>
-  shellCommands(inst).some(
+const installsPipDependencies = (
+  inst: DockerfileInstruction,
+  posixRuns: ReadonlySet<DockerfileInstruction>
+): boolean =>
+  shellCommands(inst, posixRuns).some(
     (command) =>
       PIP_INSTALL_RE.test(command) &&
       !installsOnlyPipTooling(pipInstallWords(command))
@@ -298,6 +309,7 @@ const copiesOf = (
 // fetch again.
 const refetchesPackages = (
   inst: DockerfileInstruction,
+  posixRuns: ReadonlySet<DockerfileInstruction>,
   dependenciesInstalled: boolean
 ): boolean => {
   // An earlier install may have left out the dependencies, as `--no-deps` does, so
@@ -305,7 +317,7 @@ const refetchesPackages = (
   const written = new Set(splitAtSeparators(runText(inst)));
 
   return (
-    shellCommands(inst).some(
+    shellCommands(inst, posixRuns).some(
       (command) =>
         matchedInstallCommands(command).length > 0 &&
         !isOfflineText(command) &&
@@ -357,8 +369,13 @@ const runsBuildTool = ([command, ...args]: string[]): boolean =>
 // A build script or a build tool command, whose toolchain a single-stage
 // image would ship. `apk add make` installs the tool and builds nothing. An
 // exec-form make has never been reported, so that stays as it was.
-const runsBuild = (inst: DockerfileInstruction): boolean =>
-  shellCommands(inst).some((command) => BUILD_SCRIPT_RE.test(command)) ||
+const runsBuild = (
+  inst: DockerfileInstruction,
+  posixRuns: ReadonlySet<DockerfileInstruction>
+): boolean =>
+  shellCommands(inst, posixRuns).some((command) =>
+    BUILD_SCRIPT_RE.test(command)
+  ) ||
   commandWords(inst).some(
     (words) =>
       runsBuildScript(words) ||
@@ -374,8 +391,10 @@ export const useMultiStage: DockerfileRule = {
     ).length;
 
     if (fromCount === 1) {
+      const posixRuns = findPosixRuns(instructions);
+
       const hasBuildSteps = instructions.some(
-        (inst) => inst.instruction === "RUN" && runsBuild(inst)
+        (inst) => inst.instruction === "RUN" && runsBuild(inst, posixRuns)
       );
 
       if (hasBuildSteps) {
@@ -406,6 +425,7 @@ export const orderLayers: DockerfileRule = {
   category: "Performance",
   check(instructions, file) {
     const diagnostics: Diagnostic[] = [];
+    const posixRuns = findPosixRuns(instructions);
     const sourceCopies = copiesOf(instructions, isApplicationSource);
     let copyAllLine = -1;
     let installedBeforeCopy = false;
@@ -422,8 +442,8 @@ export const orderLayers: DockerfileRule = {
 
       if (inst.instruction === "RUN") {
         if (copyAllLine === -1) {
-          installedBeforeCopy ||= installsPipDependencies(inst);
-        } else if (refetchesPackages(inst, installedBeforeCopy)) {
+          installedBeforeCopy ||= installsPipDependencies(inst, posixRuns);
+        } else if (refetchesPackages(inst, posixRuns, installedBeforeCopy)) {
           diagnostics.push(
             createCommandDiagnostic(
               file,

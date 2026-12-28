@@ -14,7 +14,7 @@ import type {
 import { splitShellCommands, splitShellWords } from "./shell-words";
 
 const ENV_ASSIGNMENT_WORD_RE = /^[A-Za-z_]\w*=/u;
-const SHELL_NAME_RE = /(?:^|\/)(?:ba|da|a|z|mk|k)?sh$/u;
+export const SHELL_NAME_RE = /(?:^|\/)(?:ba|da|a|z|mk|k)?sh$/u;
 const SHORT_OPTIONS_RE = /^[-+]\w/u;
 
 // Words that open a command without being the command. In POSIX grammar the
