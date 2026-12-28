@@ -36,7 +36,7 @@ const SHELL_KEYWORDS: ReadonlySet<string> = new Set([
 // with its value attached (`-n1`, `-I{}`) needs no entry.
 const COMMAND_WRAPPERS = new Map<string, ReadonlySet<string>>([
   ["command", new Set<string>()],
-  ["env", new Set(["-u", "--unset", "-C", "--chdir", "-S", "--split-string"])],
+  ["env", new Set(["-u", "--unset", "-C", "--chdir"])],
   ["exec", new Set(["-a"])],
   ["nice", new Set(["-n", "--adjustment"])],
   [
@@ -93,6 +93,11 @@ const COMMAND_WRAPPERS = new Map<string, ReadonlySet<string>>([
 // nothing.
 const COMMAND_LOOKUP_OPTION_RE = /^-[^-]*[vV]/u;
 
+// The option of env whose value is a command line, as in `env -S "npm ci"`. In a
+// cluster it stands behind switches only: `-uS` unsets `S`.
+const SPLIT_STRING_RE =
+  /^(?:-[^-CSau]*S|--split-string(?:=|$))(?<attached>.*)$/su;
+
 /** The name of a program without its directory. */
 export const baseName = (word: string): string =>
   word.slice(word.lastIndexOf("/") + 1);
@@ -135,7 +140,11 @@ const skipWrapperOptions = (
       return index + 1;
     }
 
-    if (!word.startsWith("-") || word === "-") {
+    if (
+      !word.startsWith("-") ||
+      word === "-" ||
+      (wrapper === "env" && SPLIT_STRING_RE.test(word))
+    ) {
       break;
     }
 
@@ -147,6 +156,19 @@ const skipWrapperOptions = (
   }
 
   return index;
+};
+
+// The words with those of the string that `env -S` holds at `at` in its place.
+const splitStringAt = (words: string[], at: number): string[] => {
+  const word = words[at];
+  const attached = SPLIT_STRING_RE.exec(word)?.groups?.attached ?? "";
+  const isApart = attached === "" && !word.endsWith("=");
+
+  return [
+    ...words.slice(0, at),
+    ...splitShellWords(isApart ? (words[at + 1] ?? "") : attached),
+    ...words.slice(at + (isApart ? 2 : 1)),
+  ];
 };
 
 // The index of the word that names the command which `words` run. Leading
@@ -174,10 +196,41 @@ const programIndex = (
   return index;
 };
 
-const commandWords = (command: string): string[] => {
-  const words = splitShellWords(command);
+interface Program {
+  command: ShellCommand;
+  /** The index of the word that names the program. */
+  start: number;
+}
 
-  return words.slice(programIndex(words, SHELL_KEYWORDS));
+// Finds the program of a command, also in the string of an `env -S`. A string in
+// that string stays unread, because a hostile file could nest any number.
+const findProgram = (
+  written: ShellCommand,
+  keywords?: ReadonlySet<string>
+): Program => {
+  const at = programIndex(written.words, keywords);
+
+  if (at === 0 || !SPLIT_STRING_RE.test(written.words[at] ?? "")) {
+    return { command: written, start: at };
+  }
+
+  const command = {
+    patterns: splitStringAt(written.patterns, at),
+    words: splitStringAt(written.words, at),
+  };
+
+  return { command, start: programIndex(command.words, keywords) };
+};
+
+const commandWords = (text: string): string[] => {
+  const words = splitShellWords(text);
+
+  const { command, start } = findProgram(
+    { patterns: words, words },
+    SHELL_KEYWORDS
+  );
+
+  return command.words.slice(start);
 };
 
 // BuildKit runs a `RUN <<EOF` body that starts with `#!` through the program
@@ -694,7 +747,8 @@ const innerScript = (words: string[]): InnerScript | undefined => {
 
 // Whether the command runs its stdin, as in `sudo bash -e <<EOF`.
 const runsStdin: RunsStdin = (words) => {
-  const [program = "", ...args] = words.slice(programIndex(words));
+  const { command, start } = findProgram({ patterns: words, words });
+  const [program = "", ...args] = command.words.slice(start);
 
   return baseName(program) === "su"
     ? suReadsStdin(args)
@@ -704,10 +758,11 @@ const runsStdin: RunsStdin = (words) => {
 const NO_WORDS: string[] = [];
 
 const readCommand = (
-  { patterns, words }: ShellCommand,
+  written: ShellCommand,
   isInSubshell: boolean
 ): RunCommand => {
-  const start = programIndex(words);
+  const { command, start } = findProgram(written);
+  const { patterns, words } = command;
 
   if (start === 0) {
     return {
