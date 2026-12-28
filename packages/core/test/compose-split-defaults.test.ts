@@ -157,6 +157,23 @@ test("the colon of a Windows drive in a default splits no volume", () => {
   );
 });
 
+test.each([
+  [String.raw`C:\data:C:\app:ro`, false],
+  [String.raw`C:\data:C:/app:ro`, false],
+  [String.raw`C:\data:C:\app`, true],
+  [String.raw`C:\data:C:\app:rw`, true],
+])(
+  "both drives of %s in one default are parts of a path",
+  (paths, isWritable) => {
+    const WRITABLE = "prefer-read-only-bind-mount";
+
+    expect(rulesOf("volumes", `\${V:-${paths}}`).includes(WRITABLE)).toBe(
+      isWritable
+    );
+    expect(rulesOf("volumes", paths).includes(WRITABLE)).toBe(isWritable);
+  }
+);
+
 const DEPTHS = [8000, 64_000];
 const MOST_TIMES_THE_SIZE = 4;
 

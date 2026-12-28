@@ -29,25 +29,26 @@ const splitShortSyntax = (spec: string): string[] => {
   return parts;
 };
 
-// Windows drive-letter paths also carry a colon; `C:\data:/data` splits into
-// `C`, `\data`, `/data`, so re-join a lone drive letter with what follows.
+// Windows drive-letter paths also carry a colon; `C:\data:D:\app` splits into
+// `C`, `\data`, `D`, `\app`, so re-join a lone drive letter with what follows.
 const DRIVE_LETTER = /^[A-Za-z]$/u;
 
-const joinDriveLetter = (parts: string[]): string[] => {
-  const [first, second, ...rest] = parts;
+const joinDriveLetters = (parts: string[]): string[] => {
+  const joined: string[] = [];
 
-  if (
-    first !== undefined &&
-    second !== undefined &&
-    DRIVE_LETTER.test(first) &&
-    /^[\\/]/u.test(second)
-  ) {
-    return [`${first}:${second}`, ...rest];
+  for (const part of parts) {
+    const drive = joined.at(-1) ?? "";
+
+    if (DRIVE_LETTER.test(drive) && /^[\\/]/u.test(part)) {
+      joined[joined.length - 1] = `${drive}:${part}`;
+    } else {
+      joined.push(part);
+    }
   }
 
-  return parts;
+  return joined;
 };
 
 /** The parts of a short-syntax volume, `[SOURCE:]TARGET[:MODE]`. */
 export const splitVolumeSpec = (spec: string): string[] =>
-  joinDriveLetter(splitShortSyntax(spec));
+  joinDriveLetters(splitShortSyntax(spec));
