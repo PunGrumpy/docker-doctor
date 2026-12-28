@@ -11,12 +11,10 @@ import {
   findNamedValues,
   findSecretsAcross,
   findSettingValues,
-  findSpacedSecrets,
   findTextSecrets,
   hideSpans,
   looksSecret,
   maskSpans,
-  moveSpans,
   REDACTED,
 } from "./redact-secrets";
 import type { Span } from "./redact-secrets";
@@ -276,25 +274,11 @@ const findSecrets: FindSecrets = (text) => [
   ...findSplitSecrets(text),
 ];
 
-const NAME_END_RE = /[\s=]/u;
-
-// How far the name in front of a text goes, with its `=`.
-const lengthOfName = (text: string): number => {
-  const end = text.search(NAME_END_RE);
-
-  return end > 0 && text[end] === "=" ? end + 1 : 0;
-};
-
 // A list entry cut at a colon is a key to YAML: `API_TOKEN=two words`.
-const findEntrySecrets: FindSecrets = (text) => {
-  const from = lengthOfName(text);
-
-  return [
-    ...findSecrets(text),
-    ...findNamedValues(text),
-    ...moveSpans(findSpacedSecrets(text.slice(from)), from),
-  ];
-};
+const findEntrySecrets: FindSecrets = (text) => [
+  ...findSecrets(text),
+  ...findNamedValues(text),
+];
 
 // One short word with no sign in it.
 const WHOLE_WORD_RE = /^[\w./-]+$/u;

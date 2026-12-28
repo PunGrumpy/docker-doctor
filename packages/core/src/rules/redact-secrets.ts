@@ -2239,7 +2239,7 @@ const readIgnores = (comment: string): IgnoreComment => {
       secrets.push(secret);
     }
 
-    reasonStart = Math.min(end + " --".length, comment.length);
+    reasonStart = end + " --".length;
     IGNORE_RE.lastIndex = reasonStart;
   }
 

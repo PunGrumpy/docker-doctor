@@ -62,6 +62,11 @@ describe("the code frame of a Dockerfile hides", () => {
       ["# docker-doctor-ignore A_TOKEN: ***"],
     ],
     [
+      "a password with a blank behind two ignore comments on one line",
+      ["# docker-doctor-ignore x -- docker-doctor-ignore y {A_TOKEN: two ·"],
+      ["# docker-doctor-ignore x -- docker-doctor-ignore y {A_TOKEN: ***"],
+    ],
+    [
       "a secret that a comment repeats",
       ["ENV A_TOKEN=·", "# not · now"],
       ["ENV A_TOKEN=***", "# not *** now"],

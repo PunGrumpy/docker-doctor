@@ -81,9 +81,16 @@ describe("a text of the file in a message", () => {
     "ALTER USER a IDENTIFIED BY '·'",
     "$Fk3v4lu3Zq9Password ·",
     "x\u200Bpassword ·",
+    // The name shows only when the hidden character parts the words.
+    "x\u200Btoken ~",
+    // And only when it does not.
+    "the to\u200Bken is ~",
     "DB_PASSWORD=two, ~",
     "DB_PASSWORD=$~",
     `DB_PASSWORD=\${~}`,
+    "Pwd= ~",
+    "***~",
+    "https://two ~@h.test",
     // What looks like the mark behind a hidden text.
     "a\uFFFF1\uFFFF",
   ])("is hidden as a whole when it is %s", (text) => {
@@ -102,6 +109,7 @@ describe("a part of a text in a message", () => {
 
   test("is hidden behind a text that holds a secret", () => {
     expect(quoteBehind("/DB_PASSWORD=two", FAKE_VALUE)).toBe("'***'");
+    expect(quoteBehind("/DB_PASSWORD=two", `/${PLAIN_VALUE}`)).toBe("'***'");
     expect(quoteBehind("/API_TOKEN=", `//${FAKE_VALUE}`)).toBe("'***'");
     expect(quoteBehind("/API_TOKEN=", `/${FAKE_VALUE}`)).toBe("'***'");
     expect(quoteBehind("/API_TOKEN", FAKE_VALUE)).toBe("'***'");
@@ -113,6 +121,14 @@ describe("a part of a text in a message", () => {
     expect(quoteResolved("$DB_PASSWORD", FAKE_VALUE)).toBe("'***'");
     expect(quoteResolved(fill(`\${A_TOKEN:-·}`), FAKE_VALUE)).toBe("'***'");
     expect(quoteResolved("node:$TAG", "node:22")).toBe("'node:22'");
+  });
+
+  test("is hidden when a variable stands in a secret", () => {
+    expect(quoteResolved("https://two$A@h.test", PLAIN_VALUE)).toBe("'***'");
+    expect(quoteResolved("$A", PLAIN_VALUE, "--platform=Pwd=two $A")).toBe(
+      "'***'"
+    );
+    expect(quoteResolved("$A", "node", "--platform=arm64 $A")).toBe("'node'");
   });
 });
 
@@ -186,6 +202,7 @@ describe("an ignore comment in the report", () => {
     ["--password,·", "--password,***"],
     ["DB_PASSWORD ·", "***"],
     ["DB_PASSWORD=two, ~", "***"],
+    ["API_TOKEN=  ~", "API_TOKEN=  ***"],
   ])("has the names %s", (names, shown) => {
     expect(showNames(fill(names))).toBe(shown);
   });
