@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 
 import { parseDockerfile } from "../src/index";
 import { avoidDevDependencies } from "../src/rules/image-size";
+import { cpuMilliseconds } from "./cpu-time";
 
 const count = (...lines: string[]): number =>
   avoidDevDependencies.check(
@@ -178,20 +179,45 @@ describe("avoid-dev-dependencies knows the settings of a RUN", () => {
   });
 });
 
-test("avoid-dev-dependencies reads long files in linear time", () => {
-  const start = performance.now();
+const repeat = (times: number, text: (index: number) => string): string =>
+  Array.from({ length: times }, (_, index) => text(index)).join("");
 
-  count(`RUN ${"cd a; npm ci; ".repeat(14_000)}`);
-  count(`RUN ${"npm ci; rm -rf a; ".repeat(11_000)}`);
-  count(`RUN ${"if a; then npm ci; else npm ci; fi; ".repeat(5000)}`);
-  count(`RUN ${"if a; then npm --prefix $a ci; else ".repeat(5000)}`);
-  count(
-    ...Array.from({ length: 5000 }, (_, index) =>
-      index === 0
-        ? "FROM a AS s0"
-        : `FROM s${index - 1} AS s${index}\nENV A${index}=$NODE_ENV$B\nRUN npm ci`
-    )
-  );
+const LONG_FILES: [name: string, file: string][] = [
+  ["a directory deeper each time", repeat(14_000, () => "cd a; npm ci; ")],
+  ["an install and a deletion", repeat(11_000, () => "npm ci; rm -rf a; ")],
+  [
+    "a deletion for each of many directories",
+    repeat(2500, (index) => `npm --prefix /a${index} ci; rm -rf b; `),
+  ],
+  [
+    "an if for each install",
+    repeat(5000, () => "if a; then npm ci; else npm ci; fi; "),
+  ],
+  [
+    "an if in each else",
+    repeat(5000, () => "if a; then npm --prefix $a ci; else "),
+  ],
+  [
+    "a stage on each stage",
+    `true\nFROM a AS s0\n${repeat(
+      4999,
+      (index) =>
+        `FROM s${index} AS s${index + 1}\nENV A${index}=$NODE_ENV$B\nRUN npm ci\n`
+    )}`,
+  ],
+];
 
-  expect(performance.now() - start).toBeLessThan(5000);
-});
+test.each(LONG_FILES)(
+  "avoid-dev-dependencies reads %s in linear time",
+  (_, file) => {
+    const milliseconds = cpuMilliseconds(() => {
+      count(`RUN ${file}`);
+    });
+
+    expect(
+      milliseconds,
+      "The rule in src/rules/dev-dependencies.ts takes too long on this file. Look for a step that reads all earlier commands again for each command."
+    ).toBeLessThan(3000);
+  },
+  60_000
+);

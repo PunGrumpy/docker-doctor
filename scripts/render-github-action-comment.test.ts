@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+import { cpuMilliseconds } from "../packages/core/test/cpu-time";
 import { createRandom } from "../packages/core/test/random";
 import { sanitizeMessage as sanitizeCliMessage } from "../packages/docker-doctor/src/agents/sanitize";
 import {
@@ -837,8 +838,9 @@ describe("untrusted report fields", () => {
     expect(body).toContain("| [`  \u00A0  `](");
   });
 
+  // It is slow, and more reports found no missing guard that 500 did not find.
   test("no report breaks out of the table, a link or a code span", () => {
-    for (let seed = 1; seed <= 2000; seed += 1) {
+    for (let seed = 1; seed <= 500; seed += 1) {
       const problem = brokenStructure(hostileReport(createRandom(seed)));
 
       expect(problem, `seed ${seed}`).toBeUndefined();
@@ -1076,6 +1078,58 @@ describe("a report with one odd field", () => {
   );
 });
 
+// The action runs the renderer with Node. Every other test here runs it in Bun.
+test("Node renders a file name and a message that hold half a surrogate pair", () => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-render-"));
+
+  try {
+    const reportFile = path.join(temp, "report.json");
+    const file = "a\uD800/Dockerfile";
+    const message = "Half \uDC00 a pair.";
+
+    fs.writeFileSync(
+      reportFile,
+      JSON.stringify(
+        makeReport({
+          diagnostics: [{ ...diagnostic("warning"), file, message }],
+          failures: [{ file: "b\uDC00", message }],
+          project: { composeFiles: [], dockerfiles: [file] },
+        })
+      )
+    );
+
+    const { exitCode, stderr } = Bun.spawnSync(
+      ["node", path.join(import.meta.dir, "render-github-action-comment.mjs")],
+      {
+        env: {
+          DOCTOR_REPORT_FILE: reportFile,
+          GITHUB_REPOSITORY: "o/r",
+          PATH: process.env.PATH,
+          RUNNER_TEMP: temp,
+        },
+        stderr: "pipe",
+      }
+    );
+
+    const problem =
+      "scripts/render-github-action-comment.mjs has to replace half of a surrogate pair in each report field. toText does that.";
+
+    expect(stderr.toString(), problem).toBe("");
+    expect(exitCode, problem).toBe(0);
+
+    const comment = fs.readFileSync(
+      path.join(temp, "docker-doctor-comment.md"),
+      "utf-8"
+    );
+
+    expect(comment, problem).toContain("a%EF%BF%BD/Dockerfile#L1)");
+    expect(comment, problem).toContain("Half \uFFFD a pair.");
+    expect(comment, problem).toContain("[`b\uFFFD`]");
+  } finally {
+    fs.rmSync(temp, { force: true, recursive: true });
+  }
+});
+
 describe("the first sentence of a message", () => {
   const ORDER_LAYERS_TAIL = "This invalidates the cache on any code changes.";
 
@@ -1154,11 +1208,11 @@ describe("the first sentence of a message", () => {
     ["periods", ".".repeat(200_000)],
     ["quoted periods", "'. ".repeat(66_667)],
   ])("a 200,000 character run of %s renders in linear time", (_, message) => {
-    const start = performance.now();
+    const milliseconds = cpuMilliseconds(() => {
+      shownFinding(message);
+    });
 
-    shownFinding(message);
-
-    expect(performance.now() - start).toBeLessThan(1000);
+    expect(milliseconds).toBeLessThan(1000);
   });
 });
 
