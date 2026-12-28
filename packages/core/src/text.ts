@@ -41,3 +41,37 @@ export const includesText = (text: string, part: string): boolean => {
 
   return matched === part.length;
 };
+
+/**
+ * What was made for a text before. A process that scans many projects must not keep
+ * their texts, so it starts over when the texts it holds are longer than `limit`.
+ */
+export class TextMemo<T> {
+  readonly #limit: number;
+  readonly #values = new Map<string, T>();
+  #held = 0;
+
+  constructor(limit: number) {
+    this.#limit = limit;
+  }
+
+  get(text: string, make: (text: string) => T): T {
+    const known = this.#values.get(text);
+
+    if (known !== undefined) {
+      return known;
+    }
+
+    const value = make(text);
+
+    if (this.#held + text.length > this.#limit) {
+      this.#values.clear();
+      this.#held = 0;
+    }
+
+    this.#values.set(text, value);
+    this.#held += text.length;
+
+    return value;
+  }
+}

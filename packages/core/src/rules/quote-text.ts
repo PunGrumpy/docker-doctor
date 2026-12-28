@@ -3,9 +3,9 @@ import {
   findCommandStringEnd,
   findShellStrings,
 } from "../parsers/shell-strings";
-import { findMatches, includesText } from "../text";
+import { findMatches, includesText, TextMemo } from "../text";
 import { isPairName } from "./connection-secrets";
-import { MARK_SIGN, markHidden } from "./finding-identity";
+import { MARK_SIGN, markHidden, MEMO_LIMIT } from "./finding-identity";
 import {
   findInstructionSecrets,
   findNamedValues,
@@ -287,20 +287,13 @@ const LONG_RUN_RE = /[A-Za-z\d]{16}/u;
 const isPlainWord = (text: string): boolean =>
   WHOLE_WORD_RE.test(text) && !LONG_RUN_RE.test(text);
 
+const showEntry = (text: string): string => show(text, findEntrySecrets);
+
 // Many rules quote the same name.
-const masks = new Map<string, string>();
+const masks = new TextMemo<string>(MEMO_LIMIT);
 
-const mask = (text: string): string => {
-  if (isPlainWord(text)) {
-    return text;
-  }
-
-  const masked = masks.get(text) ?? show(text, findEntrySecrets);
-
-  masks.set(text, masked);
-
-  return masked;
-};
+const mask = (text: string): string =>
+  isPlainWord(text) ? text : masks.get(text, showEntry);
 
 /**
  * A text of the scanned file as a message or a hint may show it. These leave the

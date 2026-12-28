@@ -1,10 +1,23 @@
+import { TextMemo } from "../text";
 import type { Diagnostic } from "../types/index";
 
 // No text uses this one: Unicode keeps it for the program that reads the text.
 export const MARK_SIGN = "\uFFFF";
 const MARK_RE = /\uFFFF\d+\uFFFF/gu;
 
-const numbers = new Map<string, number>();
+// More than the files of one scan hold, so a scan does not start over.
+export const MEMO_LIMIT = 16_000_000;
+
+const numbers = new TextMemo<number>(MEMO_LIMIT);
+
+// The count goes on when the memo starts over, so two texts never share a number.
+const count = { next: 0 };
+
+const takeNumber = (): number => {
+  count.next += 1;
+
+  return count.next;
+};
 
 /**
  * What a text of the scanned file shows, with a number behind it that is the same for
@@ -15,11 +28,7 @@ export const markHidden = (shown: string, text: string): string => {
     return shown;
   }
 
-  const number = numbers.get(text) ?? numbers.size;
-
-  numbers.set(text, number);
-
-  return shown + MARK_SIGN + number + MARK_SIGN;
+  return shown + MARK_SIGN + numbers.get(text, takeNumber) + MARK_SIGN;
 };
 
 export const withoutMarks = (text: string): string =>
