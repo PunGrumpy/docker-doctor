@@ -46,7 +46,7 @@ Every pull request gets one sticky comment that updates in place on each push:
 
 See a live comment on [this pull request](https://github.com/PunGrumpy/docker-doctor/pull/38).
 
-The same summary is mirrored to the workflow's job summary. GitHub limits a comment to 65,536 characters. On a repository with hundreds of Docker files, the comment lists fewer files and refers you to the job summary, which always has the full table. Add a `push` trigger (`push: branches: [main]`) alongside `pull_request` if you also want scans of your default branch visible there. On a push the job passes whatever the scan reports. The [commit status](#commit-status) can still be `error`.
+The same summary is mirrored to the workflow's job summary. GitHub limits a comment to 65,536 characters. On a repository with hundreds of Docker files, the comment lists fewer files and refers you to the job summary. GitHub also drops a job summary larger than 1 MiB. On a repository with thousands of Docker files, the job summary lists the files with the worst findings first and says how many it leaves out. Add a `push` trigger (`push: branches: [main]`) alongside `pull_request` if you also want scans of your default branch visible there. On a push the job passes whatever the scan reports. The [commit status](#commit-status) can still be `error`.
 
 On a pull request from a fork, GitHub gives the workflow a read-only token. The action then skips the comment and the commit status with a warning. The job summary and the `blocking` gate still run.
 
