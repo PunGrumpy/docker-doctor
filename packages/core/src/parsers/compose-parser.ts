@@ -552,7 +552,7 @@ export const readComposeFile = (
 ): ComposeFile => {
   const documents: ComposeValue[] = [];
   const replacedPaths: ComposePath[] = [];
-  const owned = newOwnedValues();
+  const owned = newOwnedValues(false);
   let document: ComposeValue = null;
 
   const {
@@ -931,7 +931,7 @@ const itemsAt = (
     lists.push(own);
   }
 
-  return mergeEntries(lists, (item) => item.value, path);
+  return mergeEntries(lists, (item) => item.value, path, false);
 };
 
 const stepIntoItem = (found: Item | undefined): Step => {

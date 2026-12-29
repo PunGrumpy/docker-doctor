@@ -47,7 +47,7 @@ CMD ["node", "server.js"]
 
 The check must exist in the image — slim bases often lack `curl`, so either install it, use `wget --spider -q`, or ship a tiny built-in prober (for Node, a five-line script using `fetch` avoids any extra package). Keep the endpoint cheap and honest: it should verify the app can do real work, not just that the HTTP server accepts connections. `--start-period` gives slow-booting apps grace before failures count.
 
-The rule reads the file as a whole: one `HEALTHCHECK` in any stage is enough, unless the final image starts a service, takes in every other stage, and builds on none that has a `HEALTHCHECK`. A file with a stage that the final one does not use, a base image named by a variable or two stages of one name is left alone. The rule does not read Compose, so a `target`, a `healthcheck` or a `disable: true` of a service changes nothing.
+The rule reads the file as a whole: one `HEALTHCHECK` in any stage is enough, unless the final image starts a service, takes in every other stage, and builds on none that has a `HEALTHCHECK`. A file with a stage that the final one does not use, a base image named by a variable or two stages of one name is left alone. For a Dockerfile in the project the rule does not read Compose, so a `target`, a `healthcheck` or a `disable: true` of a service changes nothing. A `dockerfile_inline` belongs to one service, so a `healthcheck` of that service counts for it when its `test` runs a command. One that is turned off, or that only the service of another file sets, does not count. If a parent in another file turns it off, or a service that extends another takes it away with `!reset`, the rule does not see that.
 
 ## Rule details
 

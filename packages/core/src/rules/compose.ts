@@ -1,4 +1,8 @@
-import { additionalContexts, contextImage } from "../parsers/compose-build";
+import {
+  additionalContexts,
+  contextImage,
+  settledText,
+} from "../parsers/compose-build";
 import {
   composeField,
   isComposeMapping,
@@ -237,26 +241,47 @@ const namesOrdinaryService = (
     return config === undefined || !isProviderService(config);
   });
 
-// The service sets no healthcheck, or turns the image's HEALTHCHECK off with
-// `disable: true` or `test: ["NONE"]`. A service that `extends` another may
-// inherit one, so it is left out.
-const definesNoHealthcheck = (config: ComposeValue): boolean => {
-  if (composeField(config, "extends") !== undefined) {
-    return false;
+/**
+ * What the healthcheck of a service does. `runs` is a command, `blank` a test with
+ * no command in it, and `none` leaves the service to the HEALTHCHECK of its image
+ * or turns that off. With `inherited`, the service extends one of a file that is
+ * not read, and only that one can set a test.
+ */
+type HealthcheckState = "blank" | "inherited" | "none" | "runs";
+
+const isBlank = (word: ComposeValue | undefined): boolean =>
+  settledText(word)?.trim() === "";
+
+const readTest = (test: readonly ComposeValue[]): HealthcheckState => {
+  const [kind, ...command] = test;
+
+  // Compose leaves an empty list out.
+  if (kind === undefined || settledText(kind) === "NONE") {
+    return "none";
   }
 
+  return command.every(isBlank) ? "blank" : "runs";
+};
+
+/**
+ * Reads the healthcheck of a service whose `extends` and overrides are merged,
+ * with each variable at its default. A variable with no default is set where the
+ * project runs, so it counts as a command.
+ */
+export const readHealthcheck = (config: ComposeValue): HealthcheckState => {
   const healthcheck = composeField(config, "healthcheck");
+  const test = composeField(healthcheck, "test") ?? null;
 
-  if (!isComposeMapping(healthcheck)) {
-    return true;
+  if (isComposeTrue(composeField(healthcheck, "disable"))) {
+    return "none";
   }
 
-  const { test } = healthcheck;
+  if (test === null) {
+    return composeField(config, "extends") === undefined ? "none" : "inherited";
+  }
 
-  return (
-    isComposeTrue(healthcheck.disable) ||
-    (isComposeSequence(test) && test[0] === "NONE")
-  );
+  // A string is one shell command.
+  return readTest(isComposeSequence(test) ? test : ["CMD-SHELL", test]);
 };
 
 // `docker compose up` stops with "container <name> has no healthcheck
@@ -273,7 +298,7 @@ const dependenciesWithoutHealthcheck = (
     return (
       config !== undefined &&
       !isProviderService(config) &&
-      definesNoHealthcheck(config)
+      readHealthcheck(config) === "none"
     );
   });
 

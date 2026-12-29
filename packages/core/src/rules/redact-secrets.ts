@@ -443,11 +443,13 @@ const WHITESPACE_RE = /\s+/u;
 // The rules test the key as written, so it is masked too.
 const CAMEL_BOUNDARY_RE = /(?<=[a-z0-9])(?=[A-Z])/gu;
 
-export const looksSecret = (key: string): boolean =>
-  isMaskedSecretKey(key) ||
-  isMaskedSecretKey(
-    key.replaceAll(CAMEL_BOUNDARY_RE, "_").replaceAll("-", "_")
+export const looksSecret = (key: string): boolean => {
+  const spaced = key.replaceAll(CAMEL_BOUNDARY_RE, "_").replaceAll("-", "_");
+
+  return (
+    isMaskedSecretKey(key) || (spaced !== key && isMaskedSecretKey(spaced))
   );
+};
 
 // `Authorization` and `Proxy-Authorization` carry a credential under a name
 // the secret-key patterns do not match. Any other field needs a space after
@@ -1810,10 +1812,10 @@ const LAST_COLON_RE = /:$/u;
 
 // The variables that an ENV or ARG sets, or the labels of a LABEL. `ENV KEY value`
 // sets one, and its value is the rest of the text.
-const findVariables = (
+export const findVariables = (
   instruction: string,
   args: string,
-  escapeCharacter: EscapeCharacter
+  escapeCharacter: string
 ): EnvVariable[] => {
   const words = splitEnvWords(args, escapeCharacter);
 
