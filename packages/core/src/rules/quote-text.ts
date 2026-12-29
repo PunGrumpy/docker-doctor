@@ -354,6 +354,19 @@ export const quoteResolved = (
     resolved
   );
 
+/**
+ * The same when a build gives the variables their values. `masked` says what the text is
+ * in that build with a mask for each secret, or undefined when it is nothing there.
+ */
+export const quoteBuilt = (
+  written: string,
+  resolved: string,
+  { masked, whole }: { masked: () => string | undefined; whole?: string }
+): string =>
+  masked() === resolved
+    ? quoteResolved(written, resolved, whole)
+    : quoteIf(false, resolved);
+
 const findCommandSecrets: FindSecrets = (command) => [
   ...findInstructionSecrets(command, "\\"),
   ...findSplitSecrets(command),

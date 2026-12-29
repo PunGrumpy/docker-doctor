@@ -20,6 +20,7 @@ import type {
 } from "../types/index";
 import { createCommandDiagnostic, createDiagnostic } from "./create-diagnostic";
 import { devDependencyRuns } from "./dev-dependencies";
+import { resolveMasked } from "./masked-variables";
 import {
   APK_CACHE,
   APT_CACHE,
@@ -29,12 +30,7 @@ import {
 } from "./package-cache";
 import type { PackageCommand } from "./package-managers";
 import { pipCacheRuns } from "./pip-cache";
-import {
-  quoteCommand,
-  quotePart,
-  quoteResolved,
-  quoteText,
-} from "./quote-text";
+import { quoteBuilt, quoteCommand, quotePart, quoteText } from "./quote-text";
 
 const IMAGE_SIZE = "Image Size" satisfies RuleCategory;
 
@@ -120,15 +116,27 @@ export const preferSlimBase: DockerfileRule = {
     const diagnostics: Diagnostic[] = [];
     const argDefaults = collectGlobalArgDefaults(instructions);
 
+    const maskedDefaults = resolveMasked(
+      { instructions },
+      argDefaults,
+      (masked) => collectGlobalArgDefaults(masked)
+    );
+
     for (const stage of shippedStages(collectStages(instructions))) {
       const { from } = stage;
       const base = fullOsBase(stage, argDefaults);
 
       if (base !== null) {
+        const { args, resolved, written } = base;
+        const image = `Base image ${quotePart(written, args)}`;
+
         const subject =
-          base.resolved === base.written
-            ? `Base image ${quotePart(base.written, base.args)}`
-            : `Base image ${quotePart(base.written, base.args)} resolves to ${quoteResolved(base.written, base.resolved, base.args)} by default, which`;
+          resolved === written
+            ? image
+            : `${image} resolves to ${quoteBuilt(written, resolved, {
+                masked: () => resolveFromVariables(written, maskedDefaults()),
+                whole: args,
+              })} by default, which`;
 
         diagnostics.push(
           createDiagnostic(
