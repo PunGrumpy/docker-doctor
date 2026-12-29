@@ -7,6 +7,7 @@
     "dev": "next dev --port 3000",
     "build": "next build",
     "start": "next start",
+    "test": "bun test",
     "typecheck": "next typegen && tsc --noEmit",
     "clean": "git clean -xdf .cache .turbo .next node_modules"
   },
