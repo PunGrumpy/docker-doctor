@@ -45,11 +45,22 @@ describe("use-depends-on-condition and the dependency's healthcheck", () => {
     for (const healthcheck of [
       "    healthcheck:\n      disable: true\n",
       '    healthcheck:\n      test: ["NONE"]\n',
+      `    healthcheck:\n      test: ["\${CHECK:-NONE}"]\n`,
+      "    healthcheck:\n      test: []\n",
+      "    healthcheck:\n      interval: 5s\n",
+      "    healthcheck:\n      disable: true\n    extends: { file: a.yaml, service: a }\n",
     ]) {
       const [help] = helpFor(appNeeds(healthcheck));
 
       expect(help).toStartWith("No `healthcheck` is set on `cache`");
     }
+  });
+
+  // The container has a health status, so `service_healthy` can wait on it.
+  test("a healthcheck with an empty command counts as one", () => {
+    expect(helpFor(appNeeds('    healthcheck:\n      test: ""\n'))).toEqual([
+      useDependsOnCondition.help,
+    ]);
   });
 
   test("only the dependencies without a healthcheck are named", () => {

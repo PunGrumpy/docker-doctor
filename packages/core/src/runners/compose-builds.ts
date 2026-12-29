@@ -21,7 +21,8 @@ import {
   readInlineDockerfile,
 } from "../parsers/inline-dockerfile";
 import { joinPaths } from "../parsers/posix-path";
-import { builtImageTest, oneShotTest } from "../rules/compose";
+import { requireHealthcheck } from "../rules/best-practices";
+import { builtImageTest, oneShotTest, readHealthcheck } from "../rules/compose";
 import type { ComposeUnit } from "../rules/compose-services";
 import { startedContainers } from "../rules/compose-services";
 import { readServiceUser } from "../rules/compose-user";
@@ -180,6 +181,17 @@ const readBuild = (
 // says. A user that nobody knows may not be root.
 const setsOtherUser = ({ config }: ComposeUnit): boolean =>
   readServiceUser(config)?.isRoot === false;
+
+// The rules that the service leaves to the text it builds. No other service can
+// build that text, as one can a file of the scan.
+const inlineRules = (unit: ComposeUnit): readonly DockerfileRule[] => {
+  const answered = new Set<DockerfileRule>([
+    ...(setsOtherUser(unit) ? [noRootUser] : []),
+    ...(readHealthcheck(unit.config) === "runs" ? [requireHealthcheck] : []),
+  ]);
+
+  return allDockerfileRules.filter((rule) => !answered.has(rule));
+};
 
 const OUTSIDE_RE = /:|^(?:[/~]|github\.com\/)/u;
 
@@ -354,7 +366,7 @@ export const checkInlineDockerfiles = (
         : undefined;
 
     const build = readBuild(unit, declared, isBuiltImage);
-    const runsAsOther = setsOtherUser(unit);
+    const rules = inlineRules(unit);
     const dockerfilePath = dockerfilePathOf(unit, file, "Dockerfile");
     const placeKey = String(place?.line ?? path.join("/"));
     const judged = dockerfile.judged.get(placeKey) ?? newJudgedText();
@@ -363,7 +375,7 @@ export const checkInlineDockerfiles = (
       build.target,
       [...build.args],
       [...build.contexts],
-      runsAsOther,
+      rules.map(({ key }) => key),
       dockerfilePath,
       syntax,
     ]);
@@ -397,9 +409,7 @@ export const checkInlineDockerfiles = (
           dockerfilePath === undefined ? undefined : settings.projectFiles,
       },
       settings,
-      runsAsOther
-        ? allDockerfileRules.filter((rule) => rule !== noRootUser)
-        : allDockerfileRules
+      rules
     );
 
     return withoutFound(diagnostics, judged).map((diag) =>
