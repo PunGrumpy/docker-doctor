@@ -10,7 +10,6 @@ import {
   main,
   readContext,
   readReportText,
-  renderComment,
   renderFailure,
   renderReport,
   safeLabel,
@@ -115,6 +114,8 @@ const manyFiles = (count: number, directory: string): TestReport => {
     score: 0,
   });
 };
+
+const fileRows = (body: string): string[] => body.match(/^\| \[/gmu) ?? [];
 
 const dockerfileRow = (body: string): string | undefined =>
   body.split("\n").find((line) => line.startsWith("| [`Dockerfile`]"));
@@ -1086,25 +1087,17 @@ describe("a report with one odd field", () => {
   );
 });
 
-// The action runs the renderer with Node. Every other test here runs it in Bun.
-test("Node renders a file name and a message that hold half a surrogate pair", () => {
+const readIfWritten = (file: string): string =>
+  fs.existsSync(file) ? fs.readFileSync(file, "utf-8") : "";
+
+// The action runs the renderer with Node. Most tests here run it in Bun.
+const runInNode = (report: string) => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "dd-render-"));
 
   try {
     const reportFile = path.join(temp, "report.json");
-    const file = "a\uD800/Dockerfile";
-    const message = "Half \uDC00 a pair.";
-
-    fs.writeFileSync(
-      reportFile,
-      JSON.stringify(
-        makeReport({
-          diagnostics: [{ ...diagnostic("warning"), file, message }],
-          failures: [{ file: "b\uDC00", message }],
-          project: { composeFiles: [], dockerfiles: [file] },
-        })
-      )
-    );
+    const summaryFile = path.join(temp, "summary.md");
+    fs.writeFileSync(reportFile, report);
 
     const { exitCode, stderr } = Bun.spawnSync(
       ["node", path.join(import.meta.dir, "render-github-action-comment.mjs")],
@@ -1112,6 +1105,7 @@ test("Node renders a file name and a message that hold half a surrogate pair", (
         env: {
           DOCTOR_REPORT_FILE: reportFile,
           GITHUB_REPOSITORY: "o/r",
+          GITHUB_STEP_SUMMARY: summaryFile,
           PATH: process.env.PATH,
           RUNNER_TEMP: temp,
         },
@@ -1119,23 +1113,39 @@ test("Node renders a file name and a message that hold half a surrogate pair", (
       }
     );
 
-    const problem =
-      "scripts/render-github-action-comment.mjs has to replace half of a surrogate pair in each report field. toText does that.";
-
-    expect(stderr.toString(), problem).toBe("");
-    expect(exitCode, problem).toBe(0);
-
-    const comment = fs.readFileSync(
-      path.join(temp, "docker-doctor-comment.md"),
-      "utf-8"
-    );
-
-    expect(comment, problem).toContain("a%EF%BF%BD/Dockerfile#L1)");
-    expect(comment, problem).toContain("Half \uFFFD a pair.");
-    expect(comment, problem).toContain("[`b\uFFFD`]");
+    return {
+      comment: readIfWritten(path.join(temp, "docker-doctor-comment.md")),
+      exitCode,
+      stderr: stderr.toString(),
+      summary: readIfWritten(summaryFile),
+    };
   } finally {
     fs.rmSync(temp, { force: true, recursive: true });
   }
+};
+
+test("Node renders a file name and a message that hold half a surrogate pair", () => {
+  const file = "a\uD800/Dockerfile";
+  const message = "Half \uDC00 a pair.";
+
+  const { comment, exitCode, stderr } = runInNode(
+    JSON.stringify(
+      makeReport({
+        diagnostics: [{ ...diagnostic("warning"), file, message }],
+        failures: [{ file: "b\uDC00", message }],
+        project: { composeFiles: [], dockerfiles: [file] },
+      })
+    )
+  );
+
+  const problem =
+    "scripts/render-github-action-comment.mjs has to replace half of a surrogate pair in each report field. toText does that.";
+
+  expect(stderr, problem).toBe("");
+  expect(exitCode, problem).toBe(0);
+  expect(comment, problem).toContain("a%EF%BF%BD/Dockerfile#L1)");
+  expect(comment, problem).toContain("Half \uFFFD a pair.");
+  expect(comment, problem).toContain("[`b\uFFFD`]");
 });
 
 describe("the first sentence of a message", () => {
@@ -1212,6 +1222,65 @@ describe("the first sentence of a message", () => {
   });
 
   test.each([
+    ["letters", "a".repeat(180)],
+    ["letters and a last emoji", `${"a".repeat(178)}\u{1F41B}`],
+  ])("a message of exactly 180 units of %s is whole", (_, message) => {
+    expect(shownFinding(message)).toBe(message);
+  });
+
+  // Keeping the joiner would let a message hide text between two emoji.
+  test("a joined emoji prints as its members, with no joiner", () => {
+    const family = "\u{1F468}\u200D\u{1F469}\u200D\u{1F467}\u200D\u{1F466}";
+    const members = "\u{1F468} \u{1F469} \u{1F467} \u{1F466}";
+
+    expect(shownFinding(`A ${family} b`)).toBe(`A ${members} b`);
+  });
+
+  const ACCENT = "\u0301";
+  const THAI = "\u0E17\u0E35\u0E48";
+
+  // Each starts with one grapheme of more than 180 units.
+  const LONG_GRAPHEMES = [
+    ["accents", `a${ACCENT.repeat(300)} b ${THAI}`, `a b ${THAI}…`],
+    ["accents on nothing", `${ACCENT.repeat(300)}Pin it`, "Pin it…"],
+    ["joiners", `${"\u200D".repeat(300)}Pin it`, "Pin it"],
+    ["spaces and accents", `  a${ACCENT.repeat(180)} b`, "a b…"],
+    ["variation selectors", `a${"\uFE01".repeat(300)} b`, "a b…"],
+    ["Hangul fillers", `${"\u115F".repeat(300)}Pin it`, "Pin it…"],
+    ["Hangul", "\u1100".repeat(300), `${"\u1100".repeat(180)}…`],
+    [
+      "skin tones",
+      `\u{1F44D}${"\u{1F3FB}".repeat(300)}`,
+      `\u{1F44D}${"\u{1F3FB}".repeat(89)}…`,
+    ],
+  ];
+
+  test.each(LONG_GRAPHEMES)(
+    "a first grapheme of 180 units or more of %s leaves text to read",
+    (_, message, shown) => {
+      expect(shownFinding(message)).toBe(shown);
+    }
+  );
+
+  test("Node shows the same text for each long first grapheme", () => {
+    const { comment } = runInNode(
+      JSON.stringify(
+        makeReport({
+          diagnostics: LONG_GRAPHEMES.map(([, message]) => ({
+            ...diagnostic("warning"),
+            message,
+          })),
+        })
+      )
+    );
+
+    for (const shown of LONG_GRAPHEMES.map((row) => row[2])) {
+      expect(comment).toContain(`#L1) ${shown} \`no-root-user\``);
+    }
+  });
+
+  test.each([
+    ["accents", "\u0301".repeat(200_000)],
     ["spaces", `a.${" ".repeat(200_000)}`],
     ["periods", ".".repeat(200_000)],
     ["quoted periods", "'. ".repeat(66_667)],
@@ -1290,32 +1359,36 @@ describe("comment size", () => {
       makeReport({ diagnostics: [diagnostic("warning")] })
     );
 
-    expect(renderComment(context, report).body).toBe(
-      renderReport(context, report).body
-    );
+    const { body, comment } = renderReport(context, report);
+
+    expect(comment).toBe(body);
   });
 
   test("a table that is folded but whole says nothing of files left out", () => {
-    const { body } = renderComment(context, parseReport(manyFiles(21, "svc")));
+    const { comment } = renderReport(
+      context,
+      parseReport(manyFiles(21, "svc"))
+    );
 
-    expect(body).toContain("<summary>1 more file</summary>");
-    expect(body).not.toContain("not listed here");
+    expect(comment).toContain("<summary>1 more file</summary>");
+    expect(comment).not.toContain("not listed here");
     // The files past 20 and the findings are folded, and each fold ends.
-    expect(body.match(/^<details/gmu)).toHaveLength(2);
-    expect(body.match(/^<\/details>$/gmu)).toHaveLength(2);
+    expect(comment.match(/^<details/gmu)).toHaveLength(2);
+    expect(comment.match(/^<\/details>$/gmu)).toHaveLength(2);
   });
 
   test("a 300-file report drops table rows until the comment fits", () => {
     const report = parseReport(manyFiles(300, "services/svc"));
-    const full = renderReport(context, report);
-    const comment = renderComment(context, report);
+    const { body, comment, outputs } = renderReport(context, report);
 
-    expect(full.body.length).toBeGreaterThan(GITHUB_COMMENT_LIMIT);
-    expect(comment.body.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
-    expect(comment.body).toContain("more files not listed here");
-    expect(comment.body).toContain("**Score:**");
+    expect(body.length).toBeGreaterThan(GITHUB_COMMENT_LIMIT);
+    expect(fileRows(body)).toHaveLength(300);
+    expect(comment.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
+    expect(comment).toContain("more files not listed here");
+    expect(comment).toContain("workflow run has the full table.");
+    expect(comment).toContain("**Score:**");
     // The gate and the counts never depend on how much was rendered.
-    expect(comment.outputs).toEqual(full.outputs);
+    expect(outputs["warning-count"]).toBe("300");
   });
 
   // The first 20 files stand in the table that is always open.
@@ -1325,11 +1398,12 @@ describe("comment size", () => {
     [160, 0],
   ])("paths of %i more letters leave %i folded rows", (letters, folded) => {
     const report = parseReport(manyFiles(300, `${"d".repeat(letters)}/svc`));
-    const { body } = renderComment(context, report);
-    const rows = body.match(/^\| \[/gmu) ?? [];
+    const { comment } = renderReport(context, report);
 
-    expect(rows).toHaveLength(20 + folded);
-    expect(body).toContain(`…and ${280 - folded} more files not listed here.`);
+    expect(fileRows(comment)).toHaveLength(20 + folded);
+    expect(comment).toContain(
+      `…and ${280 - folded} more files not listed here.`
+    );
   });
 
   test("very long paths fall back to the score line", () => {
@@ -1337,12 +1411,81 @@ describe("comment size", () => {
       manyFiles(300, "long-directory-name-".repeat(15))
     );
 
-    const comment = renderComment(context, report);
+    const { comment, outputs } = renderReport(context, report);
 
-    expect(comment.body.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
-    expect(comment.body).toContain("too long for a comment");
-    expect(comment.body).toContain("0 errors · 300 warnings");
-    expect(comment.outputs["warning-count"]).toBe("300");
+    expect(comment.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
+    expect(comment).toContain("too long for a comment");
+    expect(comment).toContain("The job summary of this workflow run has it.");
+    expect(comment).toContain("0 errors · 300 warnings");
+    expect(outputs["warning-count"]).toBe("300");
+  });
+
+  // The runner drops a step summary of more bytes than this
+  // (AttachmentSizeLimit in actions/runner, FileCommandManager.cs).
+  const GITHUB_SUMMARY_LIMIT = 1_048_576;
+
+  const THAI_DIRECTORY = `${"\u0E01".repeat(60)}/svc`;
+
+  // A Thai letter is one UTF-16 unit and three bytes, and nine in a link. The
+  // table of 1,000 such files is under the limit in letters and over it in bytes.
+  test.each([
+    ["short paths", 5000, "services/svc"],
+    ["paths in Thai", 2000, THAI_DIRECTORY],
+    ["paths in Thai that fit when letters are counted", 1000, THAI_DIRECTORY],
+    ["long paths", 1000, `${"d".repeat(900)}/svc`],
+  ])(
+    "a job summary of too many files with %s stays under the limit",
+    (_, count, directory) => {
+      const { body, comment } = renderReport(
+        context,
+        parseReport(manyFiles(count, directory))
+      );
+
+      const listed = fileRows(body).length;
+      const bytes = Buffer.byteLength(`${body}\n`);
+
+      expect(bytes).toBeLessThanOrEqual(GITHUB_SUMMARY_LIMIT);
+      expect(bytes).toBeGreaterThan(GITHUB_SUMMARY_LIMIT * 0.9);
+      expect(body).toContain(
+        `…and ${count - listed} more files not listed here. GitHub limits the size of a job summary.`
+      );
+      expect(body).toContain("**Score:**");
+      expect(comment.length).toBeLessThanOrEqual(GITHUB_COMMENT_LIMIT);
+      expect(comment).toContain(
+        `The job summary of this workflow run lists ${listed} of the ${count} files.`
+      );
+      expect(comment).not.toContain("full table");
+      expect(comment).not.toContain("run has it");
+    }
+  );
+
+  test("a job summary with no room for a table says so, and the comment does not point to it", () => {
+    const { body, comment } = renderReport(
+      context,
+      parseReport(manyFiles(30, `${"d".repeat(20_000)}/svc`))
+    );
+
+    expect(Buffer.byteLength(body)).toBeLessThan(GITHUB_SUMMARY_LIMIT);
+    expect(body).toContain("Files not listed here: 30.");
+    expect(body).toContain("0 errors · 30 warnings");
+    expect(comment).toContain(
+      "too long for a comment and for the job summary."
+    );
+    expect(comment).not.toContain("workflow run");
+  });
+
+  test("the step writes the shortened summary under Node", () => {
+    const { comment, summary } = runInNode(
+      JSON.stringify(manyFiles(5000, "services/svc"))
+    );
+
+    const listed = fileRows(summary).length;
+
+    expect(Buffer.byteLength(summary)).toBeLessThanOrEqual(
+      GITHUB_SUMMARY_LIMIT
+    );
+    expect(summary).toContain(`…and ${5000 - listed} more files not listed`);
+    expect(comment).toContain(`lists ${listed} of the 5000 files.`);
   });
 });
 
