@@ -1,5 +1,28 @@
 # docker-doctor-kit
 
+## 0.2.7
+
+### Patch Changes
+
+- bbdcf19: The agent instructions run `docker-doctor . --verbose`, which prints each finding and its fix. Without the flag the scan prints only counts.
+- Updated dependencies [15bed16]
+- Updated dependencies [7ce2715]
+- Updated dependencies [7ce2715]
+- Updated dependencies [7ce2715]
+- Updated dependencies [7ce2715]
+- Updated dependencies [8b23a5b]
+- Updated dependencies [8ac2cfe]
+- Updated dependencies [7ce2715]
+- Updated dependencies [8b23a5b]
+- Updated dependencies [8b23a5b]
+- Updated dependencies [db69fb2]
+- Updated dependencies [7ce2715]
+- Updated dependencies [7ce2715]
+- Updated dependencies [21ff78b]
+- Updated dependencies [26825b4]
+- Updated dependencies [e5f1235]
+  - @docker-doctor/cli@0.13.2
+
 ## 0.2.6
 
 ### Patch Changes
