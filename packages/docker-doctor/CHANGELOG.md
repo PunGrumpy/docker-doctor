@@ -1,5 +1,35 @@
 # @docker-doctor/cli
 
+## 0.13.2
+
+### Patch Changes
+
+- 15bed16: The questions after a scan and in `docker-doctor install` now drop pasted text and every key typed before the question was on screen, because either could add a workflow, install the skill or start a coding agent without a yes. A terminal that does not mark a paste sends it as single keys, so there a pasted `y` and line break can still count as a yes.
+
+  You will notice that a yes/no question after a scan now takes only `y` and then Enter as a yes. Enter counts only once Yes is marked, and the question says so. Escape says no. On a slow link a fast `y`, Enter is not taken, and one more Enter after the mark confirms it. In the agent list of `install`, the arrow keys and space choose and Enter confirms, as before.
+
+  Ctrl-C and Ctrl-\ at a question now also reach the script or program around the CLI, as they do during a scan. So `make` and most `sh` and zsh scripts stop there as well. A bash script goes on to its next line, as it does after Ctrl-C in a scan. Ctrl-Z at a question now stops the job, also when you press it several times, and `fg` asks the question again. This needs `/usr/bin/stty` or `/bin/stty`. Where that is missing or fails, Ctrl-C and Ctrl-\ at a question end only the CLI, with 130 or 131, the script goes on, and Ctrl-Z does nothing. During a scan all three keys do what they did.
+
+  Keys and commands typed while a scan runs do not answer the questions after it. When nothing is asked, the next command gets them, as before. After Ctrl-C a slow terminal no longer types stray characters into the shell.
+
+  When the terminal does not say where its cursor is, or says something it cannot have said, no question is asked and one line says why. The report and the exit code of the scan stay the same. A scan started with `&` prints its report and asks nothing.
+
+- 7ce2715: `no-weakened-confinement` reports each device of a service that a second file or `extends` adds to, when the devices have a default such as `${DISK:-/dev/sda}:/dev/one` and different paths in the container. Two of them could count as one, so a scan that passed can now fail.
+- 7ce2715: A Compose port or volume whose default holds a colon, such as `${BIND:-127.0.0.1:8080}:80`, is split after its defaults are filled in, as Compose does. A loopback port written that way is no longer reported as exposed. A Docker socket or a broad host path in such a default now is, so a scan that passed can now fail. The `:ro` of an entry with a Windows path on both sides, such as `C:\data:C:\app:ro`, is read as well. An entry that also holds a variable without a default is read as before.
+- 7ce2715: A config fails with a message when it is a `Map`, a `Set` or a YAML `!!omap` or `!!set`, and when its `rules`, `categories` or `ignore` is a `Map`, a `Set` or a promise. Such a config was loaded with its settings dropped without a word, so a scan that passed with one now exits 1. One of these with settings as plain keys of its own still loads.
+- 7ce2715: `require-healthcheck` reports a Dockerfile whose only `HEALTHCHECK` is in a stage that the final image copies from and does not build on. Such a file has one image to build, and that image has no health check.
+- 8b23a5b: `RUN env -S 'npm ci'` is read as the `npm ci` that it runs, so every rule about the commands of a `RUN` sees it. A scan that passed can now fail.
+- 8ac2cfe: Messages, hints and the reasons of ignore comments now hide a text from your files when it can hold a password behind its name, so `--json`, the pull request comment and the agent prompt show far fewer of them. A value whose name stands in another key can still show, such as the image of a build context named `DB_PASSWORD`. The code frame of `docker-doctor --verbose` hides more spellings too: a Compose list entry that ends in a colon, a value on the lines below its key, a second word of a password, and a value in a comment, a `RUN` or a heredoc. An ignore comment that repeats itself thousands of times no longer stops the scan.
+- 7ce2715: An `ignore.files` pattern with many wildcards, such as `*a*a*a*a*b`, no longer hangs the scan on a long file name.
+- 8b23a5b: `order-layers` no longer reports an install that only prints its help or its version, such as `npm ci --help`, `npm i -h` or `pip install --help`. `pip install --version` and `bun install --version` still count, because they install.
+- 8b23a5b: A finding in a `dockerfile_inline` written in quotes or folded with `>` no longer names a line of that text as if it were a line of the Compose file. The warning about such a text that cannot be read says that it counts from the first line of the text.
+- db69fb2: An empty directory or `--config` value is now an error instead of a scan of something else, and an empty `--baseline` or `--agent` value says that it is empty. A mistyped rule or agent name gets a suggestion, `--baseline` reads a report saved by Windows PowerShell, and a name or a config that holds control characters or a line break can no longer write a line of its own in the messages.
+- 7ce2715: `order-layers` and `use-multi-stage` read a program written with its path in a system folder, such as `/usr/local/bin/pip3 install` and `/usr/bin/make`, so a scan that passed `--fail-on warning` can now fail. Where a POSIX shell runs the `RUN`, they no longer read a comment behind a command, so `pip install --no-deps . # the app` is not reported, and neither is `pip install . # the app` after a `pip install -r requirements.txt` above the copy.
+- 7ce2715: Every rule that reads the commands of a `RUN` splits its words only at a space, a tab and a line break, as a shell does. In `echo x #1 && apt-get install curl` with a no-break space in front of the `#`, the install runs, so it is now read, and a scan that passed can now fail.
+- 21ff78b: The docker-doctor skill keeps its two reports in a directory of its own, so agents that work at the same time no longer overwrite each other's, and it says how to save the first report from the last commit when the edit is already made.
+- 26825b4: The package no longer ships files that nothing in it can load, so it is a smaller download and a smaller install.
+- e5f1235: `docker-doctor install` that is stopped half way, or run several times at once, no longer leaves half a skill. The GitHub workflow and the `.docker-doctor/` folder are written the same way. Where a folder cannot be renamed, such as a skill from an image layer in a container or one in a read-only folder, the files are still written as before, without that promise. In a git repository, a skills folder that links to a place outside it is refused. An install that fails says so on stderr, and a handoff says when it could not install the skill.
+
 ## 0.13.1
 
 ### Patch Changes

@@ -101,8 +101,7 @@ describe("order-layers: install commands after COPY . .", () => {
     expect(report(run, "COPY . .", "RUN pip install .")).toEqual([]);
   });
 
-  // Nobody knows whether an install by path put the dependencies in place, so the
-  // install behind the copy is reported.
+  // `/usr/local/bin/pip3` can belong to another Python than `pip3`.
   test.each([
     "/usr/bin/pip3 install --no-deps .",
     "/usr/local/bin/pip3 install --no-deps /tmp/tool.whl",
@@ -113,6 +112,43 @@ describe("order-layers: install commands after COPY . .", () => {
       const reports = report(`RUN ${run}`, "COPY . .", `RUN ${install}`);
 
       expect(reports.map(({ line }) => line)).toEqual([4]);
+    }
+  });
+
+  test.each([
+    ["install -r requirements.txt", 0],
+    ["install flask", 0],
+    ["install --upgrade pip", 1],
+    ["install --no-deps /tmp/tool.whl", 1],
+    ["install --help", 1],
+  ])(
+    "/usr/bin/pip3 %s before the copy leaves %d reports",
+    (words, expected) => {
+      const pip = "/usr/bin/pip3";
+      const install = `RUN ${pip} install .`;
+
+      expect(report(`RUN ${pip} ${words}`, "COPY . .", install)).toHaveLength(
+        expected
+      );
+      expect(
+        report(`RUN ${pip} ${words}`, "FROM debian", "COPY . .", install)
+      ).toHaveLength(1);
+    }
+  );
+
+  test("a list of packages is in place whatever path pip3 has", () => {
+    for (const [first, second] of [
+      ["pip3", "/usr/local/bin/pip3"],
+      ["/usr/local/bin/pip3", "pip3"],
+      ["/usr/local/bin/pip3", "pip"],
+    ]) {
+      expect(
+        report(
+          `RUN ${first} install -r requirements.txt`,
+          "COPY . .",
+          `RUN ${second} install .`
+        )
+      ).toEqual([]);
     }
   });
 
