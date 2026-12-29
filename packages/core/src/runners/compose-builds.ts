@@ -21,7 +21,8 @@ import {
   readInlineDockerfile,
 } from "../parsers/inline-dockerfile";
 import { joinPaths } from "../parsers/posix-path";
-import { builtImageTest, oneShotTest } from "../rules/compose";
+import { requireHealthcheck } from "../rules/best-practices";
+import { builtImageTest, oneShotTest, readHealthcheck } from "../rules/compose";
 import type { ComposeUnit } from "../rules/compose-services";
 import { startedContainers } from "../rules/compose-services";
 import { readServiceUser } from "../rules/compose-user";
@@ -33,7 +34,7 @@ import {
 } from "../rules/finding-identity";
 import { allDockerfileRules, findRule } from "../rules/index";
 import { quoteText } from "../rules/quote-text";
-import { looksSecret } from "../rules/redact-secrets";
+import { looksSecret, REDACTED } from "../rules/redact-secrets";
 import { isCredential } from "../rules/secret-keywords";
 import { noAddRemote, noRootUser, pinImageVersion } from "../rules/security";
 import type {
@@ -90,6 +91,9 @@ const readArgument = (
 
   return text === null || looksSecret(name) || isCredential(text) ? null : text;
 };
+
+const maskDefault = (name: string, word: string): string =>
+  word !== "" && looksSecret(name) ? REDACTED : word;
 
 const DECLARED_NAME_RE = /[^\s=]+/gu;
 
@@ -156,20 +160,29 @@ const readBuild = (
   isBuiltImage: (image: string) => boolean
 ): DockerfileBuild => {
   const { build } = unit.config;
+  const passed = buildArguments(build);
+
+  const args = new Map(
+    [...passed].flatMap(([name, value]) => {
+      const text = readArgument(name, value);
+      const known = text !== null && isBuiltImage(text) ? null : text;
+
+      return declared.has(name) ? [[name, known] as const] : [];
+    })
+  );
 
   return {
-    args: new Map(
-      [...buildArguments(build)].flatMap(([name, value]) => {
-        const text = readArgument(name, value);
-        const known = text !== null && isBuiltImage(text) ? null : text;
-
-        return declared.has(name) ? [[name, known] as const] : [];
-      })
-    ),
+    args,
     contexts: new Map(
       [...additionalContexts(build)].map(
         ([name, value]) => [name, readContext(value, isBuiltImage)] as const
       )
+    ),
+    maskedArgs: new Map(
+      [...args].map(([name, value]) => [
+        name,
+        value === null ? null : settledText(passed.get(name), maskDefault),
+      ])
     ),
     service: describeContainer(unit),
     target: settledText(composeField(build, "target")) ?? undefined,
@@ -180,6 +193,17 @@ const readBuild = (
 // says. A user that nobody knows may not be root.
 const setsOtherUser = ({ config }: ComposeUnit): boolean =>
   readServiceUser(config)?.isRoot === false;
+
+// The rules that the service leaves to the text it builds. No other service can
+// build that text, as one can a file of the scan.
+const inlineRules = (unit: ComposeUnit): readonly DockerfileRule[] => {
+  const answered = new Set<DockerfileRule>([
+    ...(setsOtherUser(unit) ? [noRootUser] : []),
+    ...(readHealthcheck(unit.config) === "runs" ? [requireHealthcheck] : []),
+  ]);
+
+  return allDockerfileRules.filter((rule) => !answered.has(rule));
+};
 
 const OUTSIDE_RE = /:|^(?:[/~]|github\.com\/)/u;
 
@@ -354,7 +378,7 @@ export const checkInlineDockerfiles = (
         : undefined;
 
     const build = readBuild(unit, declared, isBuiltImage);
-    const runsAsOther = setsOtherUser(unit);
+    const rules = inlineRules(unit);
     const dockerfilePath = dockerfilePathOf(unit, file, "Dockerfile");
     const placeKey = String(place?.line ?? path.join("/"));
     const judged = dockerfile.judged.get(placeKey) ?? newJudgedText();
@@ -363,7 +387,7 @@ export const checkInlineDockerfiles = (
       build.target,
       [...build.args],
       [...build.contexts],
-      runsAsOther,
+      rules.map(({ key }) => key),
       dockerfilePath,
       syntax,
     ]);
@@ -397,9 +421,7 @@ export const checkInlineDockerfiles = (
           dockerfilePath === undefined ? undefined : settings.projectFiles,
       },
       settings,
-      runsAsOther
-        ? allDockerfileRules.filter((rule) => rule !== noRootUser)
-        : allDockerfileRules
+      rules
     );
 
     return withoutFound(diagnostics, judged).map((diag) =>

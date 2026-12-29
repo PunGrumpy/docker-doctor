@@ -1,9 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { readFile } from "node:fs/promises";
+import path from "node:path";
 
 import { COUNTEREXAMPLES, MESSAGE_COUNTEREXAMPLES } from "./counterexamples";
 import { runHarness } from "./harness";
 import { checkInput, checkLeaks, checkMessages } from "./oracle";
+import { scan } from "./scan";
 import type { Outcome } from "./scan";
+import { quotedTexts, secretChainAt } from "./secret-chains";
 import { secretFileAt } from "./secret-lines";
 import { secretMessageAt } from "./secret-messages";
 import { keepExposedCanaries } from "./secrets";
@@ -12,7 +16,9 @@ const SEED = 20_261_225;
 const INPUTS = 400;
 const SECRET_FILES = 1500;
 const SECRET_MESSAGES = 3000;
+const SECRET_CHAINS = 2000;
 const TIMEOUT_MS = 120_000;
+const SHOWN_TEXTS = path.join(import.meta.dirname, "shown-texts.txt");
 
 const crash = (): Outcome => ({
   kind: "crash",
@@ -85,6 +91,46 @@ describe("every file keeps the invariants of a scan", () => {
     },
     TIMEOUT_MS
   );
+
+  test(
+    "no message prints a value that came from the name of a secret",
+    () => {
+      const faults = Array.from({ length: SECRET_CHAINS }, (_, index) =>
+        checkMessages(secretChainAt(SEED, index))
+      ).flat();
+
+      expect(faults).toEqual([]);
+    },
+    TIMEOUT_MS
+  );
+
+  // `shown-texts.txt` has what the messages of commit 59f92bf4 quote, before they hid
+  // such a value, with a line for each file. A later scan may hide more and never less.
+  test("a message quotes no more than it did", async () => {
+    const recorded = await readFile(SHOWN_TEXTS, "utf-8");
+    const lines = recorded.split("\n").slice(0, -1);
+
+    const shown = lines.flatMap((line, index) => {
+      const before = line.match(/'[^']*'/gu) ?? [];
+      const { word, ...input } = secretChainAt(SEED, index);
+      const outcome = scan(input);
+
+      const messages =
+        outcome.kind === "scan"
+          ? outcome.scan.findings.map(({ message }) => message)
+          : [];
+
+      const now = quotedTexts(messages, word);
+
+      return now.length === before.length &&
+        now.every((text, at) => text === "'***'" || text === before[at])
+        ? []
+        : [{ before, index, now }];
+    });
+
+    expect(lines).toHaveLength(300);
+    expect(shown).toEqual([]);
+  });
 
   // `chpasswdd` is no program that takes a password, so the scan may print what
   // it reads.

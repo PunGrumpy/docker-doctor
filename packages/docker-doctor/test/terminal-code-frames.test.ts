@@ -1,13 +1,31 @@
 import { describe, expect, spyOn, test } from "bun:test";
 
-import type { Diagnostic } from "@docker-doctor/core";
+import type { Diagnostic, ProjectInfo } from "@docker-doctor/core";
 
+import { maskFiles } from "../src/formatters/mask-files";
 import { formatTerminal } from "../src/formatters/terminal";
+
+const SCORE = 50;
+
+// What a scan does with the files and findings before it prints them.
+const printVerbose = async (
+  diagnostics: Diagnostic[],
+  project: ProjectInfo,
+  fileContents: Record<string, string>
+): Promise<void> => {
+  await formatTerminal(
+    diagnostics,
+    SCORE,
+    "Needs work",
+    project,
+    true,
+    maskFiles(fileContents, diagnostics, project)
+  );
+};
 
 const LINE_COUNT = 20_000;
 const FINDING_COUNT = 5000;
 const FINDING_SPACING = LINE_COUNT / FINDING_COUNT;
-const SCORE = 50;
 
 // Splitting the file again for every finding takes more than 4 seconds on this
 // input. One split per file takes 0.5 to 1.2 seconds, most of it for the mask.
@@ -45,12 +63,9 @@ describe("verbose code frames", () => {
     const startedAt = process.cpuUsage();
 
     try {
-      await formatTerminal(
+      await printVerbose(
         diagnostics,
-        SCORE,
-        "Needs work",
         { composeFiles: [], dockerfiles: [file] },
-        true,
         { [file]: content }
       );
     } finally {
@@ -82,7 +97,7 @@ describe("verbose code frames", () => {
     });
 
     try {
-      await formatTerminal(
+      await printVerbose(
         [
           {
             file,
@@ -93,10 +108,7 @@ describe("verbose code frames", () => {
             severity: "warning",
           },
         ],
-        SCORE,
-        "Needs work",
         { composeFiles: [], dockerfiles: [file] },
-        true,
         { [file]: content }
       );
     } finally {
@@ -129,7 +141,7 @@ describe("verbose code frames", () => {
     });
 
     try {
-      await formatTerminal(
+      await printVerbose(
         [
           {
             file,
@@ -140,10 +152,7 @@ describe("verbose code frames", () => {
             severity: "error",
           },
         ],
-        SCORE,
-        "Needs work",
         { composeFiles: [file], dockerfiles: [] },
-        true,
         { [file]: content }
       );
     } finally {
@@ -235,7 +244,7 @@ describe("verbose code frames", () => {
       });
 
       try {
-        await formatTerminal(
+        await printVerbose(
           [
             {
               file,
@@ -246,10 +255,7 @@ describe("verbose code frames", () => {
               severity: "warning",
             },
           ],
-          SCORE,
-          "Needs work",
           { composeFiles: ["compose.yaml"], dockerfiles: ["Dockerfile"] },
-          true,
           { [file]: content }
         );
       } finally {

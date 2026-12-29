@@ -1,9 +1,11 @@
 import type { Metadata, ResolvingMetadata } from "next";
 import { notFound } from "next/navigation";
+import { Suspense } from "react";
 
 import { DocsMobileToc } from "@/components/docs/mobile-toc";
 import { DocsToc } from "@/components/docs/toc";
 import { getMDXComponents } from "@/components/mdx";
+import { NotFoundMessage } from "@/components/shell/not-found-message";
 import { PageTitle } from "@/components/shell/page-title";
 import { getPageMetadata } from "@/lib/page-metadata";
 import { getPageImageUrl, source } from "@/lib/source";
@@ -22,7 +24,7 @@ export const generateMetadata = async (
   const page = source.getPage(slug);
 
   if (!page) {
-    notFound();
+    return { title: "Page not found" };
   }
 
   return await getPageMetadata(
@@ -36,8 +38,11 @@ export const generateMetadata = async (
   );
 };
 
-const Page = async ({ params }: DocPageProps) => {
-  const { slug } = await params;
+interface DocArticleProps {
+  readonly slug?: string[];
+}
+
+const DocArticle = async ({ slug }: DocArticleProps) => {
   const page = source.getPage(slug);
 
   if (!page) {
@@ -57,6 +62,24 @@ const Page = async ({ params }: DocPageProps) => {
       </article>
       <DocsToc toc={toc} />
     </div>
+  );
+};
+
+// `notFound` sets the 404 status of an unknown page, but Next then sends an empty
+// body unless a Suspense boundary holds the message. `dynamicParams = false`
+// sends it too, but costs a request for each docs link in view, because the
+// router stops predicting their routes.
+const Page = async ({ params }: DocPageProps) => {
+  const { slug } = await params;
+
+  if (source.getPage(slug)) {
+    return <DocArticle slug={slug} />;
+  }
+
+  return (
+    <Suspense fallback={<NotFoundMessage />}>
+      <DocArticle slug={slug} />
+    </Suspense>
   );
 };
 

@@ -7,6 +7,7 @@ import {
   runComposeFiles,
 } from "../src/index";
 import { fillSplitDefaults } from "../src/parsers/compose-host-variables";
+import type { ComposeValue } from "../src/types/index";
 import { leastCpuMilliseconds } from "./cpu-time";
 import { createRandom } from "./random";
 
@@ -96,6 +97,7 @@ describe("a default that holds more than one part of an entry", () => {
 });
 
 const SOCKET = "no-docker-socket-mount";
+const BROAD = "no-broad-bind-mount";
 
 const service = (volume: string): string => `services:
   app:
@@ -103,7 +105,7 @@ const service = (volume: string): string => `services:
     volumes: [${JSON.stringify(volume)}]
 `;
 
-const rulesOfProject = (files: Record<string, string>, env = ""): string[] => {
+const findingsOfProject = (files: Record<string, string>, env = "") => {
   const dotenv = parseDotEnv(env);
 
   const reports = runComposeFiles(
@@ -115,10 +117,27 @@ const rulesOfProject = (files: Record<string, string>, env = ""): string[] => {
     }))
   );
 
-  return [...reports.values()]
-    .flat()
-    .map(({ rule }) => rule.replace("docker-doctor/", ""));
+  return [...reports.values()].flat();
 };
+
+const rulesOfProject = (files: Record<string, string>, env = ""): string[] =>
+  findingsOfProject(files, env).map(({ rule }) =>
+    rule.replace("docker-doctor/", "")
+  );
+
+const places = (files: Record<string, string>): string[] =>
+  findingsOfProject(files).map(
+    ({ file, line, rule }) => `${file}:${line} ${rule}`
+  );
+
+const extending = (parent: string, child: string): string => `services:
+  base:
+    volumes: [${JSON.stringify(parent)}]
+  app:
+    image: acme/app:1.4.2
+    extends: base
+    volumes: [${JSON.stringify(child)}]
+`;
 
 const WINDOWS_PATH = String.raw`C:\x`;
 const WINDOWS_TARGET = `\${T:-${WINDOWS_PATH}}`;
@@ -145,6 +164,119 @@ describe("entries of one service that merge", () => {
         "compose.yaml": service(`/var/run/docker.sock:${WINDOWS_TARGET}`),
       })
     ).toContain(SOCKET);
+  });
+
+  // `docker compose config` keeps both, since the default holds the path in
+  // the container.
+  test("an override mounted at a path in its default keeps the socket", () => {
+    expect(
+      rulesOfProject({
+        "compose.override.yaml": service(
+          `\${D:-/tmp:/two}:/var/run/docker.sock`
+        ),
+        "compose.yaml": service("/var/run/docker.sock:/var/run/docker.sock"),
+      })
+    ).toContain(SOCKET);
+  });
+
+  test.each([
+    `/srv/none.sock:\${T:-/var/run/docker.sock}`,
+    `\${D:-/srv/none.sock:/var/run/docker.sock}`,
+    "/srv/none.sock:/var/run/docker.sock/",
+    "/srv/none.sock:/var/run/../run/docker.sock",
+  ])("the override %s takes the place of the socket", (volume) => {
+    expect(
+      findingsOfProject({
+        "compose.override.yaml": service(volume),
+        "compose.yaml": service("/var/run/docker.sock:/var/run/docker.sock"),
+      }).filter(
+        ({ file, rule }) => file === FILE && rule === `docker-doctor/${SOCKET}`
+      )
+    ).toEqual([]);
+  });
+});
+
+test("a volume of a later document keeps its line when a default holds its path", () => {
+  const yaml = `services:
+  app:
+    image: acme/app:1.4.2
+    volumes: ["data:/x"]
+---
+services:
+  app:
+    volumes:
+      - "\${D:-/etc:/x}"
+`;
+
+  expect(
+    findingsOfProject({ [FILE]: yaml })
+      .filter(({ rule }) => rule.endsWith(BROAD))
+      .map(({ line }) => line)
+  ).toEqual([9]);
+});
+
+const inheritedSockets = (volume: string): string[] =>
+  rulesOfProject({
+    [FILE]: extending("/var/run/docker.sock:/one", volume),
+  }).filter((rule) => rule === SOCKET);
+
+// The service that it extends is judged as well, so one finding is left.
+test.each([`\${D:-/srv/a:/one}`, `/srv/a:\${T:-/one/}`])(
+  "%s takes the place of a socket that the service inherits",
+  (volume) => {
+    expect(inheritedSockets("data:/x")).toHaveLength(2);
+    expect(inheritedSockets(volume)).toHaveLength(1);
+  }
+);
+
+const LONG_TARGETS = ["/one", "/one/", "/a/../one", `\${T:-/one/}`];
+
+const longForm = (source: string, target: string) => ({
+  source,
+  target,
+  type: "bind",
+});
+
+const mounting = (volume: ComposeValue): string =>
+  JSON.stringify({ services: { app: { image: "a:1", volumes: [volume] } } });
+
+// Compose stops at some of these pairs, since it takes the target of a long form
+// as written. In each pair that it accepts, the override replaces the mount.
+describe.each(LONG_TARGETS)("a long form at %s", (target) => {
+  const risky: [rule: string, source: string][] = [
+    [SOCKET, "/var/run/docker.sock"],
+    [BROAD, "/etc"],
+  ];
+
+  test.each(risky)("is replaced by a short form: %s", (rule, source) => {
+    for (const next of ["./one:/one", "./one:/one/", "./one:/b/../one"]) {
+      expect(
+        rulesOfProject({
+          "compose.override.yaml": mounting(next),
+          "compose.yaml": mounting(longForm(source, target)),
+        })
+      ).not.toContain(rule);
+    }
+  });
+
+  test.each(risky)("replaces a short form: %s", (rule, source) => {
+    for (const first of [`${source}:/one`, `${source}:/one/`]) {
+      expect(
+        rulesOfProject({
+          "compose.override.yaml": mounting(longForm("./one", target)),
+          "compose.yaml": mounting(first),
+        })
+      ).not.toContain(rule);
+    }
+  });
+
+  test.each(risky)("leaves another path alone: %s", (rule, source) => {
+    expect(
+      rulesOfProject({
+        "compose.override.yaml": mounting("./one:/one/two"),
+        "compose.yaml": mounting(longForm(source, target)),
+      })
+    ).toContain(rule);
   });
 });
 
@@ -224,6 +356,71 @@ test.each([
       expect([written, ...rulesOf(key, written)]).toEqual([
         written,
         ...rulesOf(key, filled),
+      ]);
+    }
+  },
+  TIMEOUT_MS
+);
+
+const PAIRS = 1500;
+
+test(
+  "a merged pair says the same with its defaults filled in by hand",
+  () => {
+    const random = createRandom(SEED);
+
+    const pick = (values: readonly string[]) =>
+      values[Math.floor(random() * values.length)] ?? "";
+
+    // An entry with a default around some part of it, and the same without.
+    const write = (): [written: string, filled: string] => {
+      const source = pick(["/var/run/docker.sock", "/etc", "/tmp", "data"]);
+      const target = pick(["/one", "/one/", "/a/../one", "/two", "/run/x"]);
+      const filled = `${source}:${target}${pick(["", ":ro"])}`;
+
+      const [start, end] = [random(), random()]
+        .map((share) => Math.floor(share * (filled.length + 1)))
+        .toSorted((left, right) => left - right);
+
+      return [
+        `${filled.slice(0, start)}\${${pick(["A", "B"])}:-${filled.slice(start, end)}}${filled.slice(end)}`,
+        filled,
+      ];
+    };
+
+    for (let index = 0; index < PAIRS; index += 1) {
+      const [base, plainBase] = write();
+      const [next, plainNext] = write();
+
+      // Two entries that say the same give one finding, on either line.
+      if (plainBase === plainNext) {
+        continue;
+      }
+
+      expect([
+        base,
+        next,
+        ...places({
+          "compose.override.yaml": service(next),
+          "compose.yaml": service(base),
+        }),
+      ]).toEqual([
+        base,
+        next,
+        ...places({
+          "compose.override.yaml": service(plainNext),
+          "compose.yaml": service(plainBase),
+        }),
+      ]);
+
+      expect([
+        base,
+        next,
+        ...places({ [FILE]: extending(base, next) }),
+      ]).toEqual([
+        base,
+        next,
+        ...places({ [FILE]: extending(plainBase, plainNext) }),
       ]);
     }
   },

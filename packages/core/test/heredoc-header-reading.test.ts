@@ -100,6 +100,32 @@ describe("a heredoc on stdin", () => {
   );
 });
 
+describe("two heredocs in one RUN", () => {
+  test.each([
+    "bash <<ONE && bash <<TWO",
+    "bash <<ONE ; <<TWO sh",
+    "3<<ONE sh /dev/fd/3 && sh <<TWO",
+  ])("RUN %s runs both", (run) => {
+    const first = [...BODY, "ONE", "true", "TWO"];
+    const second = ["true", "ONE", ...BODY, "TWO"];
+
+    expect(rulesOfLines([`RUN ${run}`, ...first])).toEqual(SCRIPT);
+    expect(rulesOfLines([`RUN ${run}`, ...second])).toEqual(SCRIPT);
+  });
+
+  test("a file beside a script stays data", () => {
+    expect(
+      rulesOfLines([
+        "RUN cat <<ONE > /x.sh && sh <<TWO",
+        ...BODY,
+        "ONE",
+        "true",
+        "TWO",
+      ])
+    ).toEqual([]);
+  });
+});
+
 describe("a RUN that is one heredoc word", () => {
   test.each(["EOF)", "EOF;true", "A&B", "EOF|cat", "EOF>f"])(
     "runs the body that ends at %s",

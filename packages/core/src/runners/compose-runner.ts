@@ -207,7 +207,7 @@ const mergeListed = <From>(
 ): ListEntry<From>[] | undefined =>
   base === undefined || next === undefined
     ? (next ?? base)
-    : mergeEntries([base, next], entryValue, path);
+    : mergeEntries([base, next], entryValue, path, true);
 
 // Looks a value up for a service: its own, or one worked out from the value of
 // the service it extends. Each service is worked out once.
