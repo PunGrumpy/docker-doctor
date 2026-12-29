@@ -828,27 +828,42 @@ const sendLate = (
   }, milliseconds);
 };
 
-// Node loads this before the CLI. The scan reads the Dockerfile once a key or a
-// signal has come, so on a busy machine it does not end before that.
+// Node loads this before the CLI, and again before the thread that scans. The
+// scan reads the Dockerfile once a key or a signal has come, so on a busy
+// machine it does not end before that. Only the main thread gets those, so it
+// tells the other one.
 const HOLD_THE_SCAN = `
   const fs = require("node:fs/promises");
-  const { readFile } = fs;
-  const { promise, resolve } = Promise.withResolvers();
+  const { BroadcastChannel, isMainThread } = require("node:worker_threads");
+  const channel = new BroadcastChannel("go on");
 
-  for (const name of ["SIGCONT", "SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM"]) {
-    process.once(name, resolve);
-  }
+  if (isMainThread) {
+    const goOn = () => channel.postMessage(null);
+    channel.unref();
 
-  // Unlike "on", this does not start to read.
-  process.stdin.prependListener("data", resolve);
-
-  fs.readFile = async (file, ...options) => {
-    if (String(file).endsWith("Dockerfile")) {
-      await promise;
+    for (const name of ["SIGCONT", "SIGHUP", "SIGINT", "SIGQUIT", "SIGTERM"]) {
+      process.once(name, goOn);
     }
 
-    return await readFile(file, ...options);
-  };
+    // Unlike "on", this does not start to read.
+    process.stdin.prependListener("data", goOn);
+  } else {
+    const { readFile } = fs;
+    const { promise, resolve } = Promise.withResolvers();
+
+    channel.onmessage = () => {
+      channel.close();
+      resolve();
+    };
+
+    fs.readFile = async (file, ...options) => {
+      if (String(file).endsWith("Dockerfile")) {
+        await promise;
+      }
+
+      return await readFile(file, ...options);
+    };
+  }
 `;
 
 interface ShellRun {

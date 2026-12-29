@@ -10,6 +10,10 @@ const ROOT = path.join(import.meta.dir, "..");
 const CLI = path.join(ROOT, "packages/docker-doctor/src/cli.ts");
 const TIMEOUT_MS = 30_000;
 
+// A command that hangs in `spawnSync` also stops the clock of its test, so it
+// needs a limit of its own.
+const COMMAND_TIMEOUT_MS = 20_000;
+
 const read = (file: string): string =>
   fs.readFileSync(path.join(ROOT, file), "utf-8");
 
@@ -82,7 +86,9 @@ beforeAll(() => {
   );
 
   // A version manager's `node` is a shim that needs the real HOME.
-  const node = Bun.spawnSync(["node", "-p", "process.execPath"]);
+  const node = Bun.spawnSync(["node", "-p", "process.execPath"], {
+    timeout: COMMAND_TIMEOUT_MS,
+  });
 
   fs.symlinkSync(node.stdout.toString().trim(), path.join(bin, "node"));
 });
@@ -126,15 +132,23 @@ const withWorkspace = (
   }
 
   const shell = (command: string, cwd = "."): string => {
-    const { stderr, stdout } = Bun.spawnSync(["bash", "-c", command], {
-      cwd: path.join(project, cwd),
-      env: {
-        HOME: home,
-        NO_COLOR: "1",
-        PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
-        TMPDIR: temp,
-      },
-    });
+    const { exitedDueToTimeout, stderr, stdout } = Bun.spawnSync(
+      ["bash", "-c", command],
+      {
+        cwd: path.join(project, cwd),
+        env: {
+          HOME: home,
+          NO_COLOR: "1",
+          PATH: `${bin}${path.delimiter}${process.env.PATH ?? ""}`,
+          TMPDIR: temp,
+        },
+        timeout: COMMAND_TIMEOUT_MS,
+      }
+    );
+
+    if (exitedDueToTimeout === true) {
+      throw new Error(`No end after ${COMMAND_TIMEOUT_MS} ms: ${command}`);
+    }
 
     return `${stdout.toString()}${stderr.toString()}`.trim();
   };
