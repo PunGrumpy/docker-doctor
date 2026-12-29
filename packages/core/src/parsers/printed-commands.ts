@@ -1,10 +1,17 @@
 import type { DockerfileInstruction } from "../types/index";
-import { readRunScript, runExecForm } from "./run-commands";
+import {
+  programWords,
+  readInnerScript,
+  readRunScript,
+  runExecForm,
+} from "./run-commands";
 import { stripRunFlags } from "./run-flags";
 import { maskQuotedText } from "./shell-quotes";
 import { readShellScript } from "./shell-script";
+import { splitShellWords } from "./shell-words";
 
-const SHELL_SEPARATOR_RE = /&&|\|\||[;|]/gu;
+// The `&` of a redirection, as in `2>&1` and `&> log`, ends no command.
+const SHELL_SEPARATOR_RE = /&&|\|\||[;|\n]|(?<![<>])&(?!>)/gu;
 
 /** Commands that only print their words. */
 export const PRINTERS = new Set(["echo", "printf"]);
@@ -73,18 +80,16 @@ const isPlainScript = (script: string): boolean => {
   return true;
 };
 
-// Whether a script does no more than print and test. `[[ _ -eq 1 ]]` and
-// `printf %n` evaluate a text, which runs nothing without an expansion.
-const printsAndTests = (script: string, commands: readonly string[]): boolean =>
-  script.length <= MAX_PRINTED_LENGTH &&
-  !EXPANSION_RE.test(script) &&
-  commands.every(
-    (command) => PRINTING_RE.test(command) || SILENT_RE.test(command)
-  ) &&
-  isPlainScript(script);
-
-/** The commands of a script, split at `&&`, `||`, `;` and `|` outside quotes. */
+/**
+ * The commands of a script, split at `&&`, `||`, `;`, `|`, `&` and each line
+ * break outside quotes.
+ */
 export const splitAtSeparators = (script: string): string[] => {
+  // A file in a heredoc can hold thousands of lines with nothing to split.
+  if (script.search(SHELL_SEPARATOR_RE) === -1) {
+    return [script];
+  }
+
   const masked = maskQuotedText(script);
   const commands: string[] = [];
   let start = 0;
@@ -99,9 +104,44 @@ export const splitAtSeparators = (script: string): string[] => {
   return commands;
 };
 
-/** The text of a RUN behind its flags. The words of an exec form stand in a row. */
-export const runText = (inst: DockerfileInstruction): string =>
-  runExecForm(inst)?.join(" ") ?? stripRunFlags(inst.args);
+// `env echo …`, where another program starts the one that prints.
+const isPrinter = (words: string[]): boolean => {
+  const [program = "", first = ""] = programWords(words);
+
+  return PRINTERS.has(program) && (first === "--" || !first.startsWith("-"));
+};
+
+// Whether a script does no more than print and test, also in the script that it
+// gives to a shell. `[[ _ -eq 1 ]]` and `printf %n` evaluate a text, which runs
+// nothing without an expansion.
+const printsAndTests = (first: string): boolean => {
+  const scripts = [first];
+
+  for (const script of scripts) {
+    if (
+      script.length > MAX_PRINTED_LENGTH ||
+      EXPANSION_RE.test(script) ||
+      !isPlainScript(script)
+    ) {
+      return false;
+    }
+
+    for (const command of splitAtSeparators(script)) {
+      if (!(PRINTING_RE.test(command) || SILENT_RE.test(command))) {
+        const words = splitShellWords(command);
+        const inner = readInnerScript(words);
+
+        if (inner !== undefined) {
+          scripts.push(inner);
+        } else if (!isPrinter(words)) {
+          return false;
+        }
+      }
+    }
+  }
+
+  return true;
+};
 
 /**
  * Whether a RUN does no more than print and test, so that nothing in it can run
@@ -111,14 +151,15 @@ export const onlyPrints = (inst: DockerfileInstruction): boolean => {
   const argv = runExecForm(inst);
 
   if (argv !== null) {
-    return PRINTERS.has(argv[0] ?? "");
+    const inner = readInnerScript(argv);
+
+    return inner === undefined
+      ? PRINTERS.has(argv[0] ?? "") || isPrinter(argv)
+      : printsAndTests(inner);
   }
 
-  const script = stripRunFlags(inst.args);
-
   return (
-    inst.heredocHeader === undefined &&
-    printsAndTests(script, splitAtSeparators(script))
+    inst.heredocHeader === undefined && printsAndTests(stripRunFlags(inst.args))
   );
 };
 

@@ -1,18 +1,15 @@
 import { parseCopyArgs } from "../parsers/add-args";
 import { collectStages, shippedStages } from "../parsers/build-stages";
+import { readCommandTexts } from "../parsers/command-texts";
+import type { CommandText } from "../parsers/command-texts";
 import { parseExecForm } from "../parsers/exec-form";
 import { installsNodeProject, readNodeCommand } from "../parsers/node-packages";
 import { joinPaths } from "../parsers/posix-path";
 import { findPosixRuns } from "../parsers/posix-runs";
-import {
-  onlyPrints,
-  runText,
-  splitAtSeparators,
-} from "../parsers/printed-commands";
+import { onlyPrints } from "../parsers/printed-commands";
 import {
   commandWords as wordsOfText,
   runCommandWords,
-  runExecForm,
 } from "../parsers/run-commands";
 import { readShellScript } from "../parsers/shell-script";
 import { splitShellWords } from "../parsers/shell-words";
@@ -99,34 +96,6 @@ const PIP_TOOLING_RE = /^(?:pip|setuptools|wheel)(?:[=<>!~]\S*)?$/iu;
 // `.`, `..`, `./pkg`, `../pkg` and `/app`, each with optional `[extras]`.
 const LOCAL_PATH_RE = /^(?:\.{1,2}(?:\[[^\]]*\])?|(?:\.{1,2})?\/\S*)$/u;
 
-// The text of a RUN without its shell comments. Each line of a heredoc has one
-// of its own, and `args` no longer says where a line ends.
-const withoutComments = (
-  inst: DockerfileInstruction,
-  posixRuns: ReadonlySet<DockerfileInstruction>
-): string => {
-  const text = runText(inst);
-
-  if (
-    !text.includes("#") ||
-    !posixRuns.has(inst) ||
-    inst.heredocHeader !== undefined ||
-    runExecForm(inst) !== null
-  ) {
-    return text;
-  }
-
-  let kept = "";
-  let at = 0;
-
-  for (const { end, start } of readShellScript(text).comments) {
-    kept += text.slice(at, start);
-    at = end;
-  }
-
-  return kept + text.slice(at);
-};
-
 const HELP_OPTION_RE = /(?:^|\s)-(?:-help|-version|[hv])(?!\S)/u;
 const HELP_OPTIONS = new Set(["--help", "-h"]);
 
@@ -157,26 +126,30 @@ const isHelpText = (command: string): boolean =>
   readShellScript(command).events.length === 1 &&
   printsHelp(wordsOfText(command));
 
-// The text commands of a RUN. A heredoc keeps all, because `args` joins its lines
-// and the next command may follow an `echo` there.
+// A file is searched for the text of an install only, which an `npm i` in it does
+// not have. So an `npm ci --help` beside it still counts.
 const shellCommands = (
   inst: DockerfileInstruction,
   posixRuns: ReadonlySet<DockerfileInstruction>
-): string[] =>
+): CommandText[] =>
   onlyPrints(inst)
     ? []
-    : splitAtSeparators(withoutComments(inst, posixRuns)).filter(
-        (command) => inst.heredocHeader !== undefined || !isHelpText(command)
+    : readCommandTexts(inst, posixRuns).filter(
+        ({ isData, text }) => isData || !isHelpText(text)
       );
+
+const skipsIndex = (words: string[]): boolean =>
+  words.includes("--no-index") && words.includes("install");
 
 // An install from a local store, which `pnpm fetch` or `pip wheel` has filled in a
 // layer above the copy. A `$(…)` in it may run another command.
 const isOffline = (words: string[]): boolean =>
   (words.includes("--offline") && readNodeCommand(words) !== undefined) ||
-  (words.includes("--no-index") && words.includes("install"));
+  skipsIndex(words);
 
-const isOfflineText = (command: string): boolean =>
-  !COMMAND_SUBSTITUTION_RE.test(command) && isOffline(splitShellWords(command));
+const isOfflineText = ({ isData, text }: CommandText): boolean =>
+  !COMMAND_SUBSTITUTION_RE.test(text) &&
+  (isData ? skipsIndex : isOffline)(splitShellWords(text));
 
 const startsWithInstall = (words: string[]): boolean =>
   installsNodeProject(readNodeCommand(words)) ||
@@ -187,7 +160,15 @@ const startsWithInstall = (words: string[]): boolean =>
 const singleSpaced = (command: string): string =>
   command.replaceAll(WHITESPACE_RUNS_RE, " ");
 
+// A word of each of the `INSTALL_COMMANDS`. A file in a heredoc can hold thousands of
+// lines with none.
+const INSTALL_WORD_RE = /ci|fetch|install/iu;
+
 const matchedInstallCommands = (command: string): string[] => {
+  if (!INSTALL_WORD_RE.test(command)) {
+    return [];
+  }
+
   const lowered = singleSpaced(command).toLowerCase();
 
   return INSTALL_COMMANDS.filter((install) => lowered.includes(install));
@@ -264,13 +245,15 @@ const installsOnlyPipTooling = (words: string[] | undefined): boolean => {
 
 const SYSTEM_PROGRAM_RE = /^\/(?:usr\/(?:local\/)?)?s?bin\/(?<name>[^/]+)$/u;
 
-// The words of each command, with `make` for `/usr/bin/make`. A program in any
-// other folder is one of the project, whatever its name.
+// The words of a command, with `make` for `/usr/bin/make`. A program in any other
+// folder is one of the project, whatever its name.
+const withoutSystemPath = ([program = "", ...words]: string[]): string[] => [
+  SYSTEM_PROGRAM_RE.exec(program)?.groups?.name ?? program,
+  ...words,
+];
+
 const commandWords = (inst: DockerfileInstruction): string[][] =>
-  runCommandWords(inst).map(([program = "", ...words]) => [
-    SYSTEM_PROGRAM_RE.exec(program)?.groups?.name ?? program,
-    ...words,
-  ]);
+  runCommandWords(inst).map(withoutSystemPath);
 
 // A `#` behind a blank that no shell splits at, such as a no-break space.
 const ODD_HASH_RE = /[^\S \t\n]#/gu;
@@ -288,16 +271,16 @@ const withoutOddTails = (
 // Whether the RUN is a pip install of something other than pip's own tooling.
 // Only that fills the cached layer a later `pip install .` reuses: an upgrade
 // of pip installs no dependency, and `npm ci` caches nothing for Python. A `pip3`
-// with its path counts as none, and neither does one behind an odd `#`: nobody
-// knows what it installed, and it would silence the install behind the copy.
+// behind an odd `#` counts as none: nobody knows what it installed, and it would
+// silence the install behind the copy. `pip3Paths` has the one with its path.
 const installsPipDependencies = (
   inst: DockerfileInstruction,
   posixRuns: ReadonlySet<DockerfileInstruction>
 ): boolean =>
   shellCommands(inst, posixRuns).some(
-    (command) =>
-      PIP_INSTALL_RE.test(command) &&
-      !installsOnlyPipTooling(pipInstallWords(command))
+    ({ text }) =>
+      PIP_INSTALL_RE.test(text) &&
+      !installsOnlyPipTooling(pipInstallWords(text))
   ) ||
   runCommandWords(withoutOddTails(inst))
     .map(pip3InstallWords)
@@ -307,13 +290,58 @@ const PIP_RE = /^pip3?$/u;
 
 // Whether the RUN installs a list of packages and all that they need.
 const installsRequirements = (inst: DockerfileInstruction): boolean =>
-  runCommandWords(withoutOddTails(inst)).some(
+  commandWords(withoutOddTails(inst)).some(
     ([program = "", verb, ...words]) =>
       PIP_RE.test(program) &&
       verb === "install" &&
       words.some(isRequirementsOption) &&
       !words.some((word) => NO_DEPS_FLAGS.has(word))
   );
+
+// Each `pip3` with a system path, such as `/usr/bin/pip3`, that installs packages
+// and all that they need.
+const pip3Paths = (inst: DockerfileInstruction): string[] =>
+  runCommandWords(withoutOddTails(inst)).flatMap(([program = "", ...rest]) => {
+    const words =
+      program === "pip3"
+        ? undefined
+        : pip3InstallWords(withoutSystemPath([program, ...rest]));
+
+    const installsAll =
+      words !== undefined &&
+      !installsOnlyPipTooling(words) &&
+      !words.some((word) => NO_DEPS_FLAGS.has(word));
+
+    return installsAll ? [program] : [];
+  });
+
+/** What pip installed in the layers above the copy. */
+interface EarlierInstalls {
+  hasPackages: boolean;
+  /** Whether a list of packages and all that they need is in place. */
+  hasRequirements: boolean;
+  /**
+   * The paths of each `pip3` that installed something. `/usr/local/bin/pip3` can
+   * belong to another Python than the `pip3` behind the copy.
+   */
+  pip3Paths: ReadonlySet<string>;
+}
+
+const NO_INSTALLS: EarlierInstalls = {
+  hasPackages: false,
+  hasRequirements: false,
+  pip3Paths: new Set(),
+};
+
+const withInstallsOf = (
+  installs: EarlierInstalls,
+  inst: DockerfileInstruction,
+  posixRuns: ReadonlySet<DockerfileInstruction>
+): EarlierInstalls => ({
+  hasPackages: installs.hasPackages || installsPipDependencies(inst, posixRuns),
+  hasRequirements: installs.hasRequirements || installsRequirements(inst),
+  pip3Paths: new Set([...installs.pip3Paths, ...pip3Paths(inst)]),
+});
 
 // The paths that a COPY or an ADD takes out of the build context, as BuildKit
 // reads them: from the root of the context, whatever `./`, `/` or `../` stands in
@@ -370,33 +398,35 @@ const copiesOf = (
 const refetchesPackages = (
   inst: DockerfileInstruction,
   posixRuns: ReadonlySet<DockerfileInstruction>,
-  dependenciesInstalled: boolean,
-  requirementsInstalled: boolean
-): boolean => {
+  installs: EarlierInstalls
+): boolean =>
   // An earlier install may have left out the dependencies, as `--no-deps` does, so
   // only one of a list of packages silences a command that has a comment.
-  const written = new Set(splitAtSeparators(runText(inst)));
+  shellCommands(inst, posixRuns).some(
+    (command) =>
+      matchedInstallCommands(command.text).length > 0 &&
+      !isOfflineText(command) &&
+      !installsOnlyTheProject(
+        pipInstallWords(command.text),
+        installs.hasRequirements ||
+          (installs.hasPackages && !command.hasComment)
+      )
+  ) ||
+  runCommandWords(inst).some((command) => {
+    const words = withoutSystemPath(command);
 
-  return (
-    shellCommands(inst, posixRuns).some(
-      (command) =>
-        matchedInstallCommands(command).length > 0 &&
-        !isOfflineText(command) &&
-        !installsOnlyTheProject(
-          pipInstallWords(command),
-          dependenciesInstalled &&
-            (requirementsInstalled || written.has(command))
-        )
-    ) ||
-    commandWords(inst).some(
-      (words) =>
-        startsWithInstall(words) &&
-        !printsHelp(words) &&
-        !isOffline(words) &&
-        !installsOnlyTheProject(pip3InstallWords(words), dependenciesInstalled)
-    )
-  );
-};
+    return (
+      startsWithInstall(words) &&
+      !printsHelp(words) &&
+      !isOffline(words) &&
+      !installsOnlyTheProject(
+        pip3InstallWords(words),
+        installs.hasRequirements ||
+          installs.hasPackages ||
+          installs.pip3Paths.has(command[0])
+      )
+    );
+  });
 
 const BUILD_TOOLS = new Set(["make", "cmake"]);
 
@@ -436,8 +466,8 @@ const runsBuild = (
   inst: DockerfileInstruction,
   posixRuns: ReadonlySet<DockerfileInstruction>
 ): boolean =>
-  shellCommands(inst, posixRuns).some((command) =>
-    BUILD_SCRIPT_RE.test(command)
+  shellCommands(inst, posixRuns).some(({ text }) =>
+    BUILD_SCRIPT_RE.test(text)
   ) ||
   commandWords(inst).some(
     (words) =>
@@ -491,14 +521,12 @@ export const orderLayers: DockerfileRule = {
     const posixRuns = findPosixRuns(instructions);
     const sourceCopies = copiesOf(instructions, isApplicationSource);
     let copyAllLine = -1;
-    let installedBeforeCopy = false;
-    let requirementsBeforeCopy = false;
+    let installs = NO_INSTALLS;
 
     for (const inst of instructions) {
       if (inst.instruction === "FROM") {
         copyAllLine = -1;
-        installedBeforeCopy = false;
-        requirementsBeforeCopy = false;
+        installs = NO_INSTALLS;
       }
 
       if (copyAllLine === -1 && sourceCopies.has(inst)) {
@@ -507,16 +535,8 @@ export const orderLayers: DockerfileRule = {
 
       if (inst.instruction === "RUN") {
         if (copyAllLine === -1) {
-          installedBeforeCopy ||= installsPipDependencies(inst, posixRuns);
-          requirementsBeforeCopy ||= installsRequirements(inst);
-        } else if (
-          refetchesPackages(
-            inst,
-            posixRuns,
-            installedBeforeCopy,
-            requirementsBeforeCopy
-          )
-        ) {
+          installs = withInstallsOf(installs, inst, posixRuns);
+        } else if (refetchesPackages(inst, posixRuns, installs)) {
           const place =
             context?.hidesLines === true ? "" : ` (at line ${copyAllLine})`;
 
