@@ -64,6 +64,7 @@ const start = async (
               : {
                   failed: [{ agent: "claude-code", error: skillError }],
                   installed: [],
+                  stopped: [],
                 }
           ),
       }),
