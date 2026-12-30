@@ -1,5 +1,27 @@
 # @docker-doctor/cli
 
+## 0.13.3
+
+### Patch Changes
+
+- dfd24f6: A message no longer shows a secret that reaches it through other variables. With `ARG DB_PASSWORD=...`, `ENV SRC=https://host/$DB_PASSWORD` and `ADD $SRC /a`, the message about the `ADD` now says that `$SRC` resolves to `'***'`. The same goes for `FROM` and `USER`, for a value from a stage or an `ONBUILD` above, and for the `build.args` of a Compose file. A plain value that comes through the name of a secret is hidden too: with `ARG TOKEN_UID=0`, `ARG U=$TOKEN_UID` and `USER $U`, the message says `'***'` and no longer `'0'`. The whole text is hidden when only a part of it is the secret, and so is the default or alternative of such a name, as in `${TOKEN:+0}`. No finding, score or fingerprint changes.
+- bd6fb0f: `require-healthcheck` no longer reports a `dockerfile_inline` whose Compose service has a `healthcheck` that runs a command. One that is turned off, is empty or holds no `test` does not count, also when that comes from an override, a default such as `["${CHECK:-NONE}"]` or an `extends` in the same file. A parent in another file is not read, and neither is a `!reset` in a service that extends another, so a healthcheck that is turned off there still counts. A Dockerfile that a service builds is still reported, because its image can also run without that service. The hint of `use-depends-on-condition` now asks the same reader about a dependency. It names a dependency only when that one has no healthcheck or turns it off, so a `test` with an empty command still counts there.
+- bd6fb0f: A volume in a Compose override, or in a service that `extends` another, takes the place of a volume at the same path in the container also when a default such as `${DATA:-/srv:/data}` holds that path, or when one of the two ends in `/`, in the short and the long form. That is how Compose merges them. Before, an override such as `${DATA:-/tmp:/data}:/var/run/docker.sock` could hide a Docker socket that the base file mounts, so a scan that passed can now fail.
+- 073f6e7: `order-layers` no longer reports `/usr/bin/pip3 install .` when the same `pip3` has installed packages in a layer above the copy, or when any `pip3` has installed a requirements file there. `pip3` without its path was read right.
+- 073f6e7: `order-layers` and `use-multi-stage` read each command in `sh -c "…"`, in `su -c "…"` and in a heredoc as they read it on its own. A line of a heredoc that only prints, such as `echo npm ci`, is still reported. So `sh -c 'pip install . || true'` behind an earlier install, `sh -c "npm ci --help"` and `env -S "echo npm ci"` are no longer reported. An install in a heredoc that the `--offline` or `--no-index` of another line hid is now reported, and so is one behind an `&`, as in `pnpm install --offline & pip install flask`.
+
+  In a `RUN` with more than one heredoc, such as `bash <<A && bash <<B`, every rule about the commands of a `RUN` reads each script that a shell runs. Most read only the last one. The scripts count as one shell, so a `set -o pipefail` in the first also counts for a pipe in the second, and `use-pipefail` no longer reports that pipe.
+
+  `RUN env -a NAME npm i` is read as the `npm i` that it runs. A scan that passed can now fail.
+
+- e9f16cd: Ctrl-C now stops a scan at once. Before, it waited until the rules were done, which took 12 seconds in a project with 1,500 files. The same goes for the other signals that end a program, and for a long `--verbose` or `--json` report.
+
+  The files are now checked in a thread of their own. A small scan takes about 0.1 seconds longer for it, 0.30 against 0.20. A scan that runs out of memory now exits 1 with a message. With `node --permission`, the CLI now also needs `--allow-worker`.
+
+  Under Bun 1.3, a report that is read slowly, as in `| less`, no longer loses findings.
+
+- 988a75e: `docker-doctor install` that is stopped by Ctrl-C now says which agents got the skill and which did not. Before, it ended without a word, and some agents had the new skill and some the old one.
+
 ## 0.13.2
 
 ### Patch Changes

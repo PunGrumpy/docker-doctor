@@ -1,5 +1,18 @@
 # docker-doctor-kit
 
+## 0.2.8
+
+### Patch Changes
+
+- Updated dependencies [dfd24f6]
+- Updated dependencies [bd6fb0f]
+- Updated dependencies [bd6fb0f]
+- Updated dependencies [073f6e7]
+- Updated dependencies [073f6e7]
+- Updated dependencies [e9f16cd]
+- Updated dependencies [988a75e]
+  - @docker-doctor/cli@0.13.3
+
 ## 0.2.7
 
 ### Patch Changes
