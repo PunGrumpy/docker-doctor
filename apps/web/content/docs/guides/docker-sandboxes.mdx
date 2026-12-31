@@ -33,7 +33,7 @@ The kit is a [Kit Specification v3](https://github.com/docker/sandbox-kit-spec) 
 
 1. **The CLI.** A pinned `@docker-doctor/cli` with its own Node.js runtime, and `docker-doctor` on the PATH. The base image needs no Node.js, and sandbox creation does not download the CLI from npm. npm verifies the tarball against the registry's integrity metadata when the kit is built, so the version pin also pins content.
 2. **The agent skill.** The `/docker-doctor` triage skill ships with the CLI. sbx exposes it in every skills directory the agent's kit declares, for example `~/.claude/skills` for Claude Code. For an agent whose kit declares none, the agent memory below names the skill's path in the image. Cloud sandboxes [do not support bundled skills](https://docs.docker.com/ai/sandboxes/customize/author/capabilities/) yet. Nothing is written to your mounted workspace, so your `git status` stays clean.
-3. **Agent memory.** A short instruction tells the agent to run `docker-doctor` after editing any Dockerfile or Compose file, and to fix the diagnostics before committing.
+3. **Agent memory.** A short instruction tells the agent to run `docker-doctor . --verbose` after editing any Dockerfile or Compose file, and to fix the diagnostics before committing.
 
 The result: the agent writes a Dockerfile, lints it, fixes what it finds, and only then commits — without you asking.
 
@@ -46,7 +46,7 @@ sbx exec <sandbox> -- docker-doctor --version
 sbx exec <sandbox> -- ls /home/agent/.claude/skills/docker-doctor
 ```
 
-Or just watch the agent: ask it to containerize something and it should run `docker-doctor` on its own before committing.
+Or just watch the agent: ask it to containerize something and it should run `docker-doctor . --verbose` on its own before committing.
 
 ## Mind the mounts
 

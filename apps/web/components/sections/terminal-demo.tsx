@@ -24,7 +24,7 @@ import {
   WARNING_COUNT,
 } from "./terminal-demo-data";
 
-const COMMAND = "docker-doctor .";
+const COMMAND = "docker-doctor . --verbose";
 const TICK_MS = 100;
 
 // The command finishes typing this long into the first stage.
